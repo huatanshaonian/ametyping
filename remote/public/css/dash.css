@@ -37,14 +37,14 @@
 .dash .mc.fold .fd::before { content: '▸'; }
 .dash .mc.grp { color: var(--border); font-weight: bold; }
 .dash .mc .gi { display: inline-block; width: 12px; height: 9px; margin-right: 5px; vertical-align: -1px;
-  background: var(--warn-line); border: 1px solid var(--warn-fg); }
+  background: var(--folder-fill); border: 1px solid var(--folder-edge); border-radius: 1px 3px 1px 1px; }
 .dash .card { position: relative; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 /* ⋯ on each card where there is no right click (touch screens): the same menu */
 .dash .card .cm { display: none; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; padding: 0;
   border: 0; background: none; color: var(--faint); font-size: var(--fs-title); line-height: 30px; }
 @media (pointer: coarse) { .dash .card .cm { display: block; } .dash .card { padding-right: 36px; } }   /* (a long press opens the menu, not iOS's text selection) */
 .dash .card.hid { opacity: .5; }
-.dash .card .star { color: var(--warn-fg); margin-right: 3px; }
+.dash .card .star { color: var(--star-gold); margin-right: 3px; }
 .dash .head .meta .cx.low { color: var(--warn); font-weight: bold; }
 .dash .head .meta .cx.bad { color: var(--bad); font-weight: bold; }
 .dash .card .cxb { display: inline-block; margin-left: 5px; padding: 0 4px; font-size: var(--fs-xs); color: var(--warn); border: 1px solid var(--warn); }
@@ -206,7 +206,7 @@
 /* a picture drawn with blocks (/mobile's QR code): solid squares (term-art.js); one of another shape as text, its
    lines touching as in the terminal */
 .dash .term svg.tart { display: block; margin: 4px 0; }
-.dash .term .tcode.tart { max-height: none; line-height: 1; letter-spacing: 0; width: max-content; background: var(--bg-raised); color: var(--ink); border-left: 0; padding: 8px; }
+.dash .term .tcode.tart { max-height: none; line-height: 1; letter-spacing: 0; width: max-content; background: var(--paper); color: var(--paper-ink); border-left: 0; padding: 8px; }
 .dash .term .trow .td { display: block; font-size: var(--fs-meta); color: var(--muted); white-space: pre-line; }   /* a row's second line (/resume: when, branch, size) */
 .dash .term .trow.cur .td { color: var(--on-fill); opacity: .8; }
 .dash .term .trow .tr { flex: 1 1 0; min-width: 0; text-align: right; font-size: var(--fs-ui); color: var(--muted); word-break: break-word; }

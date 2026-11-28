@@ -39,6 +39,8 @@
   --bad-fg: #a42d63;  --bad-bg: #fde7f1;  --bad-line: #b4326e;  --bad-solid: #a42d63;
   --info-fg: #16707c; --info-bg: #e2faf7; --info-line: #3fb7bf; --info-solid: #16707c;
   --idle-fg: #6f6894; --idle-bg: #f3eef8; --idle-line: #c9bde0; --idle-solid: #6f6894;
+  --hl-fg: #6e4f00;   --hl-bg: #ffffe1;   --hl-line: #c49a2c;   /* neutral selection / spotlight highlight (Win98 tooltip yellow, not an alert) */
+  --amber-fg: #8c5104; --amber-bg: #fff3e0; --amber-line: #c97a10; /* warm amber category (e.g. project-scoped memory), distinct from warn */
   --on-solid: #fff;
   /* the old status names, now pointing at the families (text uses -fg, so it reads at 4.5:1) */
   --ok: var(--ok-line); --ok-text: var(--ok-fg); --warn: var(--warn-fg); --bad: var(--bad-fg); --off: var(--idle-line);
@@ -46,7 +48,13 @@
   /* ---------- charts, topology, meters ---------- */
   --viz-1: #4d23cf; --viz-2: #16707c; --viz-3: #c2307f; --viz-4: #a8430f; --viz-5: #2c7a64; --viz-6: #6f6894;
   --term-bg: #241640; --term-fg: #f0d1f1;
-  --paper: #fff; --paper-desk: #8a8a96;     /* document content (drawings, figures, PDF / Office pages): the same in every look */
+  --paper: #fff; --paper-ink: #000; --paper-desk: #8a8a96;     /* document content (drawings, figures, QR codes, PDF / Office pages): the same in every look */
+  /* intrinsic object & classic mascot colours (kept constant across looks, like pixel icons) */
+  --folder-fill: #f5d76e; --folder-edge: #b08a1e;
+  --star-gold: #e0a800;
+  --clippy-bg: #ffffcc; --clippy-card: #fffef0; --clippy-bar: #f5e898; --clippy-line: #b5a642;
+  --clippy-ink: #111; --clippy-muted: #555; --clippy-accent: #000080; --clippy-frame: #000;
+  --clippy-alert-bg: #fef08a; --clippy-alert-hover: #fde047; --clippy-alert-line: #b45309; --clippy-alert-fg: #92400e;
 
   /* ---------- type: PixelMplus12 for the interface; a vector face for long reading ---------- */
   --font-ui: "PixelMplus", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -83,6 +91,8 @@ html[data-shade="night"], html[data-shade="plum"] {
   --bad-fg: #ff9cc4;  --bad-bg: #43213f;  --bad-line: #e86aa0;  --bad-solid: #a3305f;
   --info-fg: #7ef0e0; --info-bg: #1d3646; --info-line: #58cfc6; --info-solid: #1b6670;
   --idle-fg: #b9afd0; --idle-bg: #2f2556; --idle-line: #6a5f8e; --idle-solid: #5a4f80;
+  --hl-fg: #ffe58f;   --hl-bg: #3d351c;   --hl-line: #d4ab42;
+  --amber-fg: #ffd07a; --amber-bg: #382c18; --amber-line: #d89628;
   --ok: var(--ok-line); --ok-text: var(--ok-fg); --warn: var(--warn-fg); --bad: var(--bad-fg); --off: var(--idle-line);
   --viz-1: #a890ff; --viz-2: #7ef0e0; --viz-3: #ff8fd0; --viz-4: #ffb37a; --viz-5: #7fe6bd; --viz-6: #b9afd0;
   --term-bg: #0e0820; --term-fg: #e6dcff; --lo: rgba(0, 0, 0, .55); --link: #9fd8ff;
@@ -96,6 +106,8 @@ html[data-theme="win98"] {
   --bad-fg: #800000;  --bad-bg: #ffe0e0;  --bad-line: #a00000;  --bad-solid: #a00000;
   --info-fg: #000080; --info-bg: #e0e8ff; --info-line: #000080; --info-solid: #000080;
   --idle-fg: #404040; --idle-bg: #ececec; --idle-line: #808080; --idle-solid: #505050;
+  --hl-fg: #5c4000;   --hl-bg: #ffffe1;   --hl-line: #9a7418;
+  --amber-fg: #704000; --amber-bg: #fff3d6; --amber-line: #b86e08;
   --ok: var(--ok-line); --ok-text: var(--ok-fg); --warn: var(--warn-fg); --bad: var(--bad-fg); --off: var(--idle-line);
   --viz-1: #000080; --viz-2: #008080; --viz-3: #800080; --viz-4: #808000; --viz-5: #008000; --viz-6: #404040;
   --term-bg: #000; --term-fg: #c0c0c0; --lo: #808080; --link: #0000ff; --accent: #000080;
@@ -104,8 +116,8 @@ html[data-theme="win98"] {
 }
 html[data-theme="win98"][data-shade="green"] {
   --ok-fg: #005000; --ok-bg: #b8dcb8; --warn-fg: #7a3300; --warn-bg: #ecdcb0; --bad-fg: #900000; --bad-bg: #ecc8c0;
-  --info-bg: #c0d4e4; --idle-bg: #bedabe; --line-soft: #a8c8a8;
+  --info-bg: #c0d4e4; --idle-bg: #bedabe; --hl-bg: #f5f2c4; --amber-bg: #ece0b4; --line-soft: #a8c8a8;
 }
 html[data-theme="win98"][data-shade="desert"] {
-  --ok-bg: #dce6c4; --warn-bg: #f2dcac; --bad-bg: #f0d0c4; --info-bg: #d4dcec; --idle-bg: #dccfb0; --line-soft: #c8b896;
+  --ok-bg: #dce6c4; --warn-bg: #f2dcac; --bad-bg: #f0d0c4; --info-bg: #d4dcec; --idle-bg: #dccfb0; --hl-bg: #f7f0c6; --amber-bg: #f2e2b4; --line-soft: #c8b896;
 }

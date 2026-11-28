@@ -62,7 +62,7 @@
 .knowledge-kpi:hover { background: var(--hover); }
 .knowledge-kpi.scope-global { border-left-color: var(--info-line); }
 .knowledge-kpi.scope-machine { border-left-color: var(--ok-line); }
-.knowledge-kpi.scope-project { border-left-color: var(--warn-line); }
+.knowledge-kpi.scope-project { border-left-color: var(--amber-line); }
 .knowledge-kpi.scope-sources { border-left-color: var(--line-strong); }
 .knowledge-kpi.scope-archive { border-left-color: var(--line); }
 .knowledge-kpi-label { font-size: var(--fs-meta); color: var(--muted); }
@@ -86,7 +86,7 @@
 .knowledge-group { border: 1px solid var(--edge); background: var(--surface); }
 .knowledge-group.scope-global { border-top: 3px solid var(--info-line); }
 .knowledge-group.scope-machine { border-top: 3px solid var(--ok-line); }
-.knowledge-group.scope-project { border-top: 3px solid var(--warn-line); }
+.knowledge-group.scope-project { border-top: 3px solid var(--amber-line); }
 .knowledge-group.scope-disabled { border-top: 3px solid var(--line); opacity: 0.88; }
 
 .knowledge-group-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
@@ -108,7 +108,7 @@
   border: 1px solid var(--edge); border-left: 4px solid var(--edge); overflow-wrap: anywhere; }
 .knowledge-row.scope-global { border-left-color: var(--info-line); }
 .knowledge-row.scope-machine { border-left-color: var(--ok-line); }
-.knowledge-row.scope-project { border-left-color: var(--warn-line); }
+.knowledge-row.scope-project { border-left-color: var(--amber-line); }
 .knowledge-row.scope-disabled { border-left-color: var(--line); background: var(--body); }
 .knowledge-row.is-online { border-left-color: var(--ok-line); }
 .knowledge-row.is-offline { border-left-color: var(--line); }
@@ -120,7 +120,7 @@
 .knowledge-badge { display: inline-block; padding: 1px 6px; font-size: var(--fs-meta); border: 1px solid var(--edge); background: var(--tint); color: var(--ink); }
 .knowledge-badge.scope-global { background: var(--info-bg); border-color: var(--info-line); color: var(--info-fg); }
 .knowledge-badge.scope-machine { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-fg); }
-.knowledge-badge.scope-project { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); }
+.knowledge-badge.scope-project { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber-fg); }
 .knowledge-badge.scope-disabled { background: var(--bg-raised); border-color: var(--line); color: var(--muted); }
 .knowledge-badge.source-badge { color: var(--muted); background: var(--body); }
 

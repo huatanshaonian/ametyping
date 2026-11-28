@@ -247,18 +247,25 @@
 .clippy-balloon {
   pointer-events: auto;
   user-select: text;
+  color-scheme: light;
   position: relative;
   width: min(390px, 90vw);
   max-height: 70vh;
-  background: var(--note-bg);
-  color: var(--ink);
-  border: 1.5px solid var(--line-strong);
+  background: var(--clippy-bg);
+  color: var(--clippy-ink);
+  border: 1.5px solid var(--clippy-frame);
   border-radius: 9px;
   box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
   margin-bottom: 12px;
   font-size: var(--fs-ui);
+}
+.clippy-balloon select, .clippy-balloon input {
+  color-scheme: light;
+  background: var(--paper);
+  color: var(--clippy-ink);
+  border: 1px solid var(--clippy-line);
 }
 .clippy-balloon.is-collapsed { display: none; }
 .clippy-balloon::after {
@@ -268,7 +275,7 @@
   right: 46px;
   border-width: 13px 12px 0 0;
   border-style: solid;
-  border-color: var(--line-strong) transparent transparent transparent;
+  border-color: var(--clippy-frame) transparent transparent transparent;
 }
 .clippy-balloon::before {
   content: '';
@@ -278,7 +285,7 @@
   z-index: 1;
   border-width: 11px 10px 0 0;
   border-style: solid;
-  border-color: var(--warn-line) transparent transparent transparent;
+  border-color: var(--clippy-bg) transparent transparent transparent;
 }
 
 .clippy-top-bar {
@@ -286,36 +293,38 @@
   align-items: center;
   gap: 4px;
   padding: 5px 8px;
-  background: var(--warn-bg);
-  border-bottom: 1px solid var(--warn-line);
+  background: var(--clippy-bar);
+  border-bottom: 1px solid var(--clippy-line);
   border-radius: 7.5px 7.5px 0 0;
   cursor: move;
-  color: var(--ink);
+  touch-action: none;
+  user-select: none;
+  color: var(--clippy-ink);
   font-size: var(--fs-meta);
 }
 .clippy-proj-sel { max-width: 185px; font-size: var(--fs-meta); padding: 2px; }
 .clippy-head-btn {
-  background: var(--note-bg);
-  border: 1px solid var(--line);
-  color: var(--ink);
+  background: var(--clippy-bg);
+  border: 1px solid var(--clippy-muted);
+  color: var(--clippy-ink);
   font-size: var(--fs-meta);
   padding: 1px 5px;
   cursor: pointer;
   line-height: 1.2;
 }
-.clippy-head-btn:hover { background: var(--fill); color: var(--on-fill); }
+.clippy-head-btn:hover { background: var(--clippy-accent); color: var(--on-solid); }
 .clippy-update-alert {
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-line);
-  color: var(--warn-fg);
+  background: var(--clippy-alert-bg);
+  border: 1px solid var(--clippy-alert-line);
+  color: var(--clippy-alert-fg);
   font-size: var(--fs-meta);
   padding: 3px 7px;
   cursor: pointer;
   font-weight: bold;
   text-align: left;
-  border-radius: var(--r);
+  border-radius: 4px;
 }
-.clippy-update-alert:hover { background: var(--warn-bg); }
+.clippy-update-alert:hover { background: var(--clippy-alert-hover); }
 
 .clippy-body {
   padding: 8px 10px;
@@ -326,20 +335,20 @@
   gap: 7px;
   line-height: 1.48;
 }
-.clippy-greet { margin: 0; color: var(--ink); }
+.clippy-greet { margin: 0; color: var(--clippy-ink); }
 .clippy-starters { display: flex; flex-direction: column; gap: 4px; }
 .clippy-chip {
   text-align: left;
-  background: var(--note-bg);
-  border: 1px solid var(--warn-line);
-  color: var(--line-strong);
+  background: var(--clippy-card);
+  border: 1px solid var(--clippy-line);
+  color: var(--clippy-accent);
   padding: 4px 7px;
   font-size: var(--fs-meta);
   cursor: pointer;
-  border-radius: var(--r);
+  border-radius: 4px;
   line-height: 1.35;
 }
-.clippy-chip:hover { background: var(--fill); color: var(--on-fill); }
+.clippy-chip:hover { background: var(--clippy-accent); color: var(--clippy-bg); }
 
 .clippy-q-echo {
   display: flex;
@@ -347,14 +356,15 @@
   justify-content: space-between;
   gap: 6px;
   padding: 3px 6px;
-  background: var(--warn-bg);
-  border-radius: var(--r);
+  background: var(--clippy-bar);
+  border-radius: 4px;
   font-weight: bold;
   font-size: var(--fs-meta);
 }
 .clippy-back-btn {
   background: transparent;
-  border: 1px solid var(--line);
+  border: 1px solid var(--clippy-muted);
+  color: var(--clippy-ink);
   font-size: var(--fs-meta);
   padding: 1px 5px;
   cursor: pointer;
@@ -362,44 +372,44 @@
 }
 .clippy-headline {
   font-weight: bold;
-  color: var(--line-strong);
+  color: var(--clippy-accent);
   padding: 4px 6px;
-  background: var(--note-bg);
-  border-left: 3px solid var(--line-strong);
+  background: var(--clippy-card);
+  border-left: 3px solid var(--clippy-accent);
 }
-.clippy-ans-text { margin: 0; color: var(--ink); }
-.clippy-sec { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px dotted var(--warn-line); }
+.clippy-ans-text { margin: 0; color: var(--clippy-ink); }
+.clippy-sec { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px dotted var(--clippy-line); }
 .clippy-list { margin: 2px 0 0 16px; padding: 0; }
 .clippy-loc-card {
-  background: var(--note-bg);
-  border: 1px solid var(--warn-line);
+  background: var(--clippy-card);
+  border: 1px solid var(--clippy-line);
   padding: 5px 7px;
-  border-radius: var(--r);
+  border-radius: 4px;
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 .clippy-loc-top { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-weight: bold; }
-.clippy-branch { color: var(--info-fg); font-size: var(--fs-meta); }
-.clippy-loc-role { font-size: var(--fs-meta); color: var(--ink); }
-.clippy-loc-files { font-size: var(--fs-meta); color: var(--ink); word-break: break-all; }
+.clippy-branch { color: var(--clippy-accent); font-size: var(--fs-meta); }
+.clippy-loc-role { font-size: var(--fs-meta); color: var(--clippy-ink); }
+.clippy-loc-files { font-size: var(--fs-meta); color: var(--clippy-ink); word-break: break-all; }
 .clippy-loc-btns { display: flex; gap: 5px; margin-top: 2px; }
 .clippy-ev-list { display: flex; flex-direction: column; gap: 4px; }
-.clippy-ev-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: var(--note-bg); border: 1px dashed var(--warn-line); padding: 3px 6px; font-size: var(--fs-meta); }
-.clippy-ev-quote { font-style: italic; color: var(--ink); flex: 1; }
-.clippy-foot-meta { font-size: var(--fs-meta); color: var(--muted); text-align: right; }
+.clippy-ev-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: var(--clippy-card); border: 1px dashed var(--clippy-line); padding: 3px 6px; font-size: var(--fs-meta); }
+.clippy-ev-quote { font-style: italic; color: var(--clippy-ink); flex: 1; }
+.clippy-foot-meta { font-size: var(--fs-meta); color: var(--clippy-muted); text-align: right; }
 .clippy-loading { padding: 8px 4px; display: flex; flex-direction: column; gap: 5px; }
 
 .clippy-input-bar {
   display: flex;
   gap: 4px;
   padding: 6px 8px;
-  border-top: 1px solid var(--warn-line);
-  background: var(--warn-bg);
+  border-top: 1px solid var(--clippy-line);
+  background: var(--clippy-bar);
   border-radius: 0 0 7.5px 7.5px;
 }
 .clippy-scope { width: 88px; font-size: var(--fs-meta); padding: 2px; }
-.clippy-input { flex: 1; font-size: var(--fs-ui); background: var(--bg-raised); color: var(--ink); }
+.clippy-input { flex: 1; font-size: var(--fs-ui); background: var(--paper); color: var(--clippy-ink); }
 .clippy-send { white-space: nowrap; }
 
 .clippy-char {
@@ -409,20 +419,24 @@
   flex-direction: column;
   align-items: center;
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
   margin-right: 12px;
 }
 .clippy-sprite {
   width: 112px;
   height: 84px;
+  pointer-events: none;
+  -webkit-user-drag: none;
   image-rendering: pixelated;
   filter: drop-shadow(2px 3px 2px rgba(0, 0, 0, 0.35));
 }
 .clippy-mini-pill {
   display: none;
-  background: var(--note-bg);
-  color: var(--ink);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r);
+  background: var(--clippy-bg);
+  color: var(--clippy-frame);
+  border: 1px solid var(--clippy-frame);
+  border-radius: 6px;
   padding: 1px 6px;
   font-size: var(--fs-meta);
   font-weight: bold;
@@ -616,9 +630,9 @@
 .pm-post-card.kind-watchdog { border-left: 4px solid var(--bad-line); background: var(--bad-bg); }
 .pm-post-card.kind-event { border-left: 4px solid var(--line); }
 .pm-post-card.flash {
-  background: var(--warn-bg);
-  border-color: var(--warn-line);
-  box-shadow: 0 0 0 2px var(--warn-line);
+  background: var(--hl-bg);
+  border-color: var(--hl-line);
+  box-shadow: 0 0 0 2px var(--hl-line);
 }
 
 .pm-post-head {
@@ -1114,7 +1128,7 @@
 .pm-feed-list { max-height: 240px; overflow-y: auto; background: var(--bg-well); border: 1px solid var(--line); box-shadow: var(--sunken); padding: 4px; display: flex; flex-direction: column; gap: 4px; }
 .pm-feed-item { padding: 5px 7px; border: 1px solid var(--line-soft); background: var(--bg-raised); cursor: pointer; text-align: left; }
 .pm-feed-item:hover { background: var(--info-bg); border-color: var(--line-strong); }
-.pm-feed-item.sel { background: var(--warn-bg); border: 1px solid var(--warn-line); box-shadow: inset 3px 0 0 var(--warn-line); }
+.pm-feed-item.sel { background: var(--hl-bg); border: 1px solid var(--hl-line); box-shadow: inset 3px 0 0 var(--hl-line); }
 .pm-feed-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: var(--fs-meta); margin-bottom: 2px; }
 .pm-feed-seq { font-family: var(--font-mono); font-weight: bold; color: var(--line-strong); }
 .pm-feed-author { color: var(--ink); }
@@ -1123,7 +1137,7 @@
 .pm-feed-kind.k-report { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-fg); }
 .pm-feed-kind.k-watchdog { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-fg); }
 .pm-feed-ch { font-size: var(--fs-xs); color: var(--muted); font-family: var(--font-mono); }
-.pm-feed-mention { font-size: var(--fs-xs); padding: 0 4px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-fg); font-family: var(--font-mono); }
+.pm-feed-mention { font-size: var(--fs-xs); padding: 0 4px; background: var(--hl-bg); border: 1px solid var(--hl-line); color: var(--hl-fg); font-family: var(--font-mono); }
 .pm-feed-audit { font-size: var(--fs-xs); padding: 0 4px; border: 1px solid var(--line); }
 .pm-feed-audit.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-fg); }
 .pm-feed-audit.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-fg); }
@@ -1154,7 +1168,7 @@
 .pm-stage-legend { display: flex; align-items: center; gap: 10px; font-size: var(--fs-meta); color: var(--muted); flex-wrap: wrap; }
 .pm-leg-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .pm-leg-line { width: 18px; height: 0; border-top: 2px solid var(--line); display: inline-block; }
-.pm-leg-line.hot { border-top: 2.5px solid var(--warn-line); }
+.pm-leg-line.hot { border-top: 2.5px solid var(--hl-line); }
 .pm-leg-line.static { border-top: 1.5px solid var(--line); }
 .pm-leg-line.handoff { border-top: 1.5px dashed var(--line); }
 .pm-leg-line.cowork { border-top: 2px dotted var(--line-strong); }
@@ -1176,14 +1190,14 @@
 .pm-dedge-line { stroke: var(--line); stroke-opacity: 0.72; stroke-linecap: round; }
 .pm-dedge-hit { stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: default; }
 .pm-dedge.dim .pm-dedge-line { stroke-opacity: 0.13; }
-.pm-dedge.hot .pm-dedge-line { stroke: var(--warn-line); stroke-opacity: 0.98; }
+.pm-dedge.hot .pm-dedge-line { stroke: var(--hl-line); stroke-opacity: 0.98; }
 .pm-dedge:hover .pm-dedge-line { stroke-opacity: 1; }
 .pm-dedge-lbl { display: none; pointer-events: none; }
 .pm-dedge:hover .pm-dedge-lbl, .pm-dedge.hot .pm-dedge-lbl { display: inline; }
 .pm-dedge-lbl rect { fill: var(--bg-raised); stroke: var(--line); stroke-width: 1; }
-.pm-dedge.hot .pm-dedge-lbl rect { fill: var(--warn-bg); stroke: var(--warn-line); }
+.pm-dedge.hot .pm-dedge-lbl rect { fill: var(--hl-bg); stroke: var(--hl-line); }
 .pm-dedge-lbl text { font-size: var(--fs-xs); font-family: var(--font-mono); fill: var(--ink); }
-.pm-dedge.hot .pm-dedge-lbl text { fill: var(--warn-fg); font-weight: bold; }
+.pm-dedge.hot .pm-dedge-lbl text { fill: var(--hl-fg); font-weight: bold; }
 
 /* compact pill nodes */
 .pm-gnode { pointer-events: auto; position: absolute; height: 26px; box-sizing: border-box; display: flex; align-items: center; gap: 5px; padding: 0 7px; background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--r); font-size: var(--fs-ui); cursor: pointer; box-shadow: var(--shadow-pop-sm); transition: border-color 0.1s, opacity 0.12s; white-space: nowrap; }
@@ -1200,14 +1214,14 @@
 .pm-gnode.grp .pm-gnode-name { flex: 0 1 auto; font-weight: normal; }
 .pm-gnode-plus { flex: none; font-family: var(--font-mono); font-weight: bold; width: 12px; height: 12px; line-height: 11px; text-align: center; border: 1px solid currentColor; font-size: var(--fs-meta); }
 .pm-gnode.sel { outline: 2px solid var(--line-strong); outline-offset: 1px; background: var(--head-bg); }
-.pm-gnode.hot { border-color: var(--warn-line); background: var(--warn-bg); }
+.pm-gnode.hot { border-color: var(--hl-line); background: var(--hl-bg); }
 .pm-gnode.dim { opacity: 0.4; }
 .pm-gnode.alert { border-color: var(--bad-line); }
-.pm-gnode-all { position: absolute; top: -9px; right: -6px; font-size: var(--fs-xs); line-height: 12px; padding: 0 3px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-fg); font-family: var(--font-mono); font-weight: normal; }
+.pm-gnode-all { position: absolute; top: -9px; right: -6px; font-size: var(--fs-xs); line-height: 12px; padding: 0 3px; background: var(--hl-bg); border: 1px solid var(--hl-line); color: var(--hl-fg); font-family: var(--font-mono); font-weight: normal; }
 
 /* replay bar */
 .pm-replay-bar { display: flex; align-items: center; gap: 5px; padding: 4px 10px; border-top: 1px solid var(--edge); background: var(--surface); font-size: var(--fs-meta); }
-.pm-replay-bar.on { background: var(--warn-bg); }
+.pm-replay-bar.on { background: var(--hl-bg); }
 .pm-replay-title { color: var(--muted); font-weight: bold; }
 .pm-replay-bar .btn { min-width: 26px; padding: 0 5px; }
 .pm-replay-slider { flex: 1; min-width: 80px; }

@@ -1,6 +1,6 @@
 // Desktop-resident Classic Office 97 Clippy AI Assistant for Windose:
-// Sits quietly in the desktop corner with no label; double-clicking opens the classic #FFFFCC speech balloon.
-import { h } from '../util.js';
+// Sits quietly in the desktop corner with no label; clicking toggles the classic #FFFFCC speech balloon, dragging moves and pins it on release.
+import { h, zoom } from '../util.js';
 import { post } from '../net.js';
 import { open as openExplorer } from './explorer.js';
 
@@ -51,40 +51,42 @@ function createClippyWidget() {
     onShowEvidence: null,
     onUpdateOverview: null,
   };
-  let balloonOpen = false; // Speech balloon is closed by default; only opens on double-click
+  let balloonOpen = false; // Speech balloon is closed by default; a click without dragging toggles it
   let busy = false;
   let scope = 'project';
   let history = [];
   let lastAnswer = null;
   let animTimer = null;
   let idleTimer = null;
+  let suppressClickUntil = 0;
 
   const spriteImg = h('img', {
     class: 'clippy-sprite',
     src: SPRITES.rest,
     alt: '',
-    draggable: false,
+    draggable: 'false',
   });
 
-  // Pure character sprite: single-click plays a subtle animation; double-click toggles the speech balloon
+  async function toggleBalloon() {
+    balloonOpen = !balloonOpen;
+    syncVisibility();
+    if (balloonOpen) {
+      playOnce('wave', 2200);
+      await ensureProjectsLoaded();
+      if (!lastAnswer && !busy) renderWelcome();
+      setTimeout(() => qInput.focus(), 60);
+    }
+  }
+
+  // Pure character sprite: click (without dragging) opens/closes the speech balloon; press-and-drag moves & pins on release
   const characterBox = h('div', {
     class: 'clippy-char',
-    title: '双击打开/关闭对话气泡（按住可拖拽移动）',
-    onclick: () => {
-      if (dragMoved) return;
-      if (!busy) playOnce('tap', 1800);
-    },
-    ondblclick: async (e) => {
+    title: '单击打开/关闭对话气泡（按住拖动位置，松手即固定）',
+    onclick: (e) => {
+      if (Date.now() < suppressClickUntil) return;
       e.preventDefault();
       e.stopPropagation();
-      balloonOpen = !balloonOpen;
-      syncVisibility();
-      if (balloonOpen) {
-        playOnce('wave', 2200);
-        await ensureProjectsLoaded();
-        if (!lastAnswer && !busy) renderWelcome();
-        setTimeout(() => qInput.focus(), 60);
-      }
+      toggleBalloon();
     },
   }, spriteImg);
 
@@ -122,7 +124,7 @@ function createClippyWidget() {
   const closeBtn = h('button', {
     class: 'clippy-head-btn',
     type: 'button',
-    title: '收起气泡（双击回形针再次打开）',
+    title: '收起气泡（单击回形针再次打开）',
     text: '×',
     onclick: () => {
       balloonOpen = false;
@@ -156,36 +158,63 @@ function createClippyWidget() {
   const balloon = h('div', { class: 'clippy-balloon is-collapsed' }, topBar, bodyArea, inputBar);
   const root = h('div', { class: 'clippy-root' }, balloon, characterBox);
 
-  // Draggable via characterBox or topBar
-  let dragMoved = false;
-  function makeDraggable(handle) {
+  // Draggable via characterBox or topBar: press-and-drag moves & pins immediately on release;
+  // releasing without dragging on characterBox toggles the balloon.
+  function makeDraggable(handle, onTap = null) {
+    handle.addEventListener('dragstart', (e) => e.preventDefault());
     handle.addEventListener('pointerdown', (e) => {
+      if (e.button != null && e.button !== 0) return;
       if (e.target.closest('button, input, select, a')) return;
-      dragMoved = false;
-      const rect = root.getBoundingClientRect();
+      e.preventDefault();
+      const pid = e.pointerId;
+      let moved = false;
+      let finished = false;
       const startX = e.clientX, startY = e.clientY;
-      const origRight = window.innerWidth - rect.right;
-      const origBottom = window.innerHeight - rect.bottom;
+      const cs = getComputedStyle(root);
+      const origRight = parseFloat(cs.right) || 0;
+      const origBottom = parseFloat(cs.bottom) || 0;
+      try { handle.setPointerCapture(pid); } catch {}
+
       const onMove = (ev) => {
+        if (ev.pointerId !== pid || finished) return;
         const dx = ev.clientX - startX, dy = ev.clientY - startY;
-        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragMoved = true;
-        if (!dragMoved) return;
-        const nextRight = Math.max(8, Math.min(window.innerWidth - 130, origRight - dx));
-        const nextBottom = Math.max(34, Math.min(window.innerHeight - 110, origBottom - dy));
-        root.style.right = nextRight + 'px';
-        root.style.bottom = nextBottom + 'px';
+        if (!moved && Math.hypot(dx, dy) > 4) moved = true;
+        if (!moved) return;
+        const z = zoom();
+        const maxR = Math.max(8, window.innerWidth / z - 130);
+        const maxB = Math.max(34, window.innerHeight / z - 110);
+        const nextRight = Math.max(8, Math.min(maxR, origRight - dx / z));
+        const nextBottom = Math.max(34, Math.min(maxB, origBottom - dy / z));
+        root.style.right = Math.round(nextRight) + 'px';
+        root.style.bottom = Math.round(nextBottom) + 'px';
       };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        setTimeout(() => { dragMoved = false; }, 50);
+
+      const finish = (ev, cancelled = false) => {
+        if (finished) return;
+        if (ev && ev.pointerId != null && ev.pointerId !== pid) return;
+        finished = true;
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onCancel);
+        handle.removeEventListener('lostpointercapture', onCancel);
+        window.removeEventListener('blur', onBlur);
+        try { if (handle.hasPointerCapture(pid)) handle.releasePointerCapture(pid); } catch {}
+        suppressClickUntil = Date.now() + 300;
+        if (!cancelled && !moved && typeof onTap === 'function') onTap();
       };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      const onUp = (ev) => finish(ev, false);
+      const onCancel = (ev) => finish(ev, true);
+      const onBlur = () => finish(null, true);
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onCancel);
+      handle.addEventListener('lostpointercapture', onCancel);
+      window.addEventListener('blur', onBlur);
     });
   }
   makeDraggable(topBar);
-  makeDraggable(characterBox);
+  makeDraggable(characterBox, toggleBalloon);
 
   function setSprite(name) {
     const url = SPRITES[name] || SPRITES.rest;
