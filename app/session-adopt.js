@@ -81,7 +81,7 @@ async function adoptRunning({ sessions, bridge, home, isClaude, isTerminal, onCh
     }
   }
 
-  for (const m of opencode.listLive()) {
+  for (const m of opencode.listLive(home)) {
     const id = 'opencode:' + m.id;
     if (sessions.has(id)) continue;
     const t = Date.now();

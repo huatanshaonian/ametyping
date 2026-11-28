@@ -63,7 +63,7 @@ const { writeToken, removeToken, controlOk } = createControlGuard(PORT, () => HO
 function controlState() {
   const { bg, parked } = sessionLineage();
   return sessions.list().filter((s) => !parked.has(s.id)).map((s) => ({
-    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, via: sessions.via(s), bg: bg.has(s.id),
+    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, steps: s.steps || 0, via: sessions.via(s), bg: bg.has(s.id),
     t0: s.t0, last: s.last, lines: s.lines.slice(-8), btw: rc.btwList(s), api: s.api || undefined,
     ai: s.ai || undefined, model: s.model || undefined,
     perms: permissions.list(s.id).map((p) => ({

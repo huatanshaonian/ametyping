@@ -200,6 +200,11 @@ function createClippyWidget() {
   }
 
   function syncSlashHint() {
+    const raw = qInput.value.trim();
+    if (viewMode === 'welcome' && raw === '/') {
+      hideSlashHint();
+      return;
+    }
     const matches = matchSlashSuggestions(qInput.value);
     if (!matches.length) {
       hideSlashHint();
@@ -213,15 +218,17 @@ function createClippyWidget() {
         title: item.desc,
         text: item.short,
         onclick: () => {
-          if (item.takesArg && !qInput.value.trim().includes(' ')) {
+          const curVal = qInput.value.trim();
+          if (item.takesArg && !curVal.includes(' ')) {
             qInput.value = '/open ';
             hideSlashHint();
             runSlash('/open');
             qInput.focus();
           } else {
+            const cmdToRun = (item.takesArg && curVal.toLowerCase().startsWith(item.cmd)) ? curVal : item.cmd;
             qInput.value = '';
             hideSlashHint();
-            runSlash(item.cmd);
+            runSlash(cmdToRun);
           }
         },
       }))
@@ -380,8 +387,29 @@ function createClippyWidget() {
     }, 20000);
   }
 
+  function clampIntoViewport() {
+    if (!document.body.contains(root) || !root.style.right) return;
+    const z = zoom();
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
+    const minRight = 8;
+    const maxR = Math.max(8, vw - (balloonOpen ? Math.min(418, vw - 8) : 130));
+    const curR = parseFloat(root.style.right);
+    if (Number.isFinite(curR)) {
+      root.style.right = Math.round(Math.max(minRight, Math.min(maxR, curR))) + 'px';
+    }
+    const curB = parseFloat(root.style.bottom);
+    if (Number.isFinite(curB)) {
+      const openNeedH = balloonOpen ? Math.min(vh - 42, (balloon.offsetHeight || 320) + 96) : 110;
+      const maxB = Math.max(34, vh - openNeedH);
+      root.style.bottom = Math.round(Math.max(34, Math.min(maxB, curB))) + 'px';
+    }
+  }
+  window.addEventListener('resize', clampIntoViewport);
+
   function syncVisibility() {
     balloon.classList.toggle('is-collapsed', !balloonOpen);
+    if (balloonOpen) requestAnimationFrame(clampIntoViewport);
   }
 
   function syncProjectSelect() {
@@ -586,7 +614,7 @@ function createClippyWidget() {
               type: 'button',
               text: '在文献库查看',
               onclick: () => import('../router.js').then((r) => r.navigate(
-                '#lit?citekey=' + encodeURIComponent(targetKey) + (p.page ? '&page=' + p.page : '')
+                '#lit?citekey=' + encodeURIComponent(targetKey)
               )).catch(() => {}),
             }) : null
           )

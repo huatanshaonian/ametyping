@@ -16,12 +16,16 @@ const rawId = (id) => String(id || '').replace(/^opencode:/, '');
 const nsId = (id) => (id ? PREFIX + rawId(id) : id);
 const isId = (id) => /^(opencode:)?ses_[A-Za-z0-9]{6,80}$/.test(String(id || ''));
 
+const sessionsDir = (home) => (process.env.OPENCODE_AME_HOME
+  ? path.join(process.env.OPENCODE_AME_HOME, 'sessions')
+  : path.join(home || os.homedir(), '.ametyping', 'opencode', 'sessions'));
+
 // the plugin writes <session>.json next to <session>.jsonl: where its control endpoint is, and which process hosts it
-function metaOf(id) {
+function metaOf(id, home) {
   const raw = rawId(id);
   if (!/^[A-Za-z0-9_-]+$/.test(raw)) return null;
   let o;
-  try { o = JSON.parse(fs.readFileSync(path.join(SESSIONS, `${raw}.json`), 'utf8')); } catch { return null; }
+  try { o = JSON.parse(fs.readFileSync(path.join(sessionsDir(home), `${raw}.json`), 'utf8')); } catch { return null; }
   if (!o || o.v !== 1 || o.id !== raw || !Number.isInteger(o.port) || o.port <= 0 || typeof o.token !== 'string' || !/^[a-f0-9]{64}$/.test(o.token)) return null;
   if (!Number.isInteger(o.pid) || !alive(o.pid)) return null;
   return o;
@@ -29,14 +33,14 @@ function metaOf(id) {
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
-function listLive() {
+function listLive(home) {
   let ents = [];
-  try { ents = fs.readdirSync(SESSIONS, { withFileTypes: true }); } catch { return []; }
+  try { ents = fs.readdirSync(sessionsDir(home), { withFileTypes: true }); } catch { return []; }
   const out = [];
   for (const e of ents) {
     if (!e.isFile() || !e.name.endsWith('.json')) continue;
     const raw = e.name.slice(0, -5);
-    const m = metaOf(raw);
+    const m = metaOf(raw, home);
     if (m) out.push(m);
   }
   return out;

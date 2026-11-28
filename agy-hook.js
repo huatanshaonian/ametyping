@@ -9,6 +9,7 @@ const { aiOf, modelOf } = require('./app/ai-providers');
 const { cut, baseName, postLoopbackJson, runJsonHook } = require('./remote/agent/hook-common');
 
 const short = (s, n = 50) => cut(s, n, true);
+const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
 
 function unquote(v) {
   if (typeof v === 'string') {
@@ -266,7 +267,11 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
     case 'UserPromptSubmit':
     case 'PreInvocation': {
       const prompt = cleanUserRequest(d.lastUserInput || d.prompt || '');
-      return prompt
+      if (COMPACT_CMD_RE.test(prompt)) {
+        return ret('/event/thinking', { ...base, compacting: true, text: '正在压缩上下文…' });
+      }
+      const isLoopStep = ev === 'PreInvocation' && (Number(d.invocationNum) > 1 || d.continuationActive === true);
+      return (prompt && !isLoopStep && !isSub)
         ? ret('/event/message', { ...base, text: '收到指令: ' + short(prompt, 50), prompt })
         : ret('/event/thinking', { ...base, text: isSub ? ('子智能体思考: ' + subagent) : '思考中...' });
     }
@@ -306,6 +311,13 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
       }
       if (d.terminationReason === 'ERROR' || (typeof d.error === 'string' && d.error.trim())) {
         return ret('/event/error', { ...base, text: '出错: ' + short(d.error || '运行异常', 40) });
+      }
+      const stopPrompt = cleanUserRequest(d.lastUserInput || d.prompt || '');
+      if (d.terminationReason === 'MAX_TOKEN_BUDGET_EXCEEDED' || /compact/i.test(String(d.terminationReason || '')) || COMPACT_CMD_RE.test(stopPrompt)) {
+        return ret('/event/idle', { ...base, compacting: true, text: '上下文已压缩' });
+      }
+      if (d.fullyIdle === false) {
+        return ret('/event/thinking', { ...base, text: '等待后台任务/子智能体完成…' });
       }
       const lastMsg = d.last_assistant_message || d.finalModelOutput || '';
       const reply = short(lastMsg, 60);

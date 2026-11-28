@@ -35,13 +35,16 @@ test('long-task classifier distinguishes short follow-ups, waiting pauses, and g
   const LONG_ACTIVE_MS = 180_000;
   const LONG_MIN_DELTA_STEPS = 8;
   const SUBAGENT_LONG_MS = 90_000;
+  const hasRunningAgent = (s) => Boolean(s && Array.isArray(s.agents) && s.agents.some((a) => a && a.state === 'run'));
   function classify(rec, s) {
     if (!rec) return 'done';
+    const last = s && Array.isArray(s.lines) ? s.lines[s.lines.length - 1] : null;
+    if (last && /压缩上下文|上下文已压缩/.test(String(last.text || ''))) return 'done';
     const curSteps = Number(s && s.steps) || 0;
     const maxSteps = Math.max(curSteps, rec.maxSteps || 0);
     const deltaSteps = Math.max(0, maxSteps - (rec.startSteps || 0));
-    const hadAgents = Boolean(rec.hadAgents || (s && Array.isArray(s.agents) && s.agents.length > 0));
-    if (rec.activeMs >= LONG_ACTIVE_MS && (deltaSteps >= LONG_MIN_DELTA_STEPS || hadAgents)) return 'tada';
+    const hadAgents = Boolean(rec.hadAgents || hasRunningAgent(s));
+    if (rec.activeMs >= LONG_ACTIVE_MS && deltaSteps >= LONG_MIN_DELTA_STEPS) return 'tada';
     if (hadAgents && rec.activeMs >= SUBAGENT_LONG_MS && deltaSteps >= 4) return 'tada';
     return 'done';
   }
@@ -58,6 +61,15 @@ test('long-task classifier distinguishes short follow-ups, waiting pauses, and g
   // 4) Genuine long run (>= 3 min active work AND >= 8 delta steps) -> 'tada'
   assert.equal(classify({ activeMs: 195_000, startSteps: 10, maxSteps: 22, hadAgents: false }, { steps: 22 }), 'tada');
 
-  // 5) Multi-subagent orchestration (>= 1.5 min active work + subagents + >= 4 steps) -> 'tada'
+  // 5) Multi-subagent orchestration (>= 1.5 min active work + active subagents + >= 4 steps) -> 'tada'
   assert.equal(classify({ activeMs: 110_000, startSteps: 3, maxSteps: 9, hadAgents: true }, { steps: 9 }), 'tada');
+
+  // 6) Context compaction (/compact) in a long session that had historical finished subagents -> NEVER 'tada'
+  assert.equal(
+    classify(
+      { activeMs: 210_000, startSteps: 40, maxSteps: 40, hadAgents: false },
+      { steps: 40, agents: [{ id: 'old-sub', state: 'done' }], lines: [{ text: '上下文已压缩' }] }
+    ),
+    'done'
+  );
 });

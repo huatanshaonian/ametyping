@@ -156,20 +156,35 @@ function buildSingleActionCard(act, getCtx) {
       errEl.hidden = true;
       try {
         let r;
+        const curCtx = getCtx() || {};
         if (kind === 'save_memory') {
+          let memScope = ['global', 'machine', 'project'].includes(act.scope) ? act.scope : 'global';
+          let memOwner = '';
+          if (memScope === 'machine') {
+            memOwner = String(act.owner || act.machine || '').trim().slice(0, 80);
+            if (!memOwner) memScope = 'global';
+          } else if (memScope === 'project') {
+            const rawOwner = String(act.owner || act.project || curCtx.project || '').trim();
+            const meshProjs = mesh.list() || [];
+            const mp = meshProjs.find((p) => p && (p.id === rawOwner || String(p.name || '').toLowerCase() === rawOwner.toLowerCase()));
+            if (mp && mp.id) {
+              memOwner = mp.id;
+              await net.post('/api/knowledge/project', { id: mp.id, name: mp.name, mesh: mp.id, paths: [] }).catch(() => {});
+            } else if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(rawOwner) && rawOwner !== 'global') {
+              memOwner = rawOwner;
+            } else {
+              memScope = 'global';
+            }
+          }
           const payload = {
-            scope: act.scope || 'global',
-            owner: act.owner || '',
-            name: act.title || 'Clippy 记忆摘录',
+            scope: memScope,
+            owner: memOwner,
+            name: (act.title || 'Clippy 记忆摘录').slice(0, 180),
             body: act.text || act.summary || '',
             enabled: 1,
             source: 'clippy',
           };
           r = await net.post('/api/knowledge/save', payload);
-          if (r && !r.ok && r.need === 'totp') {
-            const { askCode } = await import('../gate.js');
-            if (await askCode()) r = await net.post('/api/knowledge/save', payload);
-          }
         } else if (kind === 'launch_session') {
           r = await net.act({
             t: 'launch',
@@ -180,23 +195,22 @@ function buildSingleActionCard(act, getCtx) {
             prompt: act.text || act.prompt || '',
           });
         } else if (kind === 'submit_compute') {
-          const curCtx = getCtx() || {};
+          const rawProj = String(act.project || curCtx.project || '').trim();
+          const meshProjs = mesh.list() || [];
+          const mp = meshProjs.find((p) => p && (p.id === rawProj || String(p.name || '').toLowerCase() === rawProj.toLowerCase()));
           const payload = {
             op: 'submit',
+            providerType: 'local-agent',
             provider: 'local-agent',
             machine: act.machine,
             cwd: act.cwd || '',
             label: act.title || 'Clippy 算力作业',
             command: act.command,
             resource: act.resource === 'cpu' ? 'cpu' : 'gpu',
-            gpus: Math.max(1, Number(act.gpus) || 1),
-            projectId: act.project || curCtx.project || '',
+            gpus: act.resource === 'cpu' ? 0 : Math.max(1, Number(act.gpus) || 1),
+            projectId: mp ? mp.id : (/^proj_/.test(rawProj) ? rawProj : ''),
           };
           r = await net.post('/api/mesh/queue', payload);
-          if (r && !r.ok && r.need === 'totp') {
-            const { askCode } = await import('../gate.js');
-            if (await askCode()) r = await net.post('/api/mesh/queue', payload);
-          }
         } else {
           r = await todos.add(act.text || act.title || '', {
             project: act.project || '',

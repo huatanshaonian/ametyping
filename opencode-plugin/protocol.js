@@ -159,8 +159,8 @@ export function mapEvent(ev, st = {}) {
     case 'session.execution.succeeded': return done(st.lastText);
     case 'session.execution.failed': return { type: 'event', name: 'error', text: `出错了：${cut((d.error && (d.error.message || d.error.type)) || '未知错误', 160)}`, ...meta };
     case 'session.execution.interrupted': return { type: 'event', name: 'paused', text: '已中断', ...meta };
-    case 'session.compaction.started': return { type: 'event', name: 'thinking', text: '正在压缩上下文', ...meta };
-    case 'session.compaction.ended': return { type: 'event', name: 'thinking', text: '上下文已压缩，继续工作', ...meta };
+    case 'session.compaction.started': return { type: 'event', name: 'thinking', text: '正在压缩上下文', compacting: true, ...meta };
+    case 'session.compaction.ended': return { type: 'event', name: 'thinking', text: '上下文已压缩，继续工作', compacting: true, ...meta };
     case 'session.retry.scheduled': return { type: 'event', name: 'thinking', text: '遇到问题，重试中', ...meta };
     case 'session.status': {
       const s = d.status || {};

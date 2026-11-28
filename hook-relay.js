@@ -16,6 +16,7 @@ const {
 
 const PORTS = [Number(process.env.AME_PORT) || 3940];
 const READING_TOOLS = new Set(['Read', 'NotebookRead']);
+const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
 const cut = (s, n) => cutCommon(s, n, true);
 
 function mapEvent(p) {
@@ -23,7 +24,10 @@ function mapEvent(p) {
   // subagent internals: only their tool calls
   if (p.agent_id && !['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].includes(p.hook_event_name)) return null;
   switch (p.hook_event_name) {
-    case 'UserPromptSubmit': return 'message';
+    case 'UserPromptSubmit':
+      return COMPACT_CMD_RE.test(String(p.prompt || '').trim()) ? 'thinking' : 'message';
+    case 'PreCompact':
+    case 'PostCompact': return 'thinking';
     case 'PreToolUse': return READING_TOOLS.has(p.tool_name) ? 'reading' : 'thinking';
     case 'PostToolUse': return looksLikeToolFailure(p.tool_response) ? 'error' : 'thinking';
     case 'PostToolUseFailure': return 'error';
@@ -95,7 +99,10 @@ function lastAssistantText(file) {
 
 function describe(p, event) {
   switch (p.hook_event_name) {
-    case 'UserPromptSubmit': return `收到：${cut(p.prompt, 56)}`;
+    case 'UserPromptSubmit':
+      return COMPACT_CMD_RE.test(String(p.prompt || '').trim()) ? '正在压缩上下文…' : `收到：${cut(p.prompt, 56)}`;
+    case 'PreCompact': return '正在压缩上下文…';
+    case 'PostCompact': return '上下文已压缩，继续工作';
     case 'PreToolUse': return describeTool(p.tool_name, p.tool_input);
     case 'PostToolUse': return event === 'error' ? `出错了：${p.tool_name}` : '';
     case 'PostToolUseFailure': return `出错了：${p.tool_name}`;
@@ -133,6 +140,8 @@ function run() {
       try { title = sessionTitle(p.transcript_path); } catch {}
       let api;
       try { api = require('./remote/agent/claude-profiles').createProfiles().infer() || undefined; } catch {}
+      const isCompacting = p.hook_event_name === 'PreCompact' || p.hook_event_name === 'PostCompact' ||
+        (p.hook_event_name === 'UserPromptSubmit' && COMPACT_CMD_RE.test(String(p.prompt || '').trim()));
       const payload = {
         session: p.session_id || null,
         text,
@@ -144,6 +153,7 @@ function run() {
         api,
         hookEvent: p.hook_event_name,
         agentId: p.agent_id || '',
+        ...(isCompacting ? { compacting: true } : {}),
         eventAt: ctx.eventAt,
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());

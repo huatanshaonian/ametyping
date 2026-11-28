@@ -127,7 +127,7 @@ export function mount(el, ctx) {
   async function select({ key, citekey, page }) {
     if (citekey && !key) {
       const r = await get('/api/lit/library?q=' + encodeURIComponent(citekey));
-      const hit = ((r && r.items) || []).find((x) => x.citekey === citekey);
+      const hit = ((r && r.items) || []).find((x) => x.citekey === citekey || x.key === citekey);
       if (!hit) return;
       key = hit.key;
     }

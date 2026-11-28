@@ -27,7 +27,13 @@ function mapHook(p, eventAt = Date.now()) {
   switch (p.hook_event_name) {
     case 'SessionStart': event = 'idle'; break;
     case 'SessionEnd': event = 'quit'; break;
-    case 'UserPromptSubmit': event = 'message'; text = `收到：${cut(p.prompt)}`; break;
+    case 'UserPromptSubmit':
+      if (/^\/(?:compact|autocompact|clear)(?:\s|$)/i.test(String(p.prompt || '').trim())) {
+        event = 'thinking'; text = '正在压缩上下文'; body.compacting = true;
+      } else {
+        event = 'message'; text = `收到：${cut(p.prompt)}`;
+      }
+      break;
     case 'PreToolUse': {
       event = 'thinking';
       if (p.tool_name === 'apply_patch') {
@@ -45,8 +51,8 @@ function mapHook(p, eventAt = Date.now()) {
     }
     case 'Stop': event = 'done'; text = p.last_assistant_message ? `完成了：${cut(p.last_assistant_message, 200)}` : '完成了'; break;
     case 'Interrupt': event = 'paused'; text = '已中断'; break;
-    case 'PreCompact': event = 'thinking'; text = '正在压缩上下文'; break;
-    case 'PostCompact': event = 'thinking'; text = '上下文已压缩，继续工作'; break;
+    case 'PreCompact': event = 'thinking'; text = '正在压缩上下文'; body.compacting = true; break;
+    case 'PostCompact': event = 'thinking'; text = '上下文已压缩，继续工作'; body.compacting = true; break;
     case 'SubagentStart': event = 'thinking'; text = `子代理开始：${cut(p.agent_type || p.agent_id)}`; break;
     case 'SubagentStop': event = 'thinking'; text = `子代理完成：${cut(p.agent_type || p.agent_id)}`; break;
     default: return null;

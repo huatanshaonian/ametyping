@@ -261,9 +261,10 @@ function createSessionScanner({
     } catch {}
     let state = deriveState({ msgs });
     if (state === 'working' && stale) state = 'idle';
+    const steps = msgs.reduce((n, m) => n + (m.role === 'tool' ? (Array.isArray(m.items) ? m.items.length : 1) : 0), 0);
     const lines = msgs.slice(-8).map(lineOf).filter((l) => l.text);
     const last = msgs.length && Number.isFinite(msgs[msgs.length - 1].t) ? Math.max(st.mtimeMs, msgs[msgs.length - 1].t) : st.mtimeMs;
-    const out = { sig, state, lines, last };
+    const out = { sig, state, steps, lines, last };
     tailCache.set(file, out);
     if (tailCache.size > 200) tailCache.delete(tailCache.keys().next().value);
     return out;
@@ -273,12 +274,13 @@ function createSessionScanner({
     const out = [...sess.entries()].map(([id, c]) => {
       const msgs = c.msgs || [];
       const p = petMap.get(id);
+      const msgSteps = msgs.reduce((n, m) => n + (m.role === 'tool' ? (Array.isArray(m.items) ? m.items.length : 1) : 0), 0);
       return {
         id,
         label: c.title || (p && p.label) || c.project || 'Claude',
         project: c.project || '',
         state: p ? p.state : deriveState(c),
-        steps: 0,
+        steps: p && Number.isFinite(p.steps) ? Math.max(p.steps, msgSteps) : msgSteps,
         t0: msgs[0] ? msgs[0].t : c.mtime,
         last: c.mtime,
         lines: msgs.slice(-8).map(lineOf).filter((l) => l.text),
@@ -299,7 +301,7 @@ function createSessionScanner({
         label: codexSess.get(id)?.title || ag?.title || ki?.title || p.label || defaultName,
         project: p.project || (ag && ag.project) || (ki && ki.project) || '',
         state: p.state,
-        steps: 0,
+        steps: Number(p.steps) || 0,
         t0: p.t0,
         last: p.last,
         lines: (p.lines || []).map((l) => ({ text: l.text, t: l.t, type: l.type })),
@@ -316,7 +318,7 @@ function createSessionScanner({
       if (petMap.has(id) || line.parked.has(id)) continue;
       const ts = tailState(c.file, opencode.recordsOf, c.mtime);
       out.push({
-        id, label: c.title || c.project || 'OpenCode', project: c.project || '', state: ts.state, steps: 0,
+        id, label: c.title || c.project || 'OpenCode', project: c.project || '', state: ts.state, steps: ts.steps || 0,
         t0: c.mtime, last: ts.last, lines: ts.lines, via: 'off', perms: [],
         agents: opencodeAgentRows.get(id) || [], model: c.model || undefined, ai: c.ai || undefined,
       });
@@ -325,7 +327,7 @@ function createSessionScanner({
       if (petMap.has(id) || line.parked.has(id)) continue;
       const ts = tailState(c.file, agy.recordsOf, c.mtime);
       out.push({
-        id, label: c.title || c.project || 'Antigravity', project: c.project || '', state: ts.state, steps: 0,
+        id, label: c.title || c.project || 'Antigravity', project: c.project || '', state: ts.state, steps: ts.steps || 0,
         t0: c.mtime, last: ts.last, lines: ts.lines, via: 'off', perms: [],
         agents: agyAgentRows.get(id) || [], model: c.model || undefined, ai: c.ai || undefined,
       });

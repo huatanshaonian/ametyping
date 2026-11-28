@@ -215,9 +215,38 @@ function createSessionRuntime({
     agySessions.remember(s);
     kiroSessions.remember(s);
     if (type === 'meta') { s.last = t; pushBubble(null); return; }
-    if (type === 'idle') { s.last = t; if (s.state === 'ended') s.state = 'idle'; return pushBubble(null); }
+    if (type === 'idle') {
+      s.last = t;
+      s.compacting = false;
+      if (s.state === 'ended' || d.compacting) s.state = 'idle';
+      if (d.compacting && d.text) {
+        const prevLine = s.lines[s.lines.length - 1];
+        const txt = String(d.text).slice(0, 300);
+        if (!(prevLine && prevLine.text === txt)) s.lines.push({ text: txt, t, type: 'idle' });
+        s.lines = s.lines.slice(-60);
+      }
+      if (win && !win.isDestroyed() && !anyWorking(id)) win.webContents.send('claude', 'idle');
+      return pushBubble(null);
+    }
+    if (d.compacting === true) {
+      if (s.state === 'done' || s.state === 'idle') { s.steps = 0; s.t0 = t; }
+      s.compacting = true;
+    } else if (type === 'message' || d.tool || d.hookEvent === 'PreToolUse' || d.hookEvent === 'PostToolUse') {
+      s.compacting = false;
+    }
+    // Pure /compact maintenance turn finishing with 0 tool steps: settle quietly to idle without firing done/tada
+    if (type === 'done' && s.compacting && s.steps === 0) {
+      s.compacting = false;
+      s.state = 'idle';
+      s.last = t;
+      const prevLine = s.lines[s.lines.length - 1];
+      if (!(prevLine && prevLine.text === '上下文已压缩')) s.lines.push({ text: '上下文已压缩', t, type: 'idle' });
+      s.lines = s.lines.slice(-60);
+      if (win && !win.isDestroyed()) win.webContents.send('claude', anyWorking(id) ? 'thinking' : 'idle');
+      return pushBubble(null);
+    }
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; if (type === 'message' && s.lines.length) s.lines.push({ sep: true, t }); }
-    if (type === 'thinking' || type === 'reading') s.steps++;
+    if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
     s.state = type; s.last = t;
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];
@@ -361,7 +390,7 @@ function createSessionRuntime({
 
   function controlState() {
     return listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
       t0: s.t0, last: s.last, lines: s.lines.filter((l) => !l.sep).slice(-8), btw: btwList(s), api: s.api || undefined,
       ai: s.ai || undefined, model: s.model || undefined, mesh: s.mesh || undefined,
       perms: permissions.list(s.id).map((p) => ({

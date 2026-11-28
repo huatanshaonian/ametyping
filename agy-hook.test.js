@@ -228,7 +228,7 @@ describe('Antigravity (agy) Hook & Installer', () => {
     assert.ok(!fs.existsSync(mapFile), 'Mapping file should be deleted on SubagentStop');
   });
 
-  it('Stop maps to /event/done with last_assistant_message', () => {
+  it('Stop maps to /event/done with last_assistant_message, and handles compaction / background-wait stops without premature done', () => {
     const input = {
       conversationId: rootId,
       last_assistant_message: '任务已顺利完成，所有测试通过。',
@@ -239,6 +239,33 @@ describe('Antigravity (agy) Hook & Installer', () => {
     assert.equal(r.payload.session, rootId);
     assert.equal(r.payload.last_assistant_message, '任务已顺利完成，所有测试通过。');
     assert.match(r.payload.text, /任务已顺利完成/);
+
+    // Stop while background subagents/tasks are still running -> thinking (not done)
+    const bgWait = handleEvent({
+      conversationId: rootId,
+      fullyIdle: false,
+      terminationReason: 'NO_TOOL_CALL',
+      hook_event_name: 'Stop',
+    });
+    assert.equal(bgWait.endpoint, '/event/thinking');
+
+    // Stop from /compact or token-budget compaction -> idle with compacting: true
+    const compactStop = handleEvent({
+      conversationId: rootId,
+      lastUserInput: '<USER_REQUEST>/compact</USER_REQUEST>',
+      hook_event_name: 'Stop',
+    });
+    assert.equal(compactStop.endpoint, '/event/idle');
+    assert.equal(compactStop.payload.compacting, true);
+
+    // PreInvocation loop steps (invocationNum > 1) -> thinking so step counter does not reset mid-turn
+    const loopInv = handleEvent({
+      conversationId: rootId,
+      invocationNum: 3,
+      lastUserInput: '<USER_REQUEST>请重构训练模块代码</USER_REQUEST>',
+      hook_event_name: 'PreInvocation',
+    });
+    assert.equal(loopInv.endpoint, '/event/thinking');
   });
 
   it('SessionEnd maps to /event/quit', () => {

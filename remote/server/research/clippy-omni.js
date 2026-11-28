@@ -207,6 +207,7 @@ async function buildPaperPool({ q, tokens, effectiveScope, embed, lit }) {
         }
         pickedEv.push({
           zoteroKey: ev.zoteroKey,
+          citekey: item && item.citekey ? item.citekey : '',
           schemaId: ev.schemaId,
           title: item ? String(item.title || '').slice(0, 120) : ev.zoteroKey,
           year: item && item.year ? item.year : '',
@@ -735,7 +736,21 @@ function buildOpenTodosSnapshot(getTodos) {
   }
 }
 
-function sanitizeActions(rawActions) {
+const MEM_OWNER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+function resolveProjectOwnerId(rawVal, catalog = []) {
+  const s = String(rawVal || '').trim();
+  if (!s) return '';
+  const hit = (Array.isArray(catalog) ? catalog : []).find(
+    (p) => p && (p.id === s || String(p.name || '').toLowerCase() === s.toLowerCase())
+  );
+  if (hit && hit.id && MEM_OWNER_ID_RE.test(hit.id) && hit.id !== 'global') return hit.id;
+  if (MEM_OWNER_ID_RE.test(s) && s !== 'global') return s;
+  const slug = s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+|-+$/g, '').slice(0, 79);
+  return (slug && MEM_OWNER_ID_RE.test(slug) && slug !== 'global') ? slug : '';
+}
+
+function sanitizeActions(rawActions, { catalog = [], defaultProject = '' } = {}) {
   if (!Array.isArray(rawActions)) return [];
   const out = [];
   for (const a of rawActions) {
@@ -746,17 +761,18 @@ function sanitizeActions(rawActions) {
     let title = String(a.title || '').trim().slice(0, 180);
     const summary = String(a.summary || '').trim().slice(0, 300);
     let text = String(a.text || '').trim().slice(0, 2000);
-    const project = String(a.project || '').trim().slice(0, 100);
+    let project = String(a.project || '').trim().slice(0, 100);
     const dueRaw = String(a.due || '').trim();
     const due = DAY_RE.test(dueRaw) ? dueRaw : '';
 
-    const rawMemScope = String(a.scope || '').trim().toLowerCase();
-    const scope = VALID_MEMORY_SCOPES.has(rawMemScope)
-      ? rawMemScope
-      : (project ? 'project' : (a.machine ? 'machine' : 'global'));
-    const owner = String(a.owner || '').trim().slice(0, 120);
     const machine = String(a.machine || '').trim().slice(0, 80);
     const cwd = norm(String(a.cwd || '').trim()).slice(0, 300);
+
+    const rawMemScope = String(a.scope || '').trim().toLowerCase();
+    let scope = VALID_MEMORY_SCOPES.has(rawMemScope)
+      ? rawMemScope
+      : (project ? 'project' : (machine ? 'machine' : 'global'));
+    let owner = String(a.owner || '').trim().slice(0, 80);
 
     const rawTool = String(a.tool || '').trim().toLowerCase();
     const tool = VALID_LAUNCH_TOOLS.has(rawTool) ? rawTool : 'claude';
@@ -776,12 +792,27 @@ function sanitizeActions(rawActions) {
       if (!text && !summary) continue;
       if (!text) text = summary;
       if (!title) title = (summary || text).slice(0, 80);
+      if (scope === 'global') {
+        owner = '';
+      } else if (scope === 'machine') {
+        owner = (owner || machine).slice(0, 80);
+        if (!owner) { scope = 'global'; owner = ''; }
+      } else if (scope === 'project') {
+        owner = resolveProjectOwnerId(owner || project || defaultProject, catalog);
+        if (!owner) { scope = 'global'; owner = ''; }
+      }
     } else if (kind === 'launch_session') {
-      if (!machine) continue;
+      if (!machine || !cwd) continue;
       if (!title) title = `在 ${machine} 启动 ${tool} 会话`;
     } else if (kind === 'submit_compute') {
-      if (!command) continue;
-      if (!title) title = `提交算力作业${machine ? ' (' + machine + ')' : ''}`;
+      if (!machine || !command) continue;
+      if (project) {
+        const matchedProj = (Array.isArray(catalog) ? catalog : []).find(
+          (p) => p && (p.id === project || String(p.name || '').toLowerCase() === project.toLowerCase())
+        );
+        project = matchedProj ? matchedProj.id : '';
+      }
+      if (!title) title = `提交算力作业 (${machine})`;
     }
 
     out.push({
@@ -919,7 +950,7 @@ async function runClippyOmni({
                WHERE ps.project=? AND e.suppressed=0 AND e.text LIKE ? ORDER BY d.created DESC LIMIT 6`).all(cleanProject, like)
           : db.prepare(`SELECT e.id,e.text,d.machine,d.cwd,d.session,ps.project FROM research_events e
                JOIN research_documents d ON d.id=e.document
-               LEFT JOIN research_project_sources ps ON ps.document=d.id
+               JOIN research_project_sources ps ON ps.document=d.id
                WHERE e.suppressed=0 AND e.text LIKE ? ORDER BY d.created DESC LIMIT 6`).all(like);
         for (const r of rows) {
           addEv({ event_id: r.id, project: r.project || cleanProject || '', machine: r.machine, cwd: r.cwd, session: r.session, quote: r.text });
@@ -1134,7 +1165,8 @@ async function runClippyOmni({
     }));
   }
 
-  const actions = sanitizeActions(res.actions);
+  const actions = sanitizeActions(res.actions, { catalog: cat, defaultProject: cleanProject });
+  const fallbackEv = (effectiveScope === 'project' && !papers.length && !refs.length) ? evidencePool.slice(0, 2) : [];
 
   return {
     scope: effectiveScope,
@@ -1153,7 +1185,7 @@ async function runClippyOmni({
           }))
           .filter((l) => l.path)
       : [],
-    evidence: matchedEv.length ? matchedEv : evidencePool.slice(0, 2),
+    evidence: matchedEv.length ? matchedEv : fallbackEv,
     litEvidence,
     papers,
     refs,

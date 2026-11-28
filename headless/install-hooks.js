@@ -18,7 +18,8 @@ const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
 const MARK = /[\\/](hook-relay|permission-hook)\.js"?$/;
 
 const RELAY_EVENTS = {
-  SessionStart: false, UserPromptSubmit: false, PreToolUse: true, PostToolUse: true,
+  SessionStart: false, UserPromptSubmit: false, PreCompact: false, PostCompact: false,
+  PreToolUse: true, PostToolUse: true,
   PostToolUseFailure: true, Notification: false, Stop: false, SessionEnd: false,
 };
 

@@ -53,9 +53,29 @@ function createSessions() {
     agySessions.remember(s);
     kiroSessions.remember(s);
     if (type === 'meta') { s.last = t; return; }                    // a title / folder update: no state change
-    if (type === 'idle') { s.last = t; if (s.state === 'ended') s.state = 'idle'; return; }   // SessionStart
+    if (type === 'idle') {
+      s.last = t;
+      s.compacting = false;
+      if (s.state === 'ended' || d.compacting) s.state = 'idle';
+      return;
+    }
+    if (d.compacting === true) {
+      if (s.state === 'done' || s.state === 'idle') { s.steps = 0; s.t0 = t; }
+      s.compacting = true;
+    } else if (type === 'message' || d.tool || d.hookEvent === 'PreToolUse' || d.hookEvent === 'PostToolUse') {
+      s.compacting = false;
+    }
+    if (type === 'done' && s.compacting && s.steps === 0) {
+      s.compacting = false;
+      s.state = 'idle';
+      s.last = t;
+      const lastLine = s.lines[s.lines.length - 1];
+      if (!(lastLine && lastLine.text === '上下文已压缩')) s.lines.push({ text: '上下文已压缩', t, type: 'idle' });
+      s.lines = s.lines.slice(-60);
+      return;
+    }
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; }
-    if (type === 'thinking' || type === 'reading') s.steps++;
+    if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
     s.state = type; s.last = t;
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];

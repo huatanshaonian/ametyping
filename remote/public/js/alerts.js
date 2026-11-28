@@ -21,13 +21,20 @@ const askingKeys = new Set();            // "machine|session id" currently askin
 // key -> { activeMs, lastTickAt, startSteps, maxSteps, hadAgents }
 const activeWork = new Map();
 
+const hasRunningAgent = (s) => Boolean(s && Array.isArray(s.agents) && s.agents.some((a) => a && a.state === 'run'));
+const isCompactOnlyLine = (s) => {
+  const lines = s && Array.isArray(s.lines) ? s.lines : [];
+  const last = lines[lines.length - 1];
+  return Boolean(last && /压缩上下文|上下文已压缩/.test(String(last.text || '')));
+};
+
 export function classifyRunCompletion(rec, s) {
-  if (!rec) return 'done';
+  if (!rec || isCompactOnlyLine(s)) return 'done';
   const curSteps = Number(s && s.steps) || 0;
   const maxSteps = Math.max(curSteps, rec.maxSteps || 0);
   const deltaSteps = Math.max(0, maxSteps - (rec.startSteps || 0));
-  const hadAgents = Boolean(rec.hadAgents || (s && Array.isArray(s.agents) && s.agents.length > 0));
-  if (rec.activeMs >= LONG_ACTIVE_MS && (deltaSteps >= LONG_MIN_DELTA_STEPS || hadAgents)) return 'tada';
+  const hadAgents = Boolean(rec.hadAgents || hasRunningAgent(s));
+  if (rec.activeMs >= LONG_ACTIVE_MS && deltaSteps >= LONG_MIN_DELTA_STEPS) return 'tada';
   if (hadAgents && rec.activeMs >= SUBAGENT_LONG_MS && deltaSteps >= 4) return 'tada';
   return 'done';
 }
@@ -65,7 +72,7 @@ net.on('sessions', (machines) => {
       }
 
       const steps = Number(s.steps) || 0;
-      const hasAgents = Array.isArray(s.agents) && s.agents.length > 0;
+      const hasAgents = hasRunningAgent(s);
       if (isWorking(s.state)) {
         seenWorkKeys.add(key);
         const rec = activeWork.get(key);

@@ -614,30 +614,85 @@ test('4. actions preview generation, sanitization (kiro->claude, max 3, idle GPU
 
     // Verify save_memory sanitization directly via sanitizeActions
     const { sanitizeActions } = require('../server/research/clippy-omni');
-    const memActions = sanitizeActions([
-      {
-        kind: 'save_memory',
-        title: 'PO 阴影边界适用范围',
-        summary: '球体等非多项式曲面限制',
-        text: 'AnalyticRibbonIntegrator 适用于双三次曲面，对球面存在阴影边界拟合偏差。',
-        project: '',
-        due: '2026-11-30',
-        scope: 'invalid-scope',
-        owner: '',
-        machine: '',
-        cwd: '',
-        tool: 'kiro',
-        command: '',
-        resource: 'invalid',
-        gpus: -3,
-      },
-    ]);
-    assert.equal(memActions.length, 1);
+    const memActions = sanitizeActions(
+      [
+        {
+          kind: 'save_memory',
+          title: 'PO 阴影边界适用范围',
+          summary: '球体等非多项式曲面限制',
+          text: 'AnalyticRibbonIntegrator 适用于双三次曲面，对球面存在阴影边界拟合偏差。',
+          project: '',
+          due: '2026-11-30',
+          scope: 'invalid-scope',
+          owner: 'stray-owner-on-global',
+          machine: '',
+          cwd: '',
+          tool: 'kiro',
+          command: '',
+          resource: 'invalid',
+          gpus: -3,
+        },
+        {
+          kind: 'save_memory',
+          title: 'CEM_PO 曲线重绘约定',
+          summary: '算例产物保存 npz',
+          text: '所有验证扫描先存 npz 再画图。',
+          project: 'CEM_PO',
+          due: '',
+          scope: 'project',
+          owner: '',
+          machine: '',
+          cwd: '',
+          tool: '',
+          command: '',
+          resource: '',
+          gpus: 0,
+        },
+        // Missing cwd on launch_session and missing machine on submit_compute must be dropped
+        {
+          kind: 'launch_session',
+          title: '缺目录会话',
+          summary: '',
+          text: '',
+          project: '',
+          due: '',
+          scope: '',
+          owner: '',
+          machine: 'dell97',
+          cwd: '',
+          tool: 'claude',
+          command: '',
+          resource: '',
+          gpus: 0,
+        },
+        {
+          kind: 'submit_compute',
+          title: '缺机器作业',
+          summary: '',
+          text: '',
+          project: '',
+          due: '',
+          scope: '',
+          owner: '',
+          machine: '',
+          cwd: '/tmp',
+          tool: '',
+          command: 'python a.py',
+          resource: 'gpu',
+          gpus: 1,
+        },
+      ],
+      { catalog: [{ id: 'proj_cem_po', name: 'CEM_PO' }] }
+    );
+    assert.equal(memActions.length, 2);
     assert.equal(memActions[0].kind, 'save_memory');
     assert.equal(memActions[0].scope, 'global');
+    assert.equal(memActions[0].owner, '', 'global memory must clear owner');
     assert.equal(memActions[0].tool, 'claude');
     assert.equal(memActions[0].resource, 'gpu');
     assert.equal(memActions[0].gpus, 0);
+    assert.equal(memActions[1].scope, 'project');
+    assert.equal(memActions[1].owner, 'proj_cem_po', 'project memory resolves catalog id');
 
     // STRICT READ-ONLY GUARANTEE: zero mutations in todos or memory table!
     assert.equal(todos.list().length, todosBefore, 'todos count must remain unchanged');
