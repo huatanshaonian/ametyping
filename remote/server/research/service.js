@@ -8,13 +8,17 @@ const {createReview}=require('./review');
 const {createDirectories}=require('./directories');
 const { writeJsonAtomic } = require('../lib/json-store');
 
+const VALID_SCOPES = new Set(['project', 'all', 'lit', 'reports', 'omni']);
+
 function createResearch({ vault, config = {}, getProject = () => null, listProjects=()=>[],saveProject=null,control = false, fresh = () => false,
-  audit = () => {}, log = () => {}, call = runDeepseek, resolve = null, getMagpie = () => null, egress = null, getEmbed = () => null, getLit = () => null, onMemoryChange = () => {} }) {
+  audit = () => {}, log = () => {}, call = runDeepseek, resolve = null, getMagpie = () => null, egress = null, getEmbed = () => null, getLit = () => null,
+  getSummary = () => null, getMail = () => null, getMachines = () => null, getComputeQueue = () => null, getTodos = () => null, assistantCall = null,
+  onMemoryChange = () => {} }) {
   const store = createResearchStore(vault), db = vault.db;
   const pilots=createPilots(path.dirname(vault.file));
   const review=createReview({vault,pilots,listProjects,saveProject});
   if(control)review.seed();
-  const directories=createDirectories({vault,review,store,getMagpie,egress,getEmbed,getLit,listProjects,saveProject});
+  const directories=createDirectories({vault,review,store,getMagpie,egress,getEmbed,getLit,getSummary,getMail,getMachines,getComputeQueue,getTodos,assistantCall,listProjects,saveProject});
   const settingsFile = path.join(path.dirname(vault.file),'research-api.json');
   const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile,'utf8')); } catch(e) { if(e.code==='ENOENT')return {};throw Error('NAS DeepSeek 专用配置无法读取'); } };
   const credentials = resolve || (() => resolveDeepseek({...config,...readSettings()}));
@@ -170,9 +174,12 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
       }
       if(url.pathname==='/api/research/assistant'){
         const body=JSON.parse(await readBody(req,128*1024));
-        if(body.scope!=='all')checkProject(body.project);
-        const item=await directories.askAssistant(body);
-        audit('research-assistant',body.project||'all',String(body.question||'').slice(0,40));
+        const rawScope=VALID_SCOPES.has(body.scope)?body.scope:'project';
+        const hasProject=typeof body.project==='string'&&body.project.trim().length>0;
+        const effectiveScope=(rawScope==='project'&&!hasProject)?'omni':rawScope;
+        if(rawScope==='project'&&hasProject)checkProject(body.project);
+        const item=await directories.askAssistant({...body,scope:effectiveScope});
+        audit('research-assistant',body.project||effectiveScope,String(body.question||'').slice(0,40));
         json(res,200,{ok:true,item});return true;
       }
       if(url.pathname==='/api/research/review'){

@@ -122,37 +122,9 @@ const OVERVIEW_SCHEMA={
   required:['ecosystem','research_tracks','memory_candidates'],
 };
 
-const ASSISTANT_SCHEMA={
-  type:'object',
-  properties:{
-    mood:{
-      type:'string',
-      enum:['explain','congratulate','thinking','alert','writing'],
-    },
-    headline:{type:'string'},
-    answer:{type:'string'},
-    key_results:{type:'array',items:{type:'string'}},
-    locations:{
-      type:'array',
-      items:{
-        type:'object',
-        properties:{
-          machine:{type:'string'},
-          path:{type:'string'},
-          branch:{type:'string'},
-          files:{type:'array',items:{type:'string'}},
-          role:{type:'string'},
-        },
-        required:['machine','path','branch','files','role'],
-      },
-    },
-    evidence_refs:{type:'array',items:{type:'string'}},
-    follow_ups:{type:'array',items:{type:'string'}},
-  },
-  required:['mood','headline','answer','key_results','locations','evidence_refs','follow_ups'],
-};
+const {ASSISTANT_SCHEMA,runClippyOmni}=require('./clippy-omni');
 
-function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=null,getEmbed=()=>null,getLit=()=>null,listProjects=()=>[],saveProject=null}){
+function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=null,getEmbed=()=>null,getLit=()=>null,getSummary=()=>null,getMail=()=>null,getMachines=()=>null,getComputeQueue=()=>null,getTodos=()=>null,assistantCall=null,listProjects=()=>[],saveProject=null}){
   const db=vault.db;
   const dataDir=path.dirname(vault.file);
   db.exec(`CREATE TABLE IF NOT EXISTS research_directory_summaries(id TEXT PRIMARY KEY,project TEXT NOT NULL,machine TEXT NOT NULL,path TEXT NOT NULL,
@@ -583,256 +555,30 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
   }
 
   async function askAssistant({project,question,scope='project',history=[],model=''}){
-    const q=String(question||'').trim();
-    if(!q||q.length>2000)throw Error('请输入有效的问题（1～2000 字）');
-    const cat=review.catalog();
-    const targetProjs=scope==='all'?cat:cat.filter(p=>p.id===project);
-    if(!targetProjs.length)throw Error('找不到目标项目');
-
-    const projData=[];
-    const evidencePool=[];
-    const seenEv=new Set();
-    const addEv=(ev)=>{
-      if(!ev||!ev.event_id||seenEv.has(ev.event_id))return;
-      if(evidencePool.length>=28)return;
-      seenEv.add(ev.event_id);
-      evidencePool.push({
-        ref:'E'+(evidencePool.length+1),
-        event_id:ev.event_id,
-        project:ev.project||project,
-        machine:ev.machine||'',
-        cwd:ev.cwd||'',
-        session:ev.session||'',
-        quote:String(ev.quote||'').slice(0,280),
-      });
-    };
-
-    const tokens=[...new Set((q.match(/[A-Za-z0-9_.-]{2,}|[\u4e00-\u9fa5]{2,6}/g)||[])
-      .filter(t=>!/^(有没有|做过|什么|怎么|哪里|哪个|位置|结果|如何|一下|可以|能不能|请问|项目|目录|文件夹|功能|为什么|多少)$/.test(t)))].slice(0,8);
-
-    for(const p of targetProjs){
-      const ov=getOverview(p.id);
-      const dirs=list(p.id);
-      for(const d of dirs){
-        if(!d.body)continue;
-        for(const w of d.body.work||[]){
-          const wText=JSON.stringify(w).toLowerCase();
-          const hit=!tokens.length||tokens.some(tk=>wText.includes(tk.toLowerCase()));
-          if(hit){
-            for(const ref of (w.evidence||[]).slice(0,2)){
-              addEv({event_id:ref.event_id,project:p.id,machine:d.machine,cwd:d.path,session:'',quote:ref.quote});
-            }
-          }
-        }
-      }
-      projData.push({
-        id:p.id,
-        name:p.name,
-        overview:ov?.body||null,
-        directories:dirs.map(d=>({
-          machine:d.machine,
-          path:d.path,
-          branch:d.branch||'',
-          sessions:d.sessions,
-          changed:d.changed,
-          overview:d.body?.overview||'',
-          work:(d.body?.work||[]).map(w=>({
-            title:w.title,
-            description:w.description,
-            results:w.results,
-            outputs:w.outputs,
-            questions:w.questions,
-          })),
-          next_steps:d.body?.next_steps||[],
-        })),
-      });
-    }
-
-    // Also search raw research_events by tokens for fine-grained details
-    if(tokens.length){
-      try{
-        for(const tk of tokens.slice(0,5)){
-          const like='%'+tk.replace(/[%_]/g,'')+'%';
-          const rows=scope==='all'
-            ?db.prepare(`SELECT e.id,e.text,d.machine,d.cwd,d.session,ps.project FROM research_events e
-               JOIN research_documents d ON d.id=e.document
-               LEFT JOIN research_project_sources ps ON ps.document=d.id
-               WHERE e.suppressed=0 AND e.text LIKE ? ORDER BY d.created DESC LIMIT 6`).all(like)
-            :db.prepare(`SELECT e.id,e.text,d.machine,d.cwd,d.session,ps.project FROM research_events e
-               JOIN research_documents d ON d.id=e.document
-               JOIN research_project_sources ps ON ps.document=d.id
-               WHERE ps.project=? AND e.suppressed=0 AND e.text LIKE ? ORDER BY d.created DESC LIMIT 6`).all(project,like);
-          for(const r of rows){
-            addEv({event_id:r.id,project:r.project||project,machine:r.machine,cwd:r.cwd,session:r.session,quote:r.text});
-          }
-        }
-      }catch{}
-    }
-
-    let memories=[];
-    let semanticPassages=[];
-    let semanticStatus='off';
-    const embed=typeof getEmbed==='function'?getEmbed():null;
-    const allMems=(()=>{try{return db.prepare("SELECT id,scope,owner,name,body,updated FROM memory WHERE enabled=1 ORDER BY updated DESC").all();}catch{return [];}})();
-    if(embed&&embed.search){
-      const [memRes,sessRes]=await Promise.all([
-        typeof embed.search.queryMemories==='function'?embed.search.queryMemories(q,{topK:15,kinds:['memory']}).catch(()=>({ok:false,items:[]})):Promise.resolve({ok:false,items:[]}),
-        typeof embed.search.querySessions==='function'?embed.search.querySessions(q,{topChunks:30,maxSessions:8,hitsPerSession:2}).catch(()=>({ok:false,sessions:[]})):Promise.resolve({ok:false,sessions:[]}),
-      ]);
-      if(memRes.ok||sessRes.ok){
-        semanticStatus='ok';
-        const byId=new Map(allMems.map(m=>[m.id,m]));
-        const pickedIds=new Set();
-        if(memRes.ok){
-          for(const hit of memRes.items||[]){
-            const m=byId.get(hit.key);
-            if(m&&!pickedIds.has(m.id)){pickedIds.add(m.id);memories.push({...m,score:Number(hit.score.toFixed(3))});}
-          }
-        }
-        for(const m of allMems){
-          if(memories.length>=30)break;
-          if(!pickedIds.has(m.id)){pickedIds.add(m.id);memories.push(m);}
-        }
-        if(sessRes.ok){
-          for(const s of sessRes.sessions||[]){
-            for(const h of s.hits||[]){
-              if(semanticPassages.length>=10)break;
-              semanticPassages.push({
-                machine:s.machine,
-                session:s.session,
-                t:h.t||s.last||0,
-                role:h.role||'',
-                score:Number((h.score||s.vecScore||0).toFixed(3)),
-                snippet:String(h.text||h.snippet||'').slice(0,360),
-              });
-            }
-            if(semanticPassages.length>=10)break;
-          }
-        }
-      }else{
-        semanticStatus='unavailable';
-        memories=allMems.slice(0,30);
-      }
-    }else{
-      memories=allMems.slice(0,30);
-    }
-
-    let litEvidence=[];
-    let litContradictions=[];
-    let litBenchmarks=[];
-    const lit=typeof getLit==='function'?getLit():null;
-    if(lit&&lit.kbStruct){
-      try{
-        const kb=lit.kbStruct;
-        const mirror=lit.mirror||null;
-        const semKeys=[];
-        if(embed&&embed.search&&typeof embed.search.queryLit==='function'){
-          const lr=await embed.search.queryLit(q,{topK:8}).catch(()=>null);
-          if(lr&&lr.ok&&Array.isArray(lr.items)){
-            for(const h of lr.items)if(h&&h.key)semKeys.push(h.key);
-          }
-        }
-        const allEv=[...(kb.listEvidence('plasma_rcs_v1')||[]),...(kb.listEvidence('aero_stealth_v1')||[])];
-        const byKey=new Map();
-        for(const ev of allEv)if(!byKey.has(ev.zoteroKey))byKey.set(ev.zoteroKey,ev);
-        const picked=[];
-        const seen=new Set();
-        const pushEv=(ev)=>{
-          if(!ev||seen.has(ev.zoteroKey)||picked.length>=6)return;
-          seen.add(ev.zoteroKey);
-          const item=mirror&&typeof mirror.item==='function'?mirror.item(ev.zoteroKey):null;
-          const compactFields={};
-          for(const [fk,fv] of Object.entries(ev.fields||{})){
-            if(fv&&fv.value&&fv.verified)compactFields[fk]={value:String(fv.value).slice(0,140),page:fv.page||0};
-          }
-          picked.push({
-            zoteroKey:ev.zoteroKey,
-            schemaId:ev.schemaId,
-            title:item?String(item.title||'').slice(0,120):ev.zoteroKey,
-            year:item?item.year||'':'',
-            verifiedRatio:ev.verifiedRatio,
-            fields:compactFields,
-          });
-        };
-        for(const k of semKeys)pushEv(byKey.get(k));
-        if(picked.length<6&&tokens.length){
-          for(const ev of allEv){
-            const item=mirror&&typeof mirror.item==='function'?mirror.item(ev.zoteroKey):null;
-            const hay=([item&&item.title,JSON.stringify(ev.fields||{})].filter(Boolean).join(' ')).toLowerCase();
-            if(tokens.some(tk=>hay.includes(tk.toLowerCase())))pushEv(ev);
-          }
-        }
-        litEvidence=picked;
-        const allContra=kb.listContradictions?kb.listContradictions():[];
-        litContradictions=(allContra||[])
-          .filter(c=>!tokens.length||tokens.some(tk=>(String(c.topic||'')+' '+String(c.summary||'')).toLowerCase().includes(tk.toLowerCase())))
-          .slice(0,4)
-          .map(c=>({schemaId:c.schemaId,topic:c.topic,verdict:c.verdict,summary:String(c.summary||'').slice(0,240),status:c.status}));
-        if(!litContradictions.length&&litEvidence.length){
-          litContradictions=(allContra||[]).slice(0,3).map(c=>({schemaId:c.schemaId,topic:c.topic,verdict:c.verdict,summary:String(c.summary||'').slice(0,240),status:c.status}));
-        }
-        if(kb.listBenchmarks){
-          litBenchmarks=(kb.listBenchmarks()||[]).slice(0,4).map(b=>({id:b.id,title:b.title,zoteroKeys:b.zoteroKeys,status:b.status,errorSummary:b.errorSummary,npzPath:b.npzPath}));
-        }
-      }catch{}
-    }
-
-    const recentTurns=Array.isArray(history)?history.slice(-4).map(h=>({
-      q:String(h.q||'').slice(0,300),
-      a:String(h.a||'').slice(0,500),
-    })):[];
-
-    const prompt=[
-      '你是 Windose 桌面上的经典 Office 回形针助手 Clippy，专门借助结构化的跨设备项目档案、目录工作总结、项目记忆与原始对话证据，精准回答用户关于项目进度、算法实验、代码位置和量化结果的问题。',
-      '回答要求：',
-      '1. 严谨求实：严格依据输入的结构化目录总结、项目宏观总览、记忆与原文证据回答。如果做过相关工作，明确指出在哪台电脑（machine）、哪个目录（path）、哪个分支（branch）、涉及哪些代码/脚本/数据文件（files），以及具体的量化指标/误差/耗时结果（key_results）。如果确实没做过或仅在计划中，如实说明。',
-      '2. 科学表述：对于负面或受限算例结果，说明在特定算例/参数下存在什么限制或适用边界，严禁使用“已证伪”等绝对化字眼。',
-      '3. mood：根据回答内容选择最贴切的表情动作（"explain" 讲解说明、"congratulate" 找到明确成功成果、"writing" 罗列代码/路径清单、"alert" 提醒存在适用边界/限制或未完成项、"thinking" 探讨开放问题）。',
-      '4. headline：1 句话精炼结论（放在气泡最上方）。',
-      '5. answer：条理清晰的详细解答（2～5 句话）。',
-      '6. locations：列出最相关的电脑与文件夹目录 [{ machine, path, branch, files, role }]，path 必须与输入中的目录 path 保持一致以便前端一键定位。',
-      '7. evidence_refs：从输入原文证据池中选择支撑结论的编号（如 ["E1", "E3"]）。',
-      '8. follow_ups：固定返回空数组 []，不要向用户提出追问或反问。',
-      '',
-      recentTurns.length?('最近对话上下文：\n'+JSON.stringify(recentTurns)+'\n'):'',
-      '输入 1：结构化项目总览与各目录工作总结：',
-      JSON.stringify(projData),
-      '',
-      '输入 2：相关全局与项目记忆（按语义相关度优先排序）：',
-      JSON.stringify(memories.map(m=>({scope:m.scope,owner:m.owner,name:m.name,body:String(m.body||'').slice(0,320)}))),
-      '',
-      '输入 3：原文证据池（编号 E1..En）：',
-      JSON.stringify(evidencePool.map(({event_id,...rest})=>rest)),
-      semanticPassages.length?'\n输入 4：跨设备语义检索到的相关原始对话片段（补充参考，可能包含尚未汇总的新对话）：\n'+JSON.stringify(semanticPassages):'',
-      (litEvidence.length||litContradictions.length||litBenchmarks.length)?'\n输入 5：已核验的结构化文献证据表、跨论文分歧与物理基准复算（回答跨论文定量对比时请标明 Zotero Key 与页码）：\n'+JSON.stringify({evidence:litEvidence,contradictions:litContradictions,benchmarks:litBenchmarks}):'',
-      '',
-      '用户当前问题：',
-      q,
-    ].filter(Boolean).join('\n');
-
-    const res=await callModel({model,prompt,schema:ASSISTANT_SCHEMA,timeoutMs:180000});
-    const evMap=new Map(evidencePool.map(e=>[e.ref,e]));
-    const matchedEv=(res.evidence_refs||[]).map(r=>evMap.get(r)).filter(Boolean);
-    return {
-      mood:res.mood||'explain',
-      headline:String(res.headline||'').trim(),
-      answer:String(res.answer||'').trim(),
-      key_results:Array.isArray(res.key_results)?res.key_results.map(x=>String(x).trim()).filter(Boolean):[],
-      locations:Array.isArray(res.locations)?res.locations.map(l=>({
-        machine:String(l.machine||'').trim(),
-        path:norm(String(l.path||'').trim()),
-        branch:String(l.branch||'').trim(),
-        files:Array.isArray(l.files)?l.files.map(f=>String(f).trim()).filter(Boolean):[],
-        role:String(l.role||'').trim(),
-      })).filter(l=>l.path):[],
-      evidence:matchedEv.length?matchedEv:evidencePool.slice(0,2),
-      litEvidence,
-      follow_ups:Array.isArray(res.follow_ups)?res.follow_ups.map(x=>String(x).trim()).filter(Boolean).slice(0,3):[],
-      model:model||resolveDefaultModel()||DEFAULT_MODEL,
-      semantic:semanticStatus,
-    };
+    const invokeModel=typeof assistantCall==='function'?assistantCall:callModel;
+    return runClippyOmni({
+      project,
+      question,
+      scope,
+      history,
+      model,
+      db,
+      review,
+      getOverview,
+      listDirs:list,
+      getEmbed,
+      getLit,
+      getSummary,
+      getMail,
+      getMachines,
+      getComputeQueue,
+      getTodos,
+      invokeModel,
+      resolveDefaultModel,
+      defaultModel:DEFAULT_MODEL,
+    });
   }
 
   return {list,change,summarize,summarizeAll,discover,getOverview,saveOverview,generateOverview,promoteMemory,askAssistant,resolveDefaultModel,DEFAULT_MODEL};
 }
-module.exports={createDirectories};
+module.exports={createDirectories,ASSISTANT_SCHEMA};

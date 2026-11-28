@@ -218,6 +218,11 @@ researchEgress = gProxies.length ? createEgress({ proxies: gProxies, log: consol
 const research = createResearch({vault:knowledge.vault,config:cfg.research||{},getProject:id=>mesh.getProject(id),
   listProjects:()=>mesh.listProjects(),saveProject:d=>mesh.saveProject(d),getMagpie:()=>magpie,egress:researchEgress,
   getEmbed:()=>embed,getLit:()=>lit,
+  getSummary:()=>summary,
+  getMail:()=>mail,
+  getMachines:()=>machines,
+  getComputeQueue:()=>(mesh&&mesh.computeQueue)||null,
+  getTodos:()=>todos,
   onMemoryChange:()=>broadcast({t:'knowledge'}),
   control:CONTROL,fresh:auth.isFresh,audit,log:console.error});
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
