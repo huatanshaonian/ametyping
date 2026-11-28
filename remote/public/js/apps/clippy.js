@@ -1,8 +1,16 @@
 // Desktop-resident Classic Office 97 Clippy AI Assistant for Windose:
-// Sits quietly in the desktop corner with no label; clicking toggles the classic #FFFFCC speech balloon, dragging moves and pins it on release.
+// Omni-knowledge retrieval (5 scopes, zero-project ready), instant /slash commands,
+// paper/report/mail/session deep-link cards, confirm-gated action previews, and quiet foot capsule cues.
 import { h, zoom } from '../util.js';
 import { post } from '../net.js';
 import { open as openExplorer } from './explorer.js';
+import {
+  SLASH_COMMANDS,
+  matchSlashSuggestions,
+  renderActionCards,
+  createSlashRunner,
+  createMiniPillMonitor,
+} from './clippy-slash.js';
 
 const SPRITES = {
   rest: '/icons/clippy-rest.webp',
@@ -25,6 +33,22 @@ const SPRITES = {
 
 const IDLE_POOL = ['tap', 'eyebrow', 'scratch', 'wave'];
 
+const SCOPE_PLACEHOLDERS = {
+  omni: '问全域知识、代办指令，或输入 /gpu /quota /todo /open…',
+  project: '问当前项目：有没有做过 xxx？结果如何？在哪个目录？',
+  all: '跨全部项目检索实验结论、代码目录或历史会话…',
+  lit: '查 Zotero 文献结论、指标或定位 PDF 页码…',
+  reports: '查近期日报周报、遗留事项或邮件通知…',
+};
+
+const SCOPE_LOADING_LABELS = {
+  omni: '正在全域联合检索项目、文献库、日报邮件与长期记忆…',
+  project: null,
+  all: '正在检索「跨全部项目」的结构化总结、记忆与对话原文…',
+  lit: '正在检索「文献库」的卡片、深读记录与 PDF 页码依据…',
+  reports: '正在检索「日报与邮件」的近期进展、遗留事项与通知…',
+};
+
 let singleton = null;
 
 export function initDesktopClippy() {
@@ -40,6 +64,22 @@ export function attachClippy(opts = {}) {
   return singleton;
 }
 
+function normalizePapers(res) {
+  const raw = Array.isArray(res && res.papers) && res.papers.length
+    ? res.papers
+    : (Array.isArray(res && res.litEvidence) ? res.litEvidence : []);
+  return raw
+    .filter((p) => p && typeof p === 'object')
+    .map((p) => ({
+      zoteroKey: p.zoteroKey || p.key || p.itemKey || '',
+      citekey: p.citekey || p.citationKey || p.zoteroKey || p.key || '',
+      title: p.title || p.name || '文献条目',
+      year: p.year || p.date || '',
+      page: p.page ? (Math.max(1, parseInt(p.page, 10) || 1)) : 0,
+      note: p.note || p.quote || p.snippet || p.summary || '',
+    }));
+}
+
 function createClippyWidget() {
   let ctx = {
     project: null,
@@ -53,7 +93,9 @@ function createClippyWidget() {
   };
   let balloonOpen = false; // Speech balloon is closed by default; a click without dragging toggles it
   let busy = false;
-  let scope = 'project';
+  let scope = 'omni';
+  let userPickedScope = false;
+  let viewMode = 'welcome'; // 'welcome' | 'answer' | 'slash' | 'loading'
   let history = [];
   let lastAnswer = null;
   let animTimer = null;
@@ -67,30 +109,33 @@ function createClippyWidget() {
     draggable: 'false',
   });
 
+  const miniPill = h('div', { class: 'clippy-mini-pill' });
+
   async function toggleBalloon() {
     balloonOpen = !balloonOpen;
     syncVisibility();
     if (balloonOpen) {
       playOnce('wave', 2200);
       await ensureProjectsLoaded();
-      if (!lastAnswer && !busy) renderWelcome();
+      if (!lastAnswer && !busy && viewMode !== 'slash') renderWelcome();
       setTimeout(() => qInput.focus(), 60);
     }
   }
 
-  // Pure character sprite: click (without dragging) opens/closes the speech balloon; press-and-drag moves & pins on release
+  // Pure character sprite + quiet foot capsule: click (without dragging) toggles speech balloon; press-and-drag moves & pins on release
   const characterBox = h('div', {
     class: 'clippy-char',
     title: '单击打开/关闭对话气泡（按住拖动位置，松手即固定）',
     onclick: (e) => {
       if (Date.now() < suppressClickUntil) return;
+      if (e.target.closest('.clippy-mini-pill')) return;
       e.preventDefault();
       e.stopPropagation();
       toggleBalloon();
     },
-  }, spriteImg);
+  }, spriteImg, miniPill);
 
-  const projSelect = h('select', { class: 'field clippy-proj-sel', title: '选择项目' });
+  const projSelect = h('select', { class: 'field clippy-proj-sel', title: '选择项目', style: 'display:none' });
   projSelect.addEventListener('change', () => {
     const picked = ctx.projects.find((p) => p.id === projSelect.value);
     if (picked) {
@@ -104,13 +149,13 @@ function createClippyWidget() {
   });
 
   const scopeSelect = h('select', { class: 'field clippy-scope', title: '检索范围' },
+    h('option', { value: 'omni', text: '全域自动' }),
     h('option', { value: 'project', text: '当前项目' }),
-    h('option', { value: 'all', text: '跨全部项目' })
+    h('option', { value: 'all', text: '跨全部项目' }),
+    h('option', { value: 'lit', text: '文献库' }),
+    h('option', { value: 'reports', text: '日报与邮件' })
   );
-  scopeSelect.addEventListener('change', () => {
-    scope = scopeSelect.value;
-    projSelect.style.display = scope === 'all' ? 'none' : '';
-  });
+  scopeSelect.value = scope;
 
   const modelBtn = h('button', {
     class: 'clippy-head-btn',
@@ -135,11 +180,12 @@ function createClippyWidget() {
   // Compact top bar inside balloon without any title/name text
   const topBar = h('div', { class: 'clippy-top-bar' }, scopeSelect, projSelect, h('span', { style: 'margin-left:auto' }), modelBtn, closeBtn);
   const bodyArea = h('div', { class: 'clippy-body' });
+  const slashSuggestBar = h('div', { class: 'clippy-slash-suggest', hidden: true });
 
   const qInput = h('input', {
     class: 'field clippy-input',
     type: 'text',
-    placeholder: '问我：有没有做过 xxx？结果如何？在哪个目录？',
+    placeholder: SCOPE_PLACEHOLDERS[scope],
   });
   const askBtn = h('button', {
     class: 'btn go clippy-send',
@@ -147,16 +193,112 @@ function createClippyWidget() {
     text: '提问',
     onclick: () => submitQuestion(qInput.value),
   });
+
+  function hideSlashHint() {
+    slashSuggestBar.hidden = true;
+    slashSuggestBar.replaceChildren();
+  }
+
+  function syncSlashHint() {
+    const matches = matchSlashSuggestions(qInput.value);
+    if (!matches.length) {
+      hideSlashHint();
+      return;
+    }
+    slashSuggestBar.hidden = false;
+    slashSuggestBar.replaceChildren(
+      ...matches.map((item) => h('button', {
+        class: 'clippy-slash-btn',
+        type: 'button',
+        title: item.desc,
+        text: item.short,
+        onclick: () => {
+          if (item.takesArg && !qInput.value.trim().includes(' ')) {
+            qInput.value = '/open ';
+            hideSlashHint();
+            runSlash('/open');
+            qInput.focus();
+          } else {
+            qInput.value = '';
+            hideSlashHint();
+            runSlash(item.cmd);
+          }
+        },
+      }))
+    );
+  }
+
+  qInput.addEventListener('input', syncSlashHint);
   qInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !slashSuggestBar.hidden) {
+      e.stopPropagation();
+      hideSlashHint();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       submitQuestion(qInput.value);
     }
   });
 
+  function syncScopeUI() {
+    scopeSelect.value = scope;
+    projSelect.style.display = (scope === 'project' && ctx.projects.length > 0) ? '' : 'none';
+    qInput.placeholder = SCOPE_PLACEHOLDERS[scope] || SCOPE_PLACEHOLDERS.omni;
+  }
+
+  scopeSelect.addEventListener('change', async () => {
+    scope = scopeSelect.value;
+    userPickedScope = true;
+    if (scope === 'project' && !ctx.projects.length) {
+      await ensureProjectsLoaded();
+    }
+    syncScopeUI();
+    if (!busy && viewMode === 'welcome') renderWelcome();
+  });
+
   const inputBar = h('div', { class: 'clippy-input-bar' }, qInput, askBtn);
-  const balloon = h('div', { class: 'clippy-balloon is-collapsed' }, topBar, bodyArea, inputBar);
+  const balloon = h('div', { class: 'clippy-balloon is-collapsed' }, topBar, bodyArea, slashSuggestBar, inputBar);
   const root = h('div', { class: 'clippy-root' }, balloon, characterBox);
+
+  let pillMonitor = null;
+
+  const slashRunner = createSlashRunner({
+    bodyArea,
+    getCtx: () => ctx,
+    onBack: () => {
+      if (lastAnswer) renderAnswer(lastAnswer.res, lastAnswer.q);
+      else renderWelcome();
+    },
+    onAsk: (sampleQ) => submitQuestion(sampleQ),
+    onQueueSnapshot: (qRes) => {
+      if (pillMonitor) pillMonitor.ingestQueueSnapshot(qRes);
+    },
+  });
+
+  async function runSlash(rawCmd) {
+    const cmd = String(rawCmd || '/help').trim();
+    balloonOpen = true;
+    syncVisibility();
+    hideSlashHint();
+    viewMode = 'slash';
+    if (!busy) playOnce('processing', 1500);
+    await slashRunner.run(cmd);
+  }
+
+  pillMonitor = createMiniPillMonitor({
+    miniPill,
+    root,
+    getCtx: () => ctx,
+    onRunSlash: (cmd) => runSlash(cmd),
+    onOpenWelcome: async () => {
+      balloonOpen = true;
+      syncVisibility();
+      playOnce('wave', 2000);
+      await ensureProjectsLoaded();
+      renderWelcome();
+    },
+  });
 
   // Draggable via characterBox or topBar: press-and-drag moves & pins immediately on release;
   // releasing without dragging on characterBox toggles the balloon.
@@ -164,7 +306,7 @@ function createClippyWidget() {
     handle.addEventListener('dragstart', (e) => e.preventDefault());
     handle.addEventListener('pointerdown', (e) => {
       if (e.button != null && e.button !== 0) return;
-      if (e.target.closest('button, input, select, a')) return;
+      if (e.target.closest('button, input, select, a, .clippy-mini-pill')) return;
       e.preventDefault();
       const pid = e.pointerId;
       let moved = false;
@@ -243,7 +385,11 @@ function createClippyWidget() {
   }
 
   function syncProjectSelect() {
-    if (!ctx.projects.length) return;
+    if (!ctx.projects.length) {
+      projSelect.replaceChildren();
+      syncScopeUI();
+      return;
+    }
     projSelect.replaceChildren(
       ...ctx.projects.map((p) => h('option', {
         value: p.id,
@@ -251,6 +397,7 @@ function createClippyWidget() {
       }))
     );
     if (ctx.project) projSelect.value = ctx.project;
+    syncScopeUI();
   }
 
   async function ensureProjectsLoaded() {
@@ -321,24 +468,85 @@ function createClippyWidget() {
     } catch {}
   }
 
+  function welcomeConfigForScope() {
+    if (scope === 'project') {
+      return {
+        greet: `已连接「${ctx.projectName || '当前项目'}」的结构化目录总结、课题主线、项目记忆与对话原文。你想查什么功能、结果或目录位置？`,
+        starters: [
+          '有没有做过 FDTD 对称面或共形网格加速？结果如何、在哪个目录？',
+          '当前项目各求解器或网格方案有哪些已明确的适用边界与限制？',
+          '查一下全量 npz 落盘和表面电流存储是在哪台电脑哪个分支做的？',
+          '目前各工作树还有哪些未决问题和下一步计划？',
+        ],
+      };
+    }
+    if (scope === 'all') {
+      return {
+        greet: '已开启跨全部项目检索：联合扫描所有项目的目录总结、代码分支、实验指标与历史对话记录。',
+        starters: [
+          '跨全部项目查一下 CuPy 向量化电磁求解器分布在哪些机器和目录？',
+          '对比各项目里离散 PO、Gauss-Ribbon 与解析积分方案的精度和耗时',
+          '目前哪些协同工作树还有待合并改动或未决问题？',
+        ],
+      };
+    }
+    if (scope === 'lit') {
+      return {
+        greet: '已连接群晖 Zotero 文献库与深读卡片：支持方法定量对比、假设核查与 PDF 原文页码定位。',
+        starters: [
+          '文献库里关于物理光学阴影边界或双三次曲面高频积分有哪些误差指标与页码？',
+          '对比文献库中快速多极子与矩量法加速方案的适用电尺寸边界',
+          '查找隐身气动/电磁耦合优化相关论文，定位关键目标函数所在页码',
+        ],
+      };
+    }
+    if (scope === 'reports') {
+      return {
+        greet: '已连接工作日报、周报与群晖邮件箱：可回溯近期每日进展、遗留待办与外部邮件通知。',
+        starters: [
+          '汇总最近一周工作日报里的核心进展与尚未闭环的遗留事项',
+          '查一下最近有没有超算账号、审稿结果或服务器通知相关的邮件？',
+          '前几天在 dell97 和本机分别推进了哪些实验与代码重构？',
+        ],
+      };
+    }
+    // omni
+    return {
+      greet: '全域助手已就绪：联合检索项目、文献、日报邮件与长期记忆，也可生成待办/记忆/算力预览卡，或点上方 / 指令秒查状态。',
+      starters: [
+        '总结最近三天日报进展，并把未完成的遗留项生成重要计划预览卡',
+        '结合文献库与项目实验，高频渐近积分在非多项式曲面上有哪些已知限制与页码依据？',
+        '查一下哪台算力机有 GPU 求解环境，帮我准备提交一次扫频验证作业',
+        '检索关于全量 npz 保存规范的长期记忆、邮件与所在代码目录',
+      ],
+    };
+  }
+
+  function renderSlashShortcutBar() {
+    return h('div', { class: 'clippy-slash-bar' },
+      ...SLASH_COMMANDS.map((c) => h('button', {
+        class: 'clippy-slash-btn',
+        type: 'button',
+        title: c.desc,
+        text: c.short,
+        onclick: () => runSlash(c.cmd),
+      }))
+    );
+  }
+
   function renderWelcome() {
-    const starters = [
-      '有没有做过 FDTD 对称面或共形网格加速？结果如何、在哪个目录？',
-      '当前项目各求解器或网格方案有哪些已明确的适用边界与限制？',
-      '查一下全量 npz 落盘和表面电流存储是在哪台电脑哪个分支做的？',
-      '目前各工作树还有哪些未决问题和下一步计划？',
-    ];
+    viewMode = 'welcome';
+    syncScopeUI();
+    const { greet, starters } = welcomeConfigForScope();
     bodyArea.replaceChildren(...[
+      renderSlashShortcutBar(),
       ctx.changedCount > 0 && typeof ctx.onUpdateOverview === 'function' ? h('button', {
         class: 'clippy-update-alert',
         type: 'button',
         text: `检测到 ${ctx.changedCount} 个目录有新对话，点此一键同步项目总览`,
         onclick: () => ctx.onUpdateOverview(),
       }) : null,
-      h('p', {
-        class: 'clippy-greet',
-        text: `已连接「${ctx.projectName || '当前项目'}」的结构化目录总结、课题主线、项目记忆与对话原文。你想查什么功能、结果或目录位置？`,
-      }),
+      h('p', { class: 'clippy-greet', text: greet }),
       h('div', { class: 'clippy-starters' },
         ...starters.map((q) => h('button', {
           class: 'clippy-chip',
@@ -350,11 +558,91 @@ function createClippyWidget() {
     ].filter(Boolean));
   }
 
+  function renderPapersSection(res) {
+    const papers = normalizePapers(res);
+    if (!papers.length) return null;
+    return h('div', { class: 'clippy-sec' },
+      h('b', { text: '文献依据与页码定位：' }),
+      ...papers.map((p) => {
+        const pageNum = p.page || 1;
+        const targetKey = p.citekey || p.zoteroKey;
+        return h('div', { class: 'clippy-paper-card' },
+          h('div', { class: 'clippy-paper-top' },
+            targetKey ? h('code', { class: 'clippy-citekey', text: `[${targetKey}]` }) : null,
+            h('span', { class: 'clippy-paper-title', text: p.title }),
+            p.year ? h('span', { class: 'clippy-muted-note', text: `(${p.year})` }) : null,
+            h('span', { class: 'clippy-page-badge', text: `p.${pageNum}` })
+          ),
+          p.note ? h('div', { class: 'clippy-paper-note', text: p.note }) : null,
+          h('div', { class: 'clippy-loc-btns' },
+            p.zoteroKey ? h('button', {
+              class: 'btn go',
+              type: 'button',
+              text: `📖 PDF 深读 (第 ${pageNum} 页)`,
+              onclick: () => import('./lit-reader.js').then((m) => m.openReader(p.zoteroKey, pageNum)).catch(() => {}),
+            }) : null,
+            targetKey ? h('button', {
+              class: 'btn',
+              type: 'button',
+              text: '在文献库查看',
+              onclick: () => import('../router.js').then((r) => r.navigate(
+                '#lit?citekey=' + encodeURIComponent(targetKey) + (p.page ? '&page=' + p.page : '')
+              )).catch(() => {}),
+            }) : null
+          )
+        );
+      })
+    );
+  }
+
+  function renderRefsSection(res) {
+    const refs = Array.isArray(res && res.refs) ? res.refs.filter((x) => x && typeof x === 'object') : [];
+    if (!refs.length) return null;
+    return h('div', { class: 'clippy-sec' },
+      h('b', { text: '关联日报 · 邮件 · 会话：' }),
+      ...refs.map((ref) => {
+        const kind = String(ref.kind || ref.type || 'report').toLowerCase();
+        const tag = kind === 'mail' ? '[邮件]' : kind === 'session' ? '[历史会话]' : '[日报/周报]';
+        const btnLabel = kind === 'mail' ? '打开邮件 →' : kind === 'session' ? '打开会话 →' : '打开日报 →';
+        const snippet = ref.note || ref.snippet || '';
+        return h('div', { class: 'clippy-ref-card' },
+          h('div', { class: 'clippy-ref-top' },
+            h('span', { class: 'clippy-badge', text: tag }),
+            h('b', { text: ref.title || ref.id || '' }),
+            ref.date ? h('span', { class: 'clippy-muted-note', text: String(ref.date) }) : null
+          ),
+          snippet ? h('div', { class: 'clippy-ref-note', text: snippet }) : null,
+          h('div', { class: 'clippy-loc-btns' },
+            h('button', {
+              class: 'btn',
+              type: 'button',
+              text: btnLabel,
+              onclick: () => {
+                if (kind === 'mail') {
+                  import('../router.js').then((r) => r.navigate('#mail=' + encodeURIComponent(ref.id || ''))).catch(() => {});
+                } else if (kind === 'session') {
+                  import('./dashboard.js').then((m) => {
+                    const [mc, sid] = String(ref.id || '').split('|');
+                    m.openSession(ref.machine || mc, ref.session || sid);
+                  }).catch(() => {});
+                } else {
+                  import('../router.js').then((r) => r.navigate('#report=' + encodeURIComponent(ref.id || ref.date || ''))).catch(() => {});
+                }
+              },
+            })
+          )
+        );
+      })
+    );
+  }
+
   function renderAnswer(res, askedQ) {
+    viewMode = 'answer';
     const locs = Array.isArray(res.locations) ? res.locations : [];
     const metrics = Array.isArray(res.key_results) ? res.key_results : [];
     const evs = Array.isArray(res.evidence) ? res.evidence : [];
     const followUps = Array.isArray(res.follow_ups) ? res.follow_ups : [];
+    const actions = Array.isArray(res.actions) ? res.actions : [];
 
     bodyArea.replaceChildren(...[
       h('div', { class: 'clippy-q-echo' },
@@ -363,11 +651,14 @@ function createClippyWidget() {
           class: 'clippy-back-btn',
           type: 'button',
           text: '返回',
-          onclick: () => renderWelcome(),
+          onclick: () => {
+            lastAnswer = null;
+            renderWelcome();
+          },
         })
       ),
-      h('div', { class: 'clippy-headline', text: res.headline || '' }),
-      h('p', { class: 'clippy-ans-text', text: res.answer || '' }),
+      res.headline ? h('div', { class: 'clippy-headline', text: res.headline }) : null,
+      res.answer ? h('p', { class: 'clippy-ans-text', text: res.answer }) : null,
       metrics.length ? h('div', { class: 'clippy-sec' },
         h('b', { text: '关键结果与指标：' }),
         h('ul', { class: 'clippy-list' }, ...metrics.map((m) => h('li', { text: m })))
@@ -397,6 +688,9 @@ function createClippyWidget() {
           )
         ))
       ) : null,
+      renderPapersSection(res),
+      renderRefsSection(res),
+      renderActionCards(actions, { getCtx: () => ctx }),
       evs.length ? h('div', { class: 'clippy-sec' },
         h('b', { text: '原文对话依据：' }),
         h('div', { class: 'clippy-ev-list' },
@@ -427,28 +721,42 @@ function createClippyWidget() {
 
   async function submitQuestion(rawQ) {
     const q = String(rawQ || '').trim();
-    if (!q || busy) return;
-    await ensureProjectsLoaded();
-    if (!ctx.project && scope !== 'all') return;
+    if (!q) return;
+    if (q.startsWith('/')) {
+      qInput.value = '';
+      hideSlashHint();
+      await runSlash(q);
+      return;
+    }
+    if (busy) return;
+
     busy = true;
     askBtn.disabled = true;
     qInput.value = '';
+    hideSlashHint();
     balloonOpen = true;
     syncVisibility();
+    viewMode = 'loading';
     clearTimeout(animTimer);
     setSprite('searching');
     const thinkSwitch = setTimeout(() => { if (busy) setSprite('thinking'); }, 3200);
+
+    await ensureProjectsLoaded();
+    const effectiveScope = (scope === 'project' && !ctx.project) ? 'omni' : scope;
+    const loadingTitle = SCOPE_LOADING_LABELS[effectiveScope]
+      || `正在检索「${ctx.projectName || '当前项目'}」的结构化总结、记忆与对话原文…`;
+
     bodyArea.replaceChildren(
       h('div', { class: 'clippy-loading' },
-        h('b', { text: `正在检索「${scope === 'all' ? '全部项目' : (ctx.projectName || '当前项目')}」的结构化总结、记忆与对话原文…` }),
-        h('p', { class: 'ghint', text: '问题：' + q })
+        h('b', { text: loadingTitle }),
+        h('p', { class: 'clippy-muted-note', text: '问题：' + q })
       )
     );
     try {
       const r = await post('/api/research/assistant', {
-        project: ctx.project,
+        project: ctx.project || '',
         question: q,
-        scope,
+        scope: effectiveScope,
         history,
       });
       clearTimeout(thinkSwitch);
@@ -457,13 +765,18 @@ function createClippyWidget() {
       if (!r.ok || !r.item) {
         playOnce('alert', 3000);
         bodyArea.replaceChildren(
-          h('p', { class: 'aim-bad', text: r.msg || '查询失败，请稍后重试' }),
-          h('button', { class: 'btn', type: 'button', text: '返回', onclick: () => (lastAnswer ? renderAnswer(lastAnswer.res, lastAnswer.q) : renderWelcome()) })
+          h('div', { class: 'clippy-err', text: r.msg || '查询失败，请稍后重试' }),
+          h('button', {
+            class: 'btn',
+            type: 'button',
+            text: '返回',
+            onclick: () => (lastAnswer ? renderAnswer(lastAnswer.res, lastAnswer.q) : renderWelcome()),
+          })
         );
         return;
       }
       const item = r.item;
-      history.push({ q, a: `${item.headline} ${item.answer}` });
+      history.push({ q, a: `${item.headline || ''} ${item.answer || ''}`.trim() });
       if (history.length > 6) history = history.slice(-6);
       lastAnswer = { q, res: item };
       renderAnswer(item, q);
@@ -474,7 +787,7 @@ function createClippyWidget() {
       askBtn.disabled = false;
       playOnce('alert', 3000);
       bodyArea.replaceChildren(
-        h('p', { class: 'aim-bad', text: '网络请求失败' }),
+        h('div', { class: 'clippy-err', text: '网络请求失败' }),
         h('button', { class: 'btn', type: 'button', text: '返回', onclick: () => renderWelcome() })
       );
     }
@@ -484,18 +797,26 @@ function createClippyWidget() {
     if (!document.body.contains(root)) {
       document.body.append(root);
       syncVisibility();
+      syncScopeUI();
       startIdleLoop();
+      pillMonitor.start();
     }
   }
 
   function bindContext(next = {}) {
     const prevProject = ctx.project;
     ctx = { ...ctx, ...next };
+    if (next && next.project && !userPickedScope) {
+      scope = 'project';
+    }
     syncProjectSelect();
+    pillMonitor.refresh();
     if (prevProject !== ctx.project) {
       history = [];
       lastAnswer = null;
-      if (balloonOpen && !busy) renderWelcome();
+      if (balloonOpen && !busy && viewMode !== 'slash') renderWelcome();
+    } else if (balloonOpen && !busy && viewMode === 'welcome') {
+      renderWelcome();
     }
   }
 
@@ -504,6 +825,8 @@ function createClippyWidget() {
     mountDesktop,
     bindContext,
     ask: submitQuestion,
+    runSlash,
+    setCue: (cue) => pillMonitor.setCue(cue),
     playOnce,
   };
 }
