@@ -2,10 +2,16 @@
 // Each needs a code entered within the hour: asked for here when the server says so, then sent again.
 import * as net from './net.js';
 import { stepUp } from './fs-retry.js';
+import { KIND_CHUNK } from './fs-wire.js';
 
 const pending = new Map();                // rid -> handler(message)
 let n = 0;
 net.on('fs', (d) => { const f = pending.get(d.rid); if (f) f(d); });
+net.on('fs-bin', (frame) => {
+  if (frame.kind !== KIND_CHUNK) return;
+  const f = pending.get(frame.rid);
+  if (f) f({ t: 'fs-bin-chunk', data: frame.data, seq: frame.value });
+});
 // a lost connection ends every request
 net.on('status', (up) => { if (!up) for (const f of [...pending.values()]) f({ t: 'fs-res', ok: false, msg: '连接断了' }); });
 
@@ -44,19 +50,24 @@ export function read(machine, path, onProgress, type = '', { dl = false, from = 
     chain = chain.then(fn);
     chain.catch(() => { if (pending.has(rid)) { net.send({ t: 'fs-cancel', rid }); finish({ ok: false }); } });
   };
-  const open = { t: 'fs', rid, machine, op: 'read', path, ...(dl ? { dl: true } : {}), ...(from > 0 ? { from } : {}) };
+  const onChunk = (buf) => {
+    got += buf.length;
+    if (sink) then(() => sink(buf)); else parts.push(buf);
+    onProgress && onProgress(got, size);
+  };
+  const open = { t: 'fs', rid, machine, op: 'read', path, bin: true, ...(dl ? { dl: true } : {}), ...(from > 0 ? { from } : {}) };
   pending.set(rid, (d) => {
     if (stepUp(d, open, () => pending.has(rid), finish)) return;
     if (d.t === 'fs-res') {
       if (!d.ok) return finish({ ok: false, msg: d.msg || '读取失败' });
       size = d.size; onProgress && onProgress(0, size);
       if (start) then(() => start({ size: d.size, mtime: d.mtime, from: d.from || 0 }));
+    } else if (d.t === 'fs-bin-chunk') {
+      onChunk(d.data);
     } else if (d.t === 'fs-chunk') {
       const bin = atob(d.data), buf = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-      got += buf.length;
-      if (sink) then(() => sink(buf)); else parts.push(buf);
-      onProgress && onProgress(got, size);
+      onChunk(buf);
     } else if (d.t === 'fs-end') finish(sink ? { ok: true, size: got, path } : { ok: true, blob: new Blob(parts, { type }), size: got, path });
   });
   net.send(open);

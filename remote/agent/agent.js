@@ -11,6 +11,8 @@ const commands = require('./commands');
 const { createFiles } = require('./files');
 const { createProfiles } = require('./claude-profiles');
 const { createFsServe } = require('./fs-serve');
+const { decodeFsFrame, listLocalLanIps } = require('./fs-wire');
+const { createLanP2P } = require('./lan-p2p');
 const { createNativeArchive } = require('./native-archive');
 const { createMemorySync } = require('./memory-sync');
 const { createOpenCodeExport } = require('./opencode-export');
@@ -42,12 +44,33 @@ const PET_PORT = +cfg.petPort || 3940;
 const PET_TOKEN_FILE = path.join(os.homedir(), '.ametyping', `control-token-${PET_PORT}`);
 const MESH_PORT = +process.env.AME_MESH_BRIDGE_PORT || +cfg.meshPort || 3941;
 const MESH_TOKEN_FILE = path.join(os.homedir(), '.ametyping', `mesh-token-${MESH_PORT}`);
+const LAN_ENDPOINT_FILE = path.join(os.homedir(), '.ametyping', 'lan-endpoint.json');
+const LAN_PROBE_MS = 1200;
 
 let ws = null;
+let wsIsLan = false;
 let retry = 2000;
 const isOnline = () => Boolean(ws && ws.readyState === 1);
 function sendJSON(o) {
   try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); } catch {}
+}
+function sendBinary(buf) {
+  try { if (ws && ws.readyState === 1) ws.send(buf, { binary: true }); } catch {}
+}
+function readCachedLanEndpoint() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(LAN_ENDPOINT_FILE, 'utf8'));
+    const list = Array.isArray(raw && raw.endpoints) ? raw.endpoints : [];
+    return list.find((u) => typeof u === 'string' && /^wss?:\/\//.test(u)) || '';
+  } catch { return ''; }
+}
+function saveLanEndpoints(list) {
+  const clean = (Array.isArray(list) ? list : []).filter((u) => typeof u === 'string' && /^wss?:\/\//.test(u)).slice(0, 8);
+  if (!clean.length) return;
+  try {
+    fs.mkdirSync(path.dirname(LAN_ENDPOINT_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(LAN_ENDPOINT_FILE, JSON.stringify({ endpoints: clean, updatedAt: Date.now() }), { mode: 0o600 });
+  } catch {}
 }
 
 const claudeProfiles = createProfiles();
@@ -109,7 +132,12 @@ const meshBridge = createMeshBridge({
   isOnline,
 });
 
-const fsServe = createFsServe(browse, sendJSON, { sessionFile: (id) => sessionScanner.sessionFile(id) });
+const fsServe = createFsServe(browse, sendJSON, {
+  sessionFile: (id) => sessionScanner.sessionFile(id),
+  sendBinary,
+  isLan: () => wsIsLan,
+});
+const lanP2P = createLanP2P({ browse, sendJSON });
 const artifacts = createArtifacts({ sessionFile: (id) => sessionScanner.sessionFile(id), send: sendJSON });
 const quotaNotices = createQuotaNotices({ deliver: (n) => petClient.petCall('POST', '/control/quota', n) });
 const fleet = createFleet({ cfg, log: console.error });
@@ -290,8 +318,13 @@ const CONTROL_MSG_TYPES = new Set([
   'send', 'key', 'screen', 'decide', 'launch', 'resume', 'worktree-check', 'worktree-remove',
 ]);
 
-function handleServerMessage(socket, raw) {
+function handleServerMessage(socket, raw, isBinary) {
   if (socket !== ws) return;
+  if (isBinary) {
+    const frame = decodeFsFrame(raw);
+    if (frame) fsServe.handleBinary(frame);
+    return;
+  }
   let d;
   try { d = JSON.parse(raw); } catch { return; }
   if (nativeArchive.handle(d)) return;
@@ -300,8 +333,10 @@ function handleServerMessage(socket, raw) {
   if (FLEET_MSG_TYPES.has(d.t) && typeof d.rid === 'string') return onFleetMessage(d);
   if (d.t === 'sync' && d.offsets && typeof d.offsets === 'object') {
     fleet.markHealthy();
+    if (Array.isArray(d.lanEndpoints)) saveLanEndpoints(d.lanEndpoints);
     return sessionScanner.onSync(d.offsets);
   }
+  if (d.t === 'p2p-listen' || d.t === 'p2p-connect' || d.t === 'p2p-cancel') return lanP2P.handle(d);
   if (typeof d.t === 'string' && d.t.startsWith('fs')) return fsServe.handle(d);
   if (d.t === 'report-note' && typeof d.date === 'string') return void petClient.petCall('POST', '/control/report', d);
   if (d.t === 'quota-alert') return quotaNotices.add(d.notice);
@@ -378,47 +413,94 @@ function handleServerMessage(socket, raw) {
   }
 }
 
-function connect() {
-  const socket = ws = new WebSocket(cfg.server, { headers: { Authorization: 'Bearer ' + cfg.token } });
-  socket.on('open', () => {
-    if (socket !== ws) return;
-    retry = 2000;
-    console.log(`已连接看板服务器，机器名「${NAME}」`);
-    socket.send(JSON.stringify({
-      t: 'hello',
-      machine: NAME,
-      control: petClient.controlOn(),
-      claudeProfilesVersion: 1,
-      vaultVersion: cfg.fullArchive === false ? 0 : 1,
-      memoryVersion: 1,
-      memoryAllowed: CONTROL && cfg.memory !== false,
-      claudeProfilesAllowed: CONTROL,
-      claudeProfiles: profileView(),
-      files: browse.enabled,
-      upload: browse.canUpload,
-    }));
-    sendCommands(true);
-    sendFleetVersion();
-    sessionScanner.resetConnection();
-    nativeArchive.ready();
-    memorySync.reset();
-    tick(true);
-    pushInfra(true);
-    meshBridge.flushPendingMeshEvents();
-    meshBridge.sendMcpStatus();
-  });
-  socket.on('message', (raw) => handleServerMessage(socket, raw));
+function onSocketOpen(socket) {
+  if (socket !== ws) return;
+  retry = 2000;
+  console.log(`已连接看板服务器${wsIsLan ? '（LAN 直连）' : ''}，机器名「${NAME}」`);
+  socket.send(JSON.stringify({
+    t: 'hello',
+    machine: NAME,
+    control: petClient.controlOn(),
+    claudeProfilesVersion: 1,
+    vaultVersion: cfg.fullArchive === false ? 0 : 1,
+    memoryVersion: 1,
+    memoryAllowed: CONTROL && cfg.memory !== false,
+    claudeProfilesAllowed: CONTROL,
+    claudeProfiles: profileView(),
+    files: browse.enabled,
+    upload: browse.canUpload,
+    binFs: 1,
+    p2pFs: 1,
+    isLan: wsIsLan,
+    platform: process.platform,
+    lanIps: listLocalLanIps(),
+  }));
+  sendCommands(true);
+  sendFleetVersion();
+  sessionScanner.resetConnection();
+  nativeArchive.ready();
+  memorySync.reset();
+  tick(true);
+  pushInfra(true);
+  meshBridge.flushPendingMeshEvents();
+  meshBridge.sendMcpStatus();
+}
+
+function attachSocket(socket) {
+  ws = socket;
+  socket.on('message', (raw, isBinary) => handleServerMessage(socket, raw, isBinary));
   socket.on('close', () => {
     if (socket !== ws) return;
     ws = null;
+    wsIsLan = false;
     meshBridge.onDisconnect();
     nativeArchive.reset();
     memorySync.reset();
     fsServe.stopAll();
+    lanP2P.stopAll();
     setTimeout(connect, retry);
     retry = Math.min(30000, retry * 1.5);
   });
   socket.on('error', () => { try { socket.close(); } catch {} });
+}
+
+function connectUrl(url, isLan) {
+  wsIsLan = isLan;
+  const socket = new WebSocket(url, { headers: { Authorization: 'Bearer ' + cfg.token } });
+  attachSocket(socket);
+  socket.on('open', () => onSocketOpen(socket));
+}
+
+function connect() {
+  const lanUrl = (typeof cfg.lanServer === 'string' && cfg.lanServer) || readCachedLanEndpoint();
+  if (lanUrl && lanUrl !== cfg.server) {
+    let settled = false;
+    const probe = new WebSocket(lanUrl, { headers: { Authorization: 'Bearer ' + cfg.token } });
+    const fallback = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      probe.removeAllListeners();
+      probe.on('error', () => {});
+      try { probe.terminate(); } catch { try { probe.close(); } catch {} }
+      connectUrl(cfg.server, false);
+    };
+    const timer = setTimeout(fallback, LAN_PROBE_MS);
+    if (timer.unref) timer.unref();
+    probe.once('open', () => {
+      if (settled) { try { probe.close(); } catch {} return; }
+      settled = true;
+      clearTimeout(timer);
+      probe.removeAllListeners();
+      wsIsLan = true;
+      attachSocket(probe);
+      onSocketOpen(probe);
+    });
+    probe.once('error', fallback);
+    probe.once('close', fallback);
+    return;
+  }
+  connectUrl(cfg.server, false);
 }
 
 meshBridge.startMeshBridge();

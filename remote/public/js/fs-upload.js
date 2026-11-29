@@ -8,9 +8,12 @@
 import * as net from './net.js';
 import { crc32 } from './apps/zip.js';
 import { CUT, WAIT, online, pause, stepUp } from './fs-retry.js';
+import { KIND_UP, encodeFsFrame } from './fs-wire.js';
 
 const CHUNK = 256 * 1024;                 // (base64 of it under the server's 512 KB a message)
 const WINDOW = 8;
+const BIN_CHUNK = 1024 * 1024;            // (1 MB native binary frame)
+const BIN_WINDOW = 16;
 const pending = new Map();                // rid -> handler(message)
 let n = 0;
 net.on('fs', (d) => { const f = pending.get(d.rid); if (f) f(d); });
@@ -31,18 +34,28 @@ async function crcOf(file, len, gone) {
 function attempt(machine, dir, file, overwrite, progress, isStopped, onRid) {
   return new Promise((resolve) => {
     const rid = 'u' + (++n) + '-' + Date.now().toString(36);
-    let opened = false, ending = false, busy = false, sent = 0, acked = 0, crc = 0;
+    let opened = false, ending = false, busy = false, sent = 0, acked = 0, crc = 0, useBin = false;
     const finish = (r) => { if (!pending.has(rid)) return; pending.delete(rid); resolve(r); };
     onRid(rid, () => finish({ ok: false, msg: '已取消' }));
     async function pump() {
       if (busy) return;
       busy = true;
       try {
-        while (pending.has(rid) && !isStopped() && sent < file.size && sent - acked < WINDOW * CHUNK) {
-          const off = sent, buf = new Uint8Array(await file.slice(off, off + CHUNK).arrayBuffer());
+        const chunkSize = useBin ? BIN_CHUNK : CHUNK;
+        const windowCount = useBin ? BIN_WINDOW : WINDOW;
+        while (pending.has(rid) && !isStopped() && sent < file.size && sent - acked < windowCount * chunkSize) {
+          const off = sent, buf = new Uint8Array(await file.slice(off, off + chunkSize).arrayBuffer());
           if (!pending.has(rid)) return;
           crc = crc32(buf, crc); sent += buf.length;
-          net.send({ t: 'fs-up', rid, off, data: b64(buf) });       // ("t" first: the server knows a piece by its start)
+          if (useBin) {
+            if (!net.sendBinary(encodeFsFrame(KIND_UP, rid, off, buf))) {
+              net.send({ t: 'fs-cancel', rid });
+              finish({ ok: false, msg: '连接断了' });
+              return;
+            }
+          } else {
+            net.send({ t: 'fs-up', rid, off, data: b64(buf) });       // ("t" first: the server knows a piece by its start)
+          }
         }
         if (pending.has(rid) && !ending && acked === file.size) { ending = true; progress(file.size, file.size, true); net.send({ t: 'fs-up-end', rid, crc }); }
       } catch (e) {
@@ -50,13 +63,14 @@ function attempt(machine, dir, file, overwrite, progress, isStopped, onRid) {
         finish({ ok: false, msg: '读不了这台设备上的文件（' + ((e && e.message) || e) + '）', local: true });
       } finally { busy = false; }
     }
-    const open = { t: 'fs', rid, machine, op: 'up-open', path: dir, name: file.name, size: file.size, mtime: file.lastModified, overwrite };
+    const open = { t: 'fs', rid, machine, op: 'up-open', path: dir, name: file.name, size: file.size, mtime: file.lastModified, overwrite, bin: true };
     pending.set(rid, async (d) => {
       if (stepUp(d, open, () => pending.has(rid) && !isStopped(), finish)) return;
       if (d.t === 'fs-res') {
         if (!d.ok) return finish({ ok: false, msg: d.msg || '上传失败', exists: d.exists === true });
         if (opened) return;
         opened = true;
+        useBin = d.bin === true;
         const have = d.have || 0;
         if (have) { progress(have, file.size, false); crc = await crcOf(file, have, () => !pending.has(rid)); }
         sent = acked = have;

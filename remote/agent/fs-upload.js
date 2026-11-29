@@ -15,7 +15,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 const IDLE_MS = 10 * 60e3;               // nothing heard for this long: closed (what came stays)
-const MAX = 512 * 1024;                   // bytes in one piece at most
+const MAX = 4 * 1024 * 1024;             // bytes in one piece at most (4 MB for LAN binary frames)
 
 // CRC-32 of a file (zlib's own where there is one: Node 22.2+)
 let TABLE = null;
@@ -62,20 +62,29 @@ function createFsUpload(files, send) {
     catch (e) { return fail(d.rid, e.code === 'EACCES' || e.code === 'EPERM' ? '没有权限写这个文件夹' : '写不了这个文件夹'); }
     const u = { fh, part, final: t.path, size, mtime, overwrite: d.overwrite === true, next: have, have, q: Promise.resolve(), timer: null };
     ups.set(d.rid, u); idle(d.rid, u);
-    send({ t: 'fs-res', rid: d.rid, ok: true, have, path: t.path });
+    send({ t: 'fs-res', rid: d.rid, ok: true, have, path: t.path, ...(d.bin === true ? { bin: true } : {}) });
+  }
+
+  function writePiece(rid, off, buf) {
+    const u = ups.get(rid); if (!u) return;
+    if (!buf || off !== u.next || buf.length > MAX || u.next + buf.length > u.size) { done(rid, false, '上传的数据乱了，请重试'); return close(rid); }
+    const at = u.next; u.next += buf.length;
+    idle(rid, u);
+    u.q = u.q.then(() => u.fh.write(buf, 0, buf.length, at)).then(() => {
+      u.have = at + buf.length;
+      send({ t: 'fs-up-ack', rid, have: u.have });
+    }, (e) => { if (ups.has(rid)) { done(rid, false, e.code === 'ENOSPC' ? '那台电脑的磁盘满了' : '写入失败'); close(rid); } throw e; });
+    u.q.catch(() => {});
   }
 
   function piece(d) {
-    const u = ups.get(d.rid); if (!u) return;
     const buf = typeof d.data === 'string' ? Buffer.from(d.data, 'base64') : null;
-    if (!buf || d.off !== u.next || buf.length > MAX || u.next + buf.length > u.size) { done(d.rid, false, '上传的数据乱了，请重试'); return close(d.rid); }
-    const at = u.next; u.next += buf.length;
-    idle(d.rid, u);
-    u.q = u.q.then(() => u.fh.write(buf, 0, buf.length, at)).then(() => {
-      u.have = at + buf.length;
-      send({ t: 'fs-up-ack', rid: d.rid, have: u.have });
-    }, (e) => { if (ups.has(d.rid)) { done(d.rid, false, e.code === 'ENOSPC' ? '那台电脑的磁盘满了' : '写入失败'); close(d.rid); } throw e; });
-    u.q.catch(() => {});
+    writePiece(d.rid, d.off, buf);
+  }
+
+  function pieceBinary(frame) {
+    if (!frame || typeof frame.rid !== 'string') return;
+    writePiece(frame.rid, frame.value, frame.data);
   }
 
   async function end(d) {
@@ -104,7 +113,7 @@ function createFsUpload(files, send) {
     if (d.t === 'fs-cancel') return close(d.rid, d.drop === true);
   }
   const stopAll = () => { for (const rid of [...ups.keys()]) close(rid); };
-  return { handle, stopAll };
+  return { handle, pieceBinary, handleBinary: pieceBinary, stopAll };
 }
 
 module.exports = { createFsUpload };

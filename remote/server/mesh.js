@@ -207,6 +207,8 @@ function createMesh({
     fromAgentResult: ctx.fromAgentResult,
     fromAgentRpc: ctx.fromAgentRpc,
     fromAgentFs: ctx.fromAgentFs,
+    fromAgentBinary: ctx.fromAgentBinary,
+    fromAgentP2P: ctx.fromAgentP2P,
     handle: ctx.handle,
     upsertTrigger: ctx.upsertTrigger,
     removeTrigger: ctx.removeTrigger,
