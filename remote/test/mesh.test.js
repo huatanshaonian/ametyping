@@ -181,7 +181,7 @@ test('mesh topology isolation, auto group binding in session-marks, contract del
     assert.equal(dispatched[2].payload.id, 'agy:master-1');
     assert.match(dispatched[2].payload.text, /0\.32 dB/);
 
-    // 8. Large file transfer (> 50MB) triggers manual_disk (sneakernet) handoff, and confirming wakes the target node
+    // 8. Large file transfer (12 GB) stays in auto mode on 2.5GbE LAN (no manual_disk sneakernet downgrade)
     const xfer = mesh.requestTransfer({
       projectId: projId,
       fromMachine: 'gpu-b',
@@ -189,10 +189,10 @@ test('mesh topology isolation, auto group binding in session-marks, contract del
       toMachine: 'pc-a',
       toPath: 'G:\\feko_data\\full_wave_field.h5',
       size: 12 * 1024 * 1024 * 1024, // 12 GB
-      note: '球体全波近场数据，需移动硬盘拷贝',
+      note: '球体全波近场数据，2.5GbE 自动直传',
     });
     assert.equal(xfer.ok, true);
-    assert.equal(xfer.transfer.mode, 'manual_disk');
+    assert.equal(xfer.transfer.mode, 'auto');
     assert.equal(xfer.transfer.status, 'pending');
 
     const conf = await mesh.confirmTransfer(projId, xfer.transfer.id, {
@@ -202,8 +202,7 @@ test('mesh topology isolation, auto group binding in session-marks, contract del
     assert.equal(conf.ok, true);
     assert.equal(conf.transfer.status, 'completed');
     assert.equal(conf.transfer.toPath, 'D:\\feko_data\\full_wave_field.h5');
-    assert.equal(dispatched.length, 4, 'Confirming manual disk handoff should wake target session');
-    assert.match(dispatched[3].payload.text, /超大文件已通过人工硬盘拷贝就位/);
+    assert.equal(dispatched.length, 4, 'Confirming transfer should still wake target session');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -394,6 +393,27 @@ test('caller identity injection, callerCwd resolution without sessionId, and aut
     assert.equal(doneXfer.status, 'completed');
     const targetNode = updatedProj.nodes.find((n) => n.id === workerNodeId);
     assert.ok(targetNode.inbox.some((m) => /跨机文件已自动传输就位/.test(m.text)), 'Target worker node should receive handoff_ready notification');
+
+    // d) > 50MB actual file reported in fs-res proceeds directly to up-open without converting to manual_disk
+    fromSent.length = 0;
+    toSent.length = 0;
+    const bigXfer = mesh.requestTransfer({
+      projectId: projId,
+      fromMachine: 'pc-a',
+      fromPath: 'G:\\proj_master\\huge_500mb.npz',
+      toMachine: 'gpu-b',
+      toPath: '/data/work_b/huge_500mb.npz',
+    });
+    assert.equal(bigXfer.ok, true);
+    assert.equal(bigXfer.transfer.mode, 'auto');
+    assert.equal(bigXfer.transfer.status, 'transferring');
+    const bigReadRid = fromSent[0].rid;
+    const fiveHundredMB = 500 * 1024 * 1024;
+    assert.equal(mesh.fromAgentFs(machines.get('pc-a'), { t: 'fs-res', rid: bigReadRid, ok: true, size: fiveHundredMB, mtime: 999 }), true);
+    assert.equal(toSent.length, 1);
+    assert.equal(toSent[0].op, 'up-open');
+    assert.equal(toSent[0].size, fiveHundredMB);
+    assert.equal(mesh.getProject(projId).transfers.find((t) => t.id === bigXfer.transfer.id).mode, 'auto');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

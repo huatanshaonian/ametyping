@@ -177,7 +177,7 @@ function api(cookie, method, p, body) {
       cliNote.ok && cliNote.item.aiNote === 'AI 已校验算例网格' && cliNote.item.userNote === '主求解器代码，禁止删除',
       cliNote);
 
-    // 6. Test Sneakernet (manual disk handoff) & transfer-confirm via HTTP API
+    // 6. Test full-size auto transfer (>= 50MB stays mode === 'auto', no manual_disk sneakernet downgrade)
     const txRes = await api(cookie, 'POST', '/api/mesh/transfer', {
       projectId: projId,
       fromMachine: 'dell97',
@@ -186,15 +186,15 @@ function api(cookie, method, p, body) {
       toPath: path.join(SHARE, 'CEM_Results', 'copied_field.bin'),
       size: 80 * 1024 * 1024,
       mode: 'auto',
-      note: '80MB 近场矩阵请用移动硬盘拷贝',
+      note: '80MB 近场矩阵 2.5GbE 直传',
       notifyNodeId: n2.json.node.id,
     });
-    ok('POST /api/mesh/transfer creates manual_disk sneakernet handoff for >= 50MB file',
-      txRes.json && txRes.json.ok && txRes.json.transfer.mode === 'manual_disk' && txRes.json.transfer.status === 'pending',
+    ok('POST /api/mesh/transfer keeps >= 50MB file in auto streaming mode on 2.5GbE LAN',
+      txRes.json && txRes.json.ok && txRes.json.transfer.mode === 'auto',
       txRes.json);
 
     const cfmRes = await api(cookie, 'POST', '/api/mesh/transfer-confirm', { projectId: projId, transferId: txRes.json.transfer.id });
-    ok('POST /api/mesh/transfer-confirm completes sneakernet handoff',
+    ok('POST /api/mesh/transfer-confirm marks transfer completed',
       cfmRes.json && cfmRes.json.ok && cfmRes.json.transfer.status === 'completed',
       cfmRes.json);
 

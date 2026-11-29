@@ -15,7 +15,7 @@ import { confirmBox, askText } from '../dialog.js';
 import { researchTab } from './project-research.js';
 import { createBoardTab } from './proj-board.js';
 import { createTopologyView } from './proj-topo.js';
-import { renderNodeCard, renderVfsTab, renderTransfersTab, renderEventsTab } from './proj-panels.js';
+import { renderNodeCard, renderVfsTab, renderEventsTab } from './proj-panels.js';
 import {
   openWatchdogConfigDialog,
   openAddTriggerDialog,
@@ -25,7 +25,6 @@ import {
   openSendDialog,
   openAddWorkspaceDialog,
   openManualWorkspaceDialog,
-  openNewTransferDialog,
 } from './proj-dialogs.js';
 
 let inst = null;
@@ -154,7 +153,7 @@ function mount(initialProjectId, initialOpts = {}) {
     }
     sideList.replaceChildren(...list.map((p) => {
       const reviewCount = (p.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
-      const xferCount = (p.transfers || []).filter((t) => t.status === 'pending').length;
+      const streamingCount = (p.transfers || []).filter((t) => t.status === 'transferring').length;
       return h('div', {
         class: 'pm-item' + (p.id === selId ? ' sel' : ''),
         onclick: () => { selId = p.id; render(); },
@@ -166,7 +165,7 @@ function mount(initialProjectId, initialOpts = {}) {
         h('div', { class: 'pm-item-meta' },
           h('span', { text: `${(p.nodes || []).length} 个会话 · ${(p.workspaces || []).length} 个工作区` }),
           reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
-          xferCount ? h('span', { class: 'pm-badge err', text: `待拷盘 ${xferCount}` }) : null
+          streamingCount ? h('span', { class: 'pm-badge warn', text: `传输中 ${streamingCount}` }) : null
         )
       );
     }));
@@ -175,14 +174,13 @@ function mount(initialProjectId, initialOpts = {}) {
   function renderTabs(proj) {
     const reviewCount = (proj.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
     const taskCount = (proj.tasks || []).length;
-    const activeXfers = (proj.transfers || []).filter((t) => t.status === 'pending' || t.status === 'transferring').length;
     const boardSuffix = proj.boardSeq ? ` (#${proj.boardSeq})` : (taskCount ? ` (${taskCount})` : '');
-    const vfsSuffix = ` (${(proj.workspaces || []).length}${activeXfers ? ` · 摆渡${activeXfers}` : ''})`;
+    const vfsSuffix = ` (${(proj.workspaces || []).length})`;
     const tabs = [
       ['research', '研究与计算', icon('magnifying_glass', true), ''],
       ['board', '黑板与任务', icon('notepad_file', true), boardSuffix],
       ['topo', '协同拓扑与契约', icon('projects', true), reviewCount ? ` (${reviewCount})` : ''],
-      ['vfs', '目录权限与摆渡', icon('tree', true), vfsSuffix],
+      ['vfs', '跨机目录与权限', icon('tree', true), vfsSuffix],
       ['events', '触发器与看门狗', icon('clock', true), (proj.triggers || []).length ? ` (${(proj.triggers || []).length})` : ''],
     ];
     tabBar.replaceChildren(...tabs.map(([k, label, ic, suffix]) =>
@@ -304,17 +302,11 @@ function mount(initialProjectId, initialOpts = {}) {
         onToggleTreeKey: (k) => { expandedTreeKey = k; renderMain(); },
         openAddWorkspaceDialog: (p, allCat) => openAddWorkspaceDialog(p, allCat, dialogDeps),
         openManualWorkspaceDialog: (p) => openManualWorkspaceDialog(p, dialogDeps),
-        openNewTransferDialog: (p) => openNewTransferDialog(p, dialogDeps),
       });
-    } else if (activeTab === 'events') {
+    } else {
       renderEventsTab(mainBody, proj, {
         openAddTriggerDialog: (p) => openAddTriggerDialog(p, dialogDeps),
         openWatchdogConfigDialog: () => openWatchdogConfigDialog(dialogDeps),
-      });
-    } else {
-      renderTransfersTab(mainBody, proj, {
-        say,
-        openNewTransferDialog: (p) => openNewTransferDialog(p, dialogDeps),
       });
     }
   }

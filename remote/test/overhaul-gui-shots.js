@@ -380,7 +380,7 @@ async function load(prefs = {}, w = 1440, hgt = 900, mobile = false) {
     await step('projects tabs', async () => {
       await closeAll(); await openIcon('projects'); await maxTop();
       await evalJs("(() => { const i = [...document.querySelectorAll('.pm-item')].find(x => x.textContent.includes('Overhaul')); i && i.click(); })()"); await sleep(1000);
-      const tabs = [['研究与计算', '21-projects-research'], ['黑板与任务', '22-projects-board'], ['协同拓扑', '23-projects-topo'], ['目录权限与摆渡', '25-projects-vfs'], ['触发器', '26-projects-events']];
+      const tabs = [['研究与计算', '21-projects-research'], ['黑板与任务', '22-projects-board'], ['协同拓扑', '23-projects-topo'], ['跨机目录与权限', '25-projects-vfs'], ['触发器', '26-projects-events']];
       for (const [label, name] of tabs) {
         await step(name, async () => { await clickText('.pm-tab', label); await sleep(700); await shot(name + '.png', '项目管理 › ' + label); });
       }

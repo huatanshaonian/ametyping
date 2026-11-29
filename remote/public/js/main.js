@@ -49,7 +49,7 @@ function openMyComputer(targetMachine = current) {
 // 11 curated core desktop icons (IA 4-A)
 const CORE_APPS = [
   { id: 'dashboard', label: '糖糖看板', icon: '/asset/icon256.png', open: openDashboard, hint: '实时会话监控、审批与回复' },
-  { id: 'projects', label: '项目管理', icon: icon('projects'), open: () => projects.open(), hint: '跨机协同拓扑、目标契约、目录结构树与大文件摆渡' },
+  { id: 'projects', label: '项目管理', icon: icon('projects'), open: () => projects.open(), hint: '跨机协同拓扑、目标契约与跨机目录结构树' },
   { id: 'infra', label: '设备与算力', icon: icon('network_three_pcs'), open: () => infra.open(), hint: '网络拓扑监控、Mini-Slurm 算力作业、Fleet 升级与设备令牌' },
   { id: 'magpie', label: 'AI 与额度', icon: icon('chip_ramdrive'), open: () => aiHub.open(), hint: 'Magpie 实时额度、全局模型池、Skill 与角色库、MCP 与客户端配置' },
   { id: 'literature', label: '文献', icon: icon('catalog'), open: () => literature.open(), hint: '每日文献推送、卡片、深读和知识库（连着群晖上的 Zotero）' },

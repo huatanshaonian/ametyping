@@ -30,7 +30,7 @@ const PROVIDERS = { kiro: 'Kiro', devin: 'Devin', antigravity: 'AGY', deepseek: 
 
 const DESKTOP_TARGETS = [
   { id: 'win:dashboard', kind: '窗口', label: '糖糖看板', sub: '实时会话监控、审批与回复', hash: '#dashboard', kw: 'dashboard 糖糖 看板 会话 终端 claude codex opencode agy' },
-  { id: 'win:projects', kind: '窗口', label: '项目管理', labelAlt: '跨机协同与拓扑中心', sub: '协同拓扑、契约、目录结构树与摆渡', hash: '#projects', kw: 'projects proj 项目 项目管理 协同 worktree mesh' },
+  { id: 'win:projects', kind: '窗口', label: '项目管理', labelAlt: '跨机协同与拓扑中心', sub: '协同拓扑、契约与跨机目录结构树', hash: '#projects', kw: 'projects proj 项目 项目管理 协同 worktree mesh' },
   { id: 'win:compute', kind: '窗口', label: '设备与算力', sub: 'Mini-Slurm 算力队列、GPU 监控、Colab 与超算', hash: '#infra?tab=compute', kw: 'compute gpu 算力 设备与算力 显卡 队列 slurm colab sugon 超算' },
   { id: 'win:topo', kind: '窗口', label: '网络拓扑', sub: '全网机器连通性与延迟拓扑监控', hash: '#infra?tab=topo', kw: 'infra topo 网络 网络拓扑 设备 在线 ssh tailscale' },
   { id: 'win:fleet', kind: '窗口', label: '设备更新', sub: 'Agent 与编程工具 Harness 批量升级同步', hash: '#infra?tab=fleet', kw: 'fleet 设备更新 升级 更新 harness skill hook' },

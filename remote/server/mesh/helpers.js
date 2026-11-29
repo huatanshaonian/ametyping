@@ -9,7 +9,6 @@ const MAX_NODES = 60;
 const MAX_EDGES = 120;
 const MAX_INBOX = 30;
 const MAX_TRANSFERS = 100;
-const AUTO_FILE_LIMIT = 50 * 1024 * 1024; // 50 MB threshold before suggesting manual disk handoff
 const TOOLS = ['claude', 'codex', 'opencode', 'agy', 'kiro']; // coding agents a node / spawn may be
 
 const NOISE_CWD_RE = /^(?:\/tmp(?:\/|$)|\/var\/tmp|[a-z]:\/windows\/system32|[a-z]:\/users\/[^/]+(?:\/desktop|\/downloads|\/documents\/codex|\/appdata\/local\/temp|\/appdata\/roaming\/claude\/scratch-workspaces|\/\.claude\/projects)(?:\/|$)|.*\/\.claude\/worktrees\/|.*\/\.ame-worktrees\/|.*\/ame-(?:launch|mode|key|perm)test)/i;
@@ -243,7 +242,6 @@ module.exports = {
   MAX_EDGES,
   MAX_INBOX,
   MAX_TRANSFERS,
-  AUTO_FILE_LIMIT,
   TOOLS,
   NOISE_CWD_RE,
   SPAWN_ALLOWED_KEYS,

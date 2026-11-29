@@ -1,9 +1,8 @@
-// Cross-machine file transfer & sneakernet (manual disk copy) handoff state machine for AmeMesh.
+// Cross-machine streaming file transfer state machine for AmeMesh (2.5GbE LAN full-size auto transfer with CRC-32).
 'use strict';
 const crypto = require('crypto');
 const path = require('path');
 const {
-  AUTO_FILE_LIMIT,
   MAX_TRANSFERS,
   cleanStr,
   idGen,
@@ -172,18 +171,6 @@ function createMeshTransfer(ctx) {
           return true;
         }
         const sz = Number(d.size) || 0;
-        if (sz >= AUTO_FILE_LIMIT) {
-          sendAgentFs(st.fromMachine, false, { t: 'fs-cancel', rid: st.readRid });
-          cleanupTransfer(st);
-          st.item.size = sz;
-          st.item.mode = 'manual_disk';
-          st.item.status = 'pending';
-          st.item.error = '';
-          st.item.note = (st.item.note ? st.item.note + '；' : '') + '实际文件 >= 50MB，已自动转为移动硬盘人工摆渡';
-          st.item.updatedAt = Date.now();
-          save();
-          return true;
-        }
         st.size = sz;
         st.mtime = Number.isFinite(d.mtime) ? d.mtime : 0;
         st.item.size = sz;
@@ -308,7 +295,7 @@ function createMeshTransfer(ctx) {
     if (!dstCheck.ok) return dstCheck;
 
     const numSize = +size || 0;
-    const finalMode = mode === 'manual_disk' || numSize >= AUTO_FILE_LIMIT ? 'manual_disk' : 'auto';
+    const finalMode = mode === 'manual_disk' ? 'manual_disk' : 'auto';
     const item = {
       id: idGen('xfer'),
       fromMachine: cleanFromM,

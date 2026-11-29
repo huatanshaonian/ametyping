@@ -16,7 +16,7 @@ export const EVENTS = [
   ['ringout', '外呼派单（派生远端节点 / 投递算力作业）', 'ringout.mp3', 0.9],
   ['done', '普通会话完成', 'chimes.wav', 1],
   ['tada', '长任务 / 算力作业 / 协同项目全绿凯旋', 'tada.mp3', 1],
-  ['ding', '后台轻量完成（跨机摆渡 / 日报草稿生成）', 'ding.mp3', 0.9],
+  ['ding', '后台轻量完成（跨机文件传输 / 日报草稿生成）', 'ding.mp3', 0.9],
   ['mail', '邮件提醒（要办的通知、推荐文献）', 'notify.wav', 1],
   ['error', '操作失败', 'chord.wav', 1],
   ['recycle', '删除壁纸', 'recycle.wav', 1],

@@ -515,7 +515,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_transfer',
-    description: '请求跨机器传输文件：小于 50MB 的文件在目标机器在线且开启文件浏览与上传（files & upload）时会自动流式直传并做 CRC-32 校验；大于等于 50MB 或目标离线/不可写时，自动降级向用户发起「移动硬盘人工拷贝（Sneakernet）」请求卡片，用户拷贝完成后自动唤醒目标会话。',
+    description: '请求跨机器自动流式传输文件（2.5GbE 局域网全尺寸直传，无大小上限）：源机器与目标机器在线且开启文件浏览与上传（files & upload）时，自动以 512KB 滑动窗口分块流式传输、支持断点续传并做 CRC-32 整文件校验，传完自动唤醒目标会话。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -524,9 +524,8 @@ const MCP_TOOLS = [
         fromPath: { type: 'string', description: '源文件路径' },
         toMachine: { type: 'string', description: '目标电脑名称' },
         toPath: { type: 'string', description: '目标存放路径' },
-        size: { type: 'number', description: '文件字节大小（>= 50MB 自动转为人工硬盘摆渡请求）' },
-        mode: { type: 'string', enum: ['auto', 'manual_disk'], description: '传输模式（auto 或 manual_disk）' },
-        note: { type: 'string', description: '给用户的拷贝说明备注' },
+        size: { type: 'number', description: '可选，预估文件字节大小' },
+        note: { type: 'string', description: '可选，传输说明备注' },
       },
       required: ['fromMachine', 'fromPath', 'toMachine', 'toPath'],
     },
@@ -859,7 +858,7 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
       '  node tools/ame-mesh.js spawn --machine <pc> --cwd <dir> --goal <goal> --prompt <text> [--stopCondition <gate>] [--tool claude|codex|opencode|agy|kiro] [--role <role>] [--pool <pool>] [--model <model>] [--alias <name>] [--workspaceMode inherit|worktree] [--branch <name>]',
       '  node tools/ame-mesh.js send --toNodeId <node> --text <msg> [--goal <goal>] [--stopCondition <gate>]',
       '  node tools/ame-mesh.js report --summary <text> [--reviewStatus waiting_review|done|blocked] [--artifacts a.png,b.csv]',
-      '  node tools/ame-mesh.js transfer --fromMachine <pc1> --fromPath <p1> --toMachine <pc2> --toPath <p2> [--size <bytes>] [--mode auto|manual_disk] [--note <text>]',
+      '  node tools/ame-mesh.js transfer --fromMachine <pc1> --fromPath <p1> --toMachine <pc2> --toPath <p2> [--size <bytes>] [--note <text>]',
       '  node tools/ame-mesh.js run [--cwd <dir>] [--label <name>] [--log <file>] [--projectId <id>] [--nodeId <id>] [--resource none|gpu|cpu] [--gpus <n|all>] [--numa <n|all>] [--fg] -- <cmd> [args...]',
       '  node tools/ame-mesh.js watch-pid --pid <pid> [--label <name>] [--cwd <dir>] [--projectId <id>] [--nodeId <id>] [--intervalMs <ms>] [--fg]',
       '  node tools/ame-mesh.js trigger --action add|list|remove|pause|resume [--projectId <id>] [--triggerId <id>] [--machine <pc>] [--path <dir>] [--glob <pattern>] [--maxDepth <1-6>] [--targetNodeId <id>] [--label <text>]',
