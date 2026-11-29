@@ -4,8 +4,8 @@
 //      spawning remote workers in allowed folders, linking existing sessions, and review/wake controls.
 //   2) 跨机工作区与结构树 (Workspaces & VFS Tree): assign read-write / read-only folders across computers,
 //      inspect "我的备注" & "AI 备注", and browse the NAS cached directory tree + disk free space without pulling files.
-//   3) 文件协同与硬盘摆渡 (File Transfers & Sneakernet Handoff): track cross-machine file requests and confirm
-//      manual hard-drive copies (> 50 MB) to automatically wake waiting sessions.
+//   3) 跨机目录与权限 (Cross-Machine Workspaces & VFS): manage RW/RO workspace fences, dual-track notes,
+//      cached 3-level folder trees, and live 2.5GbE streaming transfers.
 import { h, icon } from '../util.js';
 import * as wm from '../wm.js';
 import * as net from '../net.js';

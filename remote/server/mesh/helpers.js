@@ -76,7 +76,7 @@ function formatEnvelope({ project, fromNode, toNode, type, text, goal, stopCondi
     lines.push(`消息内容：${text}`);
     if (stopCondition) lines.push(`阶段边界（达成即停）：${stopCondition}`);
   } else if (type === 'handoff_ready') {
-    lines.push(`[AmeMesh 大文件就位通知 | 项目：${project.name}]`);
+    lines.push(`[AmeMesh 跨机文件传输就位通知 | 项目：${project.name}]`);
     lines.push(text);
   } else {
     lines.push(`[AmeMesh 主控任务指令 | 项目：${project.name} | 来自：${senderLabel}]`);

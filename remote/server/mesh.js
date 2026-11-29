@@ -1,5 +1,5 @@
 // AmeMesh: Cross-machine, cross-agent session communication bus, topology registry, contract gates,
-// scoped workspace grants, and tiered file transfer / sneakernet handoff queue.
+// scoped workspace grants, and 2.5GbE full-size streaming file transfer.
 // Persisted in <dataDir>/mesh-projects.json and automatically synchronized with 糖糖看板's session groups (session-marks.js).
 'use strict';
 const path = require('path');
