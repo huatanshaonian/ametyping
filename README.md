@@ -85,7 +85,11 @@ A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん
 ### 5. AI 与额度中心（Magpie 网关 + 模型池确定性路由）
 统一模型与配额治理中心（`#ai`）：
 - **实时额度与费用监控（`tab=quota`）**：每 5 分钟同步 NAS Magpie 网关各上游账号（AGY、Devin、Kiro、DeepSeek 等）的窗口余量百分比、重置倒计时与 Token 估算花费；桌面右上角提供可折叠微件。内置 **Devin / Fable 5.2 临近到期消化顾问**，当窗口余量充足且临近重置时自动从项目阻塞项与重要计划中筛选高难课题，一键派发只读顾问会话。
-- **模型路由与能力池（`tab=models`）**：维护 `fast-coder`、`flagship`、`heavy-reasoner` 等能力池候选顺位，遇到 `429` 或配额耗尽自动熔断顺延；同时统一配置日报、文献速读/深读/识图、记忆整理与 Clippy 各后台 AI 任务的模型与推理强度。
+- **模型路由与能力池（`tab=models`）**：维护 `fast-coder`、`flagship`、`heavy-reasoner` 等能力池候选顺位，遇到 `429` 或配额耗尽自动熔断顺延；统一配置 13 项群晖后台任务（日报、周报、问一问、记忆整理、邮件、文献等）的模型与思考强度；并支持为 **Clippy 全域助手、L3 自动续推独立裁判、曙光超算报错诊断** 自由切换五大纯 HTTP 接口（Magpie、Google AI Studio、DeepSeek API、Claude 官方 API、NAS API 别名或仅确定性规则），以及在线热重载 **向量检索 Embedding API**（无需重启服务）。
+
+| 纯 API 实时助手与守护模型配置 | 向量检索 Embedding 在线热重载 |
+| --- | --- |
+| ![纯 API 助手与守护模型配置](docs/img/ai-pure-models.png) | ![向量检索 Embedding 在线配置](docs/img/ai-embed-box.png) |
 - **Skill · 角色 · MCP 一键下发（`tab=skills` / `tab=mcp`）**：仓库集中托管共享 Skill（`remote/server/mesh-skills/`）、Swarm 角色规范与 MCP Server（`ame-mesh`、`windose-hpc`、`windose-literature`、`windose-research`），面板一键同步分发至全网在线电脑的各客户端目录。
 
 ### 6. 文献库与深读知识库（Zotero 10 + 结构化证据核验）

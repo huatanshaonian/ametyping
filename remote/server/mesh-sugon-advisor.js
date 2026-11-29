@@ -6,6 +6,7 @@
 // Never uses a CLI harness, never modifies research code, and never auto-resubmits jobs.
 'use strict';
 const { createGoogleAiKey, runGoogleAi } = require('./ai/google-ai-api');
+const { parsePureModelSpec, readPureSlot, callPureSpec } = require('./ai/pure-api');
 
 const DIAG_SCHEMA = {
   type: 'object',
@@ -125,6 +126,7 @@ async function diagnoseSugonFailure({
   googleAiKey = null,
   runGoogleAiFn = runGoogleAi,
   magpie = null,
+  preferredModel = '',
   timeoutMs = 25000,
 } = {}) {
   const fallback = ruleBasedDiagnose(alert);
@@ -133,28 +135,75 @@ async function diagnoseSugonFailure({
   let provider = '';
   let model = '';
 
+  const slot = preferredModel ? parsePureModelSpec(preferredModel) : readPureSlot(dataDir, 'hpcDiag');
+  const promptText = buildDiagnosisPrompt(alert);
+
+  if (slot.provider === 'rule-only') {
+    const header = `[超算报错诊断] ${alert.profileLabel || alert.profileId || '曙光超算'} · 作业 ${alert.slurmJobId || alert.jobId || ''} (${alert.jobName || alert.label || '未命名'})`;
+    const summaryText = [
+      header,
+      `- 分类：${result.category}（规则诊断）`,
+      `- 状态：${alert.state || 'FAILED'} | Exit=${alert.exitCode || '?'} | 峰值内存=${alert.maxRss || '—'} | 耗时=${alert.elapsed || '—'}`,
+      `- 根因：${result.rootCause}`,
+      `- 建议：${result.suggestion}`,
+    ].join('\n');
+    return { ...result, viaLlm: false, provider: 'rule-only', model: '', header, summaryText };
+  }
+
+  // 0. User-configured explicit pure-API model override (AI 与额度 › 模型路由与能力池)
+  if (slot.provider !== 'auto') {
+    try {
+      const explicitRes = await callPureSpec({
+        spec: slot,
+        dataDir,
+        prompt: promptText,
+        schema: DIAG_SCHEMA,
+        egress,
+        magpie,
+        googleAiKey,
+        runGoogleAiFn,
+        timeoutMs,
+      });
+      const llmRes = explicitRes && explicitRes.data;
+      if (llmRes && typeof llmRes.category === 'string' && typeof llmRes.rootCause === 'string') {
+        result = {
+          category: llmRes.category.trim().slice(0, 80) || fallback.category,
+          rootCause: llmRes.rootCause.trim().slice(0, 400) || fallback.rootCause,
+          suggestion: String(llmRes.suggestion || fallback.suggestion).trim().slice(0, 400),
+        };
+        viaLlm = true;
+        provider = explicitRes.provider;
+        model = explicitRes.model;
+      }
+    } catch {
+      model = '';
+    }
+  }
+
   // 1. Prefer Google AI Studio API configured in Win98 (zero Magpie quota cost)
   let gKey = '';
   let gModels = [];
-  if (googleAiKey && typeof googleAiKey.get === 'function') {
-    gKey = googleAiKey.get() || '';
-    gModels = typeof googleAiKey.models === 'function' ? googleAiKey.models() : [];
-  } else if (dataDir) {
-    try {
-      const store = createGoogleAiKey({ dataDir });
-      gKey = store.get() || '';
-      gModels = store.models();
-    } catch {}
+  if (!viaLlm) {
+    if (googleAiKey && typeof googleAiKey.get === 'function') {
+      gKey = googleAiKey.get() || '';
+      gModels = typeof googleAiKey.models === 'function' ? googleAiKey.models() : [];
+    } else if (dataDir) {
+      try {
+        const store = createGoogleAiKey({ dataDir });
+        gKey = store.get() || '';
+        gModels = store.models();
+      } catch {}
+    }
   }
 
-  if (gKey && typeof runGoogleAiFn === 'function') {
+  if (!viaLlm && gKey && typeof runGoogleAiFn === 'function') {
     try {
       model = pickFastGoogleModel(gModels);
       const llmRes = await runGoogleAiFn({
         key: gKey,
         model,
         effort: /gemini-2\.5/i.test(model) ? 'low' : '',
-        prompt: buildDiagnosisPrompt(alert),
+        prompt: promptText,
         schema: DIAG_SCHEMA,
         egress,
         timeoutMs,

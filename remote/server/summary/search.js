@@ -113,7 +113,7 @@ function createSearch({ storeDir, reports, artifacts, notes = null, sessions, in
   async function searchHybrid(q, { maxSessions = 30, hitsPerSession = 3, scope = 'all', mode = 'hybrid' } = {}) {
     const out = search(q, { maxSessions, hitsPerSession, scope });
     const text = String(q || '').trim();
-    if (!text || !embed || mode === 'keyword') {
+    if (!text || !embed || !embed.search || mode === 'keyword') {
       out.semantic = 'off';
       return out;
     }

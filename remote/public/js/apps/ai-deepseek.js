@@ -47,7 +47,7 @@ export function deepseekApiBox(changed = () => {}) {
     root.replaceChildren(...[
       h('p', {
         class: 'ghint',
-        text: '供群晖后台「研究与计算」分段抽取任务直连调用（保存在 NAS research-api.json；未单独填密钥时默认沿用 NAS 上的 cc-environments/deepseek 官方凭据）。',
+        text: '供「研究与计算」分段证据抽取直连调用，配置后也可在上方后台任务、Clippy、L3 裁判与超算诊断中直接选用（支持任意 OpenAI 兼容 /chat/completions 地址；保存在 NAS research-api.json）。',
       }),
       h('div', { class: 'aim-kv' },
         h('b', { text: 'API key' }),

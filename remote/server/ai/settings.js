@@ -13,10 +13,11 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { decodeModel } = require('../magpie/ai');
+const { describePureSlot } = require('./pure-api');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 
 const TASKS = [
-  { id: 'daily', name: '工作日报', note: '每天早上读前一天的全部对话写日报，也核对重要计划' },
+  { id: 'daily', name: '工作日报', note: '每天早上读前一天的全部对话写日报，也核对重要计划与编程工具版本更新' },
   { id: 'session', name: '长对话摘要', note: '写日报前，先把特别长的对话单独总结一遍' },
   { id: 'weekly', name: '周报', note: '周日根据七天的日报写周报' },
   { id: 'ask', name: '问一问', note: '找资料、回答你在日报窗口里问的问题' },
@@ -42,9 +43,9 @@ const isClaude = (slug) => /^(claude-|opus$|sonnet$|haiku$|fable$)/.test(slug);
 
 // codexHome / claudeHome: the tools' own folders (~/.codex, ~/.claude); fallbackModel: config.json's summary.model
 // claudeApis: the NAS's local cc-environments profiles; machine is retained for injected test providers.
-function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex'), claudeHome = path.join(os.homedir(), '.claude'), fallbackModel = 'gpt-6-luna', claudeApis = null, machine = 'nas', magpie = null, googleAi = null }) {
+function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex'), claudeHome = path.join(os.homedir(), '.claude'), fallbackModel = 'gpt-6-luna', claudeApis = null, machine = 'nas', magpie = null, googleAi = null, deepseekAi = null }) {
   const file = path.join(dataDir, 'ai-settings.json');
-  let st = { default: { model: '', effort: '' }, backup: { model: '', effort: '' }, clippy: { model: '' }, tasks: {} };
+  let st = { default: { model: '', effort: '' }, backup: { model: '', effort: '' }, clippy: { model: '' }, l3Judge: { model: '' }, hpcDiag: { model: '' }, tasks: {} };
   const loaded = readJsonSafe(file);
   if (loaded && typeof loaded === 'object') st = { ...st, ...loaded };
   const save = () => writeJsonAtomic(file, st, { indent: 1, mode: 0o600 });
@@ -101,7 +102,8 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
   const models = () => {
     const claude = claudeModels();
     const google = googleAi && typeof googleAi.models === 'function' ? googleAi.models() : [];
-    return [...codexModels(), ...claude, ...aliasModels(claude), ...google, ...(magpie ? magpie.models() : [])];
+    const deepseek = deepseekAi && typeof deepseekAi.models === 'function' ? deepseekAi.models() : [];
+    return [...codexModels(), ...claude, ...aliasModels(claude), ...google, ...(magpie ? magpie.models() : []), ...deepseek];
   };
 
   // a model + effort as it will run: the effort only when that model has it; who runs it (and which API alias)
@@ -111,6 +113,7 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
     const gatewayModel = decodeModel(model);
     if (String(model).startsWith('magpie:')) return { model: gatewayModel, effort: m && m.efforts.includes(effort) ? effort : '', provider: 'magpie' };
     if (String(model).startsWith('google:')) return { model: String(model).slice(7), effort: m && m.efforts.includes(effort) ? effort : '', provider: 'google' };
+    if (String(model).startsWith('deepseek:')) return { model: String(model).slice(9), effort: '', provider: 'deepseek' };
     const am = /^api:([A-Za-z0-9._-]{1,40}):(.+)$/.exec(String(model || ''));
     if (effort && m && m.efforts.length && !m.efforts.includes(effort)) effort = '';      // (not one this model has)
     if (m && !m.efforts.length) effort = '';                                               // (one that does not think)
@@ -132,10 +135,13 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
     const clean = (x) => ({ model: SLUG.test(x && x.model) ? x.model : '', effort: EFFORT.test(x && x.effort) ? x.effort : '' });
     if (d.default) st.default = clean(d.default);
     if (d.backup) st.backup = clean(d.backup);
-    if (d.clippy && typeof d.clippy === 'object') {
-      const rawM = String(d.clippy.model || '').trim();
-      st.clippy = { model: /^[A-Za-z0-9._/:+-]{0,160}$/.test(rawM) ? rawM : '' };
-    }
+    const cleanPure = (obj) => {
+      const rawM = String((obj && obj.model) || '').trim();
+      return { model: /^[A-Za-z0-9._/:+-]{0,160}$/.test(rawM) ? rawM : '' };
+    };
+    if (d.clippy && typeof d.clippy === 'object') st.clippy = cleanPure(d.clippy);
+    if (d.l3Judge && typeof d.l3Judge === 'object') st.l3Judge = cleanPure(d.l3Judge);
+    if (d.hpcDiag && typeof d.hpcDiag === 'object') st.hpcDiag = cleanPure(d.hpcDiag);
     if (d.tasks) for (const t of TASKS) if (d.tasks[t.id]) {
       const c = clean(d.tasks[t.id]);
       if (c.model || c.effort) st.tasks[t.id] = c; else delete st.tasks[t.id];
@@ -151,8 +157,21 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
     return raw;
   }
 
-  const view = () => ({ tasks: TASKS.map((t) => ({ ...t, set: st.tasks[t.id] || { model: '', effort: '' }, uses: pick(t.id) })),
-    default: st.default, backup: st.backup || { model: '', effort: '' }, clippy: { model: (st.clippy && st.clippy.model) || '', resolved: clippyModel() }, fallbackModel, models: models() });
+  function pureSlotView(slot) {
+    const raw = (st[slot] && st[slot].model) || '';
+    return { model: raw, resolved: slot === 'clippy' && (!raw || raw.startsWith('magpie:')) ? clippyModel() : describePureSlot(slot, raw) };
+  }
+
+  const view = () => ({
+    tasks: TASKS.map((t) => ({ ...t, set: st.tasks[t.id] || { model: '', effort: '' }, uses: pick(t.id) })),
+    default: st.default,
+    backup: st.backup || { model: '', effort: '' },
+    clippy: pureSlotView('clippy'),
+    l3Judge: pureSlotView('l3Judge'),
+    hpcDiag: pureSlotView('hpcDiag'),
+    fallbackModel,
+    models: models(),
+  });
   return { pick, set, view, models, clippyModel, TASKS };
 }
 

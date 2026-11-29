@@ -6,6 +6,7 @@
 'use strict';
 const { createGoogleAiKey, runGoogleAi } = require('./ai/google-ai-api');
 const { pickFastGoogleModel, pickFastMagpieModel } = require('./mesh-sugon-advisor');
+const { parsePureModelSpec, readPureSlot, callPureSpec } = require('./ai/pure-api');
 
 const JUDGE_SCHEMA = {
   type: 'object',
@@ -101,6 +102,7 @@ async function judgeL3Stall({
   googleAiKey = null,
   runGoogleAiFn = runGoogleAi,
   magpie = null,
+  preferredModel = '',
   timeoutMs = 25000,
 } = {}) {
   const cap = Math.max(1, Math.min(20, Math.trunc(Number(maxAutoJudge) || 5)));
@@ -124,6 +126,16 @@ async function judgeL3Stall({
   let provider = '';
   let model = '';
 
+  const slot = preferredModel ? parsePureModelSpec(preferredModel) : readPureSlot(dataDir, 'l3Judge');
+  if (slot.provider === 'rule-only') {
+    return {
+      ...fallback,
+      viaLlm: false,
+      provider: 'rule-only',
+      model: '',
+    };
+  }
+
   const normalizeVerdict = (raw) => {
     const v = String(raw && raw.verdict || '').trim().toUpperCase();
     if (!['CONTINUE', 'DONE', 'ESCALATE'].includes(v)) return null;
@@ -134,23 +146,51 @@ async function judgeL3Stall({
     return { verdict: v, reason, followupPrompt };
   };
 
+  const prompt = buildJudgePrompt({ project, masterLastOutput, boardEntries, autoJudgeCount: count, maxAutoJudge: cap });
+
+  // 0. User-configured explicit pure-API model override (AI 与额度 › 模型路由与能力池)
+  if (slot.provider !== 'auto') {
+    try {
+      const explicitRes = await callPureSpec({
+        spec: slot,
+        dataDir,
+        prompt,
+        schema: JUDGE_SCHEMA,
+        egress,
+        magpie,
+        googleAiKey,
+        runGoogleAiFn,
+        timeoutMs,
+      });
+      const norm = normalizeVerdict(explicitRes && explicitRes.data);
+      if (norm) {
+        result = norm;
+        viaLlm = true;
+        provider = explicitRes.provider;
+        model = explicitRes.model;
+      }
+    } catch {
+      model = '';
+    }
+  }
+
   // 1. Prefer Google AI Studio (zero Magpie quota cost)
   let gKey = '';
   let gModels = [];
-  if (googleAiKey && typeof googleAiKey.get === 'function') {
-    gKey = googleAiKey.get() || '';
-    gModels = typeof googleAiKey.models === 'function' ? googleAiKey.models() : [];
-  } else if (dataDir) {
-    try {
-      const store = createGoogleAiKey({ dataDir });
-      gKey = store.get() || '';
-      gModels = store.models();
-    } catch {}
+  if (!viaLlm) {
+    if (googleAiKey && typeof googleAiKey.get === 'function') {
+      gKey = googleAiKey.get() || '';
+      gModels = typeof googleAiKey.models === 'function' ? googleAiKey.models() : [];
+    } else if (dataDir) {
+      try {
+        const store = createGoogleAiKey({ dataDir });
+        gKey = store.get() || '';
+        gModels = store.models();
+      } catch {}
+    }
   }
 
-  const prompt = buildJudgePrompt({ project, masterLastOutput, boardEntries, autoJudgeCount: count, maxAutoJudge: cap });
-
-  if (gKey && typeof runGoogleAiFn === 'function') {
+  if (!viaLlm && gKey && typeof runGoogleAiFn === 'function') {
     try {
       model = pickFastGoogleModel(gModels);
       const llmRes = await runGoogleAiFn({

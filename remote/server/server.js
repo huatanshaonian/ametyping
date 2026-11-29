@@ -241,8 +241,8 @@ const withAgenda = (n) => google.agenda().then((today) => ({ ...n, today: { ...t
 // the conversations' full-text index (SQLite, data/search.db): follows what the store writes; built in the background
 const searchIndex = searchIdx.open({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), log: console.log });
 if (searchIndex) store.onAppend((f) => searchIndex.touched(f));
-// derived vector index (SQLite, data/vectors.sqlite): Stage 1 conversations + Stage 2 memories; disabled if cfg.embed is absent
-embed = embedMod.open({
+// derived vector index (SQLite, data/vectors.sqlite): Stage 1 conversations + Stage 2 memories; hot-reloadable via embed-settings.json
+embed = embedMod.openManaged({
   cfg: cfg.embed,
   dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'),
   searchIndex,

@@ -35,7 +35,7 @@ function normalizeOpts(arg) {
     if (arg === 'roles') return { tab: 'skills', sub: 'roles' };
     if (arg === 'pools') return { tab: 'models', sec: 'pools' };
     if (arg === 'opencode' || arg === 'apis') return { tab: 'clients', sec: arg };
-    if (arg === 'clippy') return { tab: 'models', sec: 'clippy' };
+    if (arg === 'clippy' || arg === 'l3Judge' || arg === 'hpcDiag' || arg === 'embed') return { tab: 'models', sec: arg };
     return { tab: 'quota' };
   }
   if (typeof arg === 'object') return { tab: arg.tab || 'quota', ...arg };

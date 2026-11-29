@@ -4,6 +4,10 @@ const path=require('path');
 const crypto=require('crypto');
 const {normalize,documentId}=require('./normalize');
 const {createGoogleAiKey,runGoogleAi}=require('../ai/google-ai-api');
+const {createDeepseekKey,runDeepseek}=require('../ai/deepseek-api');
+const {createApiKey}=require('../ai/api-key');
+const {runApi,plain}=require('../ai/anthropic-api');
+const {parsePureModelSpec,callPureSpec}=require('../ai/pure-api');
 const norm=p=>String(p||'').replace(/\\/g,'/').replace(/\/$/,'');
 const canonical=p=>/^[A-Za-z]:/.test(p)?norm(p).toLowerCase():norm(p);
 const isSubOrParent=(a,b)=>{const ca=canonical(a),cb=canonical(b);return !!ca&&!!cb&&(ca===cb||ca.startsWith(cb+'/')||cb.startsWith(ca+'/'));};
@@ -145,17 +149,25 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
     }catch{return DEFAULT_MODEL;}
   }
 
-  // Unified AI caller supporting Google AI Studio API (if key configured) and Magpie with automatic fallback on 403/429
+  // Unified AI caller supporting Magpie, Google AI Studio, DeepSeek API, Claude API & NAS API Aliases with automatic fallback on 403/429/502/503
   async function callModel({model='',prompt,schema,timeoutMs=180000}){
     const chosen=model||resolveDefaultModel()||DEFAULT_MODEL;
-    const gKey=createGoogleAiKey({dataDir});
-    if(String(chosen||'').startsWith('google:')){
-      if(!gKey.has())throw Error('尚未配置 Google AI Studio API key（请打开控制面板 → AI 模型 → Google AI Studio API）');
-      return runGoogleAi({key:gKey.get(),model:String(chosen).slice(7)||'gemini-2.5-pro',prompt,schema,egress,timeoutMs});
-    }
+    const spec=parsePureModelSpec(chosen);
     const mp=typeof getMagpie==='function'?getMagpie():null;
+
+    // Direct non-Magpie channels explicitly selected by the user
+    if(spec.provider==='google'||spec.provider==='deepseek'||spec.provider==='claude-api'||spec.provider==='claude-alias'){
+      try{
+        const direct=await callPureSpec({spec,dataDir,prompt,schema,egress,magpie:mp,timeoutMs});
+        return direct.data;
+      }catch(e){
+        // Surface missing-key or config errors immediately so the user knows why the chosen channel didn't run
+        if(!/HTTP (?:403|429|502|503)|触发速率或配额限制|额度用完了|连接失败|超时|没有回应/.test(e.message))throw e;
+      }
+    }
+
     const candidates=[];
-    if(chosen)candidates.push(chosen);
+    if(spec.provider==='magpie'&&spec.model)candidates.push(spec.model);
     for(const fm of FALLBACK_MAGPIE_MODELS)if(!candidates.includes(fm))candidates.push(fm);
 
     let lastErr=null;
@@ -166,18 +178,35 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
           return await mp.run({model:cand,prompt,schema,timeoutMs});
         }catch(e){
           lastErr=e;
-          // Only fallback on 403 / 429 / model unavailable
           if(!/HTTP (?:403|429|502|503)|没有提供所选模型|暂不可读/.test(e.message))throw e;
         }
       }
     }
-    // If Magpie failed or is unavailable and user configured Google AI Studio API key, use it as fallback!
+    // Fallback across configured direct API keys (Google AI Studio -> DeepSeek -> Claude API)
+    const gKey=createGoogleAiKey({dataDir});
     if(gKey.has()){
-      const gModels=gKey.models();
-      const gm=(gModels[0]&&gModels[0].model)||'gemini-2.5-pro';
-      return runGoogleAi({key:gKey.get(),model:gm,prompt,schema,egress,timeoutMs});
+      try{
+        const gModels=gKey.models();
+        const gm=(gModels[0]&&gModels[0].model)||'gemini-2.5-pro';
+        return await runGoogleAi({key:gKey.get(),model:gm,prompt,schema,egress,timeoutMs});
+      }catch(e){lastErr=e;}
     }
-    throw lastErr||Error('Magpie 与 Google AI Studio 均未就绪');
+    const dsKey=createDeepseekKey({dataDir});
+    if(dsKey.has()){
+      try{
+        const ds=dsKey.get();
+        const r=await runDeepseek({key:ds.key,base:ds.base,model:ds.model||'deepseek-chat',prompt:plain(prompt),schema,
+          systemPrompt:'你是严谨的科研与工程智能助手。只输出符合指定 JSON Schema 的合法 JSON 对象，不输出任何额外解释。',egress,timeoutMs});
+        return r.data;
+      }catch(e){lastErr=e;}
+    }
+    const cKey=createApiKey({dataDir});
+    if(cKey.has()){
+      try{
+        return await runApi({key:cKey.get(),model:'claude-sonnet-5-5',prompt,schema,egress,timeoutMs});
+      }catch(e){lastErr=e;}
+    }
+    throw lastErr||Error('Magpie 与各直连 API（Google / DeepSeek / Claude）均未就绪');
   }
 
   function list(project){

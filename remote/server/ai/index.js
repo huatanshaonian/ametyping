@@ -18,12 +18,12 @@ const { createGoogleAiKey, checkGoogleKey } = require('./google-ai-api');
 const { createDeepseekKey, checkDeepseekKey } = require('./deepseek-api');
 
 // codex / claude: { bin, pathPrefix, timeoutMs }; apiBase: another address for the Claude API (tests)
-function createAi({ dataDir, codex, claude = { bin: 'claude' }, egress, fallbackModel, codexHome, claudeHome, apiBase = '', googleBase = '', claudeApis = null, machine = 'nas', magpie = null, log = () => {}, audit = () => {} }) {
+function createAi({ dataDir, codex, claude = { bin: 'claude' }, egress, fallbackModel, codexHome, claudeHome, apiBase = '', googleBase = '', claudeApis = null, machine = 'nas', magpie = null, embed = null, log = () => {}, audit = () => {} }) {
   const apiKey = createApiKey({ dataDir });
   const googleKey = createGoogleAiKey({ dataDir });
   const deepseekKey = createDeepseekKey({ dataDir });
-  const settings = createAiSettings({ dataDir, fallbackModel, codexHome, claudeHome, claudeApis, machine, magpie, googleAi: googleKey });
-  const asker = createAsk({ codex, claude, api: { key: apiKey.get, base: apiBase, timeoutMs: codex.timeoutMs }, googleAi: { key: googleKey.get, base: googleBase, timeoutMs: codex.timeoutMs }, egress, pick: settings.pick, claudeApis, machine, magpie, log });
+  const settings = createAiSettings({ dataDir, fallbackModel, codexHome, claudeHome, claudeApis, machine, magpie, googleAi: googleKey, deepseekAi: deepseekKey });
+  const asker = createAsk({ codex, claude, api: { key: apiKey.get, base: apiBase, timeoutMs: codex.timeoutMs }, googleAi: { key: googleKey.get, base: googleBase, timeoutMs: codex.timeoutMs }, deepseek: deepseekKey, egress, pick: settings.pick, claudeApis, machine, magpie, log });
   // the key as last tried against the API: { at, ok, error }
   let checked = null, googleChecked = null, deepseekChecked = null;
   async function apiStatus(check) {
@@ -68,7 +68,21 @@ function createAi({ dataDir, codex, claude = { bin: 'claude' }, egress, fallback
     if (req.method === 'GET' && p === '/api/ai/api') { json(res, 200, await apiStatus(url.searchParams.get('check') === '1')); return true; }
     if (req.method === 'GET' && p === '/api/ai/google') { json(res, 200, await googleStatus(url.searchParams.get('check') === '1')); return true; }
     if (req.method === 'GET' && p === '/api/ai/deepseek') { json(res, 200, await deepseekStatus(url.searchParams.get('check') === '1')); return true; }
+    if (req.method === 'GET' && p === '/api/ai/embed') {
+      if (!embed || typeof embed.configView !== 'function') { json(res, 200, { ok: true, enabled: false, configured: false }); return true; }
+      json(res, 200, await embed.configView({ check: url.searchParams.get('check') === '1' }));
+      return true;
+    }
     if (req.method !== 'POST') return false;
+    if (p === '/api/ai/embed') {
+      if (!embed || typeof embed.configure !== 'function') { json(res, 200, { ok: false, msg: '当前运行环境不支持在线配置向量服务' }); return true; }
+      let d = {}; try { d = JSON.parse(await readBody(req, 8192)); } catch {}
+      if (d.syncNow !== true && !fresh()) { json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' }); return true; }
+      const r = embed.configure(d);
+      if (r.ok && d.syncNow !== true) audit(d.remove ? 'ai-embed-removed' : d.rebuild ? 'ai-embed-rebuild' : 'ai-embed-set', ip);
+      json(res, 200, { ...r, embed: r.ok ? await embed.configView({ check: !d.remove && d.enabled !== false && !d.syncNow }) : undefined });
+      return true;
+    }
     if (p === '/api/ai/api/key') {
       if (!fresh()) { json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' }); return true; }
       let d = {}; try { d = JSON.parse(await readBody(req, 4096)); } catch {}

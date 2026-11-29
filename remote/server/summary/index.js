@@ -46,7 +46,7 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
   const egress = Array.isArray(cfg.proxies) && cfg.proxies.length ? createEgress({ proxies: cfg.proxies, log }) : null;
   // which model / effort each job uses and the backup, asking Codex or Claude Code, both kept up to date
   // (控制面板 → AI 模型); cfg.codexHome / cfg.claudeHome: tests
-  const ai = createAi({ dataDir: path.dirname(dir), codex, claude, egress, fallbackModel: codex.model, codexHome: cfg.codexHome, claudeHome: cfg.claudeHome, apiBase: cfg.claudeApiBase, claudeApis, magpie, machine: 'nas', log, audit });
+  const ai = createAi({ dataDir: path.dirname(dir), codex, claude, egress, fallbackModel: codex.model, codexHome: cfg.codexHome, claudeHome: cfg.claudeHome, apiBase: cfg.claudeApiBase, claudeApis, magpie, embed, machine: 'nas', log, audit });
   const gen = createGenerator({ store, reports, classify: createClassifier(cfg.categories), ask: ai.ask, resumeCmd, log,
     artifacts, todos, calendar, harness, backupBytes: (cfg.backupMaxMB != null ? +cfg.backupMaxMB : 5) * 1e6 });
   const weekly = createWeekly({ reports, ask: gen.ask, todos, log });

@@ -96,10 +96,15 @@ Windose 桌面右下角常驻的经典 Office 97 回形针助手（`Clippy`）�
 
 - **前端组件**：`remote/public/js/apps/clippy.js`（气泡主体、拖拽限位、五档问答渲染）、`remote/public/js/apps/clippy-slash.js`（`/` 二级联想菜单、本地秒回视图、代办确认卡执行器、安静小胶囊监控）
 - **样式定义**：`remote/public/css/projects.css`（`.clippy-*` 区段，100% 采用 `remote/public/css/tokens.css` 中的 `--clippy-*` 语义变量）
-- **后端引擎**：`remote/server/research/clippy-omni.js`（全域检索池、Gemini/OpenAI 严格兼容 `ASSISTANT_SCHEMA`、动作清洗器）、`remote/server/research/service.js`
+- **后端引擎**：`remote/server/research/clippy-omni.js`（全域检索池、Gemini/OpenAI/Anthropic 严格兼容 `ASSISTANT_SCHEMA`、动作清洗器）、`remote/server/ai/pure-api.js`（统一五通道纯 HTTP 结构化模型调用：Magpie / Google AI Studio / DeepSeek API / Claude 官方 API / NAS API 别名，支持 Clippy、L3 裁判与超算报错诊断独立选型与故障降级）、`remote/server/research/service.js`
+- **模型与向量配置面板**：打开 `AI 与额度 › 模型路由与能力池`（或点击 Clippy 气泡右上角设置按钮），可随时切换 Clippy、L3 裁判、超算诊断的模型通道，并在线热重载向量检索 Embedding 服务：
+
+![Clippy 与纯 API 守护模型面板](img/ai-pure-models.png)
+
 - **自动化测试**：
   ```powershell
   node remote/test/check-static.js
-  node --test remote/test/clippy-omni.test.js
+  node --test remote/test/clippy-omni.test.js remote/test/ai-pure-embed.test.js
   node remote/test/e2e-research.js
+  node remote/test/e2e-ai.js
   ```
