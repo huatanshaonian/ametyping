@@ -5,7 +5,6 @@ import { h, zoom } from '../util.js';
 import { post } from '../net.js';
 import { open as openExplorer } from './explorer.js';
 import {
-  SLASH_COMMANDS,
   matchSlashSuggestions,
   renderActionCards,
   createSlashRunner,
@@ -180,7 +179,13 @@ function createClippyWidget() {
   // Compact top bar inside balloon without any title/name text
   const topBar = h('div', { class: 'clippy-top-bar' }, scopeSelect, projSelect, h('span', { style: 'margin-left:auto' }), modelBtn, closeBtn);
   const bodyArea = h('div', { class: 'clippy-body' });
-  const slashSuggestBar = h('div', { class: 'clippy-slash-suggest', hidden: true });
+  const slashMenuEl = h('div', { class: 'clippy-slash-menu', hidden: true });
+  const slashListEl = h('div', { class: 'clippy-slash-list' });
+  const slashHeadEl = h('div', {
+    class: 'clippy-slash-head',
+    text: '↑↓ 选择 · Tab 补全 · Enter 执行 · Esc 关闭',
+  });
+  slashMenuEl.append(slashHeadEl, slashListEl);
 
   const qInput = h('input', {
     class: 'field clippy-input',
@@ -194,53 +199,171 @@ function createClippyWidget() {
     onclick: () => submitQuestion(qInput.value),
   });
 
+  let slashItems = [];
+  let slashIdx = 0;
+  let slashQueryKey = '';
+
   function hideSlashHint() {
-    slashSuggestBar.hidden = true;
-    slashSuggestBar.replaceChildren();
+    slashMenuEl.hidden = true;
+    slashItems = [];
+    slashIdx = 0;
+    slashQueryKey = '';
+    slashListEl.replaceChildren();
+  }
+
+  function renderSlashRows() {
+    slashListEl.replaceChildren(
+      ...slashItems.map((item, i) => {
+        const row = h('div', {
+          class: 'clippy-sl-row' + (i === slashIdx ? ' is-active' : ''),
+          dataset: { idx: String(i) },
+        },
+          h('b', { class: 'clippy-sl-cmd' },
+            item.label,
+            item.argHint ? h('em', { class: 'clippy-sl-arg', text: ' ' + item.argHint }) : null
+          ),
+          h('span', { class: 'clippy-sl-desc', text: item.desc || '' }),
+          item.tag ? h('i', { class: 'clippy-sl-tag', text: item.tag }) : null
+        );
+        row.addEventListener('pointerenter', () => {
+          if (slashIdx === i) return;
+          slashIdx = i;
+          for (const [k, el] of [...slashListEl.children].entries()) {
+            el.classList.toggle('is-active', k === slashIdx);
+          }
+        });
+        row.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          acceptSlashItem(i, 'enter');
+        });
+        return row;
+      })
+    );
+    const activeRow = slashListEl.children[slashIdx];
+    if (activeRow && typeof activeRow.scrollIntoView === 'function') {
+      activeRow.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function syncSlashHint() {
-    const raw = qInput.value.trim();
-    if (viewMode === 'welcome' && raw === '/') {
+    const val = qInput.value;
+    if (qInput.disabled || !val.replace(/^\s+/, '').startsWith('/')) {
       hideSlashHint();
       return;
     }
-    const matches = matchSlashSuggestions(qInput.value);
+    const matches = matchSlashSuggestions(val, ctx);
     if (!matches.length) {
       hideSlashHint();
       return;
     }
-    slashSuggestBar.hidden = false;
-    slashSuggestBar.replaceChildren(
-      ...matches.map((item) => h('button', {
-        class: 'clippy-slash-btn',
-        type: 'button',
-        title: item.desc,
-        text: item.short,
-        onclick: () => {
-          const curVal = qInput.value.trim();
-          if (item.takesArg && !curVal.includes(' ')) {
-            qInput.value = '/open ';
-            hideSlashHint();
-            runSlash('/open');
-            qInput.focus();
-          } else {
-            const cmdToRun = (item.takesArg && curVal.toLowerCase().startsWith(item.cmd)) ? curVal : item.cmd;
-            qInput.value = '';
-            hideSlashHint();
-            runSlash(cmdToRun);
-          }
-        },
-      }))
-    );
+    const nextKey = val.trimStart().toLowerCase();
+    if (nextKey !== slashQueryKey) {
+      slashIdx = 0;
+      slashQueryKey = nextKey;
+    } else if (slashIdx >= matches.length) {
+      slashIdx = 0;
+    }
+    slashItems = matches;
+    slashMenuEl.hidden = false;
+    renderSlashRows();
+  }
+
+  function acceptSlashItem(index, triggerKey = 'enter') {
+    const item = slashItems[index];
+    if (!item) return false;
+
+    if (item.kind === 'open-target' && item.target) {
+      if (triggerKey === 'tab') {
+        qInput.value = item.fillText;
+        qInput.setSelectionRange(qInput.value.length, qInput.value.length);
+        hideSlashHint();
+        qInput.focus();
+        return true;
+      }
+      qInput.value = '';
+      hideSlashHint();
+      balloonOpen = true;
+      syncVisibility();
+      viewMode = 'slash';
+      if (!busy) playOnce('processing', 1500);
+      slashRunner.openDirectTarget(item.target);
+      return true;
+    }
+
+    if (item.kind === 'scope-target' && item.scopeValue) {
+      if (triggerKey === 'tab') {
+        qInput.value = item.fillText;
+        qInput.setSelectionRange(qInput.value.length, qInput.value.length);
+        hideSlashHint();
+        qInput.focus();
+        return true;
+      }
+      qInput.value = '';
+      hideSlashHint();
+      runSlash(`/scope ${item.scopeValue}`);
+      return true;
+    }
+
+    // Stage 1 command item
+    const curTrim = qInput.value.trimStart();
+    const hasSpace = curTrim.includes(' ');
+    if (triggerKey === 'tab' || (item.takesArg && !hasSpace)) {
+      qInput.value = item.cmd + (item.takesArg ? ' ' : '');
+      qInput.setSelectionRange(qInput.value.length, qInput.value.length);
+      qInput.focus();
+      if (item.takesArg) syncSlashHint();
+      else hideSlashHint();
+      return true;
+    }
+
+    const cmdToRun = (hasSpace && curTrim.toLowerCase().startsWith(item.cmd)) ? curTrim.trim() : item.cmd;
+    qInput.value = '';
+    hideSlashHint();
+    runSlash(cmdToRun);
+    return true;
   }
 
   qInput.addEventListener('input', syncSlashHint);
+  qInput.addEventListener('click', syncSlashHint);
+  qInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (document.activeElement !== qInput) hideSlashHint();
+    }, 150);
+  });
   qInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !slashSuggestBar.hidden) {
-      e.stopPropagation();
-      hideSlashHint();
-      return;
+    if (!slashMenuEl.hidden && !e.isComposing && slashItems.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        slashIdx = (slashIdx + (e.key === 'ArrowDown' ? 1 : slashItems.length - 1)) % slashItems.length;
+        renderSlashRows();
+        return;
+      }
+      if (e.key === 'Tab' && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        acceptSlashItem(slashIdx, 'tab');
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const typed = qInput.value.trim();
+        const active = slashItems[slashIdx];
+        // If user typed "/open something" and hasn't navigated away from raw text, allow Enter on highlighted stage-2 match!
+        if (active) {
+          acceptSlashItem(slashIdx, 'enter');
+        } else {
+          submitQuestion(typed);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        hideSlashHint();
+        return;
+      }
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -264,8 +387,8 @@ function createClippyWidget() {
     if (!busy && viewMode === 'welcome') renderWelcome();
   });
 
-  const inputBar = h('div', { class: 'clippy-input-bar' }, qInput, askBtn);
-  const balloon = h('div', { class: 'clippy-balloon is-collapsed' }, topBar, bodyArea, slashSuggestBar, inputBar);
+  const inputBar = h('div', { class: 'clippy-input-bar' }, slashMenuEl, qInput, askBtn);
+  const balloon = h('div', { class: 'clippy-balloon is-collapsed' }, topBar, bodyArea, inputBar);
   const root = h('div', { class: 'clippy-root' }, balloon, characterBox);
 
   let pillMonitor = null;
@@ -278,6 +401,20 @@ function createClippyWidget() {
       else renderWelcome();
     },
     onAsk: (sampleQ) => submitQuestion(sampleQ),
+    onChangeScope: async (nextScope) => {
+      scope = nextScope;
+      userPickedScope = true;
+      if (scope === 'project' && !ctx.projects.length) {
+        await ensureProjectsLoaded();
+      }
+      syncScopeUI();
+    },
+    onClearHistory: () => {
+      history = [];
+      lastAnswer = null;
+      playOnce('wave', 1800);
+      renderWelcome();
+    },
     onQueueSnapshot: (qRes) => {
       if (pillMonitor) pillMonitor.ingestQueueSnapshot(qRes);
     },
@@ -540,7 +677,7 @@ function createClippyWidget() {
     }
     // omni
     return {
-      greet: '全域助手已就绪：联合检索项目、文献、日报邮件与长期记忆，也可生成待办/记忆/算力预览卡，或点上方 / 指令秒查状态。',
+      greet: '全域助手已就绪：联合检索项目、文献、日报邮件与长期记忆，也可生成待办/记忆/算力预览卡。输入 / 呼出指令菜单（/gpu · /quota · /todo · /open · /scope）。',
       starters: [
         '总结最近三天日报进展，并把未完成的遗留项生成重要计划预览卡',
         '结合文献库与项目实验，高频渐近积分在非多项式曲面上有哪些已知限制与页码依据？',
@@ -550,24 +687,11 @@ function createClippyWidget() {
     };
   }
 
-  function renderSlashShortcutBar() {
-    return h('div', { class: 'clippy-slash-bar' },
-      ...SLASH_COMMANDS.map((c) => h('button', {
-        class: 'clippy-slash-btn',
-        type: 'button',
-        title: c.desc,
-        text: c.short,
-        onclick: () => runSlash(c.cmd),
-      }))
-    );
-  }
-
   function renderWelcome() {
     viewMode = 'welcome';
     syncScopeUI();
     const { greet, starters } = welcomeConfigForScope();
     bodyArea.replaceChildren(...[
-      renderSlashShortcutBar(),
       ctx.changedCount > 0 && typeof ctx.onUpdateOverview === 'function' ? h('button', {
         class: 'clippy-update-alert',
         type: 'button',

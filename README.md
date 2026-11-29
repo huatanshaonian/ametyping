@@ -1,142 +1,194 @@
-# AmeTyping · 糖糖敲键盘桌宠 + Windose 远程桌面
+# AmeTyping · 糖糖敲键盘桌宠 + Windose 跨机科研与协同远程桌面
 
-A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん) from *NEEDY GIRL OVERDOSE* types along with you — plus an optional self-hosted, Win98-styled web desktop to watch and drive your Claude Code / Codex / OpenCode / Antigravity (`agy`) / Kiro CLI (`kiro-cli`) sessions on every machine you own.
+A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん) from *NEEDY GIRL OVERDOSE* types along with you — paired with a self-hosted, Win98 / Windose-styled web desktop over Tailscale to monitor, orchestrate, archive, and drive **Claude Code / Codex / OpenCode / Antigravity (`agy`) / Kiro CLI (`kiro-cli`)** sessions, GPU HPC queues, Zotero literature deep-reading, and unified 3-tier agent memories across every machine you own.
 
-这个仓库有两部分，可以只用第一部分：
+仓库由两大部分组成（可仅独立运行桌宠，也可连入群晖 NAS 组成完整跨机工作台）：
 
-1. **糖糖桌宠（Windows）**：Q 版糖糖坐在 75% 键盘后面，你按哪个键她就敲哪个键；可选接入 Claude Code / Codex / OpenCode / Antigravity (`agy`)，在她下面的 Windose 风格面板里看各会话的进度、处理权限确认、直接回复。
-2. **Windose 远程桌面（自托管网页）**：在手机或别的电脑上打开一个 Win98 风格的桌面，看每台机器上的会话、完整对话（长期存档）、浏览文件（Markdown 连同里面的图片）、远程回复 / 审批 / 在指定文件夹启动 Claude、Codex、OpenCode、Antigravity (`agy`) 或 Kiro CLI (`kiro-cli`)。Linux 机器用无头服务代替糖糖。
+1. **糖糖桌宠（Windows）与 Linux/Windows 无头服务**：Q 版糖糖坐在 75% 键盘后实时跟随按键敲击，下方折叠面板实时展示本机五大 AI 编程工具进度、双向权限审批卡片与无焦点回复；服务器与算力机使用轻量无头服务（`headless/`）提供同构控制接口。
+2. **Windose 远程桌面（群晖 NAS 自托管网页）**：经 Tailscale 私网在电脑或手机浏览器打开经典复古桌面，集成 **Clippy 全域助手、糖糖看板、AmeMesh 多机多 Agent 协同拓扑、Mini-Slurm 算力与云超算调度、Fleet 设备与工具批量升级、Magpie AI 额度与模型池路由、Zotero 文献深读与核验库、三层长期记忆与向量检索、自动研发日报/周报/邮件/日程/重要计划**。
 
-## 糖糖桌宠
+---
 
-到 [Releases](../../releases) 下载 `AmeTyping-portable.exe` 双击运行（单文件便携版，首次启动要解压，会慢几秒）。
+## 系统整体架构
 
-- **跟着你打字**：全局键盘钩子，按键映射到 GravaStar 75% 配列上的对应键；双手按指法分区，组合键会一只手按住修饰键。
-- **表情与小动作**：打字速度、退格、回车、空闲都会改变表情；空闲时眼睛跟着鼠标，偶尔打哈欠、喝茶，久了会睡着。点她一下会脸红，**双击打开 Windose 网页**。
-- **v0.2 新增（来自上游）**：完整跪坐身体（键盘放在腿上）、前发单独摆动、摸头（鼠标在头顶来回划）、深夜犯困 / 久别招手 / 连续工作 90 分钟劝休息（托盘可关）、敲 `kangel` 变身超天酱（托盘可常驻）、面板可折叠成 P 酱（点 P 酱展开）。托盘「调试信息」会显示当前表情和触发原因。
-- **窗口**：透明区域逐像素鼠标穿透；拖动本体移动，拖右下角缩放；托盘菜单：大小、朝向、键帽主题、面板模式、提示音、允许远程控制、休息提醒、天使模式、鼠标穿透、触屏模式、检查更新（`git pull`、必要时 `npm install`、重启 agent 和糖糖）、开机自启。触屏设备请勾「触屏模式」：逐像素穿透靠鼠标悬停来判断，手指没有悬停，第一下会点穿；勾上后窗口按她的轮廓接收点按（轮廓外照样穿透），手指可以直接摸她、拖右下角缩放、点 P 酱；手指在她身上来回摸是摸头；按住不动半秒（她会点一下头）再拖才是移动她。
-- **隐私**：键盘钩子只读取键码（哪个物理键），不记录、不上传输入的文字；面板只监听本机 `127.0.0.1:3940`。
-
-### Claude Code / Codex / OpenCode / Antigravity 面板
-
-Claude Code、Codex 与 Antigravity (`agy`) 的 hook（以及 OpenCode 插件）把会话事件发给糖糖，她下面的面板显示会话列表与进度：
-
-- **面板模式**（托盘）：弹出进度（有动静时弹出、停下后收起）／常驻对话（完整对话 + 回复框）／关闭（只在 Windose 网页里看）。
-- **权限确认卡片**：显示工具、目录、命令或文件与完整参数，「允许」「拒绝」（Codex 与 Antigravity 另有「在终端中处理」）。Claude Code 与 Antigravity 在等待卡片的同时终端里也会问，任意一边回答即可；卡片最多等约 60 分钟，超时交回终端。
-- **回复**：会话在终端里就直接打进终端（`WriteConsoleInput`，不抢焦点）；会话已关闭则用 `claude -p --resume` 后台续上；IDE / 桌面 App 里的会话只能看；有待确认时回复会被拦下。Codex CLI 和 Antigravity (`agy`) 的会话同样可以回复（已关闭的分别用 `codex exec resume` / `agy --conversation <id> -p` 续上），面板里显示完整对话；Linux 上的 Claude Code / Codex / Antigravity 在 tmux 中运行即可从看板回复、按键和查看画面。OpenCode 通过它自己的会话 API 回复与审批，不需要终端或 tmux。
-
-安装 hook：`node headless/install-hooks.js`（合并进 `~/.claude/settings.json`，原文件先备份，`--remove` 可移除）；Codex：`node install-codex-hooks.js`，再在 Codex 里用 `/hooks` 信任；`node install-codex-hooks.js --remove` 可移除。Codex 的 hooks、对话、标题和技能均支持自定义 `CODEX_HOME`。OpenCode：`node install-opencode-plugin.js`（写进 `~/.config/opencode/opencode.json` 的 `plugins`，原文件先备份，`--remove` 可移除；不需要 hook 进程）。Antigravity (`agy`)：`node install-agy-hooks.js`（写进 `~/.gemini/config/hooks.json` 的 `"ametyping"` 顶层分组，原文件先备份，`--remove` 可移除，支持 `$AGY_CONFIG_DIR` 和 `$AGY_HOME`）。Kiro CLI（`kiro-cli`）：`node install-kiro-hooks.js`（把 hook 写进 agent 配置 `~/.kiro/agents/default.json` 的 `hooks` 字段，保留原有 object/array 格式与其它 hook，原文件先备份；可传 agent 名或配置文件路径，`--remove` 可移除，支持 `$KIRO_HOME`）。一键部署脚本（见下）会自动做这些。
-
-OpenCode 用 OpenCode 自己的 server 插件接入：会话事件、完整对话、权限确认和回复都走它的 API，**不读终端画面，也不用往终端里打字**。回复在面板/看板里直接发给会话（多行原样送达）；已关闭的会话用 `opencode run --auto` 续上；权限卡片和 OpenCode 终端里的提示同时有效；它没有终端按键/画面，对话直接在看板里看。功能对照、协议和验证方法见 [OpenCode 支持说明](docs/opencode-support.md)。
-
-Codex 与 Claude Code 一样支持桌宠进度、完整对话与存档、终端回复和按键、后台续聊、远程新建与恢复会话。Codex 另支持子代理状态、压缩进度、计划模式、`/` 命令提示与 `$` 技能提示；服务重启后自动接回曾通过 hooks 识别的仍在运行的 Codex 会话。权限按钮打开 Codex 自己的 `/permissions` 菜单。功能对照、协议差异和验证方法见 [Codex 支持说明](docs/codex-support.md)。
-
-OpenCode 同样支持桌宠进度、完整对话与存档、远程回复、权限卡片、后台续聊、远程新建与恢复会话；它的回复和审批通过会话 API（不是终端输入），因此在 Windows 和 Linux 上都不需要 tmux 或控制台注入。会话徽标是 OpenCode 标志加当前模型厂商的标志（DeepSeek、Claude、OpenAI、Gemini、Qwen、Kimi、GLM 等，切换模型会跟着变）。见 [OpenCode 支持说明](docs/opencode-support.md)。
-
-Antigravity (`agy`) 支持桌宠进度、完整对话（含 `transcript.jsonl` / `transcript_full.jsonl` 按行智能回填截断字段与 `THINKING` 推理链折叠展示）、`brain/<id>/` 产物预览（`implementation_plan.md`、`walkthrough.md`、`task.md` 等）、子代理层级追踪（`.system_generated/subagents/*.json`）、`ask_question` 交互问答卡片、终端回复和按键、`agy --conversation <id> -p` 后台续聊、远程新建与恢复会话，以及 `GEMINI.md` / `.agents/rules/*.md` 记忆同步与完整字节存档。会话徽标显示 Antigravity 标志加当前模型厂商标志。功能对照、协议差异和验证方法见 [Antigravity 支持说明](docs/agy-support.md)。
-
-Kiro CLI (`kiro-cli`) 支持桌宠进度、完整对话（读取 `~/.kiro/sessions/cli/{id}.jsonl`，工具调用一行摘要、思考链与工具输出不展示）、终端回复和按键、`kiro-cli chat --resume-id <id>` 后台续聊、远程新建与恢复会话、服务重启后接回、技能提示（`~/.kiro/skills`）以及完整字节存档。会话徽标显示 Kiro 标志加当前模型厂商标志（`auto` 动态模型只显示 Kiro 标）。Kiro 的 hook 写在 agent 配置里，只有 `agentSpawn / userPromptSubmit / preToolUse / postToolUse / stop` 五个触发器：**没有 PermissionRequest hook**，所以不弹双向审批卡片（审批在 Kiro 终端处理，看板用「终端画面 + 按键」操作，或用 `--trust-all-tools` / agent 的 `allowedTools`）；子会话靠 `session_created_reason="subagent"` 识别并跳过。功能对照、协议差异和验证方法见 [Kiro 支持说明](docs/kiro-support.md)。
-
-## Windose 远程桌面
-
-```
-手机 / 电脑浏览器 ──(Tailscale)──> 群晖 DSM 反向代理 443 ──> Node 看板 127.0.0.1:8787（网页、登录、对话存档）
-                                                             127.0.0.1:8788 agent 入口 <──(Tailscale)── 各台机器的 agent
-每台机器：agent ── 127.0.0.1:3940 ── 糖糖（Windows）或无头服务（Linux）── Claude Code / Codex hooks / OpenCode 插件
+```text
+电脑 / 手机浏览器 ──(Tailscale HTTPS)──► 群晖 DSM 反向代理 443
+                                              │
+                                              ▼
+                       NAS 主服务 (remote/server, 127.0.0.1:8787 / 8788)
+          ┌──────────────────┬──────────────────┬──────────────────┬──────────────────┐
+          ▼                  ▼                  ▼                  ▼                  ▼
+   AmeMesh 协同黑板    Mini-Slurm 算力队列   Knowledge Vault    Zotero 10 文献库    Magpie 网关监控
+  (拓扑/任务/文件摆渡)  (本地GPU/Colab/曙光)  (字节存档/三层记忆)  (推送/PDF深读/核验) (额度窗口/模型池路由)
+          │                  │                  │
+          └──────────────────┴────────┬─────────┘ (Tailscale WSS 持久连接 + Fleet 自动分发)
+                                      ▼
+     各工作站 / 算力机 Agent (remote/agent) ◄── 127.0.0.1:3940 ──► 糖糖桌宠 (Win) / 无头服务 (Linux/Win)
+                                                                          ▲
+                                      ┌─────────────────┬─────────────────┼─────────────────┬──────────────┐
+                                 Claude Code          Codex           OpenCode         Antigravity      Kiro CLI
+                               (hook-relay.js)   (codex-hook.js)  (opencode-plugin)   (agy-hook.js)   (kiro-hook.js)
 ```
 
-看板只在 Tailscale 网络内可达，公网上没有入口。群晖上的 Tailscale 是用户态模式：tailnet 里访问 `100.x:端口` 会被转到群晖本机的 `127.0.0.1:端口`，所以服务只监听本机就够了。
+---
 
-### 能做什么
+## 一、糖糖桌宠与五大编程工具（Harness）接入
 
-- **桌面**：左边是当前电脑的桌面（壁纸、图标），右边「网上邻居」列出每台电脑的在线状态、会话数、待确认；底部任务栏、开始菜单、托盘音量。窗口可拖动、四边缩放、最大化；手机上窗口自动全屏。
-- **糖糖看板**（窗口应用）：所有电脑的会话，按最后活动时间倒序；Claude Code / Codex / OpenCode / Antigravity / Kiro 退出后会话仍保留为「历史」，并给出继续命令（`claude --resume` / `codex resume` / `opencode -s` / `agy --conversation` / `kiro-cli chat --resume-id`，带正确的目录）。
-- **对话存档**：实时看板继续使用精简格式；另有完整采集通路，将 Claude/Codex/Antigravity 原生记录、子会话及 OpenCode 正式导出和运行事件按原始字节存入 NAS SQLite，支持断线续传、整文件 SHA-256 校验和 OpenCode 历史接力导出。
-- **记忆与存档**：控制面板逐条管理共享全局、机器专属、项目三层记忆，支持搜索、原文对齐、API 智能去重和拆分；建议经审阅后按分组一次应用，保留来源与修订。SQLite 主库生成四种工具可读取的 Markdown，支持路径映射、备份和冲突检测。见[完整说明](docs/knowledge-vault.md)。
-- **远程回复与审批**：回复打进那台机器的终端；回复框为空时方向键 / 回车 / Esc / Tab 直接发给终端，用来操作 `/model`、`/resume` 这类菜单（触屏上显示按键条）。
-- **我的电脑**：只读浏览允许的目录（Windows 默认除 C 盘外所有盘），图片、文本（UTF-8 / GB18030）、Markdown（相对路径图片从同一文件夹取回显示）；单文件上限 100 MB，分块传输，服务器只转发不保存。
-- **在这里启动 Claude / Codex / OpenCode / Antigravity**：在文件夹里新开会话——Linux 在 tmux 里（可 `tmux attach` 接手），Windows 弹出一个命令行窗口；新文件夹的「是否信任」提示自动确认（Claude Code / Codex）。
-- **添加电脑**：网页里输入名字即生成令牌（只显示一次），并给出新设备上直接粘贴运行的安装命令；也可移除（令牌作废并断开）。
-- **显示属性 / 声音**：内置壁纸、本地图片（只存在浏览器）、从网址下载（由服务器下载保存，所有设备可选）；填充 / 适应 / 拉伸 / 居中 / 平铺；Win98 系统音效（启动、注销、待确认、完成、失败），可逐个关闭。
+到 [Releases](../../releases) 下载便携版 `AmeTyping-portable.exe` 双击运行，或从源码启动 `cd app && npm start`。
 
-### Claude Code API 入口
+- **键位与动作跟随**：全局键盘钩子按指法分区映射至 GravaStar 75% 配列（仅读取物理键码，不记录或上传任何输入文字）；支持摸头、犯困、90 分钟久坐休息提醒、敲 `kangel` 变身超天酱、折叠成 P 酱、透明区域逐像素穿透与触屏轮廓模式，**双击糖糖直接打开 Windose 网页**。
+- **本地面板与双向审批**：支持「弹出进度 / 常驻对话 / 关闭」三模式；工具权限请求与交互式提问（`AskUserQuestion` / `ask_question`）在面板与终端同步展示，任意一侧处理即刻生效。
+- **智能音效分级**：区分权限提示音、来电提问音（`ringin`）、短回合完成音（`done`）与真正长时多步/多子代理凯旋音效（`tada`）；自动识别 `/compact` 上下文压缩与后台子代理等待态，避免维护指令误触凯旋音效。
 
-每台电脑使用同一套 Claude Code 程序，共享 `~/.claude` 和 `~/.claude.json` 中的通用设置、审批规则、hooks、插件、skills、记忆与历史；API 配置分别保存在 `~/cc-environments/<入口>/settings.json`。
+### 五大 AI 编程客户端能力对照
 
-| 命令 | 配置文件 | 本机默认模型 | 网络 |
-| --- | --- | --- | --- |
-| `claude-nebula` | `cc-environments/apinebula/settings.json` | `opus` | 本机已配置代理 |
-| `claude-deepseek` | `cc-environments/deepseek/settings.json` | `deepseek-flash[1m]` | 直连 |
+| 客户端 | 接入机制与安装命令 | 实时进度 & 完整存档 | 双向权限审批卡 | 远程回复与关闭后续聊方式 | 详细文档 |
+| --- | --- | --- | --- | --- | --- |
+| **Claude Code** | `node headless/install-hooks.js` | 支持（含子代理与上下文占用） | 支持（含 Always 规则） | 终端无焦点注入 / `claude -p --resume` | 内置默认 |
+| **Codex CLI** | `node install-codex-hooks.js`（后执行 `/hooks` 信任） | 支持（含子线程、`/` 与 `$` 提示） | 支持（含转交终端） | 终端注入 / `codex exec resume` | [Codex 支持说明](docs/codex-support.md) |
+| **OpenCode** | `node install-opencode-plugin.js` | 支持（含实时厂商徽标切换） | 支持（走插件 HTTP API） | 插件 API 原样直达（无需 tmux）/ `opencode run --auto` | [OpenCode 支持说明](docs/opencode-support.md) |
+| **Antigravity (`agy`)** | `node install-agy-hooks.js` | 支持（含 `THINKING` 推理链、`brain/` 产物与子代理） | 支持（含 `ask_question` 多选卡） | 终端注入 / `agy --conversation <id> -p` | [Antigravity 支持说明](docs/agy-support.md) |
+| **Kiro CLI (`kiro-cli`)** | `node install-kiro-hooks.js` | 支持（跳过 `subagent` 噪音） | 终端内审批（看板按键辅助） | 终端注入 / `kiro-cli chat --resume-id <id>` | [Kiro 支持说明](docs/kiro-support.md) |
 
-- **看板管理**：控制面板 → Claude Code API，先选电脑，再查看或编辑该电脑的入口。密钥只在目标电脑的文件中保存，密码框留空保留原密钥；保存前自动备份到该电脑的 `cc-environments/backups`。
-- **统一启动**：本机已有的 `Start-CC.ps1`、用户自建命令和源配置保留。其他电脑由 agent 安装缺失的启动命令及统一启动器；运行覆盖文件在 `cc-environments/runtime`，不反复改写共享设置。所有入口明确加载 `user,project,local`，并使用各自默认模型。
-- **项目与续聊**：从「我的电脑」所选目录启动；终端命令默认跟随当前目录，也支持 `-ProjectDir`。`claude-deepseek --resume <会话ID>` 可换入口恢复共享历史；看板也支持选择入口续聊，并拒绝重复打开仍在运行的会话。
-- **其他电脑**：使用同样的目录结构，各自配置 API Key、模型和代理，不复制另一台电脑的全局设置或密钥。新电脑在看板新增入口即可；离线或旧版 agent 会明确提示更新/重启。
-- **NAS AI 任务**：使用 NAS 自己的 `cc-environments` 入口，模型列表显示该入口实际的默认模型。
-- 旧版 NAS `claude-apis.json` 和本机 `.ametyping/claude-apis.local.json` 不再作为启动配置源；已有文件保留供回滚，不自动删除。
+---
 
-### 部署服务器（群晖 NAS）
+## 二、Windose 远程桌面全功能模块导览
 
-程序放在 `/volume2/docker/ame-remote`（`remote/` 与 `app/assets` 的一部分），用群晖套件中心的 Node.js 22：
+### 1. 桌面常驻全域助手 Clippy
+右下角经典回形针助手（无拖动单击开关气泡，按住拖动松手即固定），详见 **[Clippy 全域助手说明](docs/clippy-assistant.md)**：
+- **全域五档联合检索**：支持 `全域自动`、`当前项目`、`跨全部项目`、`文献库`、`日报与邮件`（无项目亦可随时提问），回答直接附带代码目录定位、对话原文证据、**Zotero 文献 PDF 页码直达按钮**以及关联日报/周报/邮件跳转卡。
+- **安全确认式代办预览卡**：自然语言生成「加入重要计划 / 存入长期记忆 / 启动远程会话 / 提交算力队列」只读预览卡，核对参数并点击确认钮后才真正执行。
+- **Harness 风格 `/` 斜杠二级联想**：键入 `/` 立即上浮补全菜单（支持 `↑/↓` 选行、`Tab` 补全、`Enter` 秒执行、`Esc` 收起），内置 `/gpu`、`/quota`、`/todo`、`/open <名称>`（二级窗口/项目/目录联想）、`/scope <范围>`、`/clear`、`/help`。
+- **脚下安静小胶囊**：仅在存在待验收协同节点、刚完成的算力作业、今日到期/逾期计划或新目录进展时单行静默提醒，绝不强弹大气泡。
 
-1. `node remote/server/setup.js init`：设置用户名、密码，用验证器 App 扫码绑定 TOTP（在你自己的终端里运行）。
-2. `node remote/server/setup.js production <域名> 127.0.0.1`：切到 HTTPS 模式（cookie 安全属性、信任反向代理），agent 入口只听本机。
-3. DSM 控制面板 → 登录门户 → 反向代理：`https://<域名>:443` → `http://127.0.0.1:8787`，自定义标头加 WebSocket。
-4. 证书：[`remote/deploy/nas/renew-cert.sh`](remote/deploy/nas/renew-cert.sh)（acme.sh + Cloudflare DNS 验证，推送进 DSM）；首次用 root 运行 `renew-cert.sh deploy`，之后在 DSM 任务计划里以 root 每周运行一次。
-5. 开机自启：[`remote/deploy/nas/run.sh`](remote/deploy/nas/run.sh) `start|stop|restart|status`；DSM 任务计划加一个「开机」触发的任务运行 `run.sh start`（守护循环，崩溃自动拉起）。
-6. 域名解析到群晖的 Tailscale 地址（灰云，仅 DNS）。
-7. Docker 权限：看板以普通用户运行，读不了 `docker.sock`，监控里的容器会全部误报「未运行」。用 root 运行一次 [`remote/deploy/nas/docker-ps-sudoers.sh`](remote/deploy/nas/docker-ps-sudoers.sh)，它写入 `/etc/sudoers.d/ame-docker-ps`，只允许该用户免密执行 `docker ps -a --format`、`start`、`stop`、`restart` 和一键升级脚本 `ame-docker-upgrade upgrade`（同时安装该脚本；各 compose 项目要再 `sudo ame-docker-upgrade register <目录>` 登记一次）；之后 `run.sh restart`。撤销：`sudo sh docker-ps-sudoers.sh remove`。NAS 上的容器一律用 compose 安装，约定和现状见 [`remote/deploy/nas/DOCKER.md`](remote/deploy/nas/DOCKER.md)。
+![Clippy 斜杠指令浮层联想](docs/img/clippy-slash-menu.png)
 
-忘记密码：`setup.js password`；换手机：`setup.js totp`（之后重启服务）。
+### 2. 糖糖看板与我的电脑
+- **糖糖看板（`#dashboard`）**：集中展示所有在线机器的活动与历史会话，支持按角色（`Master` / `Worker` / `Verifier` / `独立`）筛选、跨机全文与向量搜索、远程审批、终端画面查看与方向键/快捷键透传、一键复制或执行跨机续聊命令，以及同目录一键新建五大客户端会话。
+- **我的电脑（`#explorer`）**：只读安全浏览各机器授权磁盘与目录（单文件上限 100 MB 分块流式读取，支持 UTF-8 / GB18030 代码文本、图片及带相对路径配图的 Markdown 实时渲染，自动屏蔽 `.ssh`/`.env*`/`*.pem` 等敏感路径）。
 
-### 部署到每台电脑
+### 3. 项目管理与 AmeMesh 跨机多 Agent 协同（Swarm）
+面向大型多文件或跨机器课题的主控协同中心（`#projects`，配套 `ame-mesh` MCP Server 与 `ame-team` 主控技能），详见 **[Swarm 协同设计](docs/mesh-swarm-plan.md)** 与 **[MCP 接口说明](docs/mcp.md)**：
+- **跨机目录安全围栏**：为项目一次性配置各机器 `rw` / `ro` 目录白名单并上锁（`workspacesLocked=true`），越界操作硬拦截。
+- **SVG 动态拓扑图与黑板回放**：左侧持久化通信黑板（`board.jsonl`，支持 `@节点别名` 定向门铃唤醒与 `#楼层号` 证据引用），右侧实时渲染 `Master / Worker / Verifier` 节点关系拓扑与时间轴滑块回放。
+- **共享任务板与并发隔离**：支持 `blockedBy` 依赖自动解锁、无碰撞文件白名单 `boundaries` 声明、`workspaceMode="worktree"` 自动切出独立 Git Worktree，以及交卷时本机零 Token 确定性 `gitAudit` 改动边界对账。
+- **L1 / L2 / L3 分级交付门禁与跨机摆渡**：默认 L1 隔离验证汇报，L2 单阶段全绿自动合入，L3 量化红线自治推进；跨机文件传输 `< 50 MB` 自动流式直传并做 CRC-32 校验，`>= 50 MB` 自动生成移动硬盘人工摆渡卡片。
+- **研究目录工作总结**：自动按机器与目录聚合原生会话，生成可人工审阅确认的课题研究主线、阶段指标与未决问题档案（见 [研究归档说明](docs/research-archive.md)）。
 
-新设备先加入 Tailscale，然后在 Windose 网页里「添加电脑」得到令牌和安装命令，粘贴运行即可。也可以直接运行脚本，按提示填写：
+### 4. 设备与算力（Mini-Slurm 调度 + Fleet 设备统筹）
+统一基础设施中心（`#infra`），包含四个子面板：
+- **拓扑与服务（`tab=topo`）**：监控全网完整 Agent 工作站与轻量 POSIX 服务器探针（`install/ame-probe.sh`，支持 OpenWrt / 云主机 / Docker 容器启停与升级）。
+- **算力与作业 Mini-Slurm（`tab=compute`）**：实时采集各算力机逐卡 GPU 显存/利用率、NUMA 拓扑与机器能力画像；支持向本地算力机、**Google Colab**（A100/L4/T4，作业结束强制 `colab stop` 停表防漏扣）及 **曙光超算 / 国家超算互联网（`sugon` Provider，支持 SSH+Slurm 与 OpenAPI v2 双模式，产物自动回传 `/mnt/nas`）** 提交、置顶与中止作业。详见 **[算力队列方案](docs/mesh-compute-queue-plan.md)** 与 **[曙光超算指南](docs/sugon-hpc-guide.md)**。
+- **Agent 与 Harness 统筹（`tab=fleet`）**：`deploy.js` 发布后经 Agent 自身连接自动增量更新全网设备（含独立 `update-guard.js` 120 秒断线自动回滚，且**严格跳过本机开发目录与多工作树仓库**）；支持单台或全网一键安装/更新四大编程工具、一键配置 Magpie 专属网关密钥，以及每日 `03:40` 自动巡检工具新版本写入次日早报。详见 **[Fleet 设备统筹说明](docs/fleet.md)**。
+- **设备接入与令牌（`tab=agents`）**：网页端一键签发新设备令牌并生成带参安装命令，支持随时吊销。
+
+### 5. AI 与额度中心（Magpie 网关 + 模型池确定性路由）
+统一模型与配额治理中心（`#ai`）：
+- **实时额度与费用监控（`tab=quota`）**：每 5 分钟同步 NAS Magpie 网关各上游账号（AGY、Devin、Kiro、DeepSeek 等）的窗口余量百分比、重置倒计时与 Token 估算花费；桌面右上角提供可折叠微件。内置 **Devin / Fable 5.2 临近到期消化顾问**，当窗口余量充足且临近重置时自动从项目阻塞项与重要计划中筛选高难课题，一键派发只读顾问会话。
+- **模型路由与能力池（`tab=models`）**：维护 `fast-coder`、`flagship`、`heavy-reasoner` 等能力池候选顺位，遇到 `429` 或配额耗尽自动熔断顺延；同时统一配置日报、文献速读/深读/识图、记忆整理与 Clippy 各后台 AI 任务的模型与推理强度。
+- **Skill · 角色 · MCP 一键下发（`tab=skills` / `tab=mcp`）**：仓库集中托管共享 Skill（`remote/server/mesh-skills/`）、Swarm 角色规范与 MCP Server（`ame-mesh`、`windose-hpc`、`windose-literature`、`windose-research`），面板一键同步分发至全网在线电脑的各客户端目录。
+
+### 6. 文献库与深读知识库（Zotero 10 + 结构化证据核验）
+构建于群晖 Zotero 容器之上的科研文献工作台（`#lit`），详见 **[文献知识库架构](docs/literature-kb-architecture.md)**：
+- **每日文献推送与外部检索**：聚合 OpenAlex、Crossref、arXiv、AIAA、NASA NTRS、DTIC 与中文核心期刊源，按课题画像打分推送，支持 DOI 批量下载入库与图书馆浏览器通道。
+- **速读卡片与双栏 PDF 深读**：自动提炼结构化 Markdown 速读卡（可与 Obsidian 共用目录），内置双栏 PDF 阅读器（支持 Zotero 高亮批注同步、页面截图 AI 视觉识图解读公式/曲线、页码笔记一键转重要计划）。
+- **结构化证据表与基准复算**：按学科 Schema 自动从全文抽取核心物理参数与误差指标并逐项核验原文页码，构建跨论文方法对比/分歧矩阵及 `.npz` 物理基准复算追踪。
+
+### 7. 知识与记忆 + 混合向量检索
+跨工具统一记忆金库（`#knowledge`），详见 **[Knowledge Vault 说明](docs/knowledge-vault.md)** 与 **[向量检索服务说明](docs/embedding-service.md)**：
+- **字节级原生会话归档**：实时将五大客户端原始会话文件、子代理记录与产物按原始字节流归档至 NAS SQLite，带整文件 SHA-256 校验与断点续传。
+- **三层长期记忆双向同步**：统一管理「共享全局 · 机器专属 · 项目专属」三层记忆，保留完整修订历史与智能去重审阅，自动按托管区块安全导出至各机器的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md` 等规则文件（绝不覆盖用户手写规则）。
+- **增量语义向量引擎**：后台对历史会话切片、长期记忆与 Zotero 文献摘要/笔记建立 SQLite 向量索引，支撑看板跨机语义搜索与 Clippy 全域问答。
+
+### 8. 日常研发效率套件与外观定制
+- **工作日报与周报（`#reports`）**：每日 `04:30` 自动汇总全网机器对话进展、耗时统计、「编程工具更新」摘要，并自动核销已完成的「重要计划」；支持随时点击「总结到现在」生成实时草稿与每周自动汇总周报。
+- **邮件中心（`#mail`）**：群晖本地 IMAP 归档多邮箱收件、跨邮箱重复通知智能合并、AI 重要信件分拣提醒（含截止日期自动建议待办）。见 [邮件模块说明](docs/plan-mail.md)。
+- **重要计划（`#todo`）与日程日记（`#calendar`）**：支持星标置顶、多分组清单、多级子步骤、文献页码回跳，以及与 Google Calendar / Tasks 双向议程聚合与晨间桌宠气泡提醒（见 [Google 同步说明](docs/google.md)）。
+- **多主题外观与音效矩阵（`#control`）**：内置 Windose 粉白、黄昏（`dusk`）、深夜（`night`）、梅子（`plum`）以及经典 Windows 98 标准灰、沙漠（`desert`）、绿野（`green`）配色，支持逐项试听与开关 12 类系统提示音。
+
+---
+
+## 三、部署与运维
+
+### 1. 群晖 NAS 服务端初始化
+程序部署于群晖（如 `/volume2/docker/ame-remote`），使用 Node.js 22：
+
+```bash
+node remote/server/setup.js init                        # 初始化管理员账号、scrypt 密码与 TOTP 密钥
+node remote/server/setup.js production <域名> 127.0.0.1  # 启用 HTTPS 安全 Cookie，仅监听本机配合 Tailscale
+remote/deploy/nas/run.sh start                          # 启动守护进程（可加入 DSM 开机任务计划）
+```
+
+- **反向代理与证书**：DSM 反向代理将 `https://<域名>:443` 转发至 `http://127.0.0.1:8787`（开启 WebSocket 标头），域名解析指向群晖 Tailscale IP；[`remote/deploy/nas/renew-cert.sh`](remote/deploy/nas/renew-cert.sh) 通过 Cloudflare DNS 自动续期证书。
+- **Docker 容器状态授权**：首次以 root 运行 [`remote/deploy/nas/docker-ps-sudoers.sh`](remote/deploy/nas/docker-ps-sudoers.sh) 配置最小免密权限（详见 [`DOCKER.md`](remote/deploy/nas/DOCKER.md)）。
+
+### 2. 工作站与算力机接入
+新设备加入 Tailscale 后，在「设备与算力 › 设备接入与令牌」生成一次性安装命令粘贴执行，或运行安装脚本：
 
 ```powershell
-# Windows：糖糖 + agent + hooks + 登录自启（计划任务）
+# Windows（糖糖桌宠 / 无头模式 + Agent + 各客户端 Hooks + 登录计划任务）
 irm https://raw.githubusercontent.com/huatanshaonian/ametyping/main/install/install-windows.ps1 | iex
 ```
 
 ```bash
-# Linux：无头服务 + agent + hooks + systemd 用户服务
+# Linux（tmux 无头服务 + Agent + Hooks + systemd 用户服务）
 curl -fsSL https://raw.githubusercontent.com/huatanshaonian/ametyping/main/install/install-linux.sh | bash
 ```
 
-脚本可重复运行；环境变量 `AME_NAME`、`AME_TOKEN`、`AME_CONTROL`、`AME_FILES` 等可代替提问（见脚本开头）。agent 配置在 `remote/agent/agent.json`（示例 [`agent.example.json`](remote/agent/agent.example.json)）：`control` 是否允许远程控制，`files` 允许浏览的目录。Linux 上 `~/.ametyping/launch.sh` 是从网页启动 Claude 前执行的命令（例如设代理）。
+### 3. 日常带锁一键发布（`deploy.js`）
+日常代码合入 `main` 并推送后，在开发机执行一条命令即可完成静态门禁、NAS 独占锁（`.ame-deploy.lock`）获取、自动备份、服务端热重启与全网 Fleet 更新包构建：
 
-Linux 无头服务（[`headless/`](headless)）提供和糖糖相同的本机接口：权限卡片、tmux 里的会话回复与按键、`claude -p --resume` 后台续聊、在文件夹启动 Claude。OpenCode 不需要 tmux：它由插件直接回复和审批。
-
-### 安全
-
-- **只在 Tailscale 内**：看板和 agent 入口都只监听群晖本机，经 Tailscale 转发；公网没有入口。
-- **登录**：用户名 + 密码 + 验证码一次提交，错在哪里都只回「登录失败」；密码 scrypt 加盐，验证码一次一用；连错会锁定。
-- **操作前再验一次**：只看不需要；回复、审批、按键、启动 Claude、添加 / 移除电脑前需要 1 小时内输过验证码。被偷的 cookie 只能看。
-- **远程控制可逐台关闭**：`agent.json` 的 `control`，以及糖糖托盘的「允许远程控制」；服务器 `config.json` 设 `"control": false` 可整体只读。
-- **文件浏览**：只读，路径先解析为真实路径再判断是否在允许的目录内（`..`、符号链接绕不出去）；密钥类文件（`.ssh`、`.env*`、`*.pem`、`agent.json` 等）不列出也不能读。
-- **页面**：CSP 只允许本站；Markdown 经 DOMPurify 过滤，外链图片不加载；壁纸下载由服务器做且拒绝内网地址。
-- **本机接口**：糖糖 / 无头服务只听 `127.0.0.1`，要求 `~/.ametyping/control-token-<端口>` 里每次启动重新生成的令牌，并拒绝带 `Origin` 的请求。
-- **审计**：登录、验证、每次操作、文件读取、令牌增删都记入 `audit.log`（不记内容）。
-
-## 从源码运行 / 打包
-
-```bash
-cd app && npm install && npm start            # 糖糖开发运行
-npm run dist                                  # 打包到 ../dist/AmeTyping-win32-x64
-cd remote && npm ci && npm run agent          # agent（需要 agent.json）
-node install-opencode-plugin.js               # OpenCode 插件（写进 ~/.config/opencode）
-node install-agy-hooks.js                     # Antigravity hooks（写进 ~/.gemini/config/hooks.json）
-node install-kiro-hooks.js                    # Kiro CLI hooks（写进 ~/.kiro/agents/default.json 的 hooks）
-node --test codex-hook.test.js agy-hook.test.js app/agy-support.test.js app/permissions.test.js app/codex-cli.test.js app/outline.test.js   # 单元测试
-node --test kiro-hook.test.js app/kiro-support.test.js        # Kiro CLI 支持（hook、记录解析、续聊、会话注册表）
-node --test remote/test/claude-apis.test.js remote/test/claude-api-launch.test.js remote/test/ai-aliases.test.js remote/test/win-launch-api.test.js remote/test/resume-api.test.js remote/test/claude-profile-requests.test.js   # 本地 API 入口
-node --test app/opencode.test.js app/ai-providers.test.js opencode-plugin/protocol.test.mjs opencode-plugin/plugin.test.mjs  # OpenCode 插件
-node remote/test/e2e-kiro.js                  # Kiro 端到端 agent<->server 流水线
+```powershell
+node remote/deploy/deploy.js             # 标准发布（先跑 check-static，更新 NAS 与 Fleet 更新包并重启本机 Agent）
+node remote/deploy/deploy.js --dry-run   # 仅对比远端文件差异，不执行写入
+node remote/deploy/deploy.js --test      # 发布前先运行全套端到端测试
 ```
 
-国内网络装 Electron 时设 `ELECTRON_GET_USE_PROXY=1`（让它的下载走 `HTTPS_PROXY`）。端到端测试在 `remote/test/`：`node remote/test/run.js` 跑全部 e2e，`ui-*.js` 是无头 Chrome 的界面测试（截图在 `remote/test/out/`，不入库）。
+---
 
-技术栈：Electron 33、Canvas 2D 分层绑定、`uiohook-napi`；看板为 Node（`ws`）+ 原生 ES modules，Markdown 渲染用本地的 marked 与 DOMPurify。
+## 四、安全边界
+
+- **零公网暴露**：Web 与 Agent 端口均仅监听 `127.0.0.1`，纯靠 Tailscale 私网加密可达。
+- **双因素与敏感操作重验**：密码经 `scrypt` 加盐存储，登录绑定 TOTP 动态口令；所有写操作/远程控制（回复、审批、启动会话、保存记忆、提交算力、修改配置）均要求 1 小时内通过 TOTP 二次验证（`#gate` 自动弹窗）。
+- **路径与凭据沙盒**：文件浏览强制 `realpath` 边界校验，严禁读取 `.ssh`、`.env*`、`*.pem`、`agent.json` 等密钥文件；前端严格单源 CSP + 本地 DOMPurify 净化。
+- **开发目录硬保护**：`update-guard.js` 与 `fleet.js` 自动识别多工作树、非 `main` 分支、未提交改动或 `"autoUpdate": false`，保证开发仓库永不被自动覆盖。
+
+---
+
+## 五、开发与测试命令速查
+
+```powershell
+# 1. 全仓毫秒级静态语法与前端 ESM import/export 链接门禁（每次提交必跑）
+node remote/test/check-static.js
+
+# 2. 核心单元与协议测试
+node --test remote/test/clippy-omni.test.js remote/test/knowledge.test.js remote/test/sound-events.test.js
+node --test agy-hook.test.js codex-hook.test.js kiro-hook.test.js install-mesh-mcp.test.js
+node --test app/agy-support.test.js app/codex-support.test.js app/kiro-support.test.js app/opencode.test.js opencode-plugin/protocol.test.mjs
+
+# 3. 隔离环境端到端与无头 Chrome 界面测试
+node remote/test/e2e-knowledge.js
+node remote/test/e2e-research.js
+node remote/test/run.js
+
+# 4. 糖糖桌宠本地开发与打包
+cd app ; npm install ; npm start
+cd app ; npm run dist
+```
+
+---
+
+## 六、专题文档索引（`docs/`）
+
+| 领域 | 文档链接 |
+| --- | --- |
+| **Clippy 全域桌面助手** | [docs/clippy-assistant.md](docs/clippy-assistant.md) |
+| **五大编程工具接入** | [Antigravity (`agy`)](docs/agy-support.md) · [Codex](docs/codex-support.md) · [OpenCode](docs/opencode-support.md) · [Kiro CLI](docs/kiro-support.md) |
+| **协同、MCP 与算力调度** | [AmeMesh Swarm 协同](docs/mesh-swarm-plan.md) · [MCP 工具体系](docs/mcp.md) · [Mini-Slurm 算力队列](docs/mesh-compute-queue-plan.md) · [曙光超算接入指南](docs/sugon-hpc-guide.md) · [Fleet 自动更新与一键配置](docs/fleet.md) |
+| **知识、文献与日常套件** | [Knowledge Vault 三层记忆与存档](docs/knowledge-vault.md) · [向量嵌入服务](docs/embedding-service.md) · [Zotero 文献知识库架构](docs/literature-kb-architecture.md) · [研究目录档案](docs/research-archive.md) · [邮件中心](docs/plan-mail.md) · [Google 日历与任务同步](docs/google.md) |
+| **界面规范与架构演进** | [信息架构整合](docs/overhaul/04-ia-integration-plan.md) · [Windose GUI 与 Token 规范](docs/overhaul/05-gui-style-spec.md) |
+
+---
 
 ## 授权与声明
 

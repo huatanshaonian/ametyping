@@ -9,11 +9,21 @@ import * as router from '../router.js';
 import { open as openExplorer } from './explorer.js';
 
 export const SLASH_COMMANDS = [
-  { cmd: '/gpu', short: '/gpu 算力', desc: '实时查看各算力机 GPU 显存、忙闲与运行/排队作业' },
-  { cmd: '/quota', short: '/quota 额度', desc: '查看今日调用花费与各 AI 账号剩余额度/重置倒计时' },
-  { cmd: '/todo', short: '/todo 待办', desc: '查看、勾选或快速添加重要计划与到期提醒' },
-  { cmd: '/open', short: '/open 打开', desc: '模糊匹配并直达任意桌面窗口、协同项目或目录', takesArg: true },
-  { cmd: '/help', short: '/help 指令', desc: '查看全部秒回斜杠指令与全域助手能力说明' },
+  { cmd: '/gpu', short: '/gpu 算力', argHint: '', desc: '实时查看各算力机 GPU 显存、忙闲与运行/排队作业', aliases: ['/gpus', '/compute'] },
+  { cmd: '/quota', short: '/quota 额度', argHint: '', desc: '查看今日调用花费与各 AI 账号剩余额度/重置倒计时', aliases: ['/magpie', '/ai'] },
+  { cmd: '/todo', short: '/todo 待办', argHint: '[新计划]', desc: '查看、勾选重要计划，或附文字快速新增一条计划', aliases: ['/todos', '/plan'] },
+  { cmd: '/open', short: '/open 打开', argHint: '<名称>', desc: '模糊匹配并直达任意桌面窗口、协同项目或目录', takesArg: true, aliases: ['/go'] },
+  { cmd: '/scope', short: '/scope 范围', argHint: '<范围>', desc: '切换检索范围（omni / project / all / lit / reports）', takesArg: true, aliases: [] },
+  { cmd: '/clear', short: '/clear 清空', argHint: '', desc: '清空当前问答上下文并回到欢迎页', aliases: ['/reset'] },
+  { cmd: '/help', short: '/help 指令', argHint: '', desc: '查看全部秒回斜杠指令与全域助手能力说明', aliases: ['/?'] },
+];
+
+export const SCOPE_TARGETS = [
+  { value: 'omni', title: '全域自动', desc: '联合检索项目、文献、日报邮件与长期记忆' },
+  { value: 'project', title: '当前项目', desc: '聚焦当前选中项目的目录总结与对话证据' },
+  { value: 'all', title: '跨全部项目', desc: '跨所有已登记项目扫描代码分支与实验指标' },
+  { value: 'lit', title: '文献库', desc: '检索 Zotero 文献卡片、深读批注与 PDF 页码' },
+  { value: 'reports', title: '日报与邮件', desc: '回溯研发日报、周报遗留事项与归档收件箱' },
 ];
 
 const PROVIDERS = { kiro: 'Kiro', devin: 'Devin', antigravity: 'AGY', deepseek: 'DeepSeek', gcp: 'GCP' };
@@ -61,14 +71,96 @@ function shortGpuName(raw) {
   return s || 'GPU';
 }
 
-export function matchSlashSuggestions(raw) {
-  const trimmed = String(raw || '').trimStart();
-  if (!trimmed.startsWith('/')) return [];
-  const spaceIdx = trimmed.indexOf(' ');
-  const token = (spaceIdx >= 0 ? trimmed.slice(0, spaceIdx) : trimmed).toLowerCase();
-  if (token === '/') return SLASH_COMMANDS;
-  const matched = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(token) || c.short.toLowerCase().includes(token.slice(1)));
-  return matched.length ? matched : SLASH_COMMANDS;
+export function matchSlashSuggestions(raw, ctx = {}) {
+  const s = String(raw || '').replace(/^\s+/, '');
+  if (!s.startsWith('/')) return [];
+  const spaceIdx = s.indexOf(' ');
+
+  // Stage 2: command + space -> parameter candidates for /open and /scope
+  if (spaceIdx >= 0) {
+    const head = s.slice(0, spaceIdx).toLowerCase();
+    const arg = s.slice(spaceIdx + 1).trim();
+    const argLower = arg.toLowerCase();
+
+    if (head === '/open' || head === '/go') {
+      const targets = collectOpenTargets(ctx);
+      const ranked = argLower
+        ? targets
+            .map((t) => ({ t, score: scoreMatch(t, argLower) }))
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .map((x) => x.t)
+        : targets;
+      return ranked.slice(0, 8).map((t) => ({
+        kind: 'open-target',
+        cmd: `/open ${t.labelAlt || t.label}`,
+        label: t.label,
+        argHint: '',
+        desc: t.sub || '',
+        tag: t.kind || '窗口',
+        fillText: `/open ${t.labelAlt || t.label}`,
+        target: t,
+      }));
+    }
+
+    if (head === '/scope') {
+      const matchedScopes = SCOPE_TARGETS.filter((sc) => (
+        !argLower ||
+        sc.value.startsWith(argLower) ||
+        sc.title.toLowerCase().includes(argLower) ||
+        sc.desc.toLowerCase().includes(argLower)
+      ));
+      return matchedScopes.map((sc) => ({
+        kind: 'scope-target',
+        cmd: `/scope ${sc.value}`,
+        label: `${sc.value} · ${sc.title}`,
+        argHint: '',
+        desc: sc.desc,
+        tag: '范围',
+        fillText: `/scope ${sc.value}`,
+        scopeValue: sc.value,
+      }));
+    }
+
+    return [];
+  }
+
+  // Stage 1: command name completion (/ or /g or /op ...)
+  const token = s.toLowerCase();
+  if (token === '/') {
+    return SLASH_COMMANDS.map((c) => ({
+      kind: 'cmd',
+      cmd: c.cmd,
+      label: c.cmd,
+      argHint: c.argHint || '',
+      desc: c.desc,
+      tag: c.takesArg ? '带参数' : '秒回',
+      takesArg: Boolean(c.takesArg),
+      fillText: c.cmd + (c.takesArg ? ' ' : ''),
+    }));
+  }
+
+  const qBody = token.slice(1);
+  const starts = SLASH_COMMANDS.filter((c) => (
+    c.cmd.startsWith(token) || (c.aliases || []).some((a) => a.startsWith(token))
+  ));
+  const inside = SLASH_COMMANDS.filter((c) => (
+    !starts.includes(c) && (
+      c.cmd.slice(1).includes(qBody) ||
+      c.short.toLowerCase().includes(qBody) ||
+      c.desc.toLowerCase().includes(qBody)
+    )
+  ));
+  return [...starts, ...inside].map((c) => ({
+    kind: 'cmd',
+    cmd: c.cmd,
+    label: c.cmd,
+    argHint: c.argHint || '',
+    desc: c.desc,
+    tag: c.takesArg ? '带参数' : '秒回',
+    takesArg: Boolean(c.takesArg),
+    fillText: c.cmd + (c.takesArg ? ' ' : ''),
+  }));
 }
 
 // Confirm-gated preview cards for res.actions — NEVER auto-executes any write operation!
@@ -337,7 +429,7 @@ function collectOpenTargets(ctx) {
   return out;
 }
 
-export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onQueueSnapshot }) {
+export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onChangeScope, onClearHistory, onQueueSnapshot }) {
   function headerBar(cmdText, rerunFn) {
     return h('div', { class: 'clippy-q-echo' },
       h('span', { text: `命令：${cmdText}` }),
@@ -532,7 +624,12 @@ export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onQueueSnap
     );
   }
 
-  async function renderTodo() {
+  async function renderTodo(quickAddArg = '') {
+    const inlineText = String(quickAddArg || '').trim();
+    if (inlineText) {
+      const curCtx = getCtx() || {};
+      await todos.add(inlineText, { project: curCtx.projectName || curCtx.project || '' });
+    }
     await todos.load();
     const today = todayYmd();
     const openItems = todos.list()
@@ -588,7 +685,7 @@ export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onQueueSnap
 
     const dueCount = openItems.filter((t) => t.due && t.due <= today).length;
     bodyArea.replaceChildren(
-      headerBar('/todo', renderTodo),
+      headerBar('/todo', () => renderTodo('')),
       h('div', {
         class: 'clippy-headline',
         text: `未完成计划 ${openItems.length} 项${dueCount ? `（${dueCount} 项今日到期/已逾期）` : ''}`,
@@ -745,6 +842,44 @@ export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onQueueSnap
     ].filter(Boolean));
   }
 
+  function renderScope(argRaw = '') {
+    const val = String(argRaw || '').trim().toLowerCase();
+    const aliasMap = {
+      omni: 'omni', '全域': 'omni', '自动': 'omni', '全域自动': 'omni',
+      project: 'project', proj: 'project', '当前': 'project', '当前项目': 'project', '项目': 'project',
+      all: 'all', '全部': 'all', '跨全部项目': 'all',
+      lit: 'lit', literature: 'lit', zotero: 'lit', '文献': 'lit', '文献库': 'lit',
+      reports: 'reports', report: 'reports', mail: 'reports', '日报': 'reports', '邮件': 'reports', '日报与邮件': 'reports',
+    };
+    const picked = aliasMap[val] || '';
+    if (picked && typeof onChangeScope === 'function') {
+      onChangeScope(picked);
+      const meta = SCOPE_TARGETS.find((s) => s.value === picked);
+      bodyArea.replaceChildren(
+        headerBar(`/scope ${picked}`, null),
+        h('div', { class: 'clippy-headline', text: `✓ 已切换检索范围至「${meta ? meta.title : picked}」` }),
+        meta ? h('p', { class: 'clippy-ans-text', text: meta.desc }) : null,
+        h('button', { class: 'btn', type: 'button', text: '进入该范围欢迎页 →', onclick: () => onBack() })
+      );
+      return;
+    }
+    bodyArea.replaceChildren(
+      headerBar('/scope', null),
+      h('div', { class: 'clippy-headline', text: '选择 Clippy 问答检索范围：' }),
+      h('div', { class: 'clippy-open-list' },
+        ...SCOPE_TARGETS.map((sc) => h('button', {
+          class: 'clippy-open-item',
+          type: 'button',
+          onclick: () => renderScope(sc.value),
+        },
+          h('code', { class: 'clippy-citekey', text: sc.value }),
+          h('b', { text: sc.title }),
+          h('small', { class: 'clippy-muted-note', text: sc.desc })
+        ))
+      )
+    );
+  }
+
   async function run(rawInput) {
     const raw = String(rawInput || '').trim();
     const spaceIdx = raw.indexOf(' ');
@@ -753,13 +888,25 @@ export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onQueueSnap
 
     if (cmd === '/gpu' || cmd === '/gpus' || cmd === '/compute') return renderGpu();
     if (cmd === '/quota' || cmd === '/magpie' || cmd === '/ai') return renderQuota();
-    if (cmd === '/todo' || cmd === '/todos' || cmd === '/plan') return renderTodo();
+    if (cmd === '/todo' || cmd === '/todos' || cmd === '/plan') return renderTodo(arg);
     if (cmd === '/open' || cmd === '/go') return renderOpen(arg);
+    if (cmd === '/scope') return renderScope(arg);
+    if (cmd === '/clear' || cmd === '/reset') {
+      if (typeof onClearHistory === 'function') onClearHistory();
+      return;
+    }
     if (cmd === '/help' || cmd === '/?' || cmd === '/') return renderHelp('');
     return renderHelp(cmd);
   }
 
-  return { run };
+  function openDirectTarget(target) {
+    if (!target || typeof target.open !== 'function') return renderOpen('');
+    target.open();
+    const others = collectOpenTargets(getCtx()).filter((x) => x.id !== target.id).slice(0, 5);
+    renderOpenResultAfterClick(target, others);
+  }
+
+  return { run, openDirectTarget };
 }
 
 // Quiet non-intrusive foot capsule (.clippy-mini-pill) — NEVER auto-opens .clippy-balloon!
