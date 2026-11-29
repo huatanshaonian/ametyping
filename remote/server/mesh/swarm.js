@@ -408,6 +408,30 @@ function createMeshSwarm(ctx) {
     return verdictRes;
   }
 
+  function collectPeerBoundaries(proj, node) {
+    if (!proj || !Array.isArray(proj.nodes) || !node || !node.machine || !node.cwd) return [];
+    const targetCwd = normFolderPath(node.cwd);
+    if (!targetCwd) return [];
+    const nodeStartAt = node.createdAt || 0;
+    const seen = new Set();
+    const out = [];
+    for (const n of proj.nodes) {
+      if (!n || n.id === node.id) continue;
+      if (n.machine !== node.machine) continue;
+      if (!n.cwd || normFolderPath(n.cwd) !== targetCwd) continue;
+      if (n.archived && (n.updatedAt || 0) < nodeStartAt) continue;
+      if (!Array.isArray(n.boundaries) || !n.boundaries.length) continue;
+      for (const b of n.boundaries) {
+        const s = String(b || '').trim();
+        if (s && !seen.has(s)) {
+          seen.add(s);
+          out.push(s);
+        }
+      }
+    }
+    return out;
+  }
+
   async function postBoard(d = {}) {
     const resolved = resolveCaller({
       projectId: d.projectId,
@@ -425,7 +449,9 @@ function createMeshSwarm(ctx) {
 
     const kind = cleanStr(d.kind, 20) || 'post';
     const shouldAudit = Boolean(d.done || kind === 'report' || d.gitAudit);
-    const auditRes = shouldAudit ? evaluateGitAudit(fromNode, d.gitAudit, d.boundaries) : null;
+    const auditRes = shouldAudit
+      ? evaluateGitAudit(fromNode, d.gitAudit, d.boundaries, collectPeerBoundaries(proj, fromNode))
+      : null;
     const warnings = formatAuditWarnings(auditRes);
     if (warnings.length) {
       text = `${text}\n${warnings.join('\n')}`;
@@ -1389,7 +1415,7 @@ function createMeshSwarm(ctx) {
     if (typeof checksOutput === 'string' && checksOutput.trim()) {
       reportText += `\n验证输出：${cleanStr(checksOutput, 1000)}`;
     }
-    const auditRes = evaluateGitAudit(workerNode, gitAudit, boundaries);
+    const auditRes = evaluateGitAudit(workerNode, gitAudit, boundaries, collectPeerBoundaries(proj, workerNode));
     const warnings = formatAuditWarnings(auditRes);
     if (warnings.length) {
       reportText += `\n${warnings.join('\n')}`;

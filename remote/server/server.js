@@ -56,6 +56,7 @@ const { createPush } = require('./push');
 const { createPushEvents } = require('./push/events');
 const { createOffice } = require('./office');
 const googleHttp = require('./google/http');
+const { decodeFsFrame, isPrivateLanIp, listLocalLanIps, KIND_UP } = require('../agent/fs-wire');
 
 const CONFIG = process.env.AME_REMOTE_CONFIG || path.join(__dirname, 'config.json');
 let cfg;
@@ -387,6 +388,11 @@ function onAgentMessage(m, raw, ws) {
   if (d.t === 'hello') {
     for (const notice of magpie.activeNotices()) sendQuota(ws, notice);
     ws.remoteControlAllowed = d.control === true; ws.filesAllowed = d.files === true; ws.uploadAllowed = d.upload === true;
+    ws.binFs = d.binFs === 1;
+    ws.p2pFs = d.p2pFs === 1;
+    if (d.isLan === true) ws.isLan = true;
+    if (typeof d.platform === 'string') m.platform = d.platform.slice(0, 32);
+    if (Array.isArray(d.lanIps)) m.lanIps = d.lanIps.filter((x) => typeof x === 'string' && isPrivateLanIp(x)).slice(0, 16);
     updateMachineCapabilities(m);
     ws.claudeProfilesVersion = d.claudeProfilesVersion === 1 ? 1 : 0;
     ws.claudeProfilesAllowed = d.claudeProfilesAllowed === true;
@@ -451,6 +457,7 @@ function onAgentMessage(m, raw, ws) {
   }
   if ((d.t === 'art-res' || d.t === 'art-chunk') && typeof d.rid === 'string') return artifacts.fromAgent(m, d);
   if (d.t === 'fs-res' && typeof d.rid === 'string' && fsCatalog.fromAgent(m, d)) return;
+  if ((d.t === 'p2p-listening' || d.t === 'p2p-ready' || d.t === 'p2p-progress' || d.t === 'p2p-done' || d.t === 'p2p-fallback') && typeof d.xferId === 'string' && mesh.fromAgentP2P(m, d)) return;
   if ((d.t === 'fs-res' || d.t === 'fs-chunk' || d.t === 'fs-end' || d.t === 'fs-up-ack' || d.t === 'fs-up-done') && typeof d.rid === 'string' && mesh.fromAgentFs(m, d)) return;
   if ((d.t === 'fs-res' || d.t === 'fs-chunk' || d.t === 'fs-end' || d.t === 'fs-up-ack' || d.t === 'fs-up-done') && typeof d.rid === 'string') return fsRelay.fromAgent(m, d);
   if (d.t === 'mesh-req' && typeof d.rid === 'string') return mesh.fromAgentRpc(m.name, d, ws);
@@ -756,9 +763,10 @@ async function apiStepUp(req, res, ip, sess) {
 }
 
 // ---------- websockets: /ws for the browser, /agent for machines ----------
-const wssBrowser = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });   // (a piece of an upload: 256 KB in base64)
-const wssAgent = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+const wssBrowser = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
+const wssAgent = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
 const AGENT_SPLIT = !!(cfg.agent && cfg.agent.port);
+const lanEndpoints = [];
 
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost');
@@ -783,7 +791,12 @@ server.on('upgrade', (req, socket, head) => {
   }
 });
 // agents: bearer token (or ?token= for simple clients)
-function agentUpgrade(req, socket, head) {
+function agentUpgrade(req, socket, head, opts = {}) {
+  if (opts.lanOnly && !isPrivateLanIp(req.socket.remoteAddress)) {
+    audit('agent-lan-reject', clientIp(req));
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    return socket.destroy();
+  }
   const url = new URL(req.url, 'http://localhost');
   {
     // agents authenticate with a bearer token in the Authorization header (or ?token= for simple clients)
@@ -797,13 +810,24 @@ function agentUpgrade(req, socket, head) {
 }
 
 wssBrowser.on('connection', (ws, req, sid) => {
-  const c = { ws, sub: null, sid, ip: clientIp(req) };
+  const c = { ws, sub: null, sid, ip: clientIp(req), binFs: false };
   clients.add(c);
   try { ws.send(JSON.stringify({ t: 'sessions', data: snapshot() })); } catch {}
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) {
+      if (!Buffer.isBuffer(raw) || raw.length < 13 || raw[0] !== 0x41 || raw[1] !== 0x01 || raw[2] !== KIND_UP) return;
+      if (!auth.checkSession(c.sid)) { try { ws.close(4401, 'logged out'); } catch {} return; }
+      const frame = decodeFsFrame(raw);
+      if (frame && frame.kind === KIND_UP) fsRelay.fromBrowserBinary(c, frame);
+      return;
+    }
     // (64 KB at most, but for a piece of an upload: the socket's maxPayload)
     if (raw.length > 64000 && !raw.subarray(0, 16).toString().startsWith('{"t":"fs-up"')) return;
     let d; try { d = JSON.parse(raw); } catch { return; }
+    if (d.t === 'hello-web') {
+      if (d.binFs === 1) c.binFs = true;
+      return;
+    }
     if (d.t === 'watch' && typeof d.machine === 'string' && typeof d.id === 'string') {
       c.sub = { machine: d.machine, id: d.id }; pushConvTo(c);
     } else if (d.t === 'unwatch') c.sub = null;
@@ -833,13 +857,28 @@ wssAgent.on('connection', (ws, req, a) => {
   m.online = true; m.since = Date.now();
   ws.claudeProfilesVersion = 0; ws.claudeProfilesAllowed = false;
   ws.remoteControlAllowed = false; ws.filesAllowed = false; ws.uploadAllowed = false;
+  ws.isLan = isPrivateLanIp(req.socket.remoteAddress);
+  ws.binFs = false; ws.p2pFs = false;
   if (!m.sockets) m.sockets = new Set();
   m.sockets.add(ws);
   audit('agent-online', a.name, clientIp(req));
   broadcast({ t: 'sessions', data: snapshot() });
   // where the stored conversations of this machine stand: the agent streams on from there
-  try { ws.send(JSON.stringify({ t: 'sync', offsets: store.offsets(a.name) })); } catch {}
-  ws.on('message', (raw) => onAgentMessage(m, raw, ws));             // size capped by maxPayload
+  try {
+    ws.send(JSON.stringify({
+      t: 'sync',
+      offsets: store.offsets(a.name),
+      ...(lanEndpoints.length ? { lanEndpoints } : {}),
+    }));
+  } catch {}
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) {
+      const frame = decodeFsFrame(raw);
+      if (frame) mesh.fromAgentBinary(m, frame) || fsRelay.fromAgentBinary(m, frame);
+      return;
+    }
+    onAgentMessage(m, raw, ws);
+  });             // size capped by maxPayload
   const ping = setInterval(() => { try { ws.ping(); } catch {} }, 30000);
   const down = () => {
     profileRequests.drop(ws); fleet.dropSocket(ws);
@@ -857,7 +896,7 @@ server.listen(port, host, () => console.log(`Ame 看板监听 http://${host}:${p
 if (AGENT_SPLIT) {
   const ah = cfg.agent.host || '127.0.0.1';
   if (ah === '0.0.0.0' || ah === '::') console.warn('警告：agent 监听在所有网卡上，建议改成 VPN 地址（如 Tailscale 的 100.x.x.x）');
-  const agentServer = http.createServer(async (req, res) => {
+  const makeAgentHttp = () => http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (await infra.handleProbe(req, res, url, clientIp(req), json, readBody)) return;
@@ -869,9 +908,35 @@ if (AGENT_SPLIT) {
       else res.destroy();
     }
   });
+  const agentServer = makeAgentHttp();
   agentServer.on('upgrade', (req, socket, head) => {
     if (new URL(req.url, 'http://localhost').pathname === '/agent') return agentUpgrade(req, socket, head);
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy();
   });
   agentServer.listen(cfg.agent.port, ah, () => console.log(`agent 入口 ws://${ah}:${cfg.agent.port}/agent`));
+
+  if (cfg.agent.lan !== false) {
+    const candidates = typeof cfg.agent.lanHost === 'string' && cfg.agent.lanHost
+      ? [cfg.agent.lanHost]
+      : listLocalLanIps();
+    if (ah === '0.0.0.0' || ah === '::') {
+      for (const ip of candidates) if (isPrivateLanIp(ip)) lanEndpoints.push(`ws://${ip}:${cfg.agent.port}/agent`);
+    } else {
+      if (isPrivateLanIp(ah)) lanEndpoints.push(`ws://${ah}:${cfg.agent.port}/agent`);
+      for (const lanIp of candidates) {
+        if (lanIp === ah || !isPrivateLanIp(lanIp)) continue;
+        const lanSrv = makeAgentHttp();
+        lanSrv.on('upgrade', (req, socket, head) => {
+          if (new URL(req.url, 'http://localhost').pathname === '/agent') return agentUpgrade(req, socket, head, { lanOnly: true });
+          socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy();
+        });
+        lanSrv.on('error', (err) => console.warn(`agent LAN 监听跳过 ${lanIp}:${cfg.agent.port} (${err && err.code || err.message})`));
+        lanSrv.listen(cfg.agent.port, lanIp, () => {
+          const ep = `ws://${lanIp}:${cfg.agent.port}/agent`;
+          if (!lanEndpoints.includes(ep)) lanEndpoints.push(ep);
+          console.log(`agent LAN 入口 ${ep}`);
+        });
+      }
+    }
+  }
 }

@@ -19,7 +19,7 @@ const { createSessionControl } = require('../server/session-control');
 const { createMarks } = require('../server/session-marks');
 const { createFsCatalog } = require('../server/fs-catalog');
 const { createMesh } = require('../server/mesh');
-const { evaluateGitAudit } = require('../server/mesh/helpers');
+const { evaluateGitAudit, formatAuditWarnings } = require('../server/mesh/helpers');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pidAlive = (pid) => {
@@ -464,6 +464,210 @@ describe('Task 2: Committed-diff gitAudit in worktree branches', () => {
       // Clean up worktrees cleanly
       assert.equal(removeGitWorktree(wtOk.worktreePath, repoDir, wtOk.worktreeBranch, true).ok, true);
       assert.equal(removeGitWorktree(wtBad.worktreePath, repoDir, wtBad.worktreeBranch, true).ok, true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Task 5: Shared-cwd peerBoundaries audit filtering & emptyChange guard', () => {
+  it('separates peerChangedFiles from true outOfBounds and catches own-boundary emptyChange', () => {
+    const audit = {
+      checked: true,
+      isGit: true,
+      changedFiles: ['src/worker-a.js', 'src/worker-b.js'],
+    };
+
+    // 1. Without peerBoundaries: backward-compatible behavior flags worker-b.js as outOfBounds
+    const legacy = evaluateGitAudit({ boundaries: ['src/worker-a.js'] }, audit);
+    assert.equal(legacy.ok, false);
+    assert.deepEqual(legacy.outOfBounds, ['src/worker-b.js']);
+    assert.equal(legacy.peerChangedFiles, undefined);
+    assert.equal(legacy.emptyChange, false);
+
+    // 2. With peerBoundaries covering worker-b.js: passes and records peerChangedFiles
+    const withPeer = evaluateGitAudit({ boundaries: ['src/worker-a.js'] }, audit, null, ['src/worker-b.js']);
+    assert.equal(withPeer.ok, true);
+    assert.deepEqual(withPeer.outOfBounds, []);
+    assert.deepEqual(withPeer.peerChangedFiles, ['src/worker-b.js']);
+    assert.equal(withPeer.emptyChange, false);
+    assert.deepEqual(formatAuditWarnings(withPeer), []);
+
+    // 3. True out-of-bounds file (neither own nor peer) is still caught
+    const withRogue = evaluateGitAudit(
+      { boundaries: ['src/worker-a.js'] },
+      { checked: true, isGit: true, changedFiles: ['src/worker-a.js', 'src/worker-b.js', 'secret/leak.js'] },
+      null,
+      ['src/worker-b.js']
+    );
+    assert.equal(withRogue.ok, false);
+    assert.deepEqual(withRogue.outOfBounds, ['secret/leak.js']);
+    assert.deepEqual(withRogue.peerChangedFiles, ['src/worker-b.js']);
+    assert.equal(withRogue.emptyChange, false);
+
+    // 4. Empty own change when only peer modified files: still flagged as emptyChange
+    const peerOnly = evaluateGitAudit(
+      { boundaries: ['src/worker-a.js'] },
+      { checked: true, isGit: true, changedFiles: ['src/worker-b.js'] },
+      null,
+      ['src/worker-b.js']
+    );
+    assert.equal(peerOnly.ok, false);
+    assert.deepEqual(peerOnly.outOfBounds, []);
+    assert.deepEqual(peerOnly.peerChangedFiles, ['src/worker-b.js']);
+    assert.equal(peerOnly.emptyChange, true);
+    const warnings = formatAuditWarnings(peerOnly);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /允许边界内未检测到任何文件改动/);
+  });
+
+  it('collects same-machine same-cwd peer boundaries (including recently approved peers) and isolates other cwds/machines', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-peer-audit-'));
+    const sharedDir = path.join(tmp, 'repo-shared');
+    const otherDir = path.join(tmp, 'repo-worktree');
+    fs.mkdirSync(sharedDir, { recursive: true });
+    fs.mkdirSync(otherDir, { recursive: true });
+
+    try {
+      const store = createStore(path.join(tmp, 'store'));
+      const machines = new Map([
+        ['pc-a', { name: 'pc-a', online: true, control: true, files: true, sessions: new Map() }],
+        ['pc-b', { name: 'pc-b', online: true, control: true, files: true, sessions: new Map() }],
+      ]);
+      const mesh = createMesh({
+        dataDir: path.join(tmp, 'mesh-data'),
+        machines,
+        store,
+        marks: createMarks({ dataDir: tmp }),
+        fsCatalog: createFsCatalog({ dataDir: tmp, machines }),
+        dispatchControl: async () => ({ ok: true, msg: 'ok' }),
+      });
+
+      const proj = mesh.saveProject({
+        name: '同目录并发对账测试',
+        workspaces: [
+          { machine: 'pc-a', path: sharedDir, mode: 'rw' },
+          { machine: 'pc-a', path: otherDir, mode: 'rw' },
+          { machine: 'pc-b', path: sharedDir, mode: 'rw' },
+        ],
+      }).project;
+
+      const master = mesh.upsertNode(proj.id, {
+        machine: 'pc-a',
+        sessionId: 'claude:master',
+        role: 'master',
+        alias: 'master',
+        cwd: sharedDir,
+      }).node;
+      const workerA = mesh.upsertNode(proj.id, {
+        machine: 'pc-a',
+        sessionId: 'claude:wa',
+        role: 'worker',
+        alias: 'worker-a',
+        cwd: sharedDir,
+        boundaries: ['src/a/**'],
+      }).node;
+      const workerB = mesh.upsertNode(proj.id, {
+        machine: 'pc-a',
+        sessionId: 'claude:wb',
+        role: 'worker',
+        alias: 'worker-b',
+        cwd: sharedDir,
+        boundaries: ['src/b/**'],
+      }).node;
+      // Worker on another cwd (e.g. worktree) and worker on another machine must NOT bleed into peerBoundaries
+      mesh.upsertNode(proj.id, {
+        machine: 'pc-a',
+        sessionId: 'claude:wt',
+        role: 'worker',
+        alias: 'worker-wt',
+        cwd: otherDir,
+        boundaries: ['other-cwd/**'],
+      });
+      mesh.upsertNode(proj.id, {
+        machine: 'pc-b',
+        sessionId: 'claude:remote',
+        role: 'worker',
+        alias: 'worker-remote',
+        cwd: sharedDir,
+        boundaries: ['remote-pc/**'],
+      });
+
+      // Concurrent inherit edits: workerA reports while workerB's changes are also dirty in sharedDir
+      const repA = await mesh.reportResult({
+        projectId: proj.id,
+        nodeId: workerA.id,
+        summary: 'workerA done',
+        gitAudit: {
+          checked: true,
+          isGit: true,
+          changedFiles: ['src/a/index.js', 'src/b/helper.js'],
+        },
+      });
+      assert.equal(repA.ok, true);
+      assert.equal(repA.audit.ok, true);
+      assert.deepEqual(repA.audit.outOfBounds, []);
+      assert.deepEqual(repA.audit.peerChangedFiles, ['src/b/helper.js']);
+
+      // Archive workerA (its uncommitted edits remain in sharedDir)
+      const rev = await mesh.reviewNode({
+        projectId: proj.id,
+        fromNodeId: master.id,
+        nodeId: workerA.id,
+        action: 'archive',
+      });
+      assert.equal(rev.ok, true);
+      assert.equal(rev.node.archived, true);
+
+      // workerB reports via postBoard after workerA was archived: still passes without false positive
+      const postB = await mesh.postBoard({
+        projectId: proj.id,
+        fromNodeId: workerB.id,
+        kind: 'report',
+        done: true,
+        text: 'workerB done',
+        gitAudit: {
+          checked: true,
+          isGit: true,
+          changedFiles: ['src/a/index.js', 'src/b/helper.js'],
+        },
+      });
+      assert.equal(postB.ok, true);
+      assert.equal(postB.entry.audit.ok, true);
+      assert.deepEqual(postB.entry.audit.outOfBounds, []);
+      assert.deepEqual(postB.entry.audit.peerChangedFiles, ['src/a/index.js']);
+
+      // Changes matching another cwd's or another machine's boundaries MUST still be flagged outOfBounds
+      const repLeak = await mesh.reportResult({
+        projectId: proj.id,
+        nodeId: workerB.id,
+        summary: 'workerB leaked',
+        gitAudit: {
+          checked: true,
+          isGit: true,
+          changedFiles: ['src/b/helper.js', 'other-cwd/x.js', 'remote-pc/y.js'],
+        },
+      });
+      assert.equal(repLeak.ok, true);
+      assert.equal(repLeak.audit.ok, false);
+      assert.deepEqual(repLeak.audit.outOfBounds.sort(), ['other-cwd/x.js', 'remote-pc/y.js']);
+
+      // Empty own change when only workerA's files are dirty -> caught as emptyChange
+      const repEmpty = await mesh.reportResult({
+        projectId: proj.id,
+        nodeId: workerB.id,
+        summary: 'workerB no own edit',
+        gitAudit: {
+          checked: true,
+          isGit: true,
+          changedFiles: ['src/a/index.js'],
+        },
+      });
+      assert.equal(repEmpty.ok, true);
+      assert.equal(repEmpty.audit.ok, false);
+      assert.equal(repEmpty.audit.emptyChange, true);
+      assert.deepEqual(repEmpty.audit.outOfBounds, []);
+      assert.deepEqual(repEmpty.audit.peerChangedFiles, ['src/a/index.js']);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

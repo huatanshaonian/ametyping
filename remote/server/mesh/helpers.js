@@ -175,7 +175,7 @@ function compactProjectForRpc(proj) {
   };
 }
 
-function evaluateGitAudit(node, gitAudit, explicitBoundaries) {
+function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
   if (!gitAudit || !gitAudit.checked || !gitAudit.isGit) return null;
   const boundaries = (Array.isArray(explicitBoundaries) && explicitBoundaries.length)
     ? explicitBoundaries
@@ -212,15 +212,25 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries) {
     changedFiles = merged;
   }
   const res = checkBoundaries(boundaries, changedFiles);
-  const emptyChange = changedFiles.length === 0 && boundaries.length > 0;
+  const ownChangedCount = changedFiles.length - res.outOfBounds.length;
+  let finalOutOfBounds = res.outOfBounds;
+  let peerChangedFiles = [];
+  if (res.outOfBounds.length > 0 && Array.isArray(peerBoundaries) && peerBoundaries.length > 0) {
+    const peerRes = checkBoundaries(peerBoundaries, res.outOfBounds);
+    const trueOobSet = new Set(peerRes.outOfBounds);
+    finalOutOfBounds = peerRes.outOfBounds;
+    peerChangedFiles = res.outOfBounds.filter((f) => !trueOobSet.has(f));
+  }
+  const emptyChange = boundaries.length > 0 && ownChangedCount === 0;
   return {
     checked: true,
     isGit: true,
     changedFiles: changedFiles.slice(0, 100),
-    outOfBounds: res.outOfBounds,
+    outOfBounds: finalOutOfBounds,
     emptyChange,
     ...(baselineExcludedCount > 0 ? { baselineExcludedCount } : {}),
-    ok: res.outOfBounds.length === 0 && !emptyChange,
+    ...(peerChangedFiles.length > 0 ? { peerChangedFiles: peerChangedFiles.slice(0, 100) } : {}),
+    ok: finalOutOfBounds.length === 0 && !emptyChange,
   };
 }
 
@@ -231,7 +241,12 @@ function formatAuditWarnings(auditRes) {
     warnings.push(`[边界对账告警] 改动了允许边界之外的文件：${auditRes.outOfBounds.join(', ')}`);
   }
   if (auditRes.emptyChange) {
-    warnings.push('[边界对账告警] 声明完成但工作区 git status 未检测到任何文件改动');
+    const hasPeerOnly = Array.isArray(auditRes.peerChangedFiles) && auditRes.peerChangedFiles.length > 0;
+    warnings.push(
+      hasPeerOnly
+        ? '[边界对账告警] 声明完成但允许边界内未检测到任何文件改动（工作区仅有同目录同伴改动）'
+        : '[边界对账告警] 声明完成但工作区 git status 未检测到任何文件改动'
+    );
   }
   return warnings;
 }

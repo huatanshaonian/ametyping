@@ -12,20 +12,24 @@
 //   agent   -> {t:'fs-res', rid, ok, have}, {t:'fs-up-ack', rid, have}, {t:'fs-up-done', rid, ok, ...}
 'use strict';
 const crypto = require('crypto');
+const { KIND_CHUNK, KIND_UP, encodeFsFrame } = require('../agent/fs-wire');
 
 const OPS = new Set(['roots', 'list', 'read', 'up-open', 'locate']);
 const IDLE_MS = 60e3;                     // a request the agent stopped answering
-const DRAIN = 4 * 1024 * 1024;            // browser socket backlog before chunks are held back
+const DRAIN = 4 * 1024 * 1024;            // browser socket backlog before chunks are held back (WAN)
+const DRAIN_LAN = 16 * 1024 * 1024;       // higher backlog threshold for LAN connections
 const MAX_READS = 4;                      // files one browser reads at a time
 const MAX_UPS = 2;                        // ... and uploads
 
 // fresh(c): that browser's login entered a code lately
 function createFsRelay({ machines, audit, fresh }) {
-  const reqs = new Map();                 // srid -> { c, crid, machine, op, last }
+  const reqs = new Map();                 // srid -> { c, crid, machine, op, last, browserBin, agentBin, isLan }
 
   const toBrowser = (r, o) => { try { r.c.ws.send(JSON.stringify({ ...o, rid: r.crid })); } catch {} };
+  const toBrowserBinary = (r, buf) => { try { r.c.ws.send(buf, { binary: true }); } catch {} };
   const agentSock = (name) => { const m = machines.get(name); return m && m.online && m.sockets && m.sockets.size ? [...m.sockets].pop() : null; };
   const toAgent = (name, o) => { const s = agentSock(name); if (!s) return false; try { s.send(JSON.stringify(o)); return true; } catch { return false; } };
+  const toAgentBinary = (name, buf) => { const s = agentSock(name); if (!s) return false; try { s.send(buf, { binary: true }); return true; } catch { return false; } };
   function end(srid, err) {
     const r = reqs.get(srid); if (!r) return;
     reqs.delete(srid);
@@ -42,8 +46,12 @@ function createFsRelay({ machines, audit, fresh }) {
       for (const [srid, r] of reqs) {
         if (r.c !== c || r.crid !== d.rid || r.op !== 'up-open') continue;
         r.last = Date.now();
-        if (d.t === 'fs-up' && Number.isSafeInteger(d.off) && typeof d.data === 'string') toAgent(r.machine, { t: 'fs-up', rid: srid, off: d.off, data: d.data });
-        else if (d.t === 'fs-up-end') toAgent(r.machine, { t: 'fs-up-end', rid: srid, ...(Number.isInteger(d.crc) ? { crc: d.crc } : {}) });
+        if (d.t === 'fs-up' && Number.isSafeInteger(d.off) && typeof d.data === 'string') {
+          if (r.agentBin) toAgentBinary(r.machine, encodeFsFrame(KIND_UP, srid, d.off, Buffer.from(d.data, 'base64')));
+          else toAgent(r.machine, { t: 'fs-up', rid: srid, off: d.off, data: d.data });
+        } else if (d.t === 'fs-up-end') {
+          toAgent(r.machine, { t: 'fs-up-end', rid: srid, ...(Number.isInteger(d.crc) ? { crc: d.crc } : {}) });
+        }
       }
       return;
     }
@@ -51,7 +59,8 @@ function createFsRelay({ machines, audit, fresh }) {
     if (!OPS.has(d.op) || typeof d.machine !== 'string' || (d.op !== 'roots' && (typeof d.path !== 'string' || d.path.length > 4096))) return reply('无效请求');
     if (d.op === 'up-open' && (typeof d.name !== 'string' || !d.name || d.name.length > 255 || !Number.isSafeInteger(d.size) || d.size < 0)) return reply('无效请求');
     const m = machines.get(d.machine);
-    if (!m || !agentSock(d.machine)) return reply('这台电脑不在线');
+    const aSock = agentSock(d.machine);
+    if (!m || !aSock) return reply('这台电脑不在线');
     if (!m.files) return reply('这台电脑没开放文件浏览');
     if (d.op === 'up-open' && !m.upload) return reply('这台电脑没开放上传');
     // like acting on a machine, its files need a code entered within the hour (auth.FRESH_MS): asked for and the same
@@ -61,14 +70,45 @@ function createFsRelay({ machines, audit, fresh }) {
     if (d.op === 'read' && mine('read') >= MAX_READS) return reply('同时打开的文件太多，稍后再试');
     if (d.op === 'up-open' && mine('up-open') >= MAX_UPS) return reply('同时上传的文件太多，稍后再试');
     const srid = crypto.randomBytes(12).toString('hex');
-    reqs.set(srid, { c, crid: d.rid, machine: d.machine, op: d.op, last: Date.now() });
+    const agentBin = aSock.binFs === true;
+    const browserBin = c.binFs === true && d.bin === true;
+    const isLan = aSock.isLan === true;
+    reqs.set(srid, { c, crid: d.rid, machine: d.machine, op: d.op, last: Date.now(), browserBin, agentBin, isLan });
     if (d.op === 'read') audit('fs-read', c.ip, d.machine, d.path.slice(0, 300));
     if (d.op === 'up-open') audit('fs-upload', c.ip, d.machine, (d.path + ' ← ' + d.name).slice(0, 300), d.size);
     // (a read may be a download to disk, dl, and carry on from a byte, from: the agent checks and says back where)
-    const more = d.op === 'read' ? { ...(d.dl === true ? { dl: true } : {}), ...(Number.isSafeInteger(d.from) && d.from > 0 ? { from: d.from } : {}) }
-      : d.op === 'up-open' ? { name: d.name, size: d.size, mtime: Number.isFinite(d.mtime) ? d.mtime : 0, overwrite: d.overwrite === true }
-      : d.op === 'locate' ? { session: typeof d.session === 'string' && /^(codex:|opencode:|agy:|kiro:)?[\w-]{1,80}$/.test(d.session) ? d.session : undefined, at: Number.isFinite(d.at) ? d.at : undefined } : {};
+    const more = d.op === 'read'
+      ? { ...(d.dl === true ? { dl: true } : {}), ...(Number.isSafeInteger(d.from) && d.from > 0 ? { from: d.from } : {}), ...(agentBin ? { bin: true } : {}) }
+      : d.op === 'up-open'
+        ? { name: d.name, size: d.size, mtime: Number.isFinite(d.mtime) ? d.mtime : 0, overwrite: d.overwrite === true, ...(agentBin ? { bin: true } : {}) }
+        : d.op === 'locate'
+          ? { session: typeof d.session === 'string' && /^(codex:|opencode:|agy:|kiro:)?[\w-]{1,80}$/.test(d.session) ? d.session : undefined, at: Number.isFinite(d.at) ? d.at : undefined }
+          : {};
     if (!toAgent(d.machine, { t: 'fs', rid: srid, op: d.op, path: d.path, ...more })) end(srid, '发送失败');
+  }
+
+  function fromBrowserBinary(c, frame) {
+    if (!frame || frame.kind !== KIND_UP) return;
+    for (const [srid, r] of reqs) {
+      if (r.c !== c || r.crid !== frame.rid || r.op !== 'up-open') continue;
+      r.last = Date.now();
+      if (r.agentBin) {
+        toAgentBinary(r.machine, encodeFsFrame(KIND_UP, srid, frame.value, frame.data));
+      } else {
+        toAgent(r.machine, { t: 'fs-up', rid: srid, off: frame.value, data: frame.data.toString('base64') });
+      }
+      return;
+    }
+  }
+
+  function ackReadChunk(srid, r, i) {
+    const drain = r.isLan ? DRAIN_LAN : DRAIN;
+    const ack = () => {
+      if (!reqs.has(srid)) return;
+      if (r.c.ws.bufferedAmount > drain) return setTimeout(ack, 25);
+      toAgent(r.machine, { t: 'fs-ack', rid: srid, i });
+    };
+    ack();
   }
 
   function fromAgent(m, d) {
@@ -76,18 +116,37 @@ function createFsRelay({ machines, audit, fresh }) {
     if (!r || r.machine !== m.name) return;
     r.last = Date.now();
     const { rid, ...rest } = d;
+    if (d.t === 'fs-res' && d.ok && (r.op === 'read' || r.op === 'up-open')) {
+      if (r.browserBin) rest.bin = true;
+      else delete rest.bin;
+    }
+    if (d.t === 'fs-chunk') {
+      if (r.browserBin) {
+        const buf = typeof d.data === 'string' ? Buffer.from(d.data, 'base64') : Buffer.alloc(0);
+        toBrowserBinary(r, encodeFsFrame(KIND_CHUNK, r.crid, d.i, buf));
+      } else {
+        toBrowser(r, rest);
+      }
+      ackReadChunk(d.rid, r, d.i);
+      return;
+    }
     toBrowser(r, rest);
     if (d.t === 'fs-res' && (!d.ok || (r.op !== 'read' && r.op !== 'up-open'))) return end(d.rid);
     if (d.t === 'fs-end' || d.t === 'fs-up-done') return end(d.rid);
-    if (d.t === 'fs-chunk') {
-      // acknowledge once the browser has taken it in (flow control back to the agent)
-      const ack = () => {
-        if (!reqs.has(d.rid)) return;
-        if (r.c.ws.bufferedAmount > DRAIN) return setTimeout(ack, 50);
-        toAgent(r.machine, { t: 'fs-ack', rid: d.rid, i: d.i });
-      };
-      ack();
+  }
+
+  function fromAgentBinary(m, frame) {
+    if (!frame || frame.kind !== KIND_CHUNK) return false;
+    const r = reqs.get(frame.rid);
+    if (!r || r.machine !== m.name) return false;
+    r.last = Date.now();
+    if (r.browserBin) {
+      toBrowserBinary(r, encodeFsFrame(KIND_CHUNK, r.crid, frame.value, frame.data));
+    } else {
+      toBrowser(r, { t: 'fs-chunk', i: frame.value, data: frame.data.toString('base64') });
     }
+    ackReadChunk(frame.rid, r, frame.value);
+    return true;
   }
 
   // a browser went away: stop whatever it was reading (an upload's part stays on the machine, to be carried on)
@@ -102,7 +161,7 @@ function createFsRelay({ machines, audit, fresh }) {
     for (const [srid, r] of reqs) if (now - r.last > IDLE_MS) { toAgent(r.machine, { t: 'fs-cancel', rid: srid }); end(srid, '那台电脑没有回应'); }
   }, 10e3).unref();
 
-  return { fromBrowser, fromAgent, dropClient, dropMachine };
+  return { fromBrowser, fromBrowserBinary, fromAgent, fromAgentBinary, dropClient, dropMachine };
 }
 
 module.exports = { createFsRelay };

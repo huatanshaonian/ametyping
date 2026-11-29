@@ -7,6 +7,7 @@
 // one only costs the 4 s.
 import { askCode } from './gate.js';
 import * as sound from './sound.js';
+import { decodeFsFrame } from './fs-wire.js';
 
 const handlers = new Map();
 let ws = null, ridN = 0;
@@ -25,6 +26,7 @@ export function on(type, fn) {
 function emit(type, d) { for (const fn of handlers.get(type) || []) { try { fn(d); } catch (e) { console.error(e); } } }
 
 export function send(o) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); } catch {} }
+export function sendBinary(buf) { try { if (ws && ws.readyState === 1) { ws.send(buf); return true; } } catch {} return false; }
 
 // this socket is no more (closed, or it stopped answering): tell everyone, try again -- sooner at first
 function lost(s) {
@@ -39,7 +41,8 @@ export function connect() {
   clearTimeout(retryT);
   if (ws && ws.readyState <= 1) return;              // there already, or on its way
   const s = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  s.onopen = () => { if (s !== ws) return; tries = 0; lastMsg = Date.now(); state.online = true; emit('status', true); emit('open'); };
+  s.binaryType = 'arraybuffer';
+  s.onopen = () => { if (s !== ws) return; tries = 0; lastMsg = Date.now(); state.online = true; send({ t: 'hello-web', binFs: 1 }); emit('status', true); emit('open'); };
   s.onclose = (e) => {
     if (e.code === 4401) { location.href = '/login'; return; }
     lost(s);
@@ -48,6 +51,11 @@ export function connect() {
   s.onmessage = (e) => {
     if (s !== ws) return;
     lastMsg = Date.now();
+    if (e.data instanceof ArrayBuffer || ArrayBuffer.isView(e.data)) {
+      const frame = decodeFsFrame(e.data);
+      if (frame) emit('fs-bin', frame);
+      return;
+    }
     let d; try { d = JSON.parse(e.data); } catch { return; }
     if (d.t === 'pong') return;
     if (d.t === 'sessions') { state.sessions = d.data || []; emit('sessions', state.sessions); }
