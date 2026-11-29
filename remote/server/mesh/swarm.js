@@ -21,6 +21,7 @@ const {
   evaluateGitAudit,
   formatAuditWarnings,
 } = require('./helpers');
+const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode']);
 
 function createMeshSwarm(ctx) {
   const {
@@ -742,7 +743,7 @@ function createMeshSwarm(ctx) {
 
   async function spawnWorker(rawParams = {}) {
     if (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) {
-      const unknownKeys = Object.keys(rawParams).filter((k) => rawParams[k] !== undefined && !SPAWN_ALLOWED_KEYS.has(k));
+      const unknownKeys = Object.keys(rawParams).filter((k) => rawParams[k] !== undefined && !SWARM_SPAWN_ALLOWED_KEYS.has(k));
       if (unknownKeys.length) {
         return {
           ok: false,
@@ -774,7 +775,11 @@ function createMeshSwarm(ctx) {
       checks = [],
       workspaceMode = '',
       branch = '',
+      memoryMode = 'minimal',
     } = rawParams || {};
+    const cleanMemoryMode = ['minimal', 'project', 'full'].includes(String(memoryMode || '').trim())
+      ? String(memoryMode).trim()
+      : 'minimal';
     const resolved = resolveCaller({
       projectId,
       nodeId: fromNodeId,
@@ -897,6 +902,9 @@ function createMeshSwarm(ctx) {
             pendingSpawns.set(wtKey, wtList);
           }
         }
+        try {
+          Promise.resolve(sendToAgent(machine, { t: 'memory-apply', target: proj.id })).catch(() => {});
+        } catch {}
       }
 
       if (launchRes && launchRes.gitBaseline && launchRes.gitBaseline.isGit && Array.isArray(launchRes.gitBaseline.changedFiles)) {
@@ -995,6 +1003,7 @@ function createMeshSwarm(ctx) {
           tool: attemptTool,
           ...(attemptModel ? { model: attemptModel } : {}),
           api: api ? { id: api, local: true } : undefined,
+          env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
           meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: workerNodeId },
           ...worktreeLaunchFields,
         });
@@ -1090,6 +1099,7 @@ function createMeshSwarm(ctx) {
       tool: explicitTool,
       ...(cleanModel ? { model: cleanModel } : {}),
       api: api ? { id: api, local: true } : undefined,
+      env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
       meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: workerNodeId },
       ...worktreeLaunchFields,
     });
@@ -1216,6 +1226,12 @@ function createMeshSwarm(ctx) {
       }
       target.updatedAt = Date.now();
       save();
+      if (typeof ctx.onProjectArchived === 'function') {
+        try {
+          const entries = (board && typeof board.read === 'function' ? board.read(proj.id, { since: 0, limit: 200 }).entries : null) || [];
+          Promise.resolve(ctx.onProjectArchived(proj, entries)).catch(() => {});
+        } catch {}
+      }
       return {
         ok: true,
         projectId: proj.id,

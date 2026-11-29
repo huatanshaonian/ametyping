@@ -119,7 +119,7 @@ function createMeshBridge({
       let d = {};
       try { d = JSON.parse(body || '{}'); } catch { return out(400, { ok: false, msg: 'invalid json' }); }
       if (!mcpEnabled) return out(200, { ok: false, msg: '这台电脑的 agent 关掉了 MCP 转发（agent.json 里 "mcp": false）' });
-      if (!['literature', 'research', 'hpc'].includes(d.service) || !['info', 'call', 'pdf'].includes(d.op)) {
+      if (!['literature', 'research', 'hpc', 'memory'].includes(d.service) || !['info', 'call', 'pdf'].includes(d.op)) {
         return out(400, { ok: false, msg: '不支持的请求' });
       }
       if (!isOnline()) return out(200, { ok: false, msg: '本机 agent 还没连上看板服务器' });

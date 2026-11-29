@@ -3,6 +3,29 @@ const crypto=require('crypto');
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 const ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const MAX=1024*1024;
+const TIERS=['rule','brief','wiki'];
+function truncateTailByLines(text,maxBytes){
+  if(Buffer.byteLength(text,'utf8')<=maxBytes)return text;
+  const lines=text.split('\n');
+  const kept=[];
+  let bytes=0;
+  for(let i=lines.length-1;i>=0;i--){
+    const line=lines[i];
+    const add=Buffer.byteLength(line,'utf8')+(kept.length?1:0);
+    if(bytes+add>maxBytes)break;
+    kept.push(line);
+    bytes+=add;
+  }
+  if(kept.length)return kept.reverse().join('\n');
+  // Single line exceeds maxBytes: keep the tail characters within maxBytes without splitting UTF-8.
+  let out='',acc=0;
+  for(let i=text.length-1;i>=0;i--){
+    const ch=text[i],b=Buffer.byteLength(ch,'utf8');
+    if(acc+b>maxBytes)break;
+    out=ch+out;acc+=b;
+  }
+  return out;
+}
 // linked(meshId) returns workspaces of a 项目管理 project: [{machine,path,tag}]. Data and result folders get no instructions.
 function createMemory(vault,{linked=()=>[]}={}){
   const {db,transaction}=vault;
@@ -14,6 +37,11 @@ function createMemory(vault,{linked=()=>[]}={}){
   const columns=t=>db.prepare('PRAGMA table_info('+t+')').all().map(c=>c.name);
   if(!columns('projects').includes('mesh'))db.exec("ALTER TABLE projects ADD COLUMN mesh TEXT NOT NULL DEFAULT ''");
   if(!columns('memory_deployments').includes('dirs'))db.exec("ALTER TABLE memory_deployments ADD COLUMN dirs TEXT NOT NULL DEFAULT ''");
+  const memCols=columns('memory');
+  if(!memCols.includes('tier'))db.exec("ALTER TABLE memory ADD COLUMN tier TEXT NOT NULL DEFAULT 'rule'");
+  if(!memCols.includes('suspect'))db.exec("ALTER TABLE memory ADD COLUMN suspect INTEGER NOT NULL DEFAULT 0");
+  if(!memCols.includes('suspect_reason'))db.exec("ALTER TABLE memory ADD COLUMN suspect_reason TEXT NOT NULL DEFAULT ''");
+  if(!memCols.includes('suspect_at'))db.exec("ALTER TABLE memory ADD COLUMN suspect_at INTEGER NOT NULL DEFAULT 0");
   const bump=()=>db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('memory_version',?)").run(crypto.randomUUID());
   function linkedDirs(meshId){
     if(!meshId)return [];
@@ -34,10 +62,27 @@ function createMemory(vault,{linked=()=>[]}={}){
       const old=d.id?db.prepare('SELECT * FROM memory WHERE id=?').get(d.id):db.prepare('SELECT * FROM memory WHERE scope=? AND owner=? AND name=?').get(d.scope,d.owner,d.name);
       if(d.id&&!old)throw Error('找不到这条记忆');
       if(old&&d.revision!==old.revision)throw Error('记忆已被修改，请刷新后合并，未覆盖新版本');
+      const tier=d.tier!==undefined?d.tier:(old&&old.tier)||'rule';
+      if(!TIERS.includes(tier))throw Error('记忆层级不正确（仅支持 rule / brief / wiki）');
+      let suspect=old?(old.suspect||0):0,suspect_reason=old?(old.suspect_reason||''):'',suspect_at=old?(old.suspect_at||0):0;
+      if(d.suspect===false){
+        suspect=0;suspect_reason='';suspect_at=0;
+      }else if(d.suspect===true){
+        suspect=1;
+        suspect_reason=typeof d.suspect_reason==='string'?d.suspect_reason.slice(0,1000):suspect_reason;
+        suspect_at=Number.isFinite(d.suspect_at)?d.suspect_at:(suspect_at||Date.now());
+      }else if(old&&d.body!==old.body){
+        suspect=0;suspect_reason='';suspect_at=0;
+      }
       const row={id:old?old.id:crypto.randomUUID(),scope:d.scope,owner:d.owner,name:d.name.trim(),body:d.body,
-        revision:old?old.revision+1:1,enabled:d.enabled===false||d.enabled===0?0:1,source:typeof d.source==='string'?d.source.slice(0,4096):'dashboard',updated:Date.now()};
-      db.prepare('INSERT INTO memory VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,owner=excluded.owner,name=excluded.name,body=excluded.body,revision=excluded.revision,enabled=excluded.enabled,source=excluded.source,updated=excluded.updated')
-        .run(...Object.values(row));
+        revision:old?old.revision+1:1,enabled:d.enabled===false||d.enabled===0?0:1,source:typeof d.source==='string'?d.source.slice(0,4096):'dashboard',updated:Date.now(),
+        tier,suspect,suspect_reason,suspect_at};
+      db.prepare(`INSERT INTO memory(id,scope,owner,name,body,revision,enabled,source,updated,tier,suspect,suspect_reason,suspect_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        scope=excluded.scope,owner=excluded.owner,name=excluded.name,body=excluded.body,
+        revision=excluded.revision,enabled=excluded.enabled,source=excluded.source,updated=excluded.updated,
+        tier=excluded.tier,suspect=excluded.suspect,suspect_reason=excluded.suspect_reason,suspect_at=excluded.suspect_at`)
+        .run(row.id,row.scope,row.owner,row.name,row.body,row.revision,row.enabled,row.source,row.updated,row.tier,row.suspect,row.suspect_reason,row.suspect_at);
       db.prepare('INSERT INTO memory_revisions VALUES(?,?,?,?,?,?)').run(row.id,row.revision,row.body,row.enabled,row.source,row.updated);
       db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('memory_version',?)").run(crypto.randomUUID());
       return row;
@@ -48,7 +93,7 @@ function createMemory(vault,{linked=()=>[]}={}){
     return transaction(()=>{
       for(const x of d.items){
         if(!x||typeof x.path!=='string'||x.path.length>4096||typeof x.body!=='string'||Buffer.byteLength(x.body)>MAX||
-          !['machine','project','global'].includes(x.scope)||!['claude','codex','opencode','agy','kiro','confirmed'].includes(x.provider)||typeof x.owner!=='string'||x.owner.length>200)throw Error('记忆来源格式不正确');
+          !['machine','project','global'].includes(x.scope)||!['claude','codex','opencode','agy','kiro','confirmed','agent-propose','nightly-mine','mesh-retro'].includes(x.provider)||typeof x.owner!=='string'||x.owner.length>200)throw Error('记忆来源格式不正确');
         const digest=sha(x.body),now=Date.now();
         db.prepare('INSERT INTO memory_observed VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(machine,path) DO UPDATE SET scope=excluded.scope,owner=excluded.owner,provider=excluded.provider,body=excluded.body,sha256=excluded.sha256,updated=excluded.updated')
           .run(machine,x.path,x.scope,x.scope==='machine'?machine:x.owner,x.provider,x.body,digest,now);
@@ -123,7 +168,54 @@ function createMemory(vault,{linked=()=>[]}={}){
     const targets=[{target:'global',items:effective(machine)} ,...projects.map(p=>({target:p.id,path:p.path,dirs:p.dirs,items:effective(machine,p.id).filter(x=>x.scope==='project')}))];
     const adoptions=db.prepare('SELECT l.path,l.sha256,l.memory_id,m.scope,m.owner FROM memory_source_links l JOIN memory m ON m.id=l.memory_id WHERE l.machine=? AND m.enabled=1').all(machine)
       .filter(x=>x.scope==='global'||(x.scope==='machine'&&x.owner===machine)||(x.scope==='project'&&projects.some(p=>p.id===x.owner)));
-    return {machine,projects,adoptions,targets:targets.map(t=>({...t,revision:sha(JSON.stringify(t)),items:t.items.map(x=>({id:x.id,scope:x.scope,name:x.name,body:x.body,revision:x.revision}))}))};
+    return {machine,projects,adoptions,targets:targets.map(t=>({...t,revision:sha(JSON.stringify(t)),items:t.items.map(x=>({id:x.id,scope:x.scope,owner:x.owner,name:x.name,body:x.body,revision:x.revision,tier:x.tier||'rule',suspect:x.suspect||0,suspect_reason:x.suspect_reason||'',updated:x.updated,source:x.source}))}))};
+  }
+  function flag(id,{reason='',suggestedFix='',by=''}={}){
+    return transaction(()=>{
+      const old=db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+      if(!old)throw Error('找不到这条记忆');
+      const text=(String(reason||'')+(suggestedFix?' | 建议：'+suggestedFix:'')).slice(0,1000);
+      const now=Date.now();
+      db.prepare('UPDATE memory SET suspect=1,suspect_reason=?,suspect_at=? WHERE id=?').run(text,now,id);
+      bump();
+      return db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+    });
+  }
+  function unflag(id){
+    return transaction(()=>{
+      const old=db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+      if(!old)throw Error('找不到这条记忆');
+      db.prepare("UPDATE memory SET suspect=0,suspect_reason='',suspect_at=0 WHERE id=?").run(id);
+      bump();
+      return db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+    });
+  }
+  function setTier(id,tier){
+    if(!TIERS.includes(tier))throw Error('记忆层级不正确（仅支持 rule / brief / wiki）');
+    return transaction(()=>{
+      const old=db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+      if(!old)throw Error('找不到这条记忆');
+      db.prepare('UPDATE memory SET tier=? WHERE id=?').run(tier,id);
+      bump();
+      return db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+    });
+  }
+  function upsertBrief({scope='global',owner='',name='近期态势简报',body,source='auto-brief',maxBytes=12000}={}){
+    if(typeof body!=='string')throw Error('简报正文必须是字符串');
+    const trimmedName=String(name||'近期态势简报').trim()||'近期态势简报';
+    const clipped=truncateTailByLines(body,Math.max(256,Number(maxBytes)||12000));
+    return transaction(()=>{
+      const old=db.prepare('SELECT * FROM memory WHERE scope=? AND owner=? AND name=?').get(scope,owner,trimmedName);
+      return save({id:old?.id,scope,owner,name:trimmedName,body:clipped,revision:old?.revision,enabled:true,source,tier:'brief',suspect:false});
+    });
+  }
+  function pruneStaleBriefs(ttlDays=14){
+    const cutoff=Date.now()-Math.max(1,Number(ttlDays)||14)*86400e3;
+    return transaction(()=>{
+      const info=db.prepare("UPDATE memory SET enabled=0 WHERE tier='brief' AND enabled=1 AND updated<?").run(cutoff);
+      if(info.changes>0)bump();
+      return {pruned:info.changes};
+    });
   }
   function promoted(d){
     const source=db.prepare('SELECT * FROM memory_observed WHERE machine=? AND path=?').get(d.machine,d.path);
@@ -134,7 +226,7 @@ function createMemory(vault,{linked=()=>[]}={}){
   }
   const dirReport=v=>Array.isArray(v)?JSON.stringify(v.slice(0,200).filter(x=>x&&typeof x.path==='string').map(x=>({path:x.path.slice(0,4096),
     source:String(x.source||'').slice(0,20),branch:String(x.branch||'').slice(0,200),ok:x.ok!==false,msg:String(x.msg||'').slice(0,300)}))):'';
-  return {save,observe,project,rename,remove,effective,bundle,promoted,
+  return {save,observe,project,rename,remove,effective,bundle,promoted,flag,unflag,setTier,upsertBrief,pruneStaleBriefs,
     // Changes in linked 项目管理 workspaces must reach the agents even though the memory database did not change.
     linkSignature:()=>sha(JSON.stringify(db.prepare("SELECT id,mesh FROM projects WHERE mesh!=''").all().map(p=>[p.id,linkedDirs(p.mesh)]))),
     list:()=>db.prepare('SELECT * FROM memory ORDER BY scope,owner,name').all(),

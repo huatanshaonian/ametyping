@@ -9,7 +9,7 @@ const dayOf = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d
 
 // weekly (weekly.js, optional): after a Sunday's report, the week's; notify(): a new report or week is there
 // (the pet's morning bubble hears of it)
-function createScheduler({ reports, store, generate, weekly = null, notify = () => {}, log = () => {}, at = [4, 30], quietMs = 30 * 60e3,
+function createScheduler({ reports, store, generate, weekly = null, notify = () => {}, onDailyGenerated = null, log = () => {}, at = [4, 30], quietMs = 30 * 60e3,
   retryMs = 30 * 60e3, tickMs = 60e3, now = () => Date.now() }) {
   let running = null, lastError = null, lastErrorAt = 0;
 
@@ -29,7 +29,14 @@ function createScheduler({ reports, store, generate, weekly = null, notify = () 
     running = { ...job, started: now() };
     try {
       const r = await generate(job);
-      if (!job.draft) { reports.setState({ lastTo: job.to }); notify(); }
+      if (!job.draft) {
+        reports.setState({ lastTo: job.to });
+        notify();
+        if (typeof onDailyGenerated === 'function') {
+          try { Promise.resolve(onDailyGenerated({ job, report: r })).catch((e) => log(`日报后回调失败：${e.message}`)); }
+          catch (e) { log(`日报后回调失败：${e.message}`); }
+        }
+      }
       lastError = null;
       if (!job.draft && weekly && weekly.pendingWeek()) await makeWeek(weekly.pendingWeek());   // Sunday done: the week
       return r;

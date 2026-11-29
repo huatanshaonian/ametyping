@@ -3,6 +3,7 @@ const {openVault}=require('./database');
 const {createMemory}=require('./memory');
 const {convert}=require('./opencode');
 const {createReview}=require('./review');
+const {mineAndRefreshBrief,retroMeshProject}=require('./auto-brief');
 const drain=res=>new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});
 function createVaultService({dir,machines,control,fresh,audit,log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null}){
   const vault=openVault(dir),memory=createMemory(vault,{linked});
@@ -121,12 +122,15 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       else if(p==='/api/knowledge/review/ignore-group')result=review.ignoreGroup(d);
       else if(p==='/api/knowledge/review/discard')review.discard(d.id);
       else if(p==='/api/knowledge/promote')result=memory.promoted(d);
+      else if(p==='/api/knowledge/flag')result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
+      else if(p==='/api/knowledge/unflag')result=memory.unflag(d.id);
+      else if(p==='/api/knowledge/tier')result=memory.setTier(d.id,d.tier);
       else if(p==='/api/knowledge/project')memory.project(d);
       else if(p==='/api/knowledge/sync'){
         if(!machines.get(d.machine)?.online)throw Error('目标电脑离线，已发布的记忆会在重连时同步');
         publish(d.machine);
       }else throw Error('未知的管理操作');
-      if(['/api/knowledge/save','/api/knowledge/promote','/api/knowledge/project','/api/knowledge/review/apply','/api/knowledge/review/auto'].includes(p)){
+      if(['/api/knowledge/save','/api/knowledge/promote','/api/knowledge/flag','/api/knowledge/unflag','/api/knowledge/tier','/api/knowledge/project','/api/knowledge/review/apply','/api/knowledge/review/auto'].includes(p)){
         publishAll();
         const embed=typeof getEmbed==='function'?getEmbed():null;
         if(embed&&embed.job&&typeof embed.job.syncMemoriesOnce==='function')setImmediate(()=>{embed.job.syncMemoriesOnce().catch(()=>{});});
@@ -136,6 +140,10 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     }catch(e){if(!res.headersSent)json(res,200,{ok:false,msg:e.message});else res.destroy();}
     return true;
   }
-  return {vault,memory,review,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,close:()=>{review.close();clearInterval(timer);vault.close();}};
+  const autoBrief={
+    mineAndRefreshBrief:({report,date}={})=>mineAndRefreshBrief({memory,report,date,ask}),
+    retroMeshProject:({project,boardEntries}={})=>retroMeshProject({memory,project,boardEntries,ask}),
+  };
+  return {vault,memory,getEmbed,autoBrief,review,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,close:()=>{review.close();clearInterval(timer);vault.close();}};
 }
 module.exports={createVaultService};

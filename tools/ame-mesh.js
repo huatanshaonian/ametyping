@@ -461,6 +461,7 @@ const MCP_TOOLS = [
         checks: { type: 'array', items: { type: 'string' }, description: '交卷前必跑的验证命令列表' },
         workspaceMode: { type: 'string', enum: ['inherit', 'worktree'], description: '工作区模式：inherit 共用目录（默认），worktree 自动切出独立 git worktree 分支并发隔离' },
         branch: { type: 'string', description: '可选，workspaceMode=worktree 时指定新分支名' },
+        memoryMode: { type: 'string', enum: ['minimal', 'project', 'full'], default: 'minimal', description: '可选，Worker 记忆注入模式（minimal 默认洁净 / project 项目级 / full 全量）' },
       },
       required: ['machine', 'cwd', 'goal', 'prompt'],
     },
@@ -716,6 +717,7 @@ function startMcpStdio(opts = {}) {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
             serverInfo: { name: 'ame-mesh', version: '1.0.0' },
+            instructions: 'ame-mesh 用于跨机协同派活、黑板协同（#seq 引用历史帖子）、跨机大文件直传（mesh_transfer）与后台长计算托管（mesh_run）。调用前先读 ame-team skill；严禁擅自 git commit 或 git push。',
           },
         }) + '\n');
       } else if (msg.method === 'tools/list') {

@@ -27,13 +27,25 @@ export function open(arg) {
 }
 
 const fmtBytes = b => b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : (b || 0) + ' B';
+const utf8Bytes = (() => {
+  const enc = new TextEncoder();
+  return (s) => enc.encode(String(s || '')).length;
+})();
+const BUDGET_WARN = 36 * 1024;
+const BUDGET_MAX = 64 * 1024;
+const TIER_META = {
+  rule: { label: 'L0 铁律', short: 'L0', cls: 'tier-rule', desc: '静态注入系统提示词，计入 64KB 预算' },
+  brief: { label: 'L1 简报', short: 'L1', cls: 'tier-brief', desc: '按任务态势动态摘要' },
+  wiki: { label: 'L2 百科', short: 'L2', cls: 'tier-wiki', desc: '按需检索长记忆，不占静态预算' }
+};
+const normTier = (t) => (t === 'brief' || t === 'wiki') ? t : 'rule';
 
 export function panel(initialArg='memory'){
   const initOpts=normOpenArg(initialArg);
   const root=h('div',{class:'aim knowledge'}),note=h('p',{class:'gnote'}),stats=h('p',{class:'ghint knowledge-stats-line'});
   const kpiBar=h('div',{class:'knowledge-kpis'});
   const tabs=h('div',{class:'capi-btns knowledge-tabs'}),content=h('div',{class:'knowledge-body-wrap'}),refresh=h('button',{class:'btn',text:'刷新',onclick:()=>load()});
-  let data=null,dead=false,mode=initOpts.tab||'memory',page=0,seq=0,reviewPanel=null,scopeFilter=initOpts.scope||'all',ownerFilter=initOpts.owner||'',pendingCompose=initOpts.compose||null;
+  let data=null,dead=false,mode=initOpts.tab||'memory',page=0,seq=0,reviewPanel=null,scopeFilter=initOpts.scope||'all',tierFilter=initOpts.tier||'all',ownerFilter=initOpts.owner||'',pendingCompose=initOpts.compose||null;
   const selected=new Map();
   const selection=h('span',{class:'knowledge-sel-pill',text:'已选 0 条'});
   const selectionChanged=()=>{
@@ -108,9 +120,14 @@ export function panel(initialArg='memory'){
     import('./projects.js').then(m=>m.open(meshId,{tab:'research'})).catch(()=>{});
   }
 
-  function editor(item={scope:'global',owner:'',name:'',body:'',enabled:1},source=null){
+  function editor(item={scope:'global',owner:'',tier:'rule',name:'',body:'',enabled:1},source=null){
     const scope=h('select',{class:'field'},...['global','machine','project'].map((v,i)=>h('option',{value:v,text:['共享全局','指定机器','指定项目'][i]})));
     scope.value=item.scope||'global';
+    const tierSel=h('select',{class:'field'},
+      h('option',{value:'rule',text:'L0 铁律（静态注入，计入 64KB 预算）'}),
+      h('option',{value:'brief',text:'L1 态势简报（动态摘要）'}),
+      h('option',{value:'wiki',text:'L2 长记忆百科（按需检索，不占预算）'}));
+    tierSel.value=normTier(item.tier);
     const owner=h('input',{class:'field',value:item.owner||'',placeholder:'机器名或项目 ID（共享全局留空）'});
     const projPick=h('select',{class:'field',style:'margin-top:4px',hidden:scope.value!=='project'});
     const fillProjPick=()=>{
@@ -139,14 +156,15 @@ export function panel(initialArg='memory'){
       h('div',{class:'knowledge-editor-grid'},
         h('label',{},h('span',{class:'knowledge-field-lbl',text:'作用域范围'}),scope),
         h('label',{},h('span',{class:'knowledge-field-lbl',text:'归属机器/项目'}),owner,projPick),
-        h('label',{class:'knowledge-span-2'},h('span',{class:'knowledge-field-lbl',text:'记忆名称'}),name)
+        h('label',{},h('span',{class:'knowledge-field-lbl',text:'记忆层级'}),tierSel),
+        h('label',{},h('span',{class:'knowledge-field-lbl',text:'记忆名称'}),name)
       ),
       h('label',{class:'knowledge-editor-body-lbl'},h('span',{class:'knowledge-field-lbl',text:'记忆正文 (Markdown)'}),body),
       h('label',{class:'knowledge-check-lbl'},enabled,'启用并自动下发同步'),
       ...(source?[h('label',{class:'knowledge-check-lbl'},adopt,'接管来源：备份原文后移入托管区块，后续以 NAS 为准（确认记忆发布快照不会改写）')]:[]),
       h('div',{class:'capi-btns'},h('button',{class:'btn go',type:'submit',text:source?'导入并发布':'保存并发布'}),button('取消',draw)));
     form.addEventListener('submit',async e=>{e.preventDefault();const ownerVal=scope.value==='global'?'':owner.value.trim();
-      const d={...item,scope:scope.value,owner:ownerVal,name:name.value.trim(),body:body.value,enabled:enabled.checked};
+      const d={...item,scope:scope.value,owner:ownerVal,tier:tierSel.value,name:name.value.trim(),body:body.value,enabled:enabled.checked};
       if(source){delete d.id;delete d.revision;Object.assign(d,{machine:source.machine,path:source.path,sha256:source.sha256,adopt:adopt.checked});}
       if(d.scope==='project'&&ownerVal){
         const mp=mesh.list().find(p=>p.id===ownerVal);
@@ -158,11 +176,29 @@ export function panel(initialArg='memory'){
   }
 
   function renderMemoryCard(m){
+    const tier=normTier(m.tier),tm=TIER_META[tier],isSuspect=Number(m.suspect)===1;
+    const tierPick=h('select',{class:'field knowledge-tier-pick',title:'快捷切换记忆层级','aria-label':'快捷切换记忆层级'},
+      h('option',{value:'rule',text:'L0 铁律'}),
+      h('option',{value:'brief',text:'L1 简报'}),
+      h('option',{value:'wiki',text:'L2 百科'}));
+    tierPick.value=tier;
+    tierPick.addEventListener('change',async()=>{
+      const next=tierPick.value;
+      if(next===tier)return;
+      const ok=await post('tier',{id:m.id,tier:next});
+      if(!ok)tierPick.value=tier;
+    });
     const actions=h('div',{class:'capi-btns knowledge-card-actions'},
-      button('编辑',()=>editor(m)),
+      ...(isSuspect?[
+        button('编辑修订',()=>editor(m)),
+        button('解除标记',()=>post('unflag',{id:m.id}),'knowledge-unflag-btn')
+      ]:[
+        button('编辑',()=>editor(m))
+      ]),
       button(m.enabled?'停用':'启用',()=>post('save',{...m,enabled:!m.enabled})),
-      button('修订历史',()=>showHistory(m)));
-    if(m.source.startsWith('memory-review:'))actions.append(button('整理来源',()=>{show('review');reviewPanel?.show(m.source.slice(14));}));
+      button('修订历史',()=>showHistory(m)),
+      tierPick);
+    if(m.source&&m.source.startsWith('memory-review:'))actions.append(button('整理来源',()=>{show('review');reviewPanel?.show(m.source.slice(14));}));
     const scopeText=(m.scope==='global'?'共享全局':m.scope==='machine'?'机器：':'项目：')+(m.owner||'')+' · v'+m.revision+(m.enabled?'':' · 已停用');
     const scopeCls=m.enabled?'scope-'+m.scope:'scope-disabled';
     const isLong=m.body.length>140||m.body.split('\n').length>3;
@@ -172,14 +208,21 @@ export function panel(initialArg='memory'){
       bodyBox.classList.toggle('is-expanded',!collapsed);
       toggleBtn.textContent=collapsed?('展开全文 ('+m.body.length+' 字) ▾'):'收起全文 ▴';
     }}):null;
-    return h('div',{class:'knowledge-row knowledge-fact '+scopeCls},
+    const suspectNote=isSuspect?h('div',{class:'knowledge-suspect-note'},
+      h('b',{text:'⚠️ 疑似过时原因：'}),
+      h('span',{text:m.suspect_reason||'已标记为疑似与当前代码或环境不符'}),
+      m.suspect_at?h('small',{text:' · '+new Date(m.suspect_at).toLocaleString()}):null):null;
+    return h('div',{class:'knowledge-row knowledge-fact '+scopeCls+(isSuspect?' is-suspect':'')},
       h('div',{class:'knowledge-card-head'},
         h('label',{class:'knowledge-card-title'},check('m:'+m.id,{kind:'memory',id:m.id}),h('b',{text:m.name})),
         h('div',{class:'knowledge-badges'},
+          ...(isSuspect?[h('small',{class:'knowledge-badge suspect-badge',text:'⚠️ 疑似过时'})]:[]),
+          h('small',{class:'knowledge-badge '+tm.cls,text:tm.label,title:tm.desc}),
           h('small',{class:'knowledge-badge '+scopeCls,text:scopeText}),
           h('small',{class:'knowledge-badge source-badge',text:'来源：'+m.source})
         )
       ),
+      suspectNote,
       bodyBox,
       toggleBtn,
       actions);
@@ -199,15 +242,75 @@ export function panel(initialArg='memory'){
         h('button',{type:'button',class:'btn',style:'padding:0 4px;margin-left:4px',text:'×',title:'清除归属筛选',onclick:()=>{ownerFilter='';draw();}})
       ):null;
       const topBar=h('div',{class:'knowledge-toolbar knowledge-filter-bar'},
-        search,scope,ownerPill,countBadge,selectAllBtn,unselectAllBtn,button('新增记忆',()=>editor(ownerFilter?{scope:scopeFilter==='machine'?'machine':'project',owner:ownerFilter,name:'',body:'',enabled:1}:undefined),'go'));
+        search,scope,ownerPill,countBadge,selectAllBtn,unselectAllBtn,button('新增记忆',()=>editor(ownerFilter?{scope:scopeFilter==='machine'?'machine':'project',owner:ownerFilter,tier:'rule',name:'',body:'',enabled:1}:undefined),'go'));
+      const enabledMems=data.memories.filter(m=>m.enabled);
+      const suspectMems=enabledMems.filter(m=>Number(m.suspect)===1);
+      const l0Mems=enabledMems.filter(m=>normTier(m.tier)==='rule');
+      let globalBytes=0,machineBytes=0,projectBytes=0;
+      for(const m of l0Mems){
+        const b=utf8Bytes(m.body);
+        if(m.scope==='global')globalBytes+=b;
+        else if(m.scope==='machine')machineBytes+=b;
+        else projectBytes+=b;
+      }
+      const totalL0Bytes=globalBytes+machineBytes+projectBytes;
+      const estTokens=Math.round(totalL0Bytes/3.5);
+      const budgetPct=Math.min(100,(totalL0Bytes/BUDGET_MAX)*100);
+      const budgetCls=totalL0Bytes>BUDGET_MAX?'is-over':totalL0Bytes>BUDGET_WARN?'is-warn':'is-ok';
+      const budgetBar=h('div',{class:'knowledge-budget-bar '+budgetCls},
+        h('div',{class:'knowledge-budget-head'},
+          h('span',{class:'knowledge-budget-title',text:'📏 L0 铁律静态注入预算 (64 KB 上限)'}),
+          h('span',{class:'knowledge-budget-nums'},
+            h('strong',{text:`${(totalL0Bytes/1024).toFixed(1)} KB / 64.0 KB`}),
+            h('small',{text:` · 约 ${estTokens.toLocaleString()} tokens（全局 ${(globalBytes/1024).toFixed(1)} KB · 项目 ${(projectBytes/1024).toFixed(1)} KB${machineBytes?' · 机器 '+(machineBytes/1024).toFixed(1)+' KB':''}）`})
+          )
+        ),
+        h('div',{class:'knowledge-budget-track',title:`已用 ${(totalL0Bytes/1024).toFixed(1)} KB / 64.0 KB（36 KB 警戒线）`},
+          h('div',{class:'knowledge-budget-fill',style:`width:${budgetPct.toFixed(1)}%`}),
+          h('span',{class:'knowledge-budget-mark',style:'left:56.25%',title:'36 KB 建议警戒线'})
+        )
+      );
+      const tierCounts={
+        all:data.memories.length,
+        rule:data.memories.filter(m=>normTier(m.tier)==='rule').length,
+        brief:data.memories.filter(m=>normTier(m.tier)==='brief').length,
+        wiki:data.memories.filter(m=>normTier(m.tier)==='wiki').length,
+        suspect:data.memories.filter(m=>Number(m.suspect)===1).length
+      };
+      const tierTabsWrap=h('div',{class:'knowledge-tier-tabs'});
+      const tierBtns=[];
+      const syncTierTabs=()=>{for(const b of tierBtns)b.classList.toggle('go',b.dataset.tier===tierFilter);};
+      for(const [tv,tl] of [
+        ['all',`全部 (${tierCounts.all})`],
+        ['rule',`L0 铁律 (${tierCounts.rule})`],
+        ['brief',`L1 态势简报 (${tierCounts.brief})`],
+        ['wiki',`L2 长记忆百科 (${tierCounts.wiki})`],
+        ['suspect',`⚠️ 疑似过时 (${tierCounts.suspect})`]
+      ]){
+        const b=button(tl,()=>{tierFilter=tv;syncTierTabs();filter();});
+        b.dataset.tier=tv;
+        if(tv==='suspect'&&tierCounts.suspect>0)b.classList.add('has-suspect');
+        tierBtns.push(b);tierTabsWrap.append(b);
+      }
+      syncTierTabs();
+      const suspectBanner=suspectMems.length?h('div',{class:'knowledge-banner knowledge-suspect-banner'},
+        h('span',{text:`⚠️ 疑似过时预警：当前有 ${suspectMems.length} 条启用记忆被标记为疑似过时，建议核查修订、降级为 L2 百科或解除标记。`}),
+        button(tierFilter==='suspect'?'显示全部层级':`仅看疑似过时 (${suspectMems.length})`,()=>{
+          tierFilter=tierFilter==='suspect'?'all':'suspect';
+          syncTierTabs();
+          filter();
+        },'go')
+      ):null;
       const groupsWrap=h('div',{class:'knowledge-groups'});
       content.append(
+        ...(suspectBanner?[suspectBanner]:[]),
         ...(data.pendingReviews?[h('div',{class:'knowledge-banner',style:'border-left-color:#c97a10;background:#fff8eb'},
           h('span',{text:`⚠️ 当前有 ${data.pendingReviews} 份待人工确认方案（含冲突裁决或月度体检建议），点击可直接添加手动修改、勾选确认或丢弃。`}),
           button('前往裁决与修改',()=>{show('review');if(data.latestReadyReviewId)reviewPanel?.show(data.latestReadyReviewId);},'go'))]:[]),
         h('div',{class:'knowledge-banner'},
-          h('span',{text:'💡 记忆按「共享全局 → 机器专属 → 项目专属」三级作用域分层下发。随每日日报自动增量审阅（无争议入库、冲突待裁决），随每月月报自动运行全量记忆体检（100% 人工确认）。'})),
-        topBar,groupsWrap);
+          h('span',{text:'💡 记忆按「L0 铁律（64KB 静态预算）→ L1 态势简报 → L2 长记忆百科」三层与「全局 / 机器 / 项目」三级作用域管理。'})),
+        budgetBar,
+        topBar,tierTabsWrap,groupsWrap);
 
       const filter=()=>{
         scopeFilter=scope.value;
@@ -225,9 +328,10 @@ export function panel(initialArg='memory'){
         }
         const list=data.memories.filter(m=>{
           const scopeOk=scope.value==='all'?true:(scope.value==='disabled'?!m.enabled:(m.enabled&&m.scope===scope.value));
+          const tierOk=tierFilter==='all'?true:(tierFilter==='suspect'?Number(m.suspect)===1:normTier(m.tier)===tierFilter);
           const ownerOk=!ownerLow||linkedIds.has(String(m.owner||'').toLowerCase());
-          const qOk=!q||[m.name,m.body,m.owner,m.source].join(' ').toLocaleLowerCase().includes(q);
-          return scopeOk&&ownerOk&&qOk;
+          const qOk=!q||[m.name,m.body,m.owner,m.source,m.suspect_reason||''].join(' ').toLocaleLowerCase().includes(q);
+          return scopeOk&&tierOk&&ownerOk&&qOk;
         });
         countBadge.textContent=list.length+' 条记忆';
         selectAllBtn.onclick=()=>{for(const m of list)selected.set('m:'+m.id,{kind:'memory',id:m.id});selectionChanged();filter();};
@@ -457,17 +561,18 @@ export function panel(initialArg='memory'){
   const show=id=>{mode=id;seq++;syncTabBtns();draw();};
   const applyOpts=(opts={})=>{
     if(opts.scope)scopeFilter=opts.scope;
+    if(opts.tier)tierFilter=opts.tier;
     if(opts.owner!==undefined)ownerFilter=opts.owner||'';
     if(opts.compose){
       mode='memory';seq++;syncTabBtns();
-      if(data)editor({scope:opts.compose.scope||'project',owner:opts.compose.owner||'',name:opts.compose.name||'',body:opts.compose.body||'',enabled:1});
+      if(data)editor({scope:opts.compose.scope||'project',owner:opts.compose.owner||'',tier:opts.compose.tier||'rule',name:opts.compose.name||'',body:opts.compose.body||'',enabled:1});
       else pendingCompose=opts.compose;
       return;
     }
     show(opts.tab||mode||'memory');
   };
   for(const [id,title]of [['memory','统一记忆'],['sources','记忆来源'],['review','对齐与智能整理'],['projects','项目目录'],['sync','同步状态'],['archive','完整会话']]){
-    const b=button(title,()=>{if(id==='memory'&&mode!=='memory'){scopeFilter='all';ownerFilter='';}show(id);});b.dataset.tab=id;tabBtns.push(b);tabs.append(b);
+    const b=button(title,()=>{if(id==='memory'&&mode!=='memory'){scopeFilter='all';tierFilter='all';ownerFilter='';}show(id);});b.dataset.tab=id;tabBtns.push(b);tabs.append(b);
   }
   syncTabBtns();
   const headerBar=h('div',{class:'knowledge-top-bar'},

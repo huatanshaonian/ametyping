@@ -3,7 +3,7 @@
 import { h, ago, codeBlock } from '../util.js';
 import * as net from '../net.js';
 
-const CLIENT_NAMES = { 'ame-mesh': '协同', 'windose-literature': '文献', 'windose-research': '档案', 'windose-hpc': '超算' };
+const CLIENT_NAMES = { 'ame-mesh': '协同', 'windose-literature': '文献', 'windose-research': '档案', 'windose-hpc': '超算', 'windose-memory': '记忆' };
 const postFleet = (path, body) => net.post('/api/fleet/' + path, body);
 const code = (title, text) => codeBlock(title, text, '复制');
 

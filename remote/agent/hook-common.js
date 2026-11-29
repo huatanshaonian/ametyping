@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 
 function cut(s, n = 100, ellipsis = false) {
@@ -186,6 +187,43 @@ function runJsonHook({
   }
 }
 
+// Read L1 session briefs for main interactive sessions; minimal mode and mesh workers skip L1.
+function readL1BriefIfMain({ home = os.homedir(), cwd = '', projectId = '', env = process.env } = {}) {
+  const e = env || process.env;
+  if (e.AME_MEMORY_MODE === 'minimal' || e.AME_MESH_WORKER === '1') return '';
+  const memRoot = path.join(home, '.ametyping', 'memory');
+  const briefsDir = path.join(memRoot, 'briefs');
+  const safeRead = (f) => {
+    try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; }
+  };
+  const parts = [];
+  const globalText = safeRead(path.join(briefsDir, 'global.md'));
+  if (globalText) parts.push(globalText);
+
+  let pid = typeof projectId === 'string' ? projectId.trim() : '';
+  if (!pid && cwd) {
+    try {
+      const state = JSON.parse(fs.readFileSync(path.join(memRoot, 'state.json'), 'utf8'));
+      const norm = (p) => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+      const targetCwd = norm(cwd);
+      for (const [k, files] of Object.entries(state.targets || {})) {
+        if (k === 'global' || !Array.isArray(files)) continue;
+        if (files.some((f) => norm(path.dirname(f)) === targetCwd)) { pid = k; break; }
+      }
+    } catch {}
+  }
+  if (pid && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(pid) && pid !== 'global') {
+    const projText = safeRead(path.join(briefsDir, pid + '.md'));
+    if (projText) parts.push(projText);
+  }
+
+  const combined = parts.join('\n\n').trim();
+  if (!combined) return '';
+  const buf = Buffer.from(combined, 'utf8');
+  if (buf.length <= 16000) return combined;
+  return buf.subarray(0, 16000).toString('utf8').replace(/\uFFFD+$/, '');
+}
+
 module.exports = {
   cut,
   cutRawWs,
@@ -194,4 +232,5 @@ module.exports = {
   readFileTail,
   postLoopbackJson,
   runJsonHook,
+  readL1BriefIfMain,
 };

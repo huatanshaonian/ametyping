@@ -12,13 +12,14 @@
 const CHUNK = 1024 * 1024;
 const MESH_TOOLS = ['mesh_status', 'mesh_tree', 'mesh_note', 'mesh_spawn', 'mesh_send', 'mesh_report', 'mesh_review', 'mesh_transfer', 'mesh_run', 'mesh_trigger', 'mesh_board_post', 'mesh_board_read', 'mesh_task', 'mesh_channel', 'mesh_workspace'];
 
-function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => null, cfg = {}, audit = () => {}, log = () => {} }) {
+function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => null, knowledge = null, memoryMcp = null, cfg = {}, audit = () => {}, log = () => {} }) {
   const on = (s) => cfg[s] !== false;
   // (loaded on first use: nothing added to the server's start-up)
-  let litMod, resMod, hpcMod;
+  let litMod, resMod, hpcMod, memMod;
   const litMcpOf = () => { if (litMod === undefined) { try { litMod = require('./literature/mcp'); } catch { litMod = null; } } return litMod; };
   const resMcpOf = () => { if (resMod === undefined) { try { resMod = require('./research/mcp'); } catch (e) { resMod = null; log('MCP：研究档案的工具加载不了：' + e.message); } } return resMod; };
   const hpcMcpOf = () => { if (hpcMod === undefined) { try { hpcMod = require('./hpc/mcp'); } catch (e) { hpcMod = null; log('MCP：超算工具加载不了：' + e.message); } } return hpcMod; };
+  const memMcpOf = () => { if (memMod === undefined) { try { memMod = require('./vault/mcp'); } catch (e) { memMod = null; log('MCP：统一记忆工具加载不了：' + e.message); } } return memMod; };
   let resTools = null;
   const research = () => {
     if (resTools) return resTools;
@@ -27,11 +28,20 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
     try { db.prepare('SELECT 1 FROM research_work LIMIT 1').get(); } catch { return null; }             // (the research tables not made yet)
     return (resTools = resMcp.createTools(db));
   };
+  let memTools = null;
+  const memoryApi = () => {
+    if (memoryMcp) return memoryMcp;
+    if (memTools) return memTools;
+    const m = memMcpOf();
+    if (!m || !knowledge || !knowledge.vault || !knowledge.memory) return null;
+    return (memTools = m.createTools({ vault: knowledge.vault, memory: knowledge.memory, getEmbed: knowledge.getEmbed || (() => null) }));
+  };
   const toolNames = (s) => {
-    const l = s === 'literature' && litMcpOf(), r = s === 'research' && resMcpOf(), h = s === 'hpc' && hpcMcpOf();
+    const l = s === 'literature' && litMcpOf(), r = s === 'research' && resMcpOf(), h = s === 'hpc' && hpcMcpOf(), mem = s === 'memory' && memMcpOf();
     return s === 'literature' ? (l ? l.TOOLS.map((t) => t.name) : [])
       : s === 'research' ? (r ? r.createTools(null).tools.map((t) => t.name) : [])
       : s === 'hpc' ? (h ? h.TOOLS.map((t) => t.name) : [])
+      : s === 'memory' ? (mem ? mem.TOOLS.map((t) => t.name) : [])
       : MESH_TOOLS;
   };
 
@@ -99,6 +109,18 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
         }
       }
     }
+    if (s === 'memory') {
+      if (!on('memory')) return { ok: false, msg: '看板服务器关掉了统一记忆 MCP（config.json 的 "mcp"）' };
+      const memMcp = memMcpOf();
+      const api = memoryApi();
+      if (!memMcp || !api) return { ok: false, msg: '看板服务器未启用统一记忆模块' };
+      if (d.op === 'info') return { ok: true, instructions: memMcp.INSTRUCTIONS, tools: api.tools || memMcp.TOOLS };
+      if (d.op === 'call') {
+        audit('mcp-call', m.name, client, 'memory', String(args.name).slice(0, 40));
+        try { return { ok: true, result: await api.call(String(args.name || ''), args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) }; }
+        catch (e) { return { ok: false, msg: e.message }; }
+      }
+    }
     return { ok: false, msg: '不支持的请求' };
   }
 
@@ -127,6 +149,9 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
     { name: 'windose-hpc', title: '超算与算力调度', what: '统一查询与调度曙光/SCNet（多中心+快传）、Google Colab 与本地 GPU/NUMA 算力机：查状态、提交/中止作业、查 Slurm 历史作业与日志。',
       limits: '所有超算 SSH 密钥与快传令牌仅留在网关机（ubuntu_hpc），不向其他电脑分发凭据。',
       tools: toolNames('hpc'), enabled: on('hpc') && !!(mesh && mesh.computeQueue) },
+    { name: 'windose-memory', title: '统一记忆（Windose Memory）', what: '检索 L0/L1/L2 记忆、读取态势简报、提交待审记忆候选，以及在实测冲突时标黄证伪过时记忆。',
+      limits: '记忆仅作历史快照与避坑索引，当前源码与实测高于记忆；memory_propose 仅写入待审区，不直接改写正式记忆。',
+      tools: toolNames('memory'), enabled: on('memory') && !!memoryApi() },
   ];
   function handle(req, res, url, json) {
     if (req.method !== 'GET' || url.pathname !== '/api/mcp') return false;

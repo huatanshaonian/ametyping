@@ -2,7 +2,7 @@
 'use strict';
 // Codex lifecycle + permission adapter. stdout is reserved for the hook protocol.
 const path = require('path');
-const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook } = require('./remote/agent/hook-common');
+const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain } = require('./remote/agent/hook-common');
 
 function mapHook(p, eventAt = Date.now()) {
   if (!p || typeof p.session_id !== 'string' || !p.session_id) return null;
@@ -91,7 +91,19 @@ function run() {
         timeoutMs: budget,
         parseJson: permission,
       });
-      ctx.finish(permission && res.ok ? decision(res.data) : {});
+      if (permission) return ctx.finish(res.ok ? decision(res.data) : {});
+      if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
+        const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
+        if (brief) {
+          return ctx.finish({
+            hookSpecificOutput: {
+              hookEventName: 'SessionStart',
+              additionalContext: `[Windose L1 近期态势简报 — 仅作参考初值，实测与当前源码永远优先]\n\n${brief}`,
+            },
+          });
+        }
+      }
+      ctx.finish({});
     },
   });
 }

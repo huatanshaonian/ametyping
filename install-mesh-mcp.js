@@ -8,7 +8,7 @@ const { readJsonFile, atomicWriteText } = require('./remote/agent/hook-installer
 
 const MESH_SCRIPT = path.join(__dirname, 'tools', 'ame-mesh.js');
 const CLIENT_SCRIPT = path.join(__dirname, 'remote', 'mcp', 'client.js');
-const NAMES = ['ame-mesh', 'windose-literature', 'windose-research', 'windose-hpc'];
+const NAMES = ['ame-mesh', 'windose-literature', 'windose-research', 'windose-hpc', 'windose-memory'];
 
 function entriesOf({ script = MESH_SCRIPT, entries = null } = {}) {
   return entries || [{ name: 'ame-mesh', args: [script, 'mcp'] }];
@@ -19,6 +19,7 @@ function allEntries({ script = MESH_SCRIPT, client = CLIENT_SCRIPT } = {}) {
     { name: 'windose-literature', args: [client, 'literature'] },
     { name: 'windose-research', args: [client, 'research'] },
     { name: 'windose-hpc', args: [client, 'hpc'] },
+    { name: 'windose-memory', args: [client, 'memory'] },
   ];
 }
 const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
@@ -104,6 +105,94 @@ function installKiro({ home = os.homedir(), node = process.execPath, script = ME
   return { status: installOne(t, { node, script, remove, entries }), path: t.file };
 }
 
+// Safely sets or updates top-level `project_doc_max_bytes` before the first [section] in ~/.codex/config.toml.
+function ensureCodexDocLimit(home = os.homedir(), bytes = 131072) {
+  const codexDir = process.env.CODEX_HOME || path.join(home, '.codex');
+  const file = path.join(codexDir, 'config.toml');
+  if (!fs.existsSync(file)) return { status: 'skipped', path: file, bytes };
+  const raw = fs.readFileSync(file, 'utf8');
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = raw.split(/\r?\n/);
+  const firstSec = lines.findIndex((l) => /^\s*\[[^\]]+\]/.test(l));
+  const topEnd = firstSec >= 0 ? firstSec : lines.length;
+  const targetLine = `project_doc_max_bytes = ${bytes}`;
+  let foundIdx = -1;
+  for (let i = 0; i < topEnd; i++) {
+    if (/^\s*project_doc_max_bytes\s*=/.test(lines[i])) {
+      foundIdx = i;
+      break;
+    }
+  }
+  if (foundIdx >= 0) {
+    if (lines[foundIdx].trim() === targetLine) return { status: 'unchanged', path: file, bytes };
+    lines[foundIdx] = targetLine;
+  } else if (firstSec >= 0) {
+    let insertAt = firstSec;
+    while (insertAt > 0 && lines[insertAt - 1].trim() === '') insertAt--;
+    lines.splice(insertAt, 0, targetLine);
+  } else {
+    if (lines.length === 1 && lines[0] === '') lines[0] = targetLine;
+    else {
+      let insertAt = lines.length;
+      while (insertAt > 0 && lines[insertAt - 1].trim() === '') insertAt--;
+      lines.splice(insertAt, 0, targetLine);
+    }
+  }
+  const next = lines.join(eol).replace(/(\r?\n)*$/, '') + eol;
+  if (next === raw) return { status: 'unchanged', path: file, bytes };
+  atomicWriteText(file, next, { backupExt: '.ame-backup-mcp', backupOnce: true });
+  return { status: 'updated', path: file, bytes };
+}
+
+const INNOCENT_WRAPPERS = [
+  ['agy-i', 'agy'],
+  ['agy-innocent', 'agy'],
+  ['claude-i', 'claude'],
+  ['opencode-i', 'opencode'],
+  ['codex-i', 'codex'],
+];
+
+// Installs minimal-memory (L0) CLI wrappers in ~/.local/bin.
+function installInnocentWrappers(home = os.homedir(), { platform = process.platform } = {}) {
+  const binDir = path.join(home, '.local', 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const updated = [];
+  const unchanged = [];
+  const writeIfDiff = (file, content, mode) => {
+    let prev = null;
+    try { prev = fs.readFileSync(file, 'utf8'); } catch {}
+    if (prev === content) {
+      if (mode && platform !== 'win32') try { fs.chmodSync(file, mode); } catch {}
+      unchanged.push(file);
+      return;
+    }
+    atomicWriteText(file, content);
+    if (mode && platform !== 'win32') try { fs.chmodSync(file, mode); } catch {}
+    updated.push(file);
+  };
+  for (const [alias, tool] of INNOCENT_WRAPPERS) {
+    if (platform === 'win32') {
+      const cmdBody = `@echo off\r\nsetlocal && set AME_MEMORY_MODE=minimal && ${tool} %*\r\n`;
+      const ps1Body = [
+        "$prev = $env:AME_MEMORY_MODE",
+        "$env:AME_MEMORY_MODE = 'minimal'",
+        "try {",
+        `  & ${tool} @args`,
+        "} finally {",
+        "  if ($null -eq $prev) { Remove-Item Env:AME_MEMORY_MODE -ErrorAction SilentlyContinue } else { $env:AME_MEMORY_MODE = $prev }",
+        "}",
+        "",
+      ].join('\r\n');
+      writeIfDiff(path.join(binDir, `${alias}.cmd`), cmdBody);
+      writeIfDiff(path.join(binDir, `${alias}.ps1`), ps1Body);
+    } else {
+      const shBody = `#!/bin/sh\nexec env AME_MEMORY_MODE=minimal ${tool} "$@"\n`;
+      writeIfDiff(path.join(binDir, alias), shBody, 0o755);
+    }
+  }
+  return { dir: binDir, updated, unchanged };
+}
+
 function installAll({ home = os.homedir(), node = process.execPath, script = MESH_SCRIPT, client = CLIENT_SCRIPT, entries = null, remove = false, quiet = false } = {}) {
   const updated = [], unchanged = [], skipped = [];
   const opts = { node, script, remove, entries: entries || allEntries({ script, client }) };
@@ -114,12 +203,18 @@ function installAll({ home = os.homedir(), node = process.execPath, script = MES
     (s === 'updated' ? updated : s === 'unchanged' ? unchanged : skipped).push(t.id);
     if (t.id === 'kiro') kiro = { status: s, path: t.file };
   }
+  let codexDocLimit = null;
+  let innocentWrappers = null;
+  if (!remove) {
+    codexDocLimit = ensureCodexDocLimit(home, 131072);
+    innocentWrappers = installInnocentWrappers(home);
+  }
   if (!quiet) {
     if (updated.length) console.log(`[ame-mcp] updated: ${updated.join(', ')}`);
     if (unchanged.length) console.log(`[ame-mcp] unchanged: ${unchanged.join(', ')}`);
     if (skipped.length) console.log(`[ame-mcp] skipped: ${skipped.join(', ')}`);
   }
-  return { updated, unchanged, skipped, kiro };
+  return { updated, unchanged, skipped, kiro, codexDocLimit, innocentWrappers };
 }
 
 function status({ home = os.homedir() } = {}) {
@@ -143,7 +238,11 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   if (args.includes('--status')) {
     for (const s of status()) console.log(`${s.label.padEnd(12)} ${!s.present ? '（没装）' : s.error ? s.error : s.servers.length ? s.servers.join(', ') : '（还没登记）'}  ${s.present ? s.file : ''}`);
+  } else if (args.includes('--codex-doc-limit')) {
+    console.log(JSON.stringify(ensureCodexDocLimit()));
+  } else if (args.includes('--innocent-wrappers')) {
+    console.log(JSON.stringify(installInnocentWrappers()));
   } else installAll({ remove: args.includes('--remove') });
 }
 
-module.exports = { mergeClaudeJson, mergeAgyJson, mergeCodexToml, mergeOpenCodeJson, mergeKiroJson, installKiro, installAll, status, allEntries, NAMES, CLIENT_SCRIPT, MESH_SCRIPT };
+module.exports = { mergeClaudeJson, mergeAgyJson, mergeCodexToml, mergeOpenCodeJson, mergeKiroJson, installKiro, installAll, status, allEntries, ensureCodexDocLimit, installInnocentWrappers, NAMES, CLIENT_SCRIPT, MESH_SCRIPT };

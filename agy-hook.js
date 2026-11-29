@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
-const { cut, baseName, postLoopbackJson, runJsonHook } = require('./remote/agent/hook-common');
+const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain } = require('./remote/agent/hook-common');
 
 const short = (s, n = 50) => cut(s, n, true);
 const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
@@ -397,6 +397,14 @@ function run() {
         if (budget <= 0) return ctx.finish(mapped.stdout || '{}');
         ctx.setGuardTimeout(budget, mapped.stdout || '{}');
         await postLoopbackJson({ route: mapped.endpoint, body: mapped.payload, timeoutMs: budget, parseJson: false });
+        if (mapped.payload && mapped.payload.hookEvent === 'SessionStart' && !mapped.payload.agentId && !mapped.payload.subagent) {
+          const brief = readL1BriefIfMain({ cwd: mapped.payload.cwd || '' });
+          if (brief) {
+            return ctx.finish({
+              additionalContext: `[Windose L1 近期态势简报 — 仅作参考初值，实测与当前源码永远优先]\n\n${brief}`,
+            });
+          }
+        }
         return ctx.finish(mapped.stdout || '{}');
       }
       ctx.finish();

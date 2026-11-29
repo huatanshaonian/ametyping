@@ -26,7 +26,7 @@ const { readBody } = require('../lib/http-util');
 // (the pet's morning bubble)
 // calendar(from, to): Google Calendar events for a report's window (google/index.js forReport), or null
 // harness(from, to): the harnesses' new versions and updates in the window (fleet/index.js digest), or null
-function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, log = console.log, audit = () => {} }) {
+function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, log = console.log, audit = () => {} }) {
   if (cfg.enabled === false) return null;
   const reports = createReports(dir);
   const linux = process.platform === 'linux';
@@ -61,7 +61,7 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
       week: w && w.end === r.date ? { start: w.start, end: w.end, headline: w.headline || '' } : undefined };
   }
   const [hh, mm] = String(cfg.at || '04:30').split(':').map(Number);
-  const scheduler = createScheduler({ reports, store, generate: gen.generate, weekly, notify: () => { const n = latestNote(); if (n) onNote(n); }, log,
+  const scheduler = createScheduler({ reports, store, generate: gen.generate, weekly, notify: () => { const n = latestNote(); if (n) onNote(n); }, onDailyGenerated, log,
     at: [hh || 0, mm || 0], quietMs: (cfg.quietMin != null ? +cfg.quietMin : 30) * 60e3, tickMs: +process.env.AME_SUMMARY_TICK_MS || 60e3 });
 
   // search over reports, artifacts and every stored conversation; 问一问 on top of it

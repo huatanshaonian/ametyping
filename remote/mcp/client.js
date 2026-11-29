@@ -14,7 +14,7 @@ const path = require('path');
 const http = require('http');
 const readline = require('readline');
 
-const SERVICES = { literature: 'windose-literature', research: 'windose-research', hpc: 'windose-hpc' };
+const SERVICES = { literature: 'windose-literature', research: 'windose-research', hpc: 'windose-hpc', memory: 'windose-memory' };
 const PORT = +process.env.AME_MESH_PORT || +process.env.AME_MESH_BRIDGE_PORT || 3941;
 
 function loadAuth(home = os.homedir()) {
@@ -63,7 +63,7 @@ async function savePdf(a, call) {
 }
 
 function serve(service, { input = process.stdin, output = process.stdout, home = os.homedir(), call: callFn = callAgent } = {}) {
-  if (!SERVICES[service]) throw new Error('用法：node client.js literature|research');
+  if (!SERVICES[service]) throw new Error('用法：node client.js literature|research|hpc|memory');
   const cacheFile = path.join(home, '.ametyping', `mcp-${service}.json`);
   let client = 'agent';
   const call = (body, o) => callFn({ service, client, ...body }, { home, ...o });

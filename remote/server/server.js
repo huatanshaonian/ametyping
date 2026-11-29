@@ -211,7 +211,7 @@ const notes = createNotes({ dataDir: path.resolve(path.dirname(CONFIG), cfg.data
 const exporter = createExport({ store, resumeCmd });     // 导出: one conversation as a .md / .txt file
 const marks = createMarks({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: () => broadcast({ t: 'marks' }), audit: (...a) => audit(...a) });
 let magpie, researchEgress = null;
-const mesh = createMesh({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), machines, store, marks, fsCatalog, getMagpie: () => magpie, getEgress: () => researchEgress, getTodos: () => (todos && typeof todos.list === 'function' ? todos.list() : []), onChange: () => broadcast({ t: 'mesh' }), audit: (...a) => audit(...a), notify: (msg) => push && push.notify('mesh', msg) });
+const mesh = createMesh({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), machines, store, marks, fsCatalog, getMagpie: () => magpie, getEgress: () => researchEgress, getTodos: () => (todos && typeof todos.list === 'function' ? todos.list() : []), onChange: () => broadcast({ t: 'mesh' }), onProjectArchived: (project, boardEntries) => { if (CONTROL && knowledge && knowledge.autoBrief) return knowledge.autoBrief.retroMeshProject({ project, boardEntries }).catch((e) => console.error('项目结项记忆复盘失败：' + e.message)); }, audit: (...a) => audit(...a), notify: (msg) => push && push.notify('mesh', msg) });
 // Google (calendar diary + events, Drive copies of notes), through the same proxies as the daily summary
 const gProxies = (cfg.summary && cfg.summary.proxies) || [];
 researchEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
@@ -271,6 +271,7 @@ const fleet = createFleet({ dataDir: path.resolve(path.dirname(CONFIG), cfg.data
   egressProxies: (cfg.summary || {}).proxies || [], aiAsk: (prompt, schema, task) => { if (!summary) throw new Error('AI 功能未启用'); return summary.ask(prompt, schema, task); } });
 const summary = createSummary({ magpie, store, dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'reports'), cfg: cfg.summary || {},
   resumeCmd, artifacts, todos, notes, searchIndex, embed, claudeApis, mail: () => { try { return mail.store; } catch { return null; } }, audit: (...a) => audit(...a), calendar: (from, to) => google.forReport(from, to), harness: (from, to) => fleet.digest(from, to),
+  onDailyGenerated: ({ job, report }) => { if (CONTROL && knowledge && knowledge.autoBrief) return knowledge.autoBrief.mineAndRefreshBrief({ report, date: job && job.date }).catch((e) => console.error('夜间记忆简报刷新失败：' + e.message)); },
   onNote: (n) => {
     withAgenda(n).then((x) => { for (const m of machines.values()) if (m.online && m.sockets) for (const s of m.sockets) sendNote(s, x); });
     google.onReport(summary.reports.get(n.date));                             // the day's diary event in Google Calendar
@@ -339,7 +340,7 @@ if (lit && embed && typeof embed.setLitProvider === 'function') embed.setLitProv
   return { items, notes };
 });
 // MCP 中转 (mcp-hub.js): 文献下载 / 研究档案 MCP calls from the agents' computers, over their agent's connection
-const mcpHub = createMcpHub({ machines, lit, mesh, researchDb: () => knowledge.vault && knowledge.vault.db, cfg: cfg.mcp || {}, audit: (...a) => audit(...a), log: console.error });
+const mcpHub = createMcpHub({ machines, lit, mesh, knowledge, researchDb: () => knowledge.vault && knowledge.vault.db, cfg: cfg.mcp || {}, audit: (...a) => audit(...a), log: console.error });
 // 画板 (board/index.js): boards drawn by hand, read by a model into a clean page; open pages hear of every change
 const boards = createBoards({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), ask: summary ? (p, sch, task, o) => summary.ask(p, sch, task, o) : null,
   onChange: () => broadcast({ t: 'boards' }), audit: (...a) => audit(...a), log: console.log });

@@ -12,6 +12,7 @@ const {
   readFileTail,
   postLoopbackJson,
   runJsonHook,
+  readL1BriefIfMain,
 } = require('./remote/agent/hook-common');
 
 const PORTS = [Number(process.env.AME_PORT) || 3940];
@@ -130,7 +131,7 @@ function run() {
     initialTimeoutMs: 700,
     notifyRequestBudgetMs: 400,
     fallbackOutput: '',
-    formatOutput: () => '',
+    formatOutput: (out) => (typeof out === 'string' ? out : JSON.stringify(out)),
     onPayload: async (p, ctx) => {
       const event = mapEvent(p);
       if (!event) return ctx.finish('');
@@ -164,6 +165,17 @@ function run() {
         timeoutMs: budget,
         parseJson: false,
       })));
+      if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
+        const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
+        if (brief) {
+          return ctx.finish({
+            hookSpecificOutput: {
+              hookEventName: 'SessionStart',
+              additionalContext: `[Windose L1 近期态势简报 — 仅作参考初值，实测与当前源码永远优先]\n\n${brief}`,
+            },
+          });
+        }
+      }
       ctx.finish('');
     },
   });

@@ -30,6 +30,7 @@ function createMesh({
   onChange = () => {},
   audit = () => {},
   notify = null,
+  onProjectArchived = null,
 }) {
   const file = path.join(dataDir, 'mesh-projects.json');
   const roleStore = createRoleStore({ dataDir });
@@ -106,6 +107,7 @@ function createMesh({
     onChange,
     audit,
     notify,
+    onProjectArchived,
     pendingSpawns,
     watchdog: null,
     save,

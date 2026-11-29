@@ -161,6 +161,37 @@
 .knowledge-dep-list { margin-top: 4px; padding-top: 4px; border-top: 1px dotted var(--edge); }
 .knowledge-dep-row { margin: 2px 0; font-size: var(--fs-meta); }
 .knowledge-pager { justify-content: center; margin-top: 10px; }
+
+/* Memory V2: L0/L1/L2 tiers, 64KB budget bar, suspect warning */
+.knowledge-suspect-banner { border-left: 4px solid var(--warn-line); background: var(--warn-bg); color: var(--warn-fg); font-weight: bold; }
+.knowledge-budget-bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 9px; background: var(--surface); border: 1px solid var(--edge); margin-bottom: 6px; }
+.knowledge-budget-bar.is-warn { border-left: 4px solid var(--warn-line); }
+.knowledge-budget-bar.is-over { border-left: 4px solid var(--bad-line); background: var(--bad-bg); }
+.knowledge-budget-bar.is-ok { border-left: 4px solid var(--ok-line); }
+.knowledge-budget-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; font-size: var(--fs-meta); }
+.knowledge-budget-title { font-weight: bold; color: var(--border); }
+.knowledge-budget-nums { color: var(--ink); }
+.knowledge-budget-nums strong { color: var(--border); }
+.knowledge-budget-bar.is-warn .knowledge-budget-nums strong { color: var(--warn-fg); }
+.knowledge-budget-bar.is-over .knowledge-budget-nums strong { color: var(--bad-fg); }
+.knowledge-budget-track { position: relative; height: 8px; background: var(--meter-track); border: 1px solid var(--edge); overflow: hidden; }
+.knowledge-budget-fill { height: 100%; background: var(--meter-ok); transition: width .2s ease; }
+.knowledge-budget-bar.is-warn .knowledge-budget-fill { background: var(--meter-warn); }
+.knowledge-budget-bar.is-over .knowledge-budget-fill { background: var(--meter-bad); }
+.knowledge-budget-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--border); opacity: .7; pointer-events: none; }
+
+.knowledge-tier-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px; }
+.knowledge-tier-tabs .btn.has-suspect:not(.go) { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); }
+
+.knowledge-badge.tier-rule { background: var(--info-bg); border-color: var(--info-line); color: var(--info-fg); font-weight: bold; }
+.knowledge-badge.tier-brief { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber-fg); font-weight: bold; }
+.knowledge-badge.tier-wiki { background: var(--idle-bg); border-color: var(--idle-line); color: var(--idle-fg); }
+.knowledge-badge.suspect-badge { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); font-weight: bold; }
+
+.knowledge-row.is-suspect { border-left-color: var(--warn-line); background: var(--warn-bg); }
+.knowledge-suspect-note { font-size: var(--fs-meta); color: var(--warn-fg); background: var(--surface); border: 1px dashed var(--warn-line); padding: 3px 7px; }
+.knowledge-tier-pick { width: auto; min-width: 86px; padding: 1px 4px; font-size: var(--fs-meta); height: auto; }
+.knowledge-unflag-btn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); }
 @media (max-width: 780px) {
   .knowledge-kpis { grid-template-columns: repeat(2, 1fr); }
   .knowledge-card-grid, .knowledge-review-grid, .knowledge-columns, .knowledge-editor-grid { grid-template-columns: 1fr; }

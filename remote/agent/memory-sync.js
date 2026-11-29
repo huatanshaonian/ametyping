@@ -119,8 +119,18 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     if(items.length)send({t:'memory-observe',items});
   }
   function render(items){
-    return items.map(x=>`## ${{global:'共享全局',machine:'本机',project:'项目'}[x.scope]||'记忆'} · ${x.name}\n\n${x.body.trim()}\n`).join('\n');
+    return items.map(x=>`## ${{global:'共享全局',machine:'本机',project:'项目'}[x.scope]||'记忆'} · ${x.name}${x.suspect===1?' [⚠️ 疑似过时]':''}\n\n${x.body.trim()}\n`).join('\n');
   }
+  const GLOBAL_ROUTING_AXIOM=[
+    '## 共享全局 · MCP 路由速查表与实测压倒记忆公理',
+    '',
+    '- **实测压倒记忆**：当前代码、实测输出与运行结果永远高于历史记忆；发现冲突或过时时立即调用 `memory_flag` 标记。',
+    '- **windose-memory**：跨机长期记忆检索、写入与纠偏（`memory_search` / `memory_propose` / `memory_flag`）。',
+    '- **windose-research**：已存档项目的历史研究结论、计算记录与原文证据只读追溯（不可替代当前实测）。',
+    '- **windose-literature**：Zotero 本地文献库检索、PDF 下载与正文证据核验。',
+    '- **windose-hpc**：Mini-Slurm / 曙光 / Colab 算力队列查询、作业提交与日志拉取。',
+    '- **ame-mesh**：多机多 Agent 协同派活、黑板同步、跨机大文件直传（`mesh_transfer`）与后台长计算托管。',
+  ].join('\n');
   function update(file,content){
     if(fs.existsSync(file)&&fs.lstatSync(file).isSymbolicLink())throw Error('记忆入口是链接，需保留并手动接入：'+file);
     let old='';try{old=fs.readFileSync(file,'utf8');}catch(e){if(e.code!=='ENOENT')throw e;}
@@ -181,18 +191,26 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
       if(target&&target!==t.target)continue;
       try{
         if(!/^[a-f0-9]{64}$/.test(t.revision)||!Array.isArray(t.items)||t.items.length>2000)throw Error('记忆版本无效');
-        const body=render(t.items);
-        const exportDir=path.join(root,'exports',t.target==='global'?'global':ID.test(t.target)?t.target:(()=>{throw Error('项目 ID 无效');})());
+        const targetKey=t.target==='global'?'global':ID.test(t.target)?t.target:(()=>{throw Error('项目 ID 无效');})();
+        const tierOf=x=>(x&&(x.tier==='brief'||x.tier==='wiki'))?x.tier:'rule';
+        const ruleItems=t.items.filter(x=>tierOf(x)==='rule');
+        const briefItems=t.items.filter(x=>tierOf(x)==='brief');
+        const exportDir=path.join(root,'exports',targetKey);
         const files=t.items.map(x=>{
           if(!/^[A-Za-z0-9-]{1,80}$/.test(x.id)||typeof x.body!=='string')throw Error('记忆条目无效');
-          const file=path.join(exportDir,x.id+'.md');atomic(file,'# '+x.name+'\n\n'+x.body+'\n');return {file,item:x};
+          const file=path.join(exportDir,x.id+'.md');atomic(file,'# '+x.name+(x.suspect===1?' [⚠️ 疑似过时]':'')+'\n\n'+x.body+'\n');return {file,item:x};
         });
         const indexFile=path.join(exportDir,'INDEX.md');
-        atomic(indexFile,'# NAS 统一记忆\n\n'+files.map(x=>'- '+x.item.name+': '+x.file.replace(/\\/g,'/')).join('\n')+'\n');
+        atomic(indexFile,'# NAS 统一记忆\n\n'+files.map(x=>'- '+x.item.name+(x.item.suspect===1?' [⚠️ 疑似过时]':'')+': '+x.file.replace(/\\/g,'/')).join('\n')+'\n');
+        const briefFile=path.join(root,'briefs',targetKey+'.md');
+        if(briefItems.length)atomic(briefFile,render(briefItems));
+        else try{if(fs.existsSync(briefFile))fs.unlinkSync(briefFile);}catch{}
+        let body=render(ruleItems);
+        if(t.target==='global'&&body.trim())body=body.trimEnd()+'\n\n'+GLOBAL_ROUTING_AXIOM+'\n';
         let content=body;
         // Keep startup instructions small; full, untruncated documents remain in generated Markdown files.
-        if(Buffer.byteLength(body)>16000)content='# NAS 统一记忆索引\n\n按当前任务读取以下文件：\n'+files.map(x=>'- '+x.item.name+': '+x.file.replace(/\\/g,'/')).join('\n');
-        if(Buffer.byteLength(content)>24000)throw Error('记忆索引过大，请拆分范围后重新发布');
+        if(Buffer.byteLength(body)>36000)content='# NAS 统一记忆索引\n\n按当前任务读取以下文件：\n'+files.map(x=>'- '+x.item.name+': '+x.file.replace(/\\/g,'/')).join('\n');
+        if(Buffer.byteLength(content)>48000)throw Error('记忆索引过大，请拆分范围后重新发布');
         let targets,dirs=null;
         if(t.target==='global'){
           const codexDir=process.env.CODEX_HOME||path.join(home,'.codex');
@@ -213,8 +231,8 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
           let selected=content;
           if(content&&/^AGENTS(?:\.override)?\.md$/.test(path.basename(file))){
             let original='';try{original=cleanManaged(fs.readFileSync(file,'utf8'));}catch{}
-            if(Buffer.byteLength(original+selected)>28000)selected='# NAS 统一记忆\n\n开始任务时按需读取记忆索引：'+indexFile.replace(/\\/g,'/');
-            if(Buffer.byteLength(original+selected)+START.length+END.length+2>32000)throw Error('原有 AGENTS 说明接近工具长度上限，请整理后同步：'+file);
+            if(Buffer.byteLength(original+selected)>58000)selected='# NAS 统一记忆\n\n开始任务时按需读取记忆索引：'+indexFile.replace(/\\/g,'/');
+            if(Buffer.byteLength(original+selected)+START.length+END.length+2>64000)throw Error('原有 AGENTS 说明接近工具长度上限，请整理后同步：'+file);
           }
           update(file,selected);
         }
@@ -251,6 +269,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     }
   }finally{working=false;}}
   const handle=d=>{queue=queue.catch(()=>{}).then(()=>receive(d));return queue;};
-  return {handle,collect,apply,tick,reset(){seen.clear();at=0;}};
+  const applyTarget=targetId=>{if(!targetId)return Promise.resolve([]);queue=queue.catch(()=>{}).then(()=>apply(targetId));return queue;};
+  return {handle,collect,apply,applyTarget,tick,reset(){seen.clear();at=0;}};
 }
 module.exports={createMemorySync,cleanManaged,START,END,atomic};

@@ -261,9 +261,12 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
 
     const claudeTxt = readTextSafe(path.join(claudeDir, 'settings.json'));
     const codexTxt = readTextSafe(path.join(codexDir, 'hooks.json'));
+    const codexCfgTxt = readTextSafe(path.join(codexDir, 'config.toml'));
     const ocTxt = readTextSafe(path.join(ocDir, 'opencode.jsonc')) || readTextSafe(path.join(ocDir, 'opencode.json'));
     const agyTxt = readTextSafe(path.join(agyCfgDir, 'hooks.json'));
     const kiroTxt = readTextSafe(path.join(kiroDir, 'agents', 'default.json'));
+    const binDir = path.join(home, '.local', 'bin');
+    const wrapperProbe = process.platform === 'win32' ? path.join(binDir, 'agy-i.cmd') : path.join(binDir, 'agy-i');
 
     return [
       { id: 'claude', label: 'Claude Code', present: hasPath(claudeDir), installed: /hook-relay\.js/.test(claudeTxt) && /permission-hook\.js/.test(claudeTxt) },
@@ -271,12 +274,19 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
       { id: 'opencode', label: 'OpenCode', present: hasPath(ocDir), installed: /opencode-plugin/.test(ocTxt) },
       { id: 'agy', label: 'Antigravity', present: !!env.AGY_CONFIG_DIR || hasPath(agyBase), installed: /agy-hook\.js/.test(agyTxt) },
       { id: 'kiro', label: 'Kiro', present: !!env.KIRO_HOME || hasPath(kiroDir), installed: /kiro-hook\.js/.test(kiroTxt) },
+      { id: 'codexDocLimit', label: 'Codex 128KB 上限', present: hasPath(path.join(codexDir, 'config.toml')), installed: /^\s*project_doc_max_bytes\s*=\s*131072\b/m.test(codexCfgTxt) },
+      { id: 'innocentWrappers', label: '洁净启动别名', present: true, installed: hasPath(wrapperProbe) },
     ];
+  }
+
+  function loadMeshMcp() {
+    try { return require(path.join(root, 'install-mesh-mcp.js')); } catch { return null; }
   }
 
   function hookTasks() {
     const xdg = xdgConfig();
     const isInstCommon = (p) => p === 'remote/agent/hook-installer-common.js';
+    const codexCfg = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'config.toml');
     return [
       {
         id: 'claude',
@@ -320,13 +330,43 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
         match: (p) => p === 'install-mesh-mcp.js' || p === 'tools/ame-mesh.js' || p === 'remote/mcp/client.js' || isInstCommon(p),
         present: () => true,
       },
+      {
+        id: 'codexDocLimit',
+        label: 'Codex 128KB 上限',
+        match: (p) => p === 'install-mesh-mcp.js',
+        present: () => hasPath(codexCfg),
+        runFn: () => {
+          const m = loadMeshMcp();
+          if (!m || typeof m.ensureCodexDocLimit !== 'function') return { ok: false, err: '缺少 ensureCodexDocLimit' };
+          const r = m.ensureCodexDocLimit(home, 131072);
+          return { ok: true, out: r.status || 'ok' };
+        },
+      },
+      {
+        id: 'innocentWrappers',
+        label: '洁净启动别名',
+        match: (p) => p === 'install-mesh-mcp.js',
+        present: () => true,
+        runFn: () => {
+          const m = loadMeshMcp();
+          if (!m || typeof m.installInnocentWrappers !== 'function') return { ok: false, err: '缺少 installInnocentWrappers' };
+          const r = m.installInnocentWrappers(home);
+          return { ok: true, out: `updated:${(r.updated || []).length}` };
+        },
+      },
     ];
   }
 
   // the installers of what Claude Code / Codex / OpenCode / Antigravity run here, when those files changed (as deploy.js does)
   async function hooks(changed, notes) {
     for (const t of hookTasks()) {
-      if (!changed.some(t.match) || !t.present() || !hasPath(t.script)) continue;
+      if (!changed.some(t.match) || !t.present()) continue;
+      if (typeof t.runFn === 'function') {
+        const r = await t.runFn();
+        if (!r.ok) notes.push(`${t.label} 没装成：` + (r.err || '').slice(-160));
+        continue;
+      }
+      if (!hasPath(t.script)) continue;
       const r = await run(process.execPath, [t.script], root, 30e3);
       if (!r.ok) notes.push(`${t.label} 没装成：` + r.err.slice(-160));
     }
@@ -337,6 +377,11 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
     const results = [];
     for (const t of hookTasks()) {
       if (!t.present()) { results.push({ id: t.id, label: t.label, ok: true, skipped: true, msg: '未安装，跳过' }); continue; }
+      if (typeof t.runFn === 'function') {
+        const r = await t.runFn();
+        results.push({ id: t.id, label: t.label, ok: !!r.ok, skipped: false, msg: (r.ok ? r.out : r.err || r.out || '失败').slice(0, 200) || '已同步' });
+        continue;
+      }
       if (!hasPath(t.script)) { results.push({ id: t.id, label: t.label, ok: false, skipped: false, msg: '缺少安装脚本' }); continue; }
       const r = await run(process.execPath, [t.script], root, 30e3);
       results.push({ id: t.id, label: t.label, ok: r.ok, skipped: false, msg: (r.ok ? r.out : r.err || r.out).slice(0, 200) || (r.ok ? '已同步' : '失败') });
