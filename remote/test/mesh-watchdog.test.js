@@ -338,6 +338,44 @@ describe('mesh-watchdog', () => {
       assert.ok(pushNotifs[0].title.includes('会话意外退出需人工介入'));
     });
 
+    it('W5 false-positive guards: startup/reconnect grace, auto-clear on recovery, and idle master skip', () => {
+      // 1) During startup grace (< 45s), closed session must not fire W5
+      liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'history', asking: false, lastAct: 'closed', last: curTime });
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert, null);
+
+      // 2) Stale persisted W5_RESTARTED clears automatically once node is active
+      workerNode.watchdogAlert = { code: 'W5_RESTARTED', label: '意外退出已自动恢复', at: curTime - 1000 };
+      liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'idle', asking: false, lastAct: 'ok', last: curTime });
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert, null);
+
+      // 3) After machine reconnect, within reconnectGraceMs (< 30s), history must not fire W5
+      curTime += 60e3;
+      machinesMap.set('pc-worker', { name: 'pc-worker', online: false });
+      liveStateMap.set('pc-worker|sess-worker', { online: false, state: 'offline', asking: false, lastAct: '', last: curTime });
+      watchdog.tick();
+      curTime += 10e3;
+      machinesMap.set('pc-worker', { name: 'pc-worker', online: true });
+      liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'history', asking: false, lastAct: 'reconnecting', last: curTime });
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert, null);
+
+      // 4) Master node with no active non-master workers does not trigger W5
+      workerNode.reviewStatus = 'done';
+      workerNode.archived = true;
+      const masterNode = {
+        id: 'node_m1', role: 'master', alias: '主控', machine: 'pc-master',
+        sessionId: 'sess-master', reviewStatus: 'running', archived: false, watchdogAlert: null,
+      };
+      proj.nodes.push(masterNode);
+      machinesMap.set('pc-master', { name: 'pc-master', online: true });
+      liveStateMap.set('pc-master|sess-master', { online: true, state: 'history', asking: false, lastAct: 'closed', last: curTime });
+      curTime += 60e3;
+      watchdog.tick();
+      assert.equal(masterNode.watchdogAlert, null);
+    });
+
     it('W6: alerts and pushes phone notification when machine offline >= 2 min', () => {
       machinesMap.set('pc-worker', { name: 'pc-worker', online: false });
       liveStateMap.set('pc-worker|sess-worker', {

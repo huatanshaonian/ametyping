@@ -78,7 +78,7 @@ export function initWidget(desktop) {
     for (const proj of mesh.list() || []) {
       for (const n of proj.nodes || []) {
         if (n.archived) continue;
-        if (n.watchdogAlert) {
+        if (n.watchdogAlert && !['W5_RESTARTED', 'W1_NUDGE'].includes(n.watchdogAlert.code)) {
           items.push({
             kind: 'alert',
             sig: `a:${proj.id}|${n.id}|${n.watchdogAlert.code || ''}`,

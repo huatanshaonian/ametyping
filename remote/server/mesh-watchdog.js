@@ -96,11 +96,15 @@ function createWatchdog({
   onL3Idle = null,
   l3IdleMs = 60e3,
   postBoard = null,
+  startupGraceMs = 45e3,
+  reconnectGraceMs = 30e3,
 }) {
   const { getConfig, updateConfig } = loadMeshConfig(dataDir);
   const nodeTrack = new Map(); // key: "projectId|nodeId" -> tracking object
   const projTrack = new Map(); // key: projectId -> { stallSince, stallAlerted }
   const machOfflineSince = new Map(); // machineName -> timestamp when first noticed offline
+  const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
+  const startedAt = now();
   let timer = null;
 
   function onNodeReport(projectId, nodeId, reviewStatus = 'running') {
@@ -174,7 +178,10 @@ function createWatchdog({
           machOfflineSince.set(machineName, curTime);
         }
       } else {
-        machOfflineSince.delete(machineName);
+        if (machOfflineSince.has(machineName)) {
+          machOfflineSince.delete(machineName);
+          machReconnectedAt.set(machineName, curTime);
+        }
       }
     }
 
@@ -261,6 +268,14 @@ function createWatchdog({
           track.state = liveState;
         }
 
+        // Auto-clear stale W5 alerts once the session is healthy and active again (also clears alerts persisted across restarts)
+        if (['working', 'idle', 'asking'].includes(category) && node.watchdogAlert && (node.watchdogAlert.code === 'W5_RESTARTED' || node.watchdogAlert.code === 'W5_EXIT')) {
+          track.activeAlerts.delete('W5_EXIT');
+          track.handlingExit = false;
+          node.watchdogAlert = null;
+          save();
+        }
+
         // Asking duration tracking
         if (liveAsking) {
           if (!track.askingSince) track.askingSince = curTime;
@@ -296,6 +311,14 @@ function createWatchdog({
 
         // W5: 会话意外退出
         if (['history', 'ended'].includes(liveState)) {
+          const inStartupGrace = startupGraceMs > 0 && (curTime - startedAt) < startupGraceMs;
+          const reconnectedAt = machReconnectedAt.get(node.machine) || 0;
+          const inReconnectGrace = reconnectGraceMs > 0 && reconnectedAt > 0 && (curTime - reconnectedAt) < reconnectGraceMs;
+          const masterWithNoActiveWorkers = node.role === 'master'
+            && !(proj.nodes || []).some((n) => n && n.role !== 'master' && !n.archived && n.reviewStatus === 'running');
+          if (inStartupGrace || inReconnectGrace || masterWithNoActiveWorkers) {
+            continue;
+          }
           if (!track.handlingExit) {
             track.handlingExit = true;
             track.exitTimestamps = (track.exitTimestamps || []).filter((t) => curTime - t <= cfg.restartWindowMin * 60e3);
