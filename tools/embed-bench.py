@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check and measure the embedding service on remote3090 (llama-server, Qwen3-Embedding-4B Q8_0).
+"""Check and measure the embedding service on remote3080 (llama-server, Qwen3-Embedding-4B Q8_0).
 
 Standard library only (the NAS has Python 3.8 without numpy). Run it on the NAS, the real caller:
 
     /volume2/docker/ame-embed/miniforge3/envs/ame-embed/bin/python embed-bench.py   (python3 works too) --url http://192.168.114.3:8090 \
-        --key-file /volume2/docker/ame-remote/secrets/embed-remote3090.key \
+        --key-file /volume2/docker/ame-remote/secrets/embed-remote3080.key \
         --corpus /volume2/docker/ame-remote/docs --out /volume2/docker/ame-embed/embed-bench.json
 
 What it does, in order:

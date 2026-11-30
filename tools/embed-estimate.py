@@ -5,7 +5,7 @@ Read-only: opens knowledge.sqlite with mode=ro and only SELECTs. Run on the NAS 
 
     ssh nas '/volume2/docker/ame-embed/miniforge3/envs/ame-embed/bin/python - \
         --db /volume2/docker/ame-remote/remote/server/data/knowledge.sqlite \
-        --key /volume2/docker/ame-remote/secrets/embed-remote3090.key' < tools/embed-estimate.py > estimate.json
+        --key /volume2/docker/ame-remote/secrets/embed-remote3080.key' < tools/embed-estimate.py > estimate.json
 
 What counts as "worth embedding" (the plan in docs/embedding-plan.md):
   - Claude Code: the user's own prompts (string content or text blocks; not tool results, not isMeta, not

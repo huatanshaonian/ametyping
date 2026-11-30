@@ -1,4 +1,4 @@
-// HTTP client for the remote3090 llama-server OpenAI-compatible embedding service.
+// HTTP client for the remote3080 llama-server OpenAI-compatible embedding service.
 // Queries ALWAYS get the Qwen3-Embedding instruction prefix; documents NEVER do.
 // Supports Matryoshka truncation with mandatory L2 re-normalization, timeouts, and /health checks.
 'use strict';

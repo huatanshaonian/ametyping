@@ -1,19 +1,19 @@
-# 向量服务（remote3090）
+# 向量服务（remote3080）
 
-> 2026-11-23 部署。把文本变成向量，给 NAS 上的语义检索用。服务跑在 remote3090，NAS 中心节点通过局域网调用。
+> 2026-11-23 部署。把文本变成向量，给 NAS 上的语义检索用。服务跑在 remote3080，NAS 中心节点通过局域网调用。
 > 目前只部署了服务本身，AmeTyping 的检索流程还没有接入（见第 6 节）。
 
 ## 1. 一览
 
 | 项目 | 值 |
 |---|---|
-| 机器 | remote3090，Windows 11，**RTX 3080 10 GB**（不是 3090），i7-9700K，16 GB 内存 |
+| 机器 | remote3080（原名 remote3080），Windows 11，**RTX 3080 10 GB**，i7-9700K，16 GB 内存 |
 | 地址 | `http://192.168.114.3:8090`（DHCP 分配；建议在 OpenWrt 上设成固定租约） |
 | 模型 | Qwen3-Embedding-4B，官方 GGUF 的 Q8_0 量化（Apache-2.0），SHA-256 已和 HuggingFace 核对 |
 | 向量 | 2560 维，已归一化；可以只取前 1024 维（Matryoshka，取完要重新归一化） |
 | 单条输入上限 | 4096 token（约 6000～8000 个汉字）。超过会报错，调用方要先切块 |
 | 服务程序 | llama.cpp `llama-server` b12640（CUDA 12.4 版），OpenAI 兼容接口 |
-| 鉴权 | `Authorization: Bearer <密钥>`。密钥在 NAS 的 `/volume2/docker/ame-remote/secrets/embed-remote3090.key`（仅本人可读） |
+| 鉴权 | `Authorization: Bearer <密钥>`。密钥在 NAS 的 `/volume2/docker/ame-remote/secrets/embed-remote3080.key`（仅本人可读） |
 | 访问范围 | Windows 防火墙只放行 192.168.114.0/24 访问 8090 端口 |
 | 显存 | 常驻约 6.1 GB（模型 4.3 GB，其余是 KV 缓存和计算缓冲），桌面另占约 0.9 GB |
 
@@ -59,7 +59,7 @@ Qwen3-Embedding 是“带指令”的模型：**查询前面加一句任务说�
 OpenAI 兼容：`POST /v1/embeddings`
 
 ```bash
-K=$(cat /volume2/docker/ame-remote/secrets/embed-remote3090.key)
+K=$(cat /volume2/docker/ame-remote/secrets/embed-remote3080.key)
 curl -s http://192.168.114.3:8090/v1/embeddings \
   -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
   -d '{"input": ["第一段文字", "第二段文字"]}'
@@ -71,7 +71,7 @@ Python（NAS 的 conda 环境，见第 5 节）：
 ```python
 import numpy as np, requests
 URL = 'http://192.168.114.3:8090/v1/embeddings'
-KEY = open('/volume2/docker/ame-remote/secrets/embed-remote3090.key').read().strip()
+KEY = open('/volume2/docker/ame-remote/secrets/embed-remote3080.key').read().strip()
 TASK = 'Given a search query, retrieve relevant passages from coding-agent conversations and notes'
 
 def embed(texts, dims=1024):
@@ -105,7 +105,7 @@ def embed_query(q, dims=1024):
 
 ## 4. 运维
 
-remote3090 上的文件都在 `D:\ame-embed`，脚本的仓库副本在 `remote/deploy/embed-win/`：
+remote3080 上的文件都在 `D:\ame-embed`，脚本的仓库副本在 `remote/deploy/embed-win/`：
 
 | 文件 | 作用 |
 |---|---|
@@ -121,7 +121,7 @@ remote3090 上的文件都在 `D:\ame-embed`，脚本的仓库副本在 `remote/
 
 开机自启：计划任务 `AmeEmbed`，开机时以 SYSTEM 身份运行 `run.ps1`，不需要有人登录。这台机器的电源设置是插电不睡眠。
 
-常用操作（`ssh remote3090` 后执行，默认 shell 是 PowerShell）：
+常用操作（`ssh remote3080` 后执行，默认 shell 是 PowerShell）：
 
 ```powershell
 powershell -File D:\ame-embed\restart.ps1                # 重启服务
@@ -133,9 +133,9 @@ nvidia-smi                                                # 看显存
 
 换模型：把新的 GGUF 放进 `models\`，改 `config.json` 里的 `model`，再重启。注意换模型后向量不兼容，索引要全部重算。
 
-拓扑图：remote3090 已作为工作站接入看板（Tailscale 100.90.75.124，`setup.js add-agent remote3090`，无头模式 agent，远程控制开，文件浏览只开放 `D:\ame-embed`）。GPU 自动上报；向量服务由 `remote/agent/infra-probe.js` 探测本机 8090 端口后显示为“向量服务 (llama-server :8090)”。
+拓扑图：remote3080 已作为工作站接入看板（Tailscale 100.90.75.124，`setup.js add-agent remote3080`，无头模式 agent，远程控制开，文件浏览只开放 `D:\ame-embed`）。GPU 自动上报；向量服务由 `remote/agent/infra-probe.js` 探测本机 8090 端口后显示为“向量服务 (llama-server :8090)”。
 
-SSH：这台机器之前只开着远程桌面，2026-11-23 装了 Windows 自带的 OpenSSH 服务端。`~/.ssh/config` 里的 `remote3090` 加了 `AddressFamily inet`，因为 `remote3090.local` 会先解析出 IPv6 地址，而 IPv6 这条路不通，连接会卡住。
+SSH：这台机器之前只开着远程桌面，2026-11-23 装了 Windows 自带的 OpenSSH 服务端。`~/.ssh/config` 里的 `remote3080` 加了 `AddressFamily inet`，因为 `remote3080.local` 会先解析出 IPv6 地址，而 IPv6 这条路不通，连接会卡住。
 
 ## 5. NAS 端环境
 
@@ -171,7 +171,7 @@ conda 和 pip 的缓存都设在这个目录下，不占家目录（volume1）�
 
 ## 7. 还没做的
 
-- **agent 只在登录后运行**：AmeTyping 的安装脚本把 agent 注册成“登录时启动”。remote3090 重启后如果没人登录，向量服务照常运行（SYSTEM 任务），但拓扑图上会显示离线。
-- **服务停了显示“停止”**：采集器只在 8090 有人监听时才报告这个服务；想在它挂掉时看到“停止”而不是消失，要在“网络与设备”里把 remote3090 的 `ame-embed` 设为关注项。
+- **agent 只在登录后运行**：AmeTyping 的安装脚本把 agent 注册成“登录时启动”。remote3080 重启后如果没人登录，向量服务照常运行（SYSTEM 任务），但拓扑图上会显示离线。
+- **服务停了显示“停止”**：采集器只在 8090 有人监听时才报告这个服务；想在它挂掉时看到“停止”而不是消失，要在“网络与设备”里把 remote3080 的 `ame-embed` 设为关注项。
 - **固定 IP**：在 OpenWrt 上给 MAC `e0:d4:e8:7c:79:36` 设固定租约 192.168.114.3。
 - 重启电脑后的自启动没有实际测过（任务配置是开机触发；以 SYSTEM 身份运行和 CUDA 已经实测可用）。

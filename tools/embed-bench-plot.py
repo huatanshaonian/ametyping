@@ -47,7 +47,7 @@ a3.set_xticklabels(pairs, fontsize=8)
 a3.set_title(f"正确性：最大偏差 {d['card_max_abs_err']}")
 a3.legend(fontsize=8)
 
-fig.suptitle(f"remote3090 (RTX 3080) · Qwen3-Embedding-4B Q8_0 · 从 NAS 调用 · 单条查询 p50 {d['query_latency_ms']['p50']} ms · {d['at']}",
+fig.suptitle(f"remote3080 (RTX 3080) · Qwen3-Embedding-4B Q8_0 · 从 NAS 调用 · 单条查询 p50 {d['query_latency_ms']['p50']} ms · {d['at']}",
              fontsize=10)
 fig.tight_layout()
 fig.savefig(out, dpi=130)

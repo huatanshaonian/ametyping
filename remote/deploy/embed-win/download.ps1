@@ -1,4 +1,4 @@
-# Downloads for the embedding service on remote3090 (run detached; log in D:\ame-embed\logs\download.log)
+# Downloads for the embedding service on remote3080 (run detached; log in D:\ame-embed\logs\download.log)
 $ErrorActionPreference = 'Continue'
 $root = 'D:\ame-embed'
 $log = "$root\logs\download.log"

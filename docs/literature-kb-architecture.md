@@ -9,7 +9,7 @@
 
 | 模块 | 状态 | 实测 / 备注 |
 |---|---|---|
-| 向量推理服务（`remote3090`，RTX 3080 10 GB） | **已运行** | `Qwen3-Embedding-4B`（Q8_0，2560 维），`http://192.168.114.3:8090`，常驻显存 ~6.1 GB，开机自启 SYSTEM 任务 |
+| 向量推理服务（`remote3080`，RTX 3080 10 GB） | **已运行** | `Qwen3-Embedding-4B`（Q8_0，2560 维），`http://192.168.114.3:8090`，常驻显存 ~6.1 GB，开机自启 SYSTEM 任务 |
 | 阶段 1：对话混合检索（BM25 + 2560 维 RRF） | **已部署 NAS** | `vectors.sqlite` 281 MB，**21,380 块**（282 万 token，全量 12.7 分钟，增量 <1 秒），端到端查询 184～287 ms，离线自动降级 |
 | 阶段 2：记忆条目向量化与语义去重预筛 | **已部署 NAS** | 121 条（47 `memory` + 74 `observed`），记忆召回 28～33 ms；已接入 `vault/review.js` 与 `knowledge-review.js` |
 | Clippy 语义召回（记忆 + 跨设备对话片段） | **本地已写完、未提交部署** | 留在 `D:\ametyping-embed`（`feature/embed`）：`research/directories.js`、`research/service.js`、`server.js`，测试全绿 |
@@ -38,7 +38,7 @@
 不再依赖独立 4090 服务器，也不在 3080 上折腾本地 MinerU 或本地大模型。三端各做最擅长的事：
 
 - **NAS 中心（AmeTyping Node 服务）**：Zotero 镜像、PDF 与 NTRS/DTIC OCR 文本缓存、`vision.js` 缓存、`vectors.sqlite`、`kb_struct.sqlite`、增量调度、看板 UI、MCP Hub。
-- **3080 节点（`remote3090`，RTX 3080 10 GB，无状态）**：
+- **3080 节点（`remote3080`，RTX 3080 10 GB，无状态）**：
   1. 常驻 **Qwen3-Embedding-4B（2560 维）**（~6.1 GB 显存）——服务对话/记忆/文献检索，以及**跨论文结论聚类**；
   2. 按需跑 **第四层 Python + CuPy 经典基准复算**（1D/经典 2D 算例，3080 绰绰有余）。
 - **云端 API（Google AI Studio / Gemini）**：
@@ -59,7 +59,7 @@ flowchart LR
         DG["digest.js (长报告按页分段缓存)"]
     end
 
-    subgraph GPU["3. 3080 无状态算力 (remote3090)"]
+    subgraph GPU["3. 3080 无状态算力 (remote3080)"]
         EMB["Qwen3-Embedding-4B 2560维 (常驻)"]
         CUPY["Python + CuPy 基准复算 (按需)"]
     end
@@ -185,7 +185,7 @@ CREATE TABLE IF NOT EXISTS benchmarks (
 3. **范式矩阵**：二维矩阵展示已有研究分布与空白格，点击格子直接列出对应论文。
 
 ### M6：3080 经典基准复算闭环（第四层，按需延后）
-- 通过现有 `remote3090` 无头 agent / AmeMesh，挑经典可复算算例（1D 分层等离子体传输矩阵、1D Drude ADE-FDTD、驻点线估算、经典 2D 散射/Mie 球）。
+- 通过现有 `remote3080` 无头 agent / AmeMesh，挑经典可复算算例（1D 分层等离子体传输矩阵、1D Drude ADE-FDTD、驻点线估算、经典 2D 散射/Mie 球）。
 - AI 生成标准化 Python + CuPy 脚本下发到 3080 运行，全量结果按规范存为 `.npz`，自动比对论文数值并回写 `benchmarks` 表；复算失败的论文单独标注。
 
 ---
@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS benchmarks (
 | 文件 | 作用 |
 |---|---|
 | `docs/embedding-plan.md` | 向量检索基建现状、数据量实测与分阶段总计划 |
-| `docs/embedding-service.md` | `remote3090` 向量服务接口、实测与运维说明 |
+| `docs/embedding-service.md` | `remote3080` 向量服务接口、实测与运维说明 |
 | `remote/server/embed/` | 已落地的 NAS 侧向量客户端、清洗切块、存储、增量任务与混合检索 |
 | `remote/server/literature/fulltext.js`、`vision.js`、`digest.js`、`figures.js` | 现有 PDF 解析、多模态读公式、长报告分段与裁图基建 |
 | `remote/server/literature/feed.js`、`profile.js` | 每日文献推送与研究画像（M1 接入点） |

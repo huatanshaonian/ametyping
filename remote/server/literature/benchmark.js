@@ -1,5 +1,5 @@
 // Classic benchmark reproduction manager (docs/literature-kb-architecture.md, M6 / M3-B).
-// Records and executes Python (+ CuPy / NumPy) benchmark scripts locally or on remote3090 via SSH,
+// Records and executes Python (+ CuPy / NumPy) benchmark scripts locally or on remote3080 via SSH,
 // enforces .npz full-artifact persistence, and writes results back to kb_struct.sqlite `benchmarks`.
 'use strict';
 const cp = require('child_process');

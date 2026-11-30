@@ -231,7 +231,7 @@ function openManaged({ cfg = null, dataDir, searchIndex = null, memoryProvider =
       } else if (next.enabled === false) {
         next.url = '';
       } else if (!prev.url && !base.url) {
-        return { ok: false, msg: '启用向量检索请填写服务地址（如 http://remote3090:8091）' };
+        return { ok: false, msg: '启用向量检索请填写服务地址（如 http://remote3080:8091）' };
       }
     }
     if (typeof input.model === 'string' && input.model.trim()) {

@@ -1,4 +1,4 @@
-# One-time setup for AmeEmbed on remote3090 (run as administrator). Safe to run again.
+# One-time setup for AmeEmbed on remote3080 (run as administrator). Safe to run again.
 $ErrorActionPreference = 'Stop'
 $root = 'D:\ame-embed'
 

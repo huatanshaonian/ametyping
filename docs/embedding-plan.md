@@ -7,10 +7,10 @@
 
 ## 0. 一页摘要
 
-- **服务**：remote3090（RTX 3080 10 GB）上跑 Qwen3-Embedding-4B，`http://192.168.114.3:8090/v1/embeddings`，约 5000 token/s，单条查询 22 ms。
+- **服务**：remote3080（RTX 3080 10 GB）上跑 Qwen3-Embedding-4B，`http://192.168.114.3:8090/v1/embeddings`，约 5000 token/s，单条查询 22 ms。
 - **数据量很小**：全部对话里值得 embed 的（提问和回复，去掉噪声）约 **480 万字，约 1.8 万块，约 280 万 token**。全量算一遍约 **10 分钟**；1024 维 float32 存下来约 **75 MB**。
 - **增量也很小**：最忙的一天约 34 万字（Claude + Codex），约 40 秒 GPU。不需要每天定点跑，跟着搜索索引增量更新就行。
-- **只在 NAS 存一份**：向量是派生数据，丢了 10 分钟重建，remote3090 不存任何状态。
+- **只在 NAS 存一份**：向量是派生数据，丢了 10 分钟重建，remote3080 不存任何状态。
 - **不需要向量扩展**：NAS 上 Node 22 在内存里暴力搜 2.4 万条 1024 维向量只要 85 ms（实测），第一阶段不引入 sqlite-vec。
 - **建议顺序**：对话混合检索 → 记忆条目去重 → 文献摘要和笔记 → 文献全文 → 其他。
 
@@ -18,13 +18,13 @@
 
 | 东西 | 位置 | 状态 |
 |---|---|---|
-| 向量服务 | remote3090 `D:\ame-embed`，计划任务 `AmeEmbed`（SYSTEM，开机自启，挂了 10 秒内自动拉起） | 运行中，已验证正确性和鉴权 |
-| 部署脚本 | `remote/deploy/embed-win/`（和 remote3090 上的逐个比对过 SHA-256） | 已提交 |
-| 密钥 | NAS `/volume2/docker/ame-remote/secrets/embed-remote3090.key`（600 权限） | 调用时用 `Authorization: Bearer` |
+| 向量服务 | remote3080 `D:\ame-embed`，计划任务 `AmeEmbed`（SYSTEM，开机自启，挂了 10 秒内自动拉起） | 运行中，已验证正确性和鉴权 |
+| 部署脚本 | `remote/deploy/embed-win/`（和 remote3080 上的逐个比对过 SHA-256） | 已提交 |
+| 密钥 | NAS `/volume2/docker/ame-remote/secrets/embed-remote3080.key`（600 权限） | 调用时用 `Authorization: Bearer` |
 | NAS Python 环境 | `/volume2/docker/ame-embed/miniforge3/envs/ame-embed/bin/python`：Python 3.12、numpy、requests、sqlite-vec | 已装；只用于脚本和试验，服务端是 Node |
 | NAS Node | `/var/packages/Node.js_v22/target/usr/local/bin/node`（v22.23），`node:sqlite` 可用，支持 `loadExtension` | 看板服务本身就跑在它上面 |
 | 测试和估算工具 | `tools/embed-bench.py`（正确性和压测）、`tools/embed-estimate.py`（存档数据量，只读）及两个作图脚本 | 已提交 / 本分支 |
-| 拓扑图 | remote3090 已接入“网络与设备”，向量服务显示为“向量服务 (llama-server :8090)” | `/health` 不要密钥，可以直接做存活检查 |
+| 拓扑图 | remote3080 已接入“网络与设备”，向量服务显示为“向量服务 (llama-server :8090)” | `/health` 不要密钥，可以直接做存活检查 |
 
 调用约定（细节见 embedding-service.md 第 3 节）：
 
@@ -39,7 +39,7 @@
 数据：[data/embed-estimate-20261123.json](data/embed-estimate-20261123.json)（扫描 Claude 和 Codex 原始记录）、[data/embed-sources-20261123.json](data/embed-sources-20261123.json)（其他来源的计数）。全部是只读统计。重新生成：
 
 ```bash
-ssh nas '/volume2/docker/ame-embed/miniforge3/envs/ame-embed/bin/python - --db /volume2/docker/ame-remote/remote/server/data/knowledge.sqlite --key /volume2/docker/ame-remote/secrets/embed-remote3090.key' < tools/embed-estimate.py > docs/data/embed-estimate-<日期>.json
+ssh nas '/volume2/docker/ame-embed/miniforge3/envs/ame-embed/bin/python - --db /volume2/docker/ame-remote/remote/server/data/knowledge.sqlite --key /volume2/docker/ame-remote/secrets/embed-remote3080.key' < tools/embed-estimate.py > docs/data/embed-estimate-<日期>.json
 python tools/embed-estimate-plot.py docs/data/embed-estimate-<日期>.json docs/data/embed-sources-<日期>.json docs/img/embed-estimate.png
 ```
 
@@ -89,7 +89,7 @@ python tools/embed-estimate-plot.py docs/data/embed-estimate-<日期>.json docs/
 向量是派生数据：原文、模型、量化方式、维数、指令定了，结果就是确定的，丢了 10 分钟重建（含文献全文约 40 分钟）。所以：
 
 - 放在 NAS 的 `remote/server/data/vectors.sqlite`（volume2 SSD），**不放进 `knowledge.sqlite`**：主库不能删，向量库要能随时整个删掉重建。
-- remote3090 只负责计算，不存状态。以后换显卡、换机器，只要改一个地址。
+- remote3080 只负责计算，不存状态。以后换显卡、换机器，只要改一个地址。
 - 备份交给 NAS 的快照，不另外复制。
 
 ### 3.2 什么时候算：跟着搜索索引增量做，不定点
@@ -157,11 +157,11 @@ NAS 有 32 GB 内存（可用约 19 GB）。所以第一阶段：
 - 合并：RRF。每条结果的得分是 Σ 1/(60 + 在各路中的名次)。不需要调权重，也不怕两路分数的尺度不同。
 - 服务不在线时（`/health` 不通或超时 2 秒），只用关键词，界面上标明“语义检索暂不可用”，不报错。
 
-### 3.9 和 remote3090 的配合
+### 3.9 和 remote3080 的配合
 
 - 建索引用 1 个并发、每批 16 条，给查询留出服务的另外 3 个并行槽。
 - 查询请求的超时设 2 秒，建索引的超时设 120 秒。
-- remote3090 关机时，建索引任务暂停，积压留到它上线后再补。
+- remote3080 关机时，建索引任务暂停，积压留到它上线后再补。
 
 ## 4. 工作计划
 
@@ -185,7 +185,7 @@ NAS 有 32 GB 内存（可用约 19 GB）。所以第一阶段：
 
 1. **评测集**：请用户写 30 个真实会问的问题，每个注明想找到的会话。比较只用关键词和混合排序的前 10 名命中率（recall@10）。混合排序要明显更好，而且不能把关键词一下就能命中的问题弄丢。评测数据和结果存成 JSON，放进 `docs/data/`。
 2. 全量建库时间、每轮增量时间、单次查询耗时（含网络往返和暴力搜索），记进文档。
-3. 关掉 remote3090 上的服务，看板搜索照常可用，只是退回关键词搜索。
+3. 关掉 remote3080 上的服务，看板搜索照常可用，只是退回关键词搜索。
 4. 删掉 `vectors.sqlite` 后能自动重建。
 
 ### 阶段 2：记忆条目
@@ -228,8 +228,8 @@ NAS 有 32 GB 内存（可用约 19 GB）。所以第一阶段：
 | 不同模型或维数的向量混在一起 | 不报错，结果是乱的。`meta` 表不匹配时一律重建 |
 | 把 `rowid` 当键 | `search.db` 重建后对不上。见 3.5 节 |
 | 输入超过 4096 token | 服务直接报错。切块已经保证 600 字左右，但防御性地在 `client.js` 里截断 |
-| 服务在 remote3090 上是 SYSTEM 任务，看板 agent 是“登录后启动” | remote3090 重启后没人登录时，向量服务正常，拓扑图上显示离线 |
-| `remote3090.local` 先解析成 IPv6，而 IPv6 不通 | NAS 用 IPv4 地址 `192.168.114.3` 调用；建议在 OpenWrt 上给它设固定租约（MAC `e0:d4:e8:7c:79:36`），目前还没设 |
+| 服务在 remote3080 上是 SYSTEM 任务，看板 agent 是“登录后启动” | remote3080 重启后没人登录时，向量服务正常，拓扑图上显示离线 |
+| `remote3080.local` 先解析成 IPv6，而 IPv6 不通 | NAS 用 IPv4 地址 `192.168.114.3` 调用；建议在 OpenWrt 上给它设固定租约（MAC `e0:d4:e8:7c:79:36`），目前还没设 |
 | 群晖缺 `ldd`、`getconf` 等常用工具 | `tools/nas-embed-env.sh` 已处理；装别的东西也会遇到类似问题。不要往系统目录装东西 |
 | NAS 没开 SFTP | `scp` 传不了文件，用 `ssh nas 'cat > 路径' < 本地文件` |
 | `tokens_per_char` 样本只有 38 段 | 2.1 节的 token 数是估算；阶段 1 全量建库时用服务返回的 `usage` 记下真实值 |
@@ -247,7 +247,7 @@ NAS 有 32 GB 内存（可用约 19 GB）。所以第一阶段：
 2. **存 1024 维还是 2560 维**：都存得下；2560 维以后改维数不用重算。
 3. **搜索界面**：语义结果是直接混进现有的搜索结果，还是加一个开关。
 4. **文献全文的批量抽取**要不要做、放在哪个阶段。
-5. remote3090 的固定 IP 是否在 OpenWrt 上设置。
+5. remote3080 的固定 IP 是否在 OpenWrt 上设置。
 
 ## 8. 后续可能的优化方向（未排期）
 
@@ -257,7 +257,7 @@ NAS 有 32 GB 内存（可用约 19 GB）。所以第一阶段：
 
 | 方向 | 做法 | 依据 / 代价 |
 |---|---|---|
-| 重排 | 混合排序后的前 20～30 条交给重排模型精排。候选：bge-reranker-v2-m3（约 0.6B）；Qwen3-Reranker 和 Embedding 同一系列，但在 llama.cpp 里能不能用**未验证** | remote3090 显存还剩约 3 GB，放得下一个小重排模型；llama-server 的重排接口**未验证**。每次查询多 50～200 ms（估计） |
+| 重排 | 混合排序后的前 20～30 条交给重排模型精排。候选：bge-reranker-v2-m3（约 0.6B）；Qwen3-Reranker 和 Embedding 同一系列，但在 llama.cpp 里能不能用**未验证** | remote3080 显存还剩约 3 GB，放得下一个小重排模型；llama-server 的重排接口**未验证**。每次查询多 50～200 ms（估计） |
 | 关键词那一路 | ① 改用 `bm25()` 排序；② 中文分词：现在是二元切分，可以换成 `Intl.Segmenter` 按词切；③ 检索前折叠：“第十六天”转成“第 16 天”，繁体和日文汉字转成简体 | 来自 JINE 的 `recall.js`，见 [jine-reference.md](jine-reference.md) 3.6 节。不依赖向量服务，单独做也有收益 |
 | 给块补上下文 | 算向量时在块前面加上会话标题、项目名、日期，比如“[AmeTyping · 2026-11-20] 原文…”；显示时仍然显示原文 | 一条短回复（“改好了，测试通过”）脱离上下文后几乎搜不到。会话标题看板里有。代价是规则一改就要整库重建 |
 | 会话级向量 | 每个会话再存一条“整体”向量：卡片摘要，或者所有块的平均 | 用户常想找的是“那次会话”，不是某一句话 |
@@ -280,12 +280,12 @@ NAS 有 32 GB 内存（可用约 19 GB）。所以第一阶段：
 
 | 方向 | 说明 |
 |---|---|
-| 备用计算节点 | 同一个 GGUF 文件可以在别的有显卡的机器上跑（比如 dell97），作为 remote3090 关机时的备用。**必须用完全相同的模型文件和量化方式**，否则算出的向量不能和库里的混用 |
+| 备用计算节点 | 同一个 GGUF 文件可以在别的有显卡的机器上跑（比如 dell97），作为 remote3080 关机时的备用。**必须用完全相同的模型文件和量化方式**，否则算出的向量不能和库里的混用 |
 | NAS CPU 兜底，只用于查询 | 用 llama.cpp 的 Linux CPU 版在 NAS 上跑同一个模型，只给单条查询用；建库仍交给显卡。Ryzen V1500B 上的速度**未测**，估计单条查询要几百毫秒到几秒 |
 | 监控 | 在“网络与设备”里把 `ame-embed` 设为关注项，服务停了会推送通知；`/metrics` 有处理过的 token 计数，可以画进拓扑图 |
-| 重启自启 | remote3090 重启后服务能不能自动起来，还没有实际测过 |
-| 固定 IP | 在 OpenWrt 上给 remote3090 设固定租约（第 5 节） |
-| 密钥轮换 | 密钥同时存在 NAS 和 remote3090 两处，换的时候两边一起换，再重启服务 |
+| 重启自启 | remote3080 重启后服务能不能自动起来，还没有实际测过 |
+| 固定 IP | 在 OpenWrt 上给 remote3080 设固定租约（第 5 节） |
+| 密钥轮换 | 密钥同时存在 NAS 和 remote3080 两处，换的时候两边一起换，再重启服务 |
 
 ### 8.4 换模型
 

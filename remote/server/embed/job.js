@@ -1,7 +1,7 @@
 // Incremental background indexing job for conversations (Stage 1), memories (Stage 2)
 // and Zotero literature (items: title/abstract/tags/venue/year; notes/annotations).
-// - Concurrency 1, batch size 16 (leaves 3 slots on remote3090 for live queries).
-// - Checks /health before each run; skips cleanly when remote3090 is offline.
+// - Concurrency 1, batch size 16 (leaves 3 slots on remote3080 for live queries).
+// - Checks /health before each run; skips cleanly when remote3080 is offline.
 // - Daily consistency audit catches search.db rebuilds and prunes deleted files.
 'use strict';
 const fs = require('fs');

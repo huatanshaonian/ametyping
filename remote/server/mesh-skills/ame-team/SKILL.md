@@ -41,7 +41,7 @@ description: >
 | 任务特征 | 建议编制 | 核心原因 |
 |---|---|---|
 | **单目录 · 可并行中等任务**（默认起步档） | **1～2 Worker**（+ 按需 1 只读 `verifier`） | 两个并行作者的 `boundaries` 必须完全不重叠；小胶水/附属小修直接并入主 Worker，不单开节点 |
-| **跨电脑**（如 `huatanshaonian` 统筹 `dell97` / `remote3090`）、**跨 Harness** 或 **>10 分钟长计算** | **按机器与职责自然分队**（2～4 Worker + 1 只读 `verifier`） | 跨机 WebSocket 唤醒、`board.jsonl` 持久溯源、`mesh_run` 脱离运行与零 Token 看门狗 |
+| **跨电脑**（如 `huatanshaonian` 统筹 `dell97` / `remote3080`）、**跨 Harness** 或 **>10 分钟长计算** | **按机器与职责自然分队**（2～4 Worker + 1 只读 `verifier`） | 跨机 WebSocket 唤醒、`board.jsonl` 持久溯源、`mesh_run` 脱离运行与零 Token 看门狗 |
 
 ### 是否需要“再多开一个新节点”的三条快筛红线
 1. **工期门槛**：子任务预计 < 3～5 分钟或改动 ≤ 2 个小文件 → **不开新节点**，直接并入现有 Worker。

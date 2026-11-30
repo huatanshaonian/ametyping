@@ -1,6 +1,6 @@
 # AmeMesh 轻量算力排队锁（Mini-Slurm）设计方案
 
-面向多台工作站（如 `remote3090`、`dell97`、`dell211`、`huatanshaonian`）运行电磁求解（FEKO / CuPy MoM）与神经网络训练时的轻量级资源排队与互斥机制，无需部署重型 Slurm。现已升级支持**多卡 GPU 逐卡精确分配、双卡合并原子调度（防饥饿预约）与双路 CPU/NUMA 并发调度**。
+面向多台工作站（如 `remote3080`、`dell97`、`dell211`、`huatanshaonian`）运行电磁求解（FEKO / CuPy MoM）与神经网络训练时的轻量级资源排队与互斥机制，无需部署重型 Slurm。现已升级支持**多卡 GPU 逐卡精确分配、双卡合并原子调度（防饥饿预约）与双路 CPU/NUMA 并发调度**。
 
 ## 1. 设计目标与边界
 - **解决痛点**：防止多个 Agent 或多个任务同时往同一张 GPU / 同一台高负载 CPU 工作站塞重计算，导致 OOM 爆显存或互相挤死。
