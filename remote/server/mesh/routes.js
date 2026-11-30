@@ -80,7 +80,7 @@ function createMeshRoutes(ctx) {
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/pools') {
-      json(res, 200, { ok: true, pools: modelRouter.getPoolsStatus() });
+      json(res, 200, { ok: true, pools: modelRouter.getPoolsStatus(), ...modelRouter.getBoostState() });
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/skills') {
@@ -377,6 +377,42 @@ function createMeshRoutes(ctx) {
       if (d.op === 'reset-cooldown') {
         const r = modelRouter.resetCooldown(d.harness, d.model);
         audit('mesh-pools', ip, 'reset-cooldown', String(d.harness || 'all'));
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus(), ...modelRouter.getBoostState() });
+        return true;
+      }
+      if (d.op === 'promote') {
+        const r = modelRouter.promoteHarness({ harness: d.harness, model: d.model, pools: d.pools });
+        if (r.ok) audit('mesh-pools', ip, 'promote', String(d.harness || ''));
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus(), ...modelRouter.getBoostState() });
+        return true;
+      }
+      if (d.op === 'set-boost') {
+        const r = modelRouter.setBoost(d);
+        if (r.ok) audit('mesh-pools', ip, 'set-boost', String(d.harness || ''));
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus() });
+        return true;
+      }
+      if (d.op === 'clear-boost') {
+        const r = modelRouter.clearBoost(d.id || d.harness || '');
+        audit('mesh-pools', ip, 'clear-boost', String(d.id || d.harness || 'all'));
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus() });
+        return true;
+      }
+      if (d.op === 'upsert-reset-card') {
+        const r = modelRouter.upsertResetCard(d);
+        if (r.ok) audit('mesh-pools', ip, 'upsert-reset-card', String(d.harness || 'codex'));
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus() });
+        return true;
+      }
+      if (d.op === 'redeem-reset-card') {
+        const r = modelRouter.redeemResetCard(d);
+        if (r.ok) audit('mesh-pools', ip, 'redeem-reset-card', String(d.id || d.harness || 'codex'));
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus() });
+        return true;
+      }
+      if (d.op === 'remove-reset-card') {
+        const r = modelRouter.removeResetCard(d.id || '');
+        audit('mesh-pools', ip, 'remove-reset-card', String(d.id || 'all'));
         json(res, 200, { ...r, pools: modelRouter.getPoolsStatus() });
         return true;
       }

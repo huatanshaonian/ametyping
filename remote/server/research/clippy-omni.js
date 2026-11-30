@@ -4,9 +4,21 @@ const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/$/, '');
 
 const VALID_SCOPES = new Set(['project', 'all', 'lit', 'reports', 'omni']);
 const VALID_MOODS = new Set(['explain', 'congratulate', 'thinking', 'alert', 'writing']);
-const VALID_ACTION_KINDS = new Set(['add_todo', 'save_memory', 'launch_session', 'submit_compute']);
+const VALID_ACTION_KINDS = new Set([
+  'add_todo',
+  'save_memory',
+  'launch_session',
+  'submit_compute',
+  'set_pool_priority',
+  'memory_manage',
+  'sync_fleet',
+  'manage_compute',
+  'clear_mesh_alerts',
+  'download_papers',
+]);
 const VALID_LAUNCH_TOOLS = new Set(['claude', 'codex', 'opencode', 'agy']);
 const VALID_MEMORY_SCOPES = new Set(['global', 'machine', 'project']);
+const VALID_MEMORY_TIERS = new Set(['rule', 'brief', 'wiki']);
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const ASSISTANT_SCHEMA = {
@@ -62,7 +74,21 @@ const ASSISTANT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['add_todo', 'save_memory', 'launch_session', 'submit_compute'] },
+          kind: {
+            type: 'string',
+            enum: [
+              'add_todo',
+              'save_memory',
+              'launch_session',
+              'submit_compute',
+              'set_pool_priority',
+              'memory_manage',
+              'sync_fleet',
+              'manage_compute',
+              'clear_mesh_alerts',
+              'download_papers',
+            ],
+          },
           title: { type: 'string' },
           summary: { type: 'string' },
           text: { type: 'string' },
@@ -70,6 +96,14 @@ const ASSISTANT_SCHEMA = {
           due: { type: 'string' },
           scope: { type: 'string' },
           owner: { type: 'string' },
+          tier: { type: 'string' },
+          op: { type: 'string' },
+          targetId: { type: 'string' },
+          pools: { type: 'string' },
+          until: { type: 'string' },
+          count: { type: 'integer' },
+          leadDays: { type: 'integer' },
+          dois: { type: 'string' },
           machine: { type: 'string' },
           cwd: { type: 'string' },
           tool: { type: 'string' },
@@ -77,7 +111,11 @@ const ASSISTANT_SCHEMA = {
           resource: { type: 'string' },
           gpus: { type: 'integer' },
         },
-        required: ['kind', 'title', 'summary', 'text', 'project', 'due', 'scope', 'owner', 'machine', 'cwd', 'tool', 'command', 'resource', 'gpus'],
+        required: [
+          'kind', 'title', 'summary', 'text', 'project', 'due', 'scope', 'owner',
+          'tier', 'op', 'targetId', 'pools', 'until', 'count', 'leadDays', 'dois',
+          'machine', 'cwd', 'tool', 'command', 'resource', 'gpus',
+        ],
       },
     },
     follow_ups: { type: 'array', items: { type: 'string' } },
@@ -774,8 +812,24 @@ function sanitizeActions(rawActions, { catalog = [], defaultProject = '' } = {})
       : (project ? 'project' : (machine ? 'machine' : 'global'));
     let owner = String(a.owner || '').trim().slice(0, 80);
 
+    const rawTier = String(a.tier || '').trim().toLowerCase();
+    const tier = VALID_MEMORY_TIERS.has(rawTier) ? rawTier : 'rule';
+    let op = String(a.op || '').trim().toLowerCase().slice(0, 40);
+    const targetId = String(a.targetId || '').trim().slice(0, 120);
+    const pools = Array.isArray(a.pools)
+      ? a.pools.map((x) => String(x || '').trim()).filter(Boolean).join(',')
+      : String(a.pools || '').trim().slice(0, 200);
+    const until = String(a.until || '').trim().slice(0, 40);
+    const rawCount = Number(a.count);
+    const count = Number.isFinite(rawCount) ? Math.max(0, Math.min(100, Math.trunc(rawCount))) : 0;
+    const rawLeadDays = Number(a.leadDays);
+    const leadDays = Number.isFinite(rawLeadDays) && rawLeadDays > 0 ? Math.min(30, Math.trunc(rawLeadDays)) : 3;
+    const dois = Array.isArray(a.dois)
+      ? a.dois.map((x) => String(x || '').trim()).filter(Boolean).join(',')
+      : String(a.dois || '').trim().slice(0, 1200);
+
     const rawTool = String(a.tool || '').trim().toLowerCase();
-    const tool = VALID_LAUNCH_TOOLS.has(rawTool) ? rawTool : 'claude';
+    const tool = VALID_LAUNCH_TOOLS.has(rawTool) ? rawTool : (kind === 'set_pool_priority' ? (rawTool || 'codex') : 'claude');
 
     const command = String(a.command || '').trim().slice(0, 1000);
     const rawRes = String(a.resource || '').trim().toLowerCase();
@@ -813,6 +867,46 @@ function sanitizeActions(rawActions, { catalog = [], defaultProject = '' } = {})
         project = matchedProj ? matchedProj.id : '';
       }
       if (!title) title = `提交算力作业 (${machine})`;
+    } else if (kind === 'set_pool_priority') {
+      if (!['promote', 'set-boost', 'clear-boost', 'upsert-reset-card', 'redeem-reset-card'].includes(op)) {
+        op = count > 0 && until ? 'upsert-reset-card' : (until ? 'set-boost' : 'promote');
+      }
+      if ((op === 'set-boost' || op === 'upsert-reset-card') && !until) continue;
+      if (!title) {
+        title = op === 'upsert-reset-card'
+          ? `登记 ${tool} 重置卡（${Math.max(1, count)} 张，${until} 过期）`
+          : op === 'redeem-reset-card'
+            ? `标记已兑用 1 张 ${tool} 重置卡并清除冷却`
+            : op === 'set-boost'
+              ? `限时提权 ${tool}（至 ${until}）`
+              : op === 'clear-boost'
+                ? `取消 ${tool || '全部'} 限时提权`
+                : `将 ${tool} 提到能力池第 1 位`;
+      }
+    } else if (kind === 'memory_manage') {
+      if (!['tier', 'flag', 'unflag'].includes(op)) op = 'tier';
+      if (!targetId) continue;
+      if (op === 'flag' && !text && !summary) continue;
+      if (!title) {
+        title = op === 'tier' ? `切换记忆层级为 ${tier}` : op === 'flag' ? '标黄疑似过时记忆' : '解除疑似过时标记';
+      }
+    } else if (kind === 'sync_fleet') {
+      if (!['sync-hooks', 'sync-skills', 'update'].includes(op)) op = 'sync-hooks';
+      if (op === 'update' && !machine) continue;
+      if (!title) {
+        title = op === 'update' ? `更新 ${machine} 的 Agent` : op === 'sync-skills' ? `下发 Skill 到 ${machine || '所有在线电脑'}` : `同步 Hook & MCP 到 ${machine || '所有在线电脑'}`;
+      }
+    } else if (kind === 'manage_compute') {
+      if (!['prioritize', 'cancel'].includes(op)) op = 'prioritize';
+      if (!targetId) continue;
+      if (!title) title = op === 'cancel' ? `取消算力作业 ${targetId}` : `置顶算力作业 ${targetId}`;
+    } else if (kind === 'clear_mesh_alerts') {
+      if (!['dismiss', 'archive'].includes(op)) op = 'dismiss';
+      if (!project || !targetId) continue;
+      if (!title) title = op === 'archive' ? `归档退役节点 ${targetId}` : `清除节点 ${targetId} 的看门狗告警`;
+    } else if (kind === 'download_papers') {
+      if (!dois && !text) continue;
+      if (!title) title = '提交 DOI 到文献下载队列';
     }
 
     out.push({
@@ -824,6 +918,14 @@ function sanitizeActions(rawActions, { catalog = [], defaultProject = '' } = {})
       due,
       scope,
       owner,
+      tier,
+      op,
+      targetId,
+      pools,
+      until,
+      count,
+      leadDays,
+      dois,
       machine,
       cwd,
       tool,
@@ -1071,15 +1173,21 @@ async function runClippyOmni({
     '   - 纯提问、检索、总结时 actions 必须返回空数组 []！',
     '   - kind 枚举：',
     '     * "add_todo"：填 title、text（待办内容）、project（项目名，无则 ""）、due（YYYY-MM-DD 或 ""）；',
-    '     * "save_memory"：填 title（记忆标题）、summary、text（记忆正文）、scope（"global" | "machine" | "project"）、owner（机器名或项目标识，global 填 ""）；',
+    '     * "save_memory"：填 title（记忆标题）、summary、text（记忆正文）、scope（"global" | "machine" | "project"）、owner（机器名或项目标识，global 填 ""）、tier（"rule" | "brief" | "wiki"，默认 "rule"）；',
     '     * "launch_session"：填 title、machine（目标电脑）、cwd（目录）、tool（只允许 "claude" | "codex" | "opencode" | "agy"，严禁填 "kiro"！）、text（初始指令，无则 ""）；',
     '     * "submit_compute"：优先从实时算力快照中选择 online=true 且 GPU 空闲（busy=false、显存充足）的机器填 machine，填 cwd、command（运行命令）、resource（"gpu" | "cpu"）、gpus（整数 GPU 数，CPU 作业填 0）、title、summary；',
+    '     * "set_pool_priority"：调整模型路由顺位/限时提权/登记重置卡：op 填 "promote" | "set-boost" | "clear-boost" | "upsert-reset-card" | "redeem-reset-card"，tool 填目标 harness（如 "codex"/"agy"/"claude"），pools 填逗号分隔池名（如 "fast-coder,flagship,heavy-reasoner"，空表示全部），until 填到期日 YYYY-MM-DD（set-boost/upsert-reset-card 必填），count 填重置卡张数，leadDays 填提前天数（默认 3），summary 填说明；',
+    '     * "memory_manage"：管理已有记忆：op 填 "tier" | "flag" | "unflag"，targetId 填输入 2 中的记忆 id，tier 填 "rule"|"brief"|"wiki"（op=tier 时），text 填疑似过时原因（op=flag 时）；',
+    '     * "sync_fleet"：设备同步与更新：op 填 "sync-hooks"（同步 Hook/MCP/Codex 128KB/洁净别名）| "sync-skills" | "update"（更新指定电脑 agent），machine 填机器名或 "*"（update 时必填具体机器名）；',
+    '     * "manage_compute"：管理算力队列作业：op 填 "prioritize"（置顶插队）| "cancel"（取消），targetId 填作业 jobId；',
+    '     * "clear_mesh_alerts"：清理看门狗告警或退役节点：op 填 "dismiss" | "archive"，project 填 projectId，targetId 填 nodeId；',
+    '     * "download_papers"：提交 DOI 下载文献：dois 填逗号分隔的 DOI 列表（如 "10.1109/TAP.2020.1234567"），summary 填论文简述；',
     '   - Schema 中不适用的字符串字段统一填 ""，不适用的整数字段填 0。',
     '9. follow_ups：固定返回空数组 []。',
     '',
     recentTurns.length ? '最近对话上下文：\n' + JSON.stringify(recentTurns) + '\n' : '',
     projData.length ? '输入 1：结构化项目总览与各目录工作总结：\n' + JSON.stringify(projData) : (matchedCatalogNames.length ? '输入 1：匹配到的项目名参考：\n' + JSON.stringify(matchedCatalogNames) : '输入 1：当前无已登记项目或不在目录总结范围内（[]）。'),
-    memories.length ? '\n输入 2：相关全局与项目记忆：\n' + JSON.stringify(memories.map((m) => ({ scope: m.scope, owner: m.owner, name: m.name, body: String(m.body || '').slice(0, 320) }))) : '',
+    memories.length ? '\n输入 2：相关全局与项目记忆：\n' + JSON.stringify(memories.map((m) => ({ id: m.id, scope: m.scope, owner: m.owner, tier: m.tier || 'rule', name: m.name, body: String(m.body || '').slice(0, 320) }))) : '',
     evidencePool.length ? '\n输入 3：原文证据池（编号 E1..En）：\n' + JSON.stringify(evidencePool.map(({ event_id, ...rest }) => rest)) : '',
     paperPool.length ? '\n输入 4：文献池（编号 P1..Pn，含 Zotero 条目、批注页码与核验字段）：\n' + JSON.stringify(paperPool) : '',
     (litContradictions.length || litBenchmarks.length) ? '\n输入 4b：跨论文分歧与物理基准复算：\n' + JSON.stringify({ contradictions: litContradictions, benchmarks: litBenchmarks }) : '',

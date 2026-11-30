@@ -141,6 +141,17 @@ function createMesh({
       const cfg = ctx.watchdog ? ctx.watchdog.getConfig() : {};
       return Array.isArray(cfg.expiringFirstHarnesses) ? cfg.expiringFirstHarnesses : ['codex'];
     },
+    onResetCardNeeded: ({ harness, count, hoursLeft, reason }) => {
+      const leftLabel = hoursLeft >= 24 ? `${(hoursLeft / 24).toFixed(1)} 天` : `${Math.max(1, Math.round(hoursLeft))} 小时`;
+      if (typeof notify === 'function') {
+        notify({
+          title: `重置卡提醒 · ${harness} 额度告急`,
+          body: `${harness} 触发 ${reason}，你还有 ${count} 张重置卡将在 ${leftLabel}后过期，可立刻在 ${harness} 终端输入 /usage 兑卡，兑完后点「已兑卡」立即恢复优先调度。`,
+          tag: `reset-card-${harness}`,
+          url: '/#app=ai',
+        });
+      }
+    },
   });
 
   Object.assign(ctx, createMeshHpc(ctx));

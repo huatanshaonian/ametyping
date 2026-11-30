@@ -185,7 +185,8 @@ function buildSingleActionCard(act, getCtx) {
 
   if (kind === 'save_memory') {
     const sc = act.scope || 'global';
-    badgeText = sc === 'machine' ? '[机器记忆]' : sc === 'project' ? '[项目记忆]' : '[全局记忆]';
+    const tierLabel = act.tier === 'wiki' ? 'L2 百科' : act.tier === 'brief' ? 'L1 简报' : 'L0 铁律';
+    badgeText = sc === 'machine' ? `[机器记忆 · ${tierLabel}]` : sc === 'project' ? `[项目记忆 · ${tierLabel}]` : `[全局记忆 · ${tierLabel}]`;
     confirmLabel = '✓ 确认存入长期记忆';
     jumpLabel = '打开知识库 →';
     jumpFn = () => router.navigate('#knowledge');
@@ -193,6 +194,88 @@ function buildSingleActionCard(act, getCtx) {
       h('div', { class: 'clippy-act-title', text: act.title || 'Clippy 记忆摘录' }),
       act.owner ? h('div', { class: 'clippy-act-meta', text: `归属对象：${act.owner}` }) : null,
       (act.text || act.summary) ? h('div', { class: 'clippy-act-preview', text: act.text || act.summary }) : null
+    );
+  } else if (kind === 'set_pool_priority') {
+    const op = act.op || 'promote';
+    const poolsTxt = act.pools ? act.pools : '全部能力池';
+    badgeText = op === 'upsert-reset-card' || op === 'redeem-reset-card' ? '[重置卡路由]' : '[模型池路由]';
+    confirmLabel = op === 'upsert-reset-card'
+      ? '✓ 确认登记重置卡并开启临期提权'
+      : op === 'redeem-reset-card'
+        ? '✓ 确认已兑卡并清除冷却'
+        : op === 'set-boost'
+          ? '✓ 确认开启限时提权'
+          : op === 'clear-boost'
+            ? '✓ 确认取消限时提权'
+            : '✓ 确认调整模型池首位';
+    jumpLabel = '打开模型路由 →';
+    jumpFn = () => router.navigate('#ai?tab=pools');
+    const meta = [
+      `目标：${act.tool || 'codex'}`,
+      `范围：${poolsTxt}`,
+      act.until ? `到期：${act.until}` : '',
+      op === 'upsert-reset-card' ? `张数：${Math.max(1, Number(act.count) || 1)} 张（提前 ${Number(act.leadDays) || 3} 天强制优先）` : '',
+    ].filter(Boolean);
+    detailNodes.push(
+      h('div', { class: 'clippy-act-title', text: act.title || `调整 ${act.tool || 'codex'} 优先级` }),
+      h('div', { class: 'clippy-act-meta', text: meta.join(' · ') }),
+      act.summary ? h('div', { class: 'clippy-act-preview', text: act.summary }) : null
+    );
+  } else if (kind === 'memory_manage') {
+    const op = act.op || 'tier';
+    const tierLabel = act.tier === 'wiki' ? 'L2 百科' : act.tier === 'brief' ? 'L1 简报' : 'L0 铁律';
+    badgeText = op === 'flag' ? '[记忆证伪]' : op === 'unflag' ? '[记忆解除标记]' : '[记忆层级]';
+    confirmLabel = op === 'flag' ? '✓ 确认标黄疑似过时' : op === 'unflag' ? '✓ 确认解除疑似标记' : `✓ 确认切换为 ${tierLabel}`;
+    jumpLabel = '打开知识库 →';
+    jumpFn = () => router.navigate('#knowledge');
+    detailNodes.push(
+      h('div', { class: 'clippy-act-title', text: act.title || `更新记忆 ${act.targetId}` }),
+      h('div', { class: 'clippy-act-meta' }, '条目 ID：', h('code', { text: act.targetId || '—' })),
+      (act.text || act.summary) ? h('div', { class: 'clippy-act-preview', text: act.text || act.summary }) : null
+    );
+  } else if (kind === 'sync_fleet') {
+    const op = act.op || 'sync-hooks';
+    badgeText = '[设备同步]';
+    confirmLabel = op === 'update' ? `✓ 确认更新 ${act.machine}` : op === 'sync-skills' ? '✓ 确认下发 Skill' : '✓ 确认同步 Hook & MCP';
+    jumpLabel = '打开设备更新 →';
+    jumpFn = () => router.navigate('#infra?tab=fleet');
+    detailNodes.push(
+      h('div', { class: 'clippy-act-title', text: act.title || '同步在线设备配置' }),
+      h('div', { class: 'clippy-act-meta', text: `目标电脑：${act.machine || '所有在线电脑 (*)'} · 动作：${op}` }),
+      act.summary ? h('div', { class: 'clippy-act-preview', text: act.summary }) : null
+    );
+  } else if (kind === 'manage_compute') {
+    const op = act.op || 'prioritize';
+    badgeText = '[算力调度]';
+    confirmLabel = op === 'cancel' ? '✓ 确认取消算力作业' : '✓ 确认置顶插队';
+    jumpLabel = '打开算力监控 →';
+    jumpFn = () => router.navigate('#infra?tab=compute');
+    detailNodes.push(
+      h('div', { class: 'clippy-act-title', text: act.title || `${op === 'cancel' ? '取消' : '置顶'}作业 ${act.targetId}` }),
+      h('div', { class: 'clippy-act-meta' }, '作业 ID：', h('code', { text: act.targetId || '—' })),
+      act.summary ? h('div', { class: 'clippy-act-preview', text: act.summary }) : null
+    );
+  } else if (kind === 'clear_mesh_alerts') {
+    const op = act.op || 'dismiss';
+    badgeText = '[协同治理]';
+    confirmLabel = op === 'archive' ? '✓ 确认归档退役节点' : '✓ 确认清除看门狗告警';
+    jumpLabel = '打开项目管理 →';
+    jumpFn = () => router.navigate('#projects');
+    detailNodes.push(
+      h('div', { class: 'clippy-act-title', text: act.title || '清理协同节点状态' }),
+      h('div', { class: 'clippy-act-meta', text: `项目：${act.project || '—'} · 节点：${act.targetId || '—'}` }),
+      act.summary ? h('div', { class: 'clippy-act-preview', text: act.summary }) : null
+    );
+  } else if (kind === 'download_papers') {
+    const doiList = String(act.dois || act.text || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    badgeText = '[文献下载]';
+    confirmLabel = `✓ 确认提交 ${doiList.length || 1} 篇 DOI 下载`;
+    jumpLabel = '打开文献库 →';
+    jumpFn = () => router.navigate('#literature');
+    detailNodes.push(
+      h('div', { class: 'clippy-act-title', text: act.title || '下载论文至 Zotero 队列' }),
+      h('div', { class: 'clippy-act-meta' }, 'DOI：', h('code', { text: doiList.join(', ') || '—' })),
+      act.summary ? h('div', { class: 'clippy-act-preview', text: act.summary }) : null
     );
   } else if (kind === 'launch_session') {
     badgeText = '[远程会话]';
@@ -271,12 +354,89 @@ function buildSingleActionCard(act, getCtx) {
           const payload = {
             scope: memScope,
             owner: memOwner,
+            tier: ['rule', 'brief', 'wiki'].includes(act.tier) ? act.tier : 'rule',
             name: (act.title || 'Clippy 记忆摘录').slice(0, 180),
             body: act.text || act.summary || '',
             enabled: 1,
             source: 'clippy',
           };
           r = await net.post('/api/knowledge/save', payload);
+        } else if (kind === 'set_pool_priority') {
+          const op = act.op || 'promote';
+          const poolArr = String(act.pools || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+          if (op === 'upsert-reset-card') {
+            r = await net.post('/api/mesh/pools', {
+              op: 'upsert-reset-card',
+              harness: act.tool || 'codex',
+              count: Math.max(1, Number(act.count) || 1),
+              expiresAt: act.until,
+              leadDays: Number(act.leadDays) || 3,
+              pools: poolArr,
+              note: act.summary || act.title || '',
+            });
+          } else if (op === 'redeem-reset-card') {
+            r = await net.post('/api/mesh/pools', {
+              op: 'redeem-reset-card',
+              id: act.targetId || '',
+              harness: act.tool || 'codex',
+            });
+          } else if (op === 'set-boost') {
+            r = await net.post('/api/mesh/pools', {
+              op: 'set-boost',
+              harness: act.tool || 'codex',
+              pools: poolArr,
+              until: act.until,
+              reason: act.summary || act.title || '',
+            });
+          } else if (op === 'clear-boost') {
+            r = await net.post('/api/mesh/pools', {
+              op: 'clear-boost',
+              id: act.targetId || '',
+              harness: act.tool || '',
+            });
+          } else {
+            r = await net.post('/api/mesh/pools', {
+              op: 'promote',
+              harness: act.tool || 'codex',
+              pools: poolArr.length ? poolArr : ['fast-coder', 'flagship', 'heavy-reasoner'],
+            });
+          }
+        } else if (kind === 'memory_manage') {
+          const op = act.op || 'tier';
+          if (op === 'flag') {
+            r = await net.post('/api/knowledge/flag', { id: act.targetId, reason: act.text || act.summary || 'Clippy 标记疑似过时' });
+          } else if (op === 'unflag') {
+            r = await net.post('/api/knowledge/unflag', { id: act.targetId });
+          } else {
+            r = await net.post('/api/knowledge/tier', { id: act.targetId, tier: ['rule', 'brief', 'wiki'].includes(act.tier) ? act.tier : 'wiki' });
+          }
+        } else if (kind === 'sync_fleet') {
+          const op = act.op || 'sync-hooks';
+          const targetMachine = act.machine || '*';
+          if (op === 'update') {
+            r = await net.post('/api/fleet/update', { machine: targetMachine, force: false });
+          } else if (op === 'sync-skills') {
+            r = await net.post('/api/fleet/sync-skills', { machine: targetMachine });
+          } else {
+            r = await net.post('/api/fleet/sync-hooks', { machine: targetMachine });
+          }
+        } else if (kind === 'manage_compute') {
+          const op = act.op || 'prioritize';
+          r = await net.post('/api/mesh/queue', {
+            op: op === 'cancel' ? 'cancel' : 'prioritize',
+            jobId: act.targetId,
+            ...(op !== 'cancel' ? { priority: 'urgent' } : {}),
+          });
+        } else if (kind === 'clear_mesh_alerts') {
+          const op = act.op || 'dismiss';
+          if (op === 'archive') {
+            r = await net.post('/api/mesh/review', { projectId: act.project, nodeId: act.targetId, action: 'archive', closeTerminal: false });
+          } else {
+            r = await net.post('/api/mesh/watchdog-dismiss', { projectId: act.project, nodeId: act.targetId });
+          }
+        } else if (kind === 'download_papers') {
+          const doiList = String(act.dois || act.text || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+          r = await net.post('/api/lit/downloads', { dois: doiList, text: doiList.join('\n') });
         } else if (kind === 'launch_session') {
           r = await net.act({
             t: 'launch',

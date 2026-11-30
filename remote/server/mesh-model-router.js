@@ -76,10 +76,248 @@ function createModelRouter({
   getMagpie = () => null,
   getLocalQuotas = () => [],
   getExpiringHarnesses = () => ['codex'],
+  onResetCardNeeded = null,
   now = () => Date.now(),
 }) {
   const poolsFile = path.join(dataDir, 'mesh-pools.json');
+  const boostsFile = path.join(dataDir, 'mesh-boosts.json');
   const cooldowns = new Map(); // "harness|model" -> { status: 'cooldown', harness, model, reason, resetAt, updatedAt }
+  const resetCardNotifiedAt = new Map(); // harness -> last notification timestamp
+
+  function parseTimestamp(v) {
+    if (typeof v === 'number' && Number.isFinite(v)) return v > 1e12 ? v : v * 1000;
+    if (typeof v === 'string' && v.trim()) {
+      const s = v.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return Date.parse(s + 'T23:59:59+08:00');
+      const p = Date.parse(s);
+      if (Number.isFinite(p)) return p;
+    }
+    return 0;
+  }
+
+  function loadBoostState() {
+    const raw = readJsonSafe(boostsFile);
+    const boosts = Array.isArray(raw && raw.boosts) ? raw.boosts : [];
+    const resetCards = Array.isArray(raw && raw.resetCards) ? raw.resetCards : [];
+    return { boosts, resetCards };
+  }
+
+  function saveBoostState(state) {
+    const clean = {
+      boosts: (Array.isArray(state && state.boosts) ? state.boosts : []).slice(0, 50),
+      resetCards: (Array.isArray(state && state.resetCards) ? state.resetCards : []).slice(0, 50),
+    };
+    writeJsonAtomic(boostsFile, clean, { indent: 2, trailingNewline: true, mode: 0o600, mkdirMode: 0o700 });
+    return clean;
+  }
+
+  function getActiveBoostFor(harness, poolName, curTime = now()) {
+    const h = String(harness || '').trim().toLowerCase();
+    if (!h) return null;
+    const { boosts, resetCards } = loadBoostState();
+    const matchesPool = (pools) => !Array.isArray(pools) || !pools.length || !poolName || pools.includes(poolName);
+
+    // 1. Check reset cards within leadDays (default 3 days) before expiry
+    let bestCard = null;
+    for (const c of resetCards) {
+      if (!c || String(c.harness || '').toLowerCase() !== h) continue;
+      const count = Math.max(0, Math.trunc(Number(c.count) || 0));
+      const exp = parseTimestamp(c.expiresAt);
+      const leadDays = Math.max(0.1, Math.min(30, Number(c.leadDays) || 3));
+      if (count <= 0 || !exp || exp <= curTime) continue;
+      if (!matchesPool(c.pools)) continue;
+      const hoursLeft = (exp - curTime) / 3600e3;
+      if (hoursLeft <= leadDays * 24) {
+        if (!bestCard || exp < bestCard.expiresAt) {
+          bestCard = {
+            source: 'reset_card',
+            id: c.id,
+            harness: h,
+            count,
+            expiresAt: exp,
+            hoursLeft: Math.round(hoursLeft * 10) / 10,
+            reason: `重置卡临期强制优先（剩 ${count} 张，约 ${hoursLeft >= 24 ? (hoursLeft / 24).toFixed(1) + ' 天' : Math.max(1, Math.round(hoursLeft)) + ' 小时'}后过期）`,
+          };
+        }
+      }
+    }
+    if (bestCard) return bestCard;
+
+    // 2. Check explicit time-limited boosts
+    for (const b of boosts) {
+      if (!b || String(b.harness || '').toLowerCase() !== h) continue;
+      const until = parseTimestamp(b.until);
+      if (!until || until <= curTime) continue;
+      if (!matchesPool(b.pools)) continue;
+      const hoursLeft = (until - curTime) / 3600e3;
+      return {
+        source: 'boost',
+        id: b.id,
+        harness: h,
+        until,
+        hoursLeft: Math.round(hoursLeft * 10) / 10,
+        reason: b.reason || `限时提权（${hoursLeft >= 24 ? (hoursLeft / 24).toFixed(1) + ' 天' : Math.max(1, Math.round(hoursLeft)) + ' 小时'}后自动还原）`,
+      };
+    }
+    return null;
+  }
+
+  function getBoostState() {
+    const curTime = now();
+    const { boosts, resetCards } = loadBoostState();
+    return {
+      boosts: boosts.map((b) => ({ ...b, active: parseTimestamp(b.until) > curTime })),
+      resetCards: resetCards.map((c) => {
+        const exp = parseTimestamp(c.expiresAt);
+        const leadDays = Math.max(0.1, Math.min(30, Number(c.leadDays) || 3));
+        const hoursLeft = exp > curTime ? (exp - curTime) / 3600e3 : 0;
+        const count = Math.max(0, Math.trunc(Number(c.count) || 0));
+        return {
+          ...c,
+          count,
+          leadDays,
+          expired: !exp || exp <= curTime,
+          inWindow: count > 0 && exp > curTime && hoursLeft <= leadDays * 24,
+          hoursLeft: Math.round(hoursLeft * 10) / 10,
+        };
+      }),
+    };
+  }
+
+  function setBoost({ harness, pools = [], until, reason = '' } = {}) {
+    const h = String(harness || '').trim().toLowerCase();
+    const untilMs = parseTimestamp(until);
+    if (!h) return { ok: false, msg: '需要提供 harness（如 codex / agy / claude）' };
+    if (!untilMs || untilMs <= now()) return { ok: false, msg: 'until 必须是未来的有效时间' };
+    const st = loadBoostState();
+    const cleanPools = Array.isArray(pools) ? pools.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const id = `boost_${h}_${Date.now().toString(36)}`;
+    st.boosts = st.boosts.filter((b) => String(b.harness || '').toLowerCase() !== h);
+    const entry = {
+      id,
+      harness: h,
+      pools: cleanPools,
+      until: new Date(untilMs).toISOString(),
+      reason: String(reason || '').trim().slice(0, 200),
+      createdAt: now(),
+    };
+    st.boosts.push(entry);
+    saveBoostState(st);
+    return { ok: true, boost: entry, ...getBoostState() };
+  }
+
+  function clearBoost(harnessOrId = '') {
+    const q = String(harnessOrId || '').trim().toLowerCase();
+    const st = loadBoostState();
+    const before = st.boosts.length;
+    st.boosts = q ? st.boosts.filter((b) => String(b.id || '').toLowerCase() !== q && String(b.harness || '').toLowerCase() !== q) : [];
+    saveBoostState(st);
+    return { ok: true, removed: before - st.boosts.length, ...getBoostState() };
+  }
+
+  function upsertResetCard({ id = '', harness = 'codex', count = 1, expiresAt, leadDays = 3, pools = [], note = '' } = {}) {
+    const h = String(harness || 'codex').trim().toLowerCase();
+    const expMs = parseTimestamp(expiresAt);
+    const cnt = Math.max(0, Math.min(100, Math.trunc(Number(count) || 0)));
+    if (!h) return { ok: false, msg: '需要提供 harness' };
+    if (!expMs) return { ok: false, msg: 'expiresAt 必须是有效日期或时间戳' };
+    const st = loadBoostState();
+    const cleanPools = Array.isArray(pools) ? pools.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const cid = String(id || '').trim() || `rc_${h}_${Date.now().toString(36)}`;
+    const entry = {
+      id: cid,
+      harness: h,
+      count: cnt,
+      expiresAt: new Date(expMs).toISOString(),
+      leadDays: Math.max(0.1, Math.min(30, Number(leadDays) || 3)),
+      pools: cleanPools,
+      note: String(note || '').trim().slice(0, 200),
+      updatedAt: now(),
+    };
+    const idx = st.resetCards.findIndex((c) => c.id === cid);
+    if (idx >= 0) st.resetCards[idx] = entry;
+    else st.resetCards.push(entry);
+    saveBoostState(st);
+    return { ok: true, card: entry, ...getBoostState() };
+  }
+
+  function redeemResetCard({ id = '', harness = 'codex' } = {}) {
+    const h = String(harness || 'codex').trim().toLowerCase();
+    const curTime = now();
+    const st = loadBoostState();
+    let target = id ? st.resetCards.find((c) => c.id === id) : null;
+    if (!target) {
+      target = st.resetCards
+        .filter((c) => String(c.harness || '').toLowerCase() === h && (Number(c.count) || 0) > 0 && parseTimestamp(c.expiresAt) > curTime)
+        .sort((a, b) => parseTimestamp(a.expiresAt) - parseTimestamp(b.expiresAt))[0];
+    }
+    if (!target || (Number(target.count) || 0) <= 0) {
+      return { ok: false, msg: `没有可用的 ${h} 重置卡记录` };
+    }
+    target.count = Math.max(0, Math.trunc(Number(target.count) || 0) - 1);
+    target.updatedAt = curTime;
+    saveBoostState(st);
+    resetCooldown(target.harness);
+    resetCardNotifiedAt.delete(String(target.harness || '').toLowerCase());
+    return { ok: true, card: target, cooldownCleared: true, ...getBoostState() };
+  }
+
+  function removeResetCard(id) {
+    const q = String(id || '').trim();
+    const st = loadBoostState();
+    const before = st.resetCards.length;
+    st.resetCards = q ? st.resetCards.filter((c) => c.id !== q) : [];
+    saveBoostState(st);
+    return { ok: true, removed: before - st.resetCards.length, ...getBoostState() };
+  }
+
+  function promoteHarness({ harness, model = '', pools = ['fast-coder', 'flagship', 'heavy-reasoner'] } = {}) {
+    const h = String(harness || '').trim().toLowerCase();
+    const m = String(model || '').trim().toLowerCase();
+    if (!h) return { ok: false, msg: '需要提供 harness' };
+    const current = loadPools();
+    const targetPools = Array.isArray(pools) && pools.length ? pools : Object.keys(current);
+    const updatedPools = [];
+    for (const poolName of targetPools) {
+      const list = current[poolName];
+      if (!Array.isArray(list) || !list.length) continue;
+      const idx = list.findIndex((x) => {
+        if (!x || String(x.harness || '').toLowerCase() !== h) return false;
+        if (m && String(x.model || '').toLowerCase() !== m) return false;
+        return true;
+      });
+      if (idx > 0) {
+        const [item] = list.splice(idx, 1);
+        list.unshift(item);
+        updatedPools.push(poolName);
+      } else if (idx === 0) {
+        updatedPools.push(poolName);
+      }
+    }
+    const saved = savePools(current);
+    return { ...saved, updatedPools };
+  }
+
+  function maybeNotifyResetCardNeeded(harness, reason = 'quota') {
+    const h = String(harness || '').trim().toLowerCase();
+    if (!h || typeof onResetCardNeeded !== 'function') return;
+    const curTime = now();
+    const lastAt = resetCardNotifiedAt.get(h) || 0;
+    if (curTime - lastAt < 30 * 60e3) return;
+    const active = getActiveBoostFor(h, '', curTime);
+    if (!active || active.source !== 'reset_card') return;
+    resetCardNotifiedAt.set(h, curTime);
+    try {
+      onResetCardNeeded({
+        harness: h,
+        cardId: active.id,
+        count: active.count,
+        expiresAt: active.expiresAt,
+        hoursLeft: active.hoursLeft,
+        reason,
+      });
+    } catch {}
+  }
 
   function ensurePoolsFile() {
     if (!fs.existsSync(poolsFile)) {
@@ -399,6 +637,7 @@ function createModelRouter({
       updatedAt: curTime,
     };
     cooldowns.set(key, entry);
+    maybeNotifyResetCardNeeded(harness, reason);
     return entry;
   }
 
@@ -443,7 +682,12 @@ function createModelRouter({
       const cap = Number(caps[cand.harness]);
       if (Number.isFinite(cap) && cap > 0 && (projHarness[cand.harness] || 0) >= cap) return;
       const evalRes = evaluateCandidate(cand, mpStatus);
-      if (!evalRes.healthy) return;
+      if (!evalRes.healthy) {
+        if (evalRes.status === 'exhausted') maybeNotifyResetCardNeeded(cand.harness, 'exhausted');
+        return;
+      }
+      if (evalRes.lowQuota) maybeNotifyResetCardNeeded(cand.harness, 'low_quota');
+      const boostInfo = evalRes.lowQuota ? null : getActiveBoostFor(cand.harness, poolName, now());
       const hLoad = byHarness[cand.harness] || 0;
       const isAgy = cand.harness === 'agy';
       // AGY supports high concurrency (up to 10 total) before spilling over to Codex/Claude Code
@@ -451,9 +695,10 @@ function createModelRouter({
       const spreadLoad = isAgy ? 0 : hLoad;
       viable.push({
         cand,
-        evalRes,
+        evalRes: boostInfo ? { ...evalRes, boosted: true, boostInfo: boostInfo.reason } : evalRes,
         idx,
         lowTier: evalRes.lowQuota ? 1 : 0,
+        boostTier: boostInfo ? 0 : 1,
         expiringTier: evalRes.expiring ? 0 : 1,
         expiringScore: evalRes.expiringScore || 0,
         overflowTier,
@@ -464,11 +709,13 @@ function createModelRouter({
 
     if (viable.length) {
       // Tier 1: non-low-quota (>=10%) before low-quota (<10%)
+      // Tier 1.5: active reset-card lead window or explicit time-limited boost
       // Tier 2: expiring-first whitelisted candidates (e.g. Codex nearing reset with >=25% left)
       // Tier 3: non-overflowing candidates (AGY < 10 stays in priority order before spilling to Codex/Claude)
       // Tier 4: spread load across non-AGY harnesses, then configured priority order
       viable.sort((a, b) =>
         (a.lowTier - b.lowTier) ||
+        (a.boostTier - b.boostTier) ||
         (a.expiringTier - b.expiringTier) ||
         (b.expiringScore - a.expiringScore) ||
         (a.overflowTier - b.overflowTier) ||
@@ -534,6 +781,14 @@ function createModelRouter({
     resetCooldown,
     selectCandidate,
     evaluateToolQuota,
+    getBoostState,
+    getActiveBoostFor,
+    setBoost,
+    clearBoost,
+    upsertResetCard,
+    redeemResetCard,
+    removeResetCard,
+    promoteHarness,
   };
 }
 
