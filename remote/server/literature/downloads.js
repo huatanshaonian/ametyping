@@ -6,7 +6,12 @@
 //   a PDF already there -> done; else an open-access copy (intake.fetchPdf) -> done; else into the queue of the
 //   library access (pdfqueue.js), which is shared with everything else and paced as it always is.
 // Asking again for a DOI gives back its job; a failed one is tried again only after an hour (from the window: at once).
-//   <dataDir>/literature/downloads.json  { jobs: { <id>: { id, doi, by, state, msg, key, title, source, created, at } } }
+// A request may name a research project (项目管理): the paper then also goes into Zotero's 项目文献/<项目名> (projects.js,
+// which makes its card), as soon as its item is there -- asked again for another project, into that one too. It may also
+// bring labels (tags.js: Zotero tags "#..."), put on the item the same way.
+//   <dataDir>/literature/downloads.json  { jobs: { <id>: { id, doi, by, state, msg, key, title, source, created, at,
+//                                                         projects: [names asked for], filed: [names it is in],
+//                                                         tags: [labels asked for], tagged: [labels it has] } } }
 // state as stored: queued | working | library (handed to the queue) | done | failed; what is shown of a job in the
 // queue comes from the queue itself (waiting / downloading / blocked / paused).
 'use strict';
@@ -37,7 +42,8 @@ function pdfName(it, fallback = 'paper.pdf') {
 }
 
 // lookups: [(doi) -> paper | null] (OpenAlex, then Crossref); fetchPdf: intake.fetchPdf
-function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, lookups = [], log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
+// projects: projects.js (none: a request naming a project is refused); tagger: tags.js (none: labels refused)
+function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
   const file = path.join(dir, 'downloads.json');
   const loaded = readJsonSafe(file);
   let st = { jobs: {}, ...(loaded && typeof loaded === 'object' ? loaded : {}) };
@@ -75,22 +81,42 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
       else { state = 'waiting'; msg = q.ahead ? `图书馆通道排队，前面还有 ${q.ahead} 篇` : '图书馆通道排队，下一篇就是它'; }
     }
     if (state === 'queued' && j.needAuth) needsUser = true;
-    return { id: j.id, doi: j.doi, state, msg, needsUser, key: j.key || '', title: j.title || '', by: j.by || '', source: j.source || '', created: j.created, updated: j.at, pdf: state === 'done' };
+    return { id: j.id, doi: j.doi, state, msg, needsUser, key: j.key || '', title: j.title || '', by: j.by || '', source: j.source || '', created: j.created, updated: j.at, pdf: state === 'done',
+      projects: j.projects || [], ...(j.fileErr ? { projectMsg: j.fileErr } : {}), tags: j.tags || [] };
   }
   const flush = () => { if (dirty) { dirty = false; save(); } };
 
-  // submit(['10.x/y', ...], { by, force }) -> { ok, results: [view + { duplicate }], limits } | { ok: false, msg }
-  function submit(list, { by = 'windose', force = false } = {}) {
+  // submit(['10.x/y', ...], { by, force, project, tags }) -> { ok, results: [view + { duplicate }], limits, project, tags } | { ok: false, msg }
+  function submit(list, { by = 'windose', force = false, project = '', tags = null } = {}) {
     if (!Array.isArray(list) || !list.length) return { ok: false, msg: '没有 DOI' };
     if (list.length > MAX_PER_CALL) return { ok: false, msg: `一次最多 ${MAX_PER_CALL} 个 DOI` };
+    let pname = '';
+    if (project) {
+      const r = projects ? projects.resolve(project) : { ok: false, msg: '看板服务器没有项目文献功能' };
+      if (!r.ok) return { ok: false, msg: r.msg };
+      pname = r.name;
+    }
+    let labels = [];
+    if (tags != null && (!Array.isArray(tags) || tags.length)) {
+      const r = tagger ? tagger.norm(tags) : { ok: false, msg: '看板服务器没有文献标签功能' };
+      if (!r.ok) return { ok: false, msg: r.msg };
+      labels = r.tags;
+    }
     const results = [], seen = new Set();
-    let added = 0;
+    let added = 0, more = false;
     for (const raw of list) {
       const doi = cleanDoi(raw);
       if (!DOI.test(doi)) { results.push({ input: String(raw).slice(0, 300), ok: false, msg: '不是 DOI（要像 10.1109/TAP.2020.1234567 这样）' }); continue; }
       if (seen.has(doi)) continue;
       seen.add(doi);
       const old = byDoi(doi);
+      let grew = false;
+      if (old && pname && !(old.projects || []).includes(pname)) {                // (asked again, for another project)
+        old.projects = [...(old.projects || []), pname]; grew = true;
+      }
+      const newTags = old ? labels.filter((t) => !(old.tags || []).includes(t)) : [];
+      if (newTags.length) { old.tags = [...(old.tags || []), ...newTags]; grew = true; }         // (or with other labels)
+      if (grew) { more = true; if (old.key) setImmediate(() => fileJob(old)); }
       if (old) {
         if (old.state === 'failed' && (force || now() - old.at >= AGAIN_MS)) {
           Object.assign(old, { state: 'queued', msg: '', at: now(), by: String(by).slice(0, 80), needAuth: false }); added++;
@@ -99,13 +125,14 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
         continue;
       }
       if (active() >= MAX_ACTIVE) { results.push({ doi, ok: false, msg: `排队的任务已经有 ${MAX_ACTIVE} 个，等前面的完成再提交` }); continue; }
-      const j = { id: 'dl' + crypto.randomBytes(5).toString('hex'), doi, by: String(by).slice(0, 80), state: 'queued', msg: '', key: '', title: '', source: '', created: now(), at: now() };
+      const j = { id: 'dl' + crypto.randomBytes(5).toString('hex'), doi, by: String(by).slice(0, 80), state: 'queued', msg: '', key: '', title: '', source: '', created: now(), at: now(),
+        projects: pname ? [pname] : [], filed: [], tags: labels, tagged: [] };
       st.jobs[j.id] = j; added++;
       results.push({ ok: true, ...view(j), duplicate: false });
     }
-    if (added) { changed(); kick(); }
+    if (added) { changed(); kick(); } else if (more) changed();
     flush();
-    return { ok: results.some((r) => r.ok), results, limits: limits() };
+    return { ok: results.some((r) => r.ok), results, limits: limits(), ...(pname ? { project: pname } : {}), ...(labels.length ? { tags: labels } : {}) };
   }
 
   // list({ ids }) -> the jobs asked for (unknown ids: not found), else the latest 30
@@ -142,6 +169,34 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
     if (err) throw new Error('查文献信息失败：' + err.message);
     return null;
   }
+  // the paper into the folders of the projects it was asked for, its labels onto it (a failure is said on the job, tried
+  // again on the next tick)
+  const unfiled = (j) => (projects ? (j.projects || []).filter((n) => !(j.filed || []).includes(n)) : []);
+  const untagged = (j) => (tagger ? (j.tags || []).filter((t) => !(j.tagged || []).includes(t)) : []);
+  async function fileJob(j) {
+    const want = unfiled(j), labels = untagged(j);
+    if ((!want.length && !labels.length) || !j.key) return;
+    for (const name of want) {
+      try { await projects.file(j.key, name); j.filed = [...new Set([...(j.filed || []), name])]; delete j.fileErr; }
+      catch (e) { if (j.fileErr !== e.message) log(`文献：${j.doi} 归入项目「${name}」失败：${e.message}`); j.fileErr = e.message; }
+    }
+    if (labels.length) {
+      try { await tagger.add(j.key, labels); j.tagged = [...new Set([...(j.tagged || []), ...labels])]; delete j.tagErr; }
+      catch (e) { if (j.tagErr !== e.message) log(`文献：${j.doi} 加标签失败：${e.message}`); j.tagErr = e.message; }
+    }
+    changed();
+  }
+  let refiling = false;
+  async function refile() {
+    if (refiling || (!projects && !tagger) || !api.canWrite()) return;
+    refiling = true;
+    try { for (const j of jobs()) if (j.key && (unfiled(j).length || untagged(j).length)) await fileJob(j); }
+    finally { refiling = false; }
+  }
+  // a download of the paper may still bring its PDF: just asked for, or in the library access for less than PDF_WAIT_MS
+  const PDF_WAIT_MS = 10 * 60e3;
+  const pending = (key) => jobs().some((j) => j.key === key && (j.state === 'queued' || j.state === 'working' || (j.state === 'library' && now() - j.at < PDF_WAIT_MS)));
+
   const end = (j, state, msg = '') => { Object.assign(j, { state, msg, at: now() }); changed(); if (state === 'failed') log(`文献：下载 ${j.doi} 没成：${msg}`); };
 
   async function one(j) {
@@ -162,6 +217,7 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
         log(`文献：按 DOI 收下「${p.title.slice(0, 60)}」→ Zotero ${key}（${j.by}）`);
         await mirror.refresh(true).catch(() => {});
       } else { j.key = it.key; j.title = it.title; }
+      await fileJob(j);
       if (fulltext.hasPdf(j.key)) { end(j, 'done', it ? '库里本来就有 PDF' : ''); return true; }
       j.msg = '找开放获取的 PDF…'; changed();
       if (!p) p = await meta(j.doi).catch(() => null);                    // (for an item of the library: its open link)
@@ -197,10 +253,11 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
     })().catch((e) => log('文献：下载任务出错：' + e.message)).finally(() => { working = null; });
     return working;
   }
-  const start = () => { if (!timer) { timer = setInterval(kick, tickMs); if (timer.unref) timer.unref(); kick(); } };
+  const tick = () => { kick(); refile().catch((e) => log('文献：项目归类出错：' + e.message)); };
+  const start = () => { if (!timer) { timer = setInterval(tick, tickMs); if (timer.unref) timer.unref(); tick(); } };
   const stop = () => { clearInterval(timer); timer = null; };
 
-  return { submit, list, pdf, limits, start, stop, kick, idle: () => !working, TAG };
+  return { submit, list, pdf, limits, start, stop, kick, refile, pending, idle: () => !working, TAG };
 }
 
 module.exports = { createDownloads, doisIn, pdfName };

@@ -100,7 +100,7 @@ function mcpClient(extra) {
     const tl = (await m.rpc('tools/list')).result.tools;
     ok('the MCP says what it allows: 20 DOIs a call, one queue, one at a time, a daily cap, no retry within the hour, the user for checks',
       /20 个 DOI/.test(init.result.instructions) && /一次只下一篇/.test(init.result.instructions) && /needsUser/.test(init.result.instructions) &&
-      tl.map((t) => t.name).join() === 'submit_downloads,download_status,save_pdf' && tl[0].inputSchema.properties.dois.maxItems === 20 && /每天/.test(tl[0].description), [init, tl]);
+      tl.slice(0, 3).map((t) => t.name).join() === 'submit_downloads,download_status,save_pdf' && tl[0].inputSchema.properties.dois.maxItems === 20 && !!tl[0].inputSchema.properties.tags && !tl[0].inputSchema.properties.project && /每天/.test(tl[0].description), [init, tl]);
     const big = await m.tool('submit_downloads', { dois: Array.from({ length: 21 }, (_, i) => '10.5555/x' + i) });
     ok('more than 20 at once: refused before anything is asked', !!big.err && /1～20/.test(big.err), big);
     const unk = await m.tool('download_status', { foo: 1 });

@@ -114,11 +114,18 @@ const LIMITS = '限制：一次最多提交 20 个 DOI；所有请求（包括 W
 const INSTRUCTIONS = '这是用户自己的文献下载服务（经机构订阅下载，PDF 存进用户的 Zotero）。' + LIMITS +
   '提交是异步的：submit_downloads 立即返回任务号，下载要几分钟到几小时。之后用 download_status 查询，间隔不要短于 1 分钟；完成（state=done）后用 save_pdf 存到本地。' +
   'needsUser=true（人机验证、机构登录、Zotero 授权）时不要重试或重复提交，请告诉用户到 Windose 的「文献 › 文献库」处理。只提交用户确实需要的文献，不要批量爬取。\n' +
-  '科研调研分三步。① 先查家底，调用本地只读工具梳理已有基准与矛盾，并报告返回的 coverage。② 必查外部，结合 OpenAlex/NTRS/arXiv/Web 交叉核验近 2～3 年的新进展和空白区。③ 下载回流，发现本地缺失的高价值论文后，调用 submit_downloads 入库。';
+  '科研调研分三步。① 先查家底，调用本地只读工具梳理已有基准与矛盾，并报告返回的 coverage。② 必查外部，结合 OpenAlex/NTRS/arXiv/Web 交叉核验近 2～3 年的新进展和空白区。③ 下载回流，发现本地缺失的高价值论文后，调用 submit_downloads 入库。\n' +
+  '科研项目：文献归哪个项目由服务器按 ame-team 对当前会话的绑定确定（ame-team 派生的会话自动带项目；Codex 会话按会话 ID），不要自己给项目名。' +
+  'Antigravity 主控会话请和 mesh_spawn 时一样传 sessionId（"agy:<Conversation ID>"），对不上已绑定节点会被拒绝。' +
+  '绑定了项目时：submit_downloads 提交的文献自动归入 Zotero「项目文献/<项目名>」（原来所在的分类保留）并自动做深读卡（有 PDF 读全文；暂时没有 PDF 先按摘要做速读卡，PDF 到了再补），卡片进入知识库并写回 Zotero 笔记；' +
+  '库里已有的论文用 add_to_project 归入；project_papers 查看项目已收集的文献；search_library 加 project_only 只在项目文献里检索。' +
+  '没有项目的会话可以给文献加标签辅助分类（submit_downloads 的 tags，或 tag_papers）：先用 list_tags 看已有标签，有相近的就复用，不要另起近义词；标签写进 Zotero 时自动加前缀 #，只加不删，不会自动做卡。';
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const TOOLS = [
   { name: 'submit_downloads', description: '按 DOI 提交文献下载（异步，立即返回任务号与当前状态）。' + LIMITS + '返回的 limits 是队列当前的实际限额。',
-    inputSchema: { type: 'object', properties: { dois: { type: 'array', items: { type: 'string', maxLength: 300 }, minItems: 1, maxItems: 20, description: 'DOI，例如 10.1109/TAP.2020.1234567（也可带 https://doi.org/ 前缀）' } }, required: ['dois'], additionalProperties: false },
+    inputSchema: { type: 'object', properties: { dois: { type: 'array', items: { type: 'string', maxLength: 300 }, minItems: 1, maxItems: 20, description: 'DOI，例如 10.1109/TAP.2020.1234567（也可带 https://doi.org/ 前缀）' },
+      tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 30 }, minItems: 1, maxItems: 3, description: '可选，1～3 个标签（辅助分类；先用 list_tags 复用已有标签），写进 Zotero 时加前缀 #' },
+      sessionId: { type: 'string', maxLength: 120, description: '可选。只有 Antigravity 等拿得到自身会话 ID 的主控会话才传，格式同 mesh_spawn（如 agy:<Conversation ID>）；用来查 ame-team 绑定的项目' } }, required: ['dois'], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } },
   { name: 'download_status', description: '查询下载任务。给 ids 查这些任务；不给则列出最近 30 个。state：queued 排队 / working 处理中 / waiting 等图书馆通道 / downloading 下载中 / blocked 或 paused 需要用户处理 / done 已下好 / failed 没拿到。查询间隔请不短于 1 分钟。',
     inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string', maxLength: 40 }, maxItems: 50 } }, additionalProperties: false },
@@ -126,8 +133,23 @@ const TOOLS = [
   { name: 'save_pdf', description: '把已完成（state=done）任务的 PDF 存到运行这个 MCP 的电脑上。path 是绝对路径，以 .pdf 结尾，所在目录必须已存在；已有同名文件时默认不覆盖。',
     inputSchema: { type: 'object', properties: { id: { type: 'string', maxLength: 40 }, path: { type: 'string', maxLength: 1000 }, overwrite: { type: 'boolean' } }, required: ['id', 'path'], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
-  { name: 'search_library', description: '检索个人 Zotero 库。优先语义检索，语义服务不可用时按标题和摘要检索。返回论文与本地库覆盖度。',
-    inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1 }, k: { type: 'integer', minimum: 1, maximum: 50, default: 10 } }, required: ['query'], additionalProperties: false },
+  { name: 'add_to_project', description: '把库里已有的论文（Zotero 条目键，可从 search_library 得到）归入当前会话在 ame-team 绑定的科研项目：加进 Zotero「项目文献/<项目名>」（原来所在的分类保留），并自动做深读卡。当前会话没有绑定项目时会报错，请改用 tag_papers 加标签。',
+    inputSchema: { type: 'object', properties: { keys: { type: 'array', items: { type: 'string', pattern: '^[A-Z0-9]{8}$' }, minItems: 1, maxItems: 50 },
+      sessionId: { type: 'string', maxLength: 120, description: '可选。只有 Antigravity 等拿得到自身会话 ID 的主控会话才传，格式同 mesh_spawn（如 agy:<Conversation ID>）；用来查 ame-team 绑定的项目' } }, required: ['keys'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+  { name: 'tag_papers', description: '给库里已有的论文（Zotero 条目键）加 1～3 个标签，辅助分类（没有项目的会话用）。先用 list_tags 复用已有标签；只加不删；不会自动做卡。',
+    inputSchema: { type: 'object', properties: { keys: { type: 'array', items: { type: 'string', pattern: '^[A-Z0-9]{8}$' }, minItems: 1, maxItems: 50 },
+      tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 30 }, minItems: 1, maxItems: 3, description: '1～3 个标签（辅助分类；先用 list_tags 复用已有标签），写进 Zotero 时加前缀 #' } }, required: ['keys', 'tags'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+  { name: 'search_library', description: '检索个人 Zotero 库。优先语义检索，语义服务不可用时按标题和摘要检索。返回论文与本地库覆盖度。project_only=true 时只在当前会话所属项目收集的文献里检索。',
+    inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1 }, k: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
+      project_only: { type: 'boolean', default: false }, sessionId: { type: 'string', maxLength: 120, description: '可选。只有 Antigravity 等拿得到自身会话 ID 的主控会话才传，格式同 mesh_spawn（如 agy:<Conversation ID>）；用来查 ame-team 绑定的项目' } }, required: ['query'], additionalProperties: false },
+    annotations: READ_ONLY },
+  { name: 'project_papers', description: '列出当前会话在 ame-team 绑定的科研项目已收集的文献：条目键、题目、年份、DOI、有没有 PDF、卡片状态（deep 深读卡 / reviewed 已核对 / quick 速读卡 / 空 还没做）。',
+    inputSchema: { type: 'object', properties: { sessionId: { type: 'string', maxLength: 120, description: '可选。只有 Antigravity 等拿得到自身会话 ID 的主控会话才传，格式同 mesh_spawn（如 agy:<Conversation ID>）；用来查 ame-team 绑定的项目' } }, additionalProperties: false },
+    annotations: READ_ONLY },
+  { name: 'list_tags', description: '列出库里已有的标签（前缀 #）及篇数，按用得多少排。加标签前先看这里，有相近的就复用。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: READ_ONLY },
   { name: 'query_evidence', description: '按证据表字段查询本地结构化证据。filters 的键为字段 ID，值用于匹配字段文本。',
     inputSchema: { type: 'object', properties: { schema_id: { type: 'string', default: 'plasma_rcs_v1' }, filters: { type: 'object' }, only_verified: { type: 'boolean', default: false } }, additionalProperties: false },
@@ -162,7 +184,8 @@ function createMcp(call, by = () => 'agent') {
     check(tool, a);
     if (name === 'submit_downloads') {
       if (!Array.isArray(a.dois) || !a.dois.length || a.dois.length > 20 || a.dois.some((d) => typeof d !== 'string' || d.length > 300)) throw new Error('dois 要是 1～20 个 DOI 字符串');
-      return need(await call('POST', '/v1/downloads', { dois: a.dois, by: by() }));
+      if (a.tags != null && (!Array.isArray(a.tags) || a.tags.length > 3 || a.tags.some((t) => typeof t !== 'string'))) throw new Error('tags 要是 1～3 个标签');
+      return need(await call('POST', '/v1/downloads', { dois: a.dois, by: by(), ...(a.tags ? { tags: a.tags } : {}) }));
     }
     if (name === 'download_status') {
       const ids = a.ids == null ? [] : a.ids;
@@ -171,8 +194,19 @@ function createMcp(call, by = () => 'agent') {
     }
     if (name === 'search_library') {
       if (typeof a.query !== 'string' || !a.query.trim()) throw new Error('query 须为非空字符串');
-      return get('/v1/search', { q: a.query, k: a.k });
+      return get('/v1/search', { q: a.query, k: a.k, project_only: a.project_only === true ? '1' : null });
     }
+    if (name === 'add_to_project') {
+      if (!Array.isArray(a.keys) || !a.keys.length || a.keys.length > 50 || a.keys.some((k) => typeof k !== 'string' || !/^[A-Z0-9]{8}$/.test(k))) throw new Error('keys 要是 1～50 个 Zotero 条目键');
+      return need(await call('POST', '/v1/projects/add', { keys: a.keys }));
+    }
+    if (name === 'tag_papers') {
+      if (!Array.isArray(a.keys) || !a.keys.length || a.keys.length > 50 || a.keys.some((k) => typeof k !== 'string' || !/^[A-Z0-9]{8}$/.test(k))) throw new Error('keys 要是 1～50 个 Zotero 条目键');
+      if (!Array.isArray(a.tags) || !a.tags.length || a.tags.length > 3 || a.tags.some((t) => typeof t !== 'string')) throw new Error('tags 要是 1～3 个标签');
+      return need(await call('POST', '/v1/tags/add', { keys: a.keys, tags: a.tags }));
+    }
+    if (name === 'project_papers') return get('/v1/projects/papers', {});
+    if (name === 'list_tags') return get('/v1/tags', {});
     if (name === 'query_evidence') return need(await call('POST', '/v1/evidence/query', a));
     if (name === 'get_contradictions_and_gaps') return get('/v1/contradictions', { schema: a.schema_id, row: a.row_field, col: a.col_field });
     if (name === 'read_paper_pages') {

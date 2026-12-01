@@ -130,7 +130,12 @@ function createKb({ dir, log = () => {}, onChange = () => {} }) {
     const line = (r) => `- [[${path.basename(r.path, '.md')}]] ${r.meta.title || ''}${r.meta.year ? `（${r.meta.year}）` : ''}`;
     const by = (s) => papers.filter((p) => (p.meta.status || 'quick') === s).sort((a, b) => String(b.meta.updated || '').localeCompare(String(a.meta.updated || '')));
     const deep = [...by('deep'), ...by('reviewed')], quick = by('quick');
+    // 项目: the cards of each research project's papers (their front matter "projects", projects.js)
+    const projects = new Map();
+    for (const r of papers) for (const n of Array.isArray(r.meta.projects) ? r.meta.projects : []) { if (!projects.has(n)) projects.set(n, []); projects.get(n).push(r); }
+    const byProject = [...projects.keys()].sort((a, b) => a.localeCompare(b, 'zh')).flatMap((n) => ['', `### ${n}`, '', ...projects.get(n).sort((a, b) => String(b.meta.updated || '').localeCompare(String(a.meta.updated || ''))).map(line)]);
     const text = ['# 文献知识库', '', `更新：${today()} · ${papers.length} 张卡片 · ${topics.length} 个专题`, '', '## 专题', '', ...(topics.length ? topics.map(line) : ['（还没有）']),
+      ...(byProject.length ? ['', '## 项目', ...byProject] : []),
       '', '## 深读过的', '', ...(deep.length ? deep.map(line) : ['（还没有）']),
       '', '## 速读卡', '', ...(quick.length ? quick.map(line) : ['（还没有）']), ''].join('\n');
     try { fs.writeFileSync(path.join(dir, 'index.md'), text); } catch {}

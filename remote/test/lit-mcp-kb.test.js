@@ -163,7 +163,7 @@ test('literature Web API lists and verifies evidence and manages contradictions'
   assert.equal(matrix.totalPapers, 1);
 });
 
-test('MCP registers three download tools and four read-only research tools', async (t) => {
+test('MCP registers three download tools, add_to_project and tag_papers, and the read-only research tools', async (t) => {
   const input = new PassThrough();
   const output = new PassThrough();
   const lines = serve(() => assert.fail('Registration must not query the socket'), input, output);
@@ -178,8 +178,8 @@ test('MCP registers three download tools and four read-only research tools', asy
   assert.match(instructions, /先查家底.*必查外部.*下载回流/);
   const { tools } = await rpc('tools/list');
   assert.deepEqual(tools.map(({ name }) => name), [
-    'submit_downloads', 'download_status', 'save_pdf', 'search_library', 'query_evidence',
-    'get_contradictions_and_gaps', 'read_paper_pages',
+    'submit_downloads', 'download_status', 'save_pdf', 'add_to_project', 'tag_papers', 'search_library', 'project_papers', 'list_tags',
+    'query_evidence', 'get_contradictions_and_gaps', 'read_paper_pages',
   ]);
-  for (const tool of tools.slice(3)) assert.equal(tool.annotations.readOnlyHint, true, tool.name);
+  for (const tool of tools.slice(5)) assert.equal(tool.annotations.readOnlyHint, true, tool.name);
 });

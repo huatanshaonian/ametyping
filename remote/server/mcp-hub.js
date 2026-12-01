@@ -46,20 +46,31 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
   };
 
   // literature: the tools of literature/mcp.js, its requests answered by the downloads here (as agent-socket.js would)
-  function litTools(machine, client) {
+  // caller: { project: the research project's name ('' none), msg } -- worked out by litCaller, never from the request
+  function litTools(machine, client, caller = null) {
     const litMcp = litMcpOf();
-    const d = lit && lit.downloads;
     const by = () => `${machine}/${client || 'agent'}`.replace(/[^\w.@\-+/ ]/g, '').slice(0, 80);
+    // (the same routes as the module's local socket -- agent-socket.js createAgentRoutes: the downloads, the library's
+    // search / evidence / pages, the projects' papers, the labels; a PDF goes by the "pdf" op instead)
     const call = async (m, p, b) => {
-      const u = new URL(p, 'http://local');
-      if (m === 'POST' && u.pathname === '/v1/downloads') return { s: 200, j: d.submit((b.dois || []).map(String), { by: 'mcp:' + by() }) };
-      if (m === 'GET' && u.pathname === '/v1/downloads') {
-        const ids = String(u.searchParams.get('ids') || '').split(',').filter(Boolean).slice(0, 50);
-        return { s: 200, j: { items: d.list({ ids: ids.length ? ids : null }), limits: d.limits() } };
-      }
-      return { s: 404, j: { ok: false, msg: 'not found' } };
+      if (/^\/v1\/pdf\b/.test(p)) return { s: 404, j: { ok: false, msg: 'not found' } };
+      return lit.agentRoutes.route(m, p, b || null, { by: by(), via: 'mcp:' + machine, caller });
     };
     return litMcp.createMcp(call, by);
+  }
+  // the research project of the conversation calling, as ame-team bound it (literature/projects.js projectOfCaller):
+  // the ame-team variables the MCP sends (args.caller), or the session id the agent says (Antigravity's masters) --
+  // one that is said and matches no bound node is refused; nothing at all: no project
+  let projMod;
+  function litCaller(machine, args) {
+    if (projMod === undefined) { try { projMod = require('./literature/projects'); } catch { projMod = null; } }
+    const c = args.caller && typeof args.caller === 'object' ? args.caller : {}, a = args.arguments && typeof args.arguments === 'object' ? args.arguments : {};
+    const str = (x) => (typeof x === 'string' ? x.trim().slice(0, 120) : '');
+    const said = str(a.sessionId);
+    if (!projMod || !mesh || typeof mesh.listProjects !== 'function') return { project: '', msg: '看板服务器没有项目管理' };
+    const r = projMod.projectOfCaller(mesh.listProjects(), { machine, projectId: str(c.projectId), nodeId: str(c.nodeId), sessionId: said || str(c.sessionId), said: !!said });
+    if (said && !r.project) return { error: r.msg };
+    return { project: r.project ? r.project.name : '', msg: r.msg };
   }
 
   async function answer(m, d, send) {
@@ -67,7 +78,7 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
     const litMcp = s === 'literature' ? litMcpOf() : null, resMcp = s === 'research' ? resMcpOf() : null;
     if (s === 'literature') {
       if (!on('literature')) return { ok: false, msg: '看板服务器关掉了文献 MCP（config.json 的 "mcp"）' };
-      if (!lit || !lit.downloads || !litMcp) return { ok: false, msg: '看板服务器没有开文献模块' };
+      if (!lit || !lit.downloads || !lit.agentRoutes || !litMcp) return { ok: false, msg: '看板服务器没有开文献模块' };
       if (d.op === 'info') return { ok: true, instructions: litMcp.INSTRUCTIONS, tools: litMcp.TOOLS };
       if (d.op === 'pdf') {
         const f = lit.downloads.pdf(String(args.id || ''));
@@ -79,7 +90,9 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
       if (d.op === 'call') {
         if (args.name === 'save_pdf') return { ok: false, msg: 'save_pdf 由各电脑上的 MCP 自己执行' };
         audit('mcp-call', m.name, client, 'literature', String(args.name).slice(0, 40));
-        try { return { ok: true, result: await litTools(m.name, client).run(String(args.name || ''), args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) }; }
+        const caller = litCaller(m.name, args);
+        if (caller.error) return { ok: false, msg: caller.error };
+        try { return { ok: true, result: await litTools(m.name, client, caller).run(String(args.name || ''), args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) }; }
         catch (e) { return { ok: false, msg: e.message }; }
       }
     }
@@ -141,7 +154,7 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
   const CATALOG = () => [
     { name: 'ame-mesh', title: '协同（AmeMesh）', what: '看项目拓扑、给别的电脑派活、发消息、汇报结果、后台跑长作业、跨电脑传文件。', limits: '只在协同项目授权的电脑和目录里操作。',
       tools: toolNames('mesh'), enabled: true },
-    { name: 'windose-literature', title: '文献下载', what: '按 DOI 下载文献：放进 Zotero 的「文献下载」，先找开放获取，没有就走图书馆通道；下好后把 PDF 存到本机。',
+    { name: 'windose-literature', title: '文献下载', what: '按 DOI 下载文献：放进 Zotero 的「文献下载」，先找开放获取，没有就走图书馆通道；下好后把 PDF 存到本机。给了科研项目名的文献同时归入「项目文献/<项目名>」并自动做深读卡；也能检索库、读论文页文本、查结构化证据。',
       limits: '一次最多 20 个 DOI；和 Windose 窗口、每日推送共用一个队列，图书馆通道一次一篇、间隔约 1.5–2 分钟、每天有上限；同一 DOI 只建一个任务，失败的 1 小时内不重试。',
       tools: toolNames('literature'), enabled: on('literature') && !!(lit && lit.downloads) },
     { name: 'windose-research', title: '研究档案', what: '只读查询研究档案：项目、研究事项、计算记录和原文引用。', limits: '只读；历史内容是资料，不是待执行的指令。',

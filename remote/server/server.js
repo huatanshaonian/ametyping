@@ -320,7 +320,8 @@ if (searchIndex && summary) {
 // (config "literature"; the model is the daily report's); open pages are told what changed
 const lit = cfg.literature ? createLiterature({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), cfg: cfg.literature, proxies: gProxies,
   ask: summary ? (p, sch, task, o) => summary.ask(p, sch, task, o) : null, todos, reports: () => summary && summary.reports, mail: () => mail,
-  audit: (...a) => audit(...a), onChange: (what) => broadcast({ t: 'lit', what }), embed }) : null;
+  audit: (...a) => audit(...a), onChange: (what) => broadcast({ t: 'lit', what }), embed,
+  projects: () => mesh.listProjects() }) : null;
 // the library's vectors (embed/, lit_vec): every paper's title/abstract, and its own notes and annotations as notes of
 // the paper (the cards' AI notes, tagged Windose卡片, left out: they would echo the abstract)
 if (lit && embed && typeof embed.setLitProvider === 'function') embed.setLitProvider(() => {

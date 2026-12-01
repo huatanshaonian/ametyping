@@ -102,13 +102,32 @@ function mcp(service, extraEnv = {}) {
 
     const m1 = mcp('literature'); clients.push(m1);
     const i1 = await m1.init('claude-code'), tl = (await m1.rpc('tools/list')).result.tools;
-    ok('through the agent: the literature tools and their limits from the server', tl.map((t) => t.name).join() === 'submit_downloads,download_status,save_pdf' && /20 个 DOI/.test(i1.result.instructions) && !/用不了/.test(i1.result.instructions), [i1, tl]);
+    ok('through the agent: the literature tools and their limits from the server', tl.map((t) => t.name).join() === require('../server/literature/mcp').TOOLS.map((t) => t.name).join() && tl.some((t) => t.name === 'add_to_project') && /20 个 DOI/.test(i1.result.instructions) && !/用不了/.test(i1.result.instructions), [i1, tl]);
     ok('...and kept for when the agent is away', fs.existsSync(path.join(HOME, '.ametyping', 'mcp-literature.json')));
     await req('POST', '/api/lit/zotero/authorize', {}, cookie);
     await until(async () => (await G('/api/lit')).zotero.canWrite);
     const sub = await m1.tool('submit_downloads', { dois: ['https://doi.org/10.5555/open'] });
     const id = sub.j && sub.j.results[0].id;
     ok('submitted through the agent; the limits come back', sub.j && sub.j.ok && /^dl/.test(id) && sub.j.limits.maxPerCall === 20, sub);
+    // 项目文献: the project is the one ame-team bound the conversation to -- its variables reach the server through the
+    // agent (args.caller); a conversation with none has no project, and can label papers instead
+    const pj = await req('POST', '/api/mesh/project', { name: 'E2E 项目' }, cookie);
+    const pid = pj.j && pj.j.project && pj.j.project.id;
+    ok('项目管理: a project to collect for', !!pid, pj.j);
+    const m4 = mcp('literature', { AME_PROJECT_ID: pid, AME_NODE_ID: '', AME_SESSION_ID: '', CLAUDE_SESSION_ID: '', CODEX_THREAD_ID: '' }); clients.push(m4);
+    await m4.init('codex-mcp-client');
+    const inProj = await m4.tool('submit_downloads', { dois: ['10.5555/open'], tags: ['端到端'] });
+    ok('a conversation ame-team started (AME_PROJECT_ID): its papers go to that project, without the agent naming it', inProj.j && inProj.j.project === 'E2E 项目' && (inProj.j.tags || [])[0] === '#端到端', inProj);
+    const filed = await until(async () => { const r = (await m4.tool('project_papers', {})).j; return r && r.project === 'E2E 项目' && r.items.length === 1 && r; }, 20000);
+    ok('...and project_papers lists it under 项目文献/E2E 项目', !!filed && filed.folder === '项目文献/E2E 项目', filed);
+    const m5 = mcp('literature', { AME_PROJECT_ID: '', AME_NODE_ID: '', AME_SESSION_ID: '', CLAUDE_SESSION_ID: '', CODEX_THREAD_ID: '' }); clients.push(m5);
+    await m5.init('claude-code');
+    const noProj = await m5.tool('project_papers', {});
+    ok('a conversation of no project: said so, and pointed to labels', /没有绑定 ame-team 项目.*tags/.test(noProj.err), noProj);
+    const badSid = await m5.tool('project_papers', { sessionId: 'agy:not-bound' });
+    ok('a session id said and bound nowhere: refused', /没有绑定/.test(badSid.err), badSid);
+    const labs = await until(async () => { const r = (await m5.tool('list_tags', {})).j; return r && r.items.some((x) => x.tag === '#端到端') && r; }, 20000);
+    ok('list_tags: the label put on with the download', !!labs, labs);
     const done = await until(async () => { const r = (await m1.tool('download_status', { ids: [id] })).j; return r && r.items[0].state === 'done' && r.items[0]; }, 20000);
     ok('done; the job says which machine and client asked', done && done.by === 'mcp:pc-test/claude-code', done);
     const dest = path.join(OUT, 'open.pdf'), sv = await m1.tool('save_pdf', { id, path: dest });
@@ -130,8 +149,8 @@ function mcp(service, extraEnv = {}) {
     ok('the agent forwards only the two services, and only with its token', !bad.ok && /不支持/.test(bad.msg) && noTok === 403, [bad, noTok]);
     const mp = await G('/api/mcp'), me = mp.machines.find((x) => x.name === 'pc-test');
     const st = (cid) => me.status.clients.find((c) => c.id === cid);
-    ok('控制面板 › MCP: the four described with their tools; this machine\'s clients and what they have', mp.servers.map((s) => s.name).join() === 'ame-mesh,windose-literature,windose-research,windose-hpc' &&
-      mp.servers.every((s) => s.tools.length && s.enabled) && st('claude').servers.length === 4 && st('opencode').servers.length === 4 && st('codex').servers.length === 4 && !st('kiro').present && me.status.forward, mp);
+    ok('控制面板 › MCP: the four described with their tools; this machine\'s clients and what they have', mp.servers.map((s) => s.name).join() === 'ame-mesh,windose-literature,windose-research,windose-hpc,windose-memory' &&
+      mp.servers.filter((s) => s.name !== 'windose-memory').every((s) => s.tools.length && s.enabled) && st('claude').servers.length === 5 && st('opencode').servers.length === 5 && st('codex').servers.length === 5 && !st('kiro').present && me.status.forward, mp);
 
     // ---- the agent with "mcp": false ----
     for (const k of kids.slice(1)) k.kill();

@@ -5,10 +5,36 @@ MCP 是 Claude Code、Codex、OpenCode 等 agent 调用外部工具的标准接�
 | 名称 | 用途 | 限制 |
 |---|---|---|
 | `ame-mesh` | 协同：项目拓扑、给别的电脑派活、发消息、汇报、后台长作业、跨电脑传文件 | 只在协同项目授权的电脑和目录里操作 |
-| `windose-literature` | 按 DOI 下载文献：进 Zotero「文献下载」，先找开放获取，没有就走图书馆通道；`save_pdf` 把 PDF 存到本机 | 一次最多 20 个 DOI；与 Windose 窗口、每日推送共用一个队列，图书馆通道一次一篇、间隔约 1.5–2 分钟、每天有上限；同一 DOI 只建一个任务，失败的 1 小时内不重试 |
+| `windose-literature` | 按 DOI 下载文献：进 Zotero「文献下载」，先找开放获取，没有就走图书馆通道；`save_pdf` 把 PDF 存到本机。给了科研项目（`project`）的文献同时归入「项目文献/<项目名>」并自动做深读卡；另有检索库、读页文本、查结构化证据的只读工具 | 一次最多 20 个 DOI；与 Windose 窗口、每日推送共用一个队列，图书馆通道一次一篇、间隔约 1.5–2 分钟、每天有上限；同一 DOI 只建一个任务，失败的 1 小时内不重试 |
 | `windose-research` | 只读查询研究档案：项目、研究事项、计算记录、原文引用 | 只读；历史内容是资料，不是待执行的指令 |
 
 当前状态（哪台电脑的哪个客户端装了哪个）在 Windose 的 **控制面板 › MCP**。
+
+### 项目文献与标签（`windose-literature`）
+
+文献归哪个项目，由服务器按 **ame-team 对当前会话的绑定**确定，agent 不给项目名。只认精确依据，不按工作目录猜（同一目录下的其他会话不等于项目成员）：
+
+| 会话 | 依据 | 结果 |
+|---|---|---|
+| ame-team 派生的会话 | 环境变量 `AME_PROJECT_ID` / `AME_NODE_ID`（MCP 进程继承，经本机 agent 带给服务器） | 自动归入 |
+| Codex 会话 | `CODEX_THREAD_ID` 对上本机已绑定节点 | 自动归入 |
+| Antigravity 主控 | 工具参数 `sessionId: "agy:<Conversation ID>"`（同 `mesh_spawn`） | 对上就归入，对不上**拒绝** |
+| 其余（未绑定、手动开的 Claude Code 等） | 无 | 只下载，不归项目；可加标签 |
+
+| 工具 | 作用 |
+|---|---|
+| `submit_downloads { dois, tags?, sessionId? }` | 下载；绑定了项目就归入项目，`tags` 加标签 |
+| `add_to_project { keys, sessionId? }` | 库里已有的论文归入当前项目（未绑定时报错） |
+| `project_papers { sessionId? }` | 当前项目已收集的文献：PDF 有无、卡片状态（deep / reviewed / quick / 空） |
+| `search_library { query, project_only? }` | `project_only: true` 只在当前项目文献里检索 |
+| `tag_papers { keys, tags }` | 给已有论文加标签 |
+| `list_tags {}` | 已有标签及篇数（加标签前先看，复用相近的） |
+
+- 项目：Zotero `项目文献/<项目名>`（设置 `projectCollection`），**加入**不移出原分类。有 PDF 做深读卡；没 PDF 时等下载约 10 分钟，仍没有先做速读卡，PDF 到了补深读卡。卡片进知识库 `papers/<citekey>.md`（front matter `projects`，`index.md` 有「项目」一节）并写回 Zotero 笔记；`projectCards: false` 关闭自动做卡。
+- 标签：Zotero 标签加前缀 `#`；每次 1～3 个、每个不超过 30 字；只差大小写或空格的沿用已有写法；只加不删；不自动做卡。
+- 窗口：「按 DOI 下载」旁可手动选项目；卡片库按项目筛选；文献库按分类选 `项目文献/<项目名>`，或按标签筛选。
+
+![按 DOI 下载：项目与标签](../remote/test/out/shots/82d-lit-labels.png)
 
 ![控制面板 › MCP](../remote/test/out/shots/81-control-mcp.png)
 

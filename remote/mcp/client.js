@@ -62,10 +62,21 @@ async function savePdf(a, call) {
   return { ok: true, path: dest, bytes: r.buf.length, job: r.job };
 }
 
-function serve(service, { input = process.stdin, output = process.stdout, home = os.homedir(), call: callFn = callAgent } = {}) {
+// who is calling, as ame-team marks its conversations (the same variables tools/ame-mesh.js reads): the server finds the
+// research project this conversation is bound to by them -- never by the working folder (literature: 项目文献)
+function callerOf(env = process.env) {
+  const t = env.CODEX_THREAD_ID ? (env.CODEX_THREAD_ID.startsWith('codex:') ? env.CODEX_THREAD_ID : 'codex:' + env.CODEX_THREAD_ID) : '';
+  const c = { projectId: env.AME_PROJECT_ID || env.AME_MESH_PROJECT_ID || '', nodeId: env.AME_NODE_ID || env.AME_MESH_NODE_ID || '',
+    sessionId: env.AME_SESSION_ID || env.CLAUDE_SESSION_ID || t };
+  for (const k of Object.keys(c)) { c[k] = String(c[k]).slice(0, 120); if (!c[k]) delete c[k]; }
+  return c;
+}
+
+function serve(service, { input = process.stdin, output = process.stdout, home = os.homedir(), call: callFn = callAgent, env = process.env } = {}) {
   if (!SERVICES[service]) throw new Error('用法：node client.js literature|research|hpc|memory');
   const cacheFile = path.join(home, '.ametyping', `mcp-${service}.json`);
   let client = 'agent';
+  const caller = callerOf(env);
   const call = (body, o) => callFn({ service, client, ...body }, { home, ...o });
   // the tools and instructions from the server; the last ones seen when the agent is not there
   let info = null;
@@ -101,7 +112,7 @@ function serve(service, { input = process.stdin, output = process.stdout, home =
           let out;
           if (service === 'literature' && name === 'save_pdf') out = await savePdf(args, call);
           else {
-            const r = await call({ op: 'call', args: { name, arguments: args } }, { timeoutMs: 120e3 });
+            const r = await call({ op: 'call', args: { name, arguments: args, ...(Object.keys(caller).length ? { caller } : {}) } }, { timeoutMs: 120e3 });
             if (!r.ok) throw new Error(r.msg || '调用失败');
             out = r.result;
           }
@@ -118,4 +129,4 @@ if (require.main === module) {
   try { serve(process.argv[2]); } catch (e) { process.stderr.write(e.message + '\n'); process.exit(1); }
 }
 
-module.exports = { serve, callAgent, SERVICES };
+module.exports = { serve, callAgent, callerOf, SERVICES };

@@ -206,6 +206,11 @@ html[data-theme="win98"] .lr-me { background: var(--fill); }
 .ldl-i { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; } .ldl-i a, .ldl-t { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ldl-i small { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
 .ldl-i.need .tag, .ldl-i.s-failed .tag { color: var(--warn); } .ldl-i.s-done .tag { color: var(--ok-text); }
+/* 项目文献: the project picker beside the DOI box, a job's projects as tags */
+.ldl-p { flex: 0 1 auto; max-width: 14em; } .ldl-i .tag.ldl-proj { flex: none; color: var(--accent, var(--border)); max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-m .tag.proj { opacity: .85; }
+/* 标签: the labels agents put on papers (Zotero tags "#...") */
+.ldl-i .tag.ldl-lab, .lb-m .tag.lab { flex: none; opacity: .8; max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .lb-lab { flex: 0 1 auto; max-width: 12em; }
 .ldl-done summary { cursor: pointer; color: var(--muted); } .ldl-lim { color: var(--muted); font-size: var(--fs-meta); margin-top: 2px; }
 .lpq { flex: none; max-height: 40%; overflow-y: auto; padding: 4px 12px 6px; border-bottom: 1px solid var(--edge); background: var(--body); }
 .lpq h3 { margin: 4px 0; font-size: var(--fs-body); color: var(--border); }

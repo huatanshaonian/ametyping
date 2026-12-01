@@ -17,6 +17,8 @@ const NOTE_TAG = 'Windose卡片';
 const USER_SECTIONS = new Set(['我的理解', '我的笔记']);
 const AUTO_SECTIONS = new Set(['我的批注']);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };   // (local date)
+// (an empty list is left out of the front matter)
+const listOrNone = (a) => { const l = [...new Set((Array.isArray(a) ? a : []).map((x) => String(x).trim()).filter(Boolean))]; return l.length ? l : undefined; };
 const list = (a, f = (x) => x) => (a || []).filter(Boolean).map((x) => '- ' + f(x)).join('\n');
 
 // the user's annotations / notes on an item as lines for the prompts and the card
@@ -55,8 +57,9 @@ function noteHtml(md) {
 
 // ask: the quick cards' model (文献推送); askDeep: the deep cards' (文献深读); vision: the pages read as images (vision.js);
 // myNotes(key): what the user wrote in 深读's 笔记 (notes.js), one line each -- the models read it with the annotations;
-// digest: what a deep card reads of a report too long to give whole (digest.js; without it the start of every page)
-function createCards({ kb, mirror, fulltext, profile, ask, askDeep = ask, api, vision = null, figures = null, digest = null, myNotes = () => [], writeNotes = true, log = () => {}, onChange = () => {}, kbStruct = null, embed = null }) {
+// digest: what a deep card reads of a report too long to give whole (digest.js; without it the start of every page);
+// projectsOf(key): the research projects the paper was collected for (projects.js), kept in the card's "projects"
+function createCards({ kb, mirror, fulltext, profile, ask, askDeep = ask, api, vision = null, figures = null, digest = null, myNotes = () => [], writeNotes = true, log = () => {}, onChange = () => {}, kbStruct = null, embed = null, projectsOf = () => [] }) {
   const marks = (key) => [...annotationLines(mirror, key), ...myNotes(key)];
   const jobs = new Map();                              // item key -> { kind, running, error, at }
   let queue = Promise.resolve();
@@ -119,7 +122,7 @@ function createCards({ kb, mirror, fulltext, profile, ask, askDeep = ask, api, v
     if (cur) for (const s of cur.sections) if (USER_SECTIONS.has(s.title) && s.text) secs.push(s);
     const meta = { title: item.title, zotero: item.key, citekey: path.basename(rel, '.md'), doi: item.doi || undefined, year: item.year || undefined, venue: item.venue || undefined,
       authors: item.creators.slice(0, 8), status: kind, question: a.question > 0 ? a.question : undefined, verified: false, pdf: extra.pdf, getpdf: extra.getPdf, vision: extra.vision, cover: shown.length ? shown[0].rel : undefined, figs: shown.length || undefined,
-      starred: cur ? cur.meta.starred : undefined, updated: today(), ai: aiHash(secs) };
+      starred: cur ? cur.meta.starred : undefined, projects: listOrNone(projectsOf(item.key)), updated: today(), ai: aiHash(secs) };
     const text = kb.stringify(meta, secs.map((s) => (s.title ? `## ${s.title}\n\n${s.text}` : s.text)).join('\n\n') + '\n');
     // the user changed what the model wrote last time: this version waits as a proposal
     if (cur && cur.meta.ai && aiHash(cur.sections) !== cur.meta.ai) {
@@ -237,6 +240,7 @@ function createCards({ kb, mirror, fulltext, profile, ask, askDeep = ask, api, v
     const { meta, body } = kb.parse(cur.text);
     const next = { ...meta };
     for (const k of ['starred', 'verified']) if (typeof patch[k] === 'boolean') next[k] = patch[k];
+    if (Array.isArray(patch.projects)) next.projects = listOrNone(patch.projects);
     if (patch.verified === true && next.status === 'deep') next.status = 'reviewed';
     return kb.write(cur.path, kb.stringify(next, body), cur.hash, patch.verified ? '核对了卡片' : '');
   }
@@ -251,7 +255,8 @@ function createCards({ kb, mirror, fulltext, profile, ask, askDeep = ask, api, v
     const it = mirror.item(r.meta.zotero);
     return { key: r.meta.zotero, citekey: path.basename(r.path, '.md'), title: r.meta.title || (it && it.title) || '', status: r.meta.status, starred: !!r.meta.starred, verified: !!r.meta.verified,
       updated: r.meta.updated || '', year: r.meta.year || '', venue: r.meta.venue || '', authors: r.meta.authors || [], question: r.meta.question || 0,
-      oneLine: ((/^>\s*(.+)$/m.exec(r.body) || [])[1] || '').trim(), cover: r.meta.cover || '', figs: r.meta.figs || 0, gone: !it };
+      oneLine: ((/^>\s*(.+)$/m.exec(r.body) || [])[1] || '').trim(), cover: r.meta.cover || '', figs: r.meta.figs || 0, gone: !it,
+      projects: Array.isArray(r.meta.projects) ? r.meta.projects.map(String) : [] };
   }
   const made = (r) => !!(r && r.meta.zotero && r.meta.status && r.meta.status !== 'none');
   // the card of one paper (今日卡片), or null; hash: of its text as it is now

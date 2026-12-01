@@ -359,6 +359,38 @@ async function until(fn, ms = 20000, step = 250) { const end = Date.now() + ms; 
     chk('产出: the verdict and the counts', await waitFor("!!document.querySelector('.ls-v')") && /写下自己的理解/.test(await evalJs("document.querySelectorAll('.lp')[1].textContent")), await evalJs("document.body.textContent.slice(-400)"));
     await shot('87-lit-stats.png');
 
+    // 项目文献: a project of 项目管理 picked in the download box -> the papers also in Zotero's 项目文献/<项目名>, each
+    // with its card (deep: the PDF there; quick: none to be had); 卡片库 filtered by the project
+    chk('项目管理: a project made', (await api('POST', '/api/mesh/project', { name: 'CEM-PO 物理光学' })).j.ok, 0);
+    await evalJs("[...document.querySelectorAll('.lit-tab')].find(b => b.textContent === '文献库').click()");
+    chk('按 DOI 下载: the project picker lists 项目管理\'s projects', await waitFor("(() => { const s = document.querySelector('.ldl-p'); return !!s && !s.hidden && [...s.options].some(o => o.value === 'CEM-PO 物理光学'); })()"),
+      await evalJs("(document.querySelector('.ldl-p')||{}).outerHTML"));
+    await evalJs("(() => { const s = document.querySelector('.ldl-p'); s.value = 'CEM-PO 物理光学'; const i = document.querySelector('.ldl-in'); i.value = '10.1000/survey1 10.1000/stocks'; document.querySelector('.ldl-f .btn').click(); })()");
+    chk('按 DOI 下载 with a project: said so, the jobs tagged with it', await waitFor("/归入项目「CEM-PO 物理光学」/.test(document.querySelector('.ldl-msg').textContent) && document.querySelectorAll('.ldl-i .ldl-proj').length >= 1", 30000),
+      await evalJs("document.querySelector('.ldl').textContent"));
+    const proj = await until(async () => { const r = await api('GET', '/api/lit/projects'); const p = r.j && (r.j.items || []).find((x) => x.name === 'CEM-PO 物理光学'); return p && p.n === 2 && p.deep >= 1 && p.quick >= 1 ? p : null; }, 90000, 1000);
+    chk('项目文献: both papers in 项目文献/CEM-PO 物理光学, the one with a PDF with its deep card, the other with its quick card', !!proj, await api('GET', '/api/lit/projects').then((r) => r.j));
+    chk('Zotero: the folder under 项目文献, the papers kept in 文献下载 too', await (async () => { const cols = (await api('GET', '/api/lit/collections')).j.items; const top = cols.find((c) => c.name === '项目文献'), sub = cols.find((c) => c.name === 'CEM-PO 物理光学');
+      const lib = (await api('GET', '/api/lit/library?col=' + (sub ? sub.key : ''))).j.items; return !!top && !!sub && sub.parent === top.key && lib.length === 2 && lib.every((it) => it.collections.length >= 2); })(), 0);
+    await evalJs("document.querySelector('.ldl-done') && (document.querySelector('.ldl-done').open = true)"); await sleep(400);
+    await evalJs("document.querySelector('.ldl').scrollIntoView()");
+    await shot('82c-lit-download-project.png');
+    await evalJs("document.querySelector('.lit-tab[data-tab=cards]').click()");
+    chk('卡片库: the project picker; picked, only its cards, each tagged with it', await waitFor("(() => { const s = [...document.querySelectorAll('.lit-pane:not([hidden]) select')].find(x => [...x.options].some(o => o.value === 'CEM-PO 物理光学')); if (!s || s.hidden) return false; const k = document.querySelector('.lit-pane:not([hidden]) select'); k.value = ''; s.value = 'CEM-PO 物理光学'; s.dispatchEvent(new Event('change')); const t = [...document.querySelectorAll('.lc-i')]; return t.length === 2 && t.every(x => !!x.querySelector('.tag.proj')); })()", 20000),
+      await evalJs("[...document.querySelectorAll('.lc-i')].map(x => x.textContent.slice(0, 100))"));
+    await shot('87b-lit-cards-project.png');
+
+    // 标签: labels on papers (Zotero tags "#..."): on the job, in the library's list, and its filter
+    const tg = await api('POST', '/api/lit/download', { text: '10.1000/stocks', tags: ['物理光学', '算例'] });
+    chk('标签: taken with the download, "#" added', tg.j && tg.j.ok && (tg.j.tags || []).join() === '#物理光学,#算例', tg.j);
+    chk('标签: on the paper in Zotero, listed with their counts', !!(await until(async () => { const r = await api('GET', '/api/lit/tags'); return r.j && (r.j.items || []).some((x) => x.tag === '#物理光学' && x.n === 1); }, 30000, 500)), (await api('GET', '/api/lit/tags')).j);
+    await evalJs("[...document.querySelectorAll('.lit-tab')].find(b => b.textContent === '文献库').click()");
+    chk('文献库: the label filter; picked, only the labelled paper, its labels shown', await waitFor("(() => { const s = document.querySelector('.lb-lab'); if (!s || s.hidden || ![...s.options].some(o => o.value === '#物理光学')) return false; document.querySelector('.lb-col').value = ''; s.value = '#物理光学'; s.dispatchEvent(new Event('change')); const t = [...document.querySelectorAll('.lit-pane:not([hidden]) .lb-list .lb-i')]; return t.length === 1 && t[0].querySelectorAll('.tag.lab').length === 2; })()", 20000),
+      await evalJs("[...document.querySelectorAll('.lit-pane:not([hidden]) .lb-list .lb-i')].map(x => x.textContent.slice(0, 120))"));
+    chk('按 DOI 下载: the job shows its labels', await waitFor("[...document.querySelectorAll('.ldl-i .ldl-lab')].some(x => x.textContent === '#物理光学')", 15000), await evalJs("document.querySelector('.ldl').textContent"));
+    await evalJs("document.querySelector('.ldl-done') && (document.querySelector('.ldl-done').open = true)"); await sleep(300);
+    await shot('82d-lit-labels.png');
+
     // 控制面板 › 文献, from the 文献 window's 设置
     await evalJs("[...document.querySelectorAll('.lit-tab')].find(b => b.textContent === '设置').click()");
     chk('设置 opens 控制面板 › 文献: the keys (not shown whole), the contact address, the push numbers', await waitFor("!!document.querySelector('.lset input[type=password]')") &&

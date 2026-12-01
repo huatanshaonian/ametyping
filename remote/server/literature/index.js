@@ -11,6 +11,9 @@
 //   browserPort      the DevTools port of the browser signed in to the library (图书馆通道; also in 控制面板 › 文献)
 //   daily 2, at "07:30", minScore 6, reviewCollection "气动隐身", inboxCollection "每日文献", writeNotes true
 //   downloadCollection "文献下载"  where papers asked for by DOI go (下载: downloads.js)
+//   projectCollection "项目文献"   the research projects' folders under it, <项目名> each (projects.js);
+//   projectCards true             their papers' cards made on their own (deep with a PDF, quick without)
+// (labels -- Zotero tags "#..." an agent puts on papers to help sort them: tags.js)
 //   agentSocket      the local socket agents' MCP talks to (default <dataDir>/literature/agent.sock; false = none)
 // Web API (all under /api/lit, the page's login applies; POSTs are same-origin): see handle() below.
 'use strict';
@@ -48,14 +51,17 @@ const { createNotes } = require('./notes');
 const { createAnnots } = require('./annots');
 const { createDigest } = require('./digest');
 const { createDownloads, doisIn, pdfName } = require('./downloads');
-const { createAgentSocket, defaultSocket, evidencePaper, DEFAULT_SCHEMA, KEY } = require('./agent-socket');
+const { createProjects } = require('./projects');
+const { createTags } = require('./tags');
+const { createAgentSocket, createAgentRoutes, defaultSocket, evidencePaper, DEFAULT_SCHEMA, KEY } = require('./agent-socket');
 const { openKbStruct } = require('./kb-struct');
 const { listSchemas, getSchema } = require('./evidence-schemas');
 const { createEvidence } = require('./evidence');
 const { createBenchmark } = require('./benchmark');
 const { createStream } = require('./stream');
 
-function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, reports = () => null, mail = () => null, log = console.log, audit = () => {}, onChange = () => {}, embed = null }) {
+// projects(): the research projects of 项目管理 ([{ id, name }]) -- the names a paper may be collected for (projects.js)
+function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, reports = () => null, mail = () => null, log = console.log, audit = () => {}, onChange = () => {}, embed = null, projects: knownProjects = null }) {
   if (!cfg || cfg.enabled === false || !ask) return null;
   const dir = path.join(dataDir, 'literature');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -69,9 +75,9 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
 
   const api = createLocalApi({ base: cfg.zotero || 'http://127.0.0.1:23119', http, dir, log });
   const kb = createKb({ dir: path.resolve(cfg.kbDir || path.join(dir, 'kb')), log, onChange: () => changed('kb') });
-  let intake = null;
+  let intake = null, projectLib = null;
   let scheduleAutoEvidence = () => {};
-  const mirror = createMirror({ api, dir, log, everyMs: cfg.refreshMs != null ? +cfg.refreshMs : 60e3, onChange: () => { changed('library'); if (intake) intake.onLibrary().catch(() => {});
+  const mirror = createMirror({ api, dir, log, everyMs: cfg.refreshMs != null ? +cfg.refreshMs : 60e3, onChange: () => { changed('library'); if (intake) intake.onLibrary().catch(() => {}); if (projectLib) projectLib.onLibrary().catch((e) => log('文献：项目文献的卡片出错：' + e.message));
     // (the library's vectors follow it: only the new and changed abstracts / notes are embedded)
     if (embed && embed.job && typeof embed.job.syncLitOnce === 'function') setImmediate(() => { Promise.resolve().then(() => embed.job.syncLitOnce()).catch(() => {}); });
     setImmediate(() => scheduleAutoEvidence()); } });
@@ -175,7 +181,8 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     citekeyOf: (it) => { const c = cards.find(it.key); return c ? path.basename(c.path, '.md') : kb.fileName(it.citekey); } });
   // 长报告: a text too long for the deep card is summed up part by part first
   const digest = createDigest({ dir, ask: askFeed, log, ...(cfg.digestOpts || {}) });
-  const cards = createCards({ kb, mirror, fulltext, profile, ask: askFeed, askDeep: askRead, api, vision, digest, figures: cfg.figures === false ? null : figures, myNotes: notes.lines, writeNotes: cfg.writeNotes !== false, log, onChange: (k) => changed('card:' + k), kbStruct, embed });
+  const cards = createCards({ kb, mirror, fulltext, profile, ask: askFeed, askDeep: askRead, api, vision, digest, figures: cfg.figures === false ? null : figures, myNotes: notes.lines, writeNotes: cfg.writeNotes !== false, log, onChange: (k) => changed('card:' + k), kbStruct, embed,
+    projectsOf: (k) => (projectLib ? projectLib.namesOf(k) : []) });
   const stream = kbStruct && createStream({ kbStruct, mirror, cards, fulltext, ask: askFeed, log });
   const conf = () => ({ ...cfg, ...settings.feed() });
   // the push's "like these": starred and checked cards, and the key papers (their DOIs)
@@ -222,11 +229,19 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     };
     scheduleAutoKeep = () => { runAutoKeep().catch(() => {}); };
   }
-  // 下载: papers by DOI, from 文献库's box or an agent (the MCP, over a local socket only: agent-socket.js, mcp.js)
-  const downloads = createDownloads({ dir, cfg: conf, api, mirror, fulltext, pdfq, fetchPdf: intake.fetchPdf, log, onChange: () => changed('downloads'),
+  // 项目文献: the papers collected for a research project, in 项目文献/<项目名>, each with its card
+  let downloads = null;
+  projectLib = createProjects({ cfg: conf, api, mirror, fulltext, cards, kb, log, onChange: () => changed('projects'),
+    known: knownProjects ? () => (knownProjects() || []).map((p) => ({ id: p.id, name: p.name })) : null,
+    pending: (k) => !!(downloads && downloads.pending(k)) });
+  // 下载: papers by DOI, from 文献库's box or an agent (the MCP: over the server's agent link, mcp-hub.js, or a local
+  // socket, agent-socket.js -- the same routes)
+  const tagger = createTags({ api, mirror, log, onChange: () => changed('tags') });
+  downloads = createDownloads({ dir, cfg: conf, api, mirror, fulltext, pdfq, fetchPdf: intake.fetchPdf, projects: projectLib, tagger, log, onChange: () => changed('downloads'),
     lookups: [sources.openalex && ((d) => sources.openalex.byDoi(d)), sources.crossref && ((d) => sources.crossref.byDoi(d))].filter(Boolean), ...(cfg.downloadsOpts || {}) });
-  const agentSock = cfg.agentSocket === false ? null : createAgentSocket({ socket: cfg.agentSocket || defaultSocket(dir), downloads, log, audit,
-    kb: { mirror, fulltext, kbStruct, evidence, paradigm, embed, librarySearch: libraryHybrid } });
+  const agentKb = { mirror, fulltext, kbStruct, evidence, paradigm, embed, librarySearch: libraryHybrid };
+  const agentRoutes = createAgentRoutes({ downloads, kb: agentKb, projects: projectLib, tagger, audit });
+  const agentSock = cfg.agentSocket === false ? null : createAgentSocket({ socket: cfg.agentSocket || defaultSocket(dir), downloads, log, audit, projects: projectLib, tagger, kb: agentKb });
   const reader = createReader({ dir, kb, mirror, fulltext, cards, profile, ask: askRead, vision, log, onChange: (k) => changed('read:' + k) });
   const survey = createSurvey({ cfg: conf, api, mirror, profile, openalex: sources.openalex, ask: askFeed, fetchPdf: intake.fetchPdf, fulltext, pdfq, log, onChange: () => changed('survey') });
   const stats = createStats({ kb, feed, todos });
@@ -238,6 +253,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   intake.start();
   pdfq.start();
   downloads.start();
+  projectLib.start();
   if (agentSock) agentSock.start();
   absjob.start();
   if (cfg.feed !== false) feed.start();
@@ -247,6 +263,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   function itemOut(it) {
     const card = cards.find(it.key);
     return { key: it.key, title: it.title, creators: it.creators.slice(0, 6), year: it.year, venue: it.venue, doi: it.doi, citekey: it.citekey, collections: it.collections,
+      labels: (it.tags || []).filter((t) => String(t).startsWith(tagger.PREFIX)),
       added: it.added, pdf: fulltext.hasPdf(it.key), notes: mirror.annotationCount(it.key), card: card ? { status: card.meta.status, starred: !!card.meta.starred, verified: !!card.meta.verified } : null };
   }
   function library({ col = '', q = '', n = 300, starred = false } = {}) {
@@ -345,6 +362,10 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
       return true;
     }
     if (G && p === '/api/lit/cards') { json(res, 200, { items: cards.all() }); return true; }
+    // 项目文献: the projects' folders with their counts, and the names of 项目管理 (the download box's picker)
+    if (G && p === '/api/lit/projects') { json(res, 200, projectLib.list()); return true; }
+    // 标签: the labels (Zotero tags "#...") with how many papers have each (文献库's filter)
+    if (G && p === '/api/lit/tags') { json(res, 200, { prefix: tagger.PREFIX, items: tagger.list() }); return true; }
     if (G && p === '/api/lit/fig') {
       const buf = figures.file(qs('p'));
       if (!buf) { json(res, 404, { error: 'not found' }); return true; }
@@ -537,7 +558,9 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     // 下载: the DOIs in what was typed (several at once), a failed one tried again at once
     else if (what === 'download') {
       const list = typeof d.text === 'string' ? doisIn(d.text.slice(0, 20000)) : Array.isArray(d.dois) ? d.dois.map(String) : [];
-      r = list.length ? downloads.submit(list, { by: 'windose', force: true }) : { ok: false, msg: '没找到 DOI（要像 10.1109/TAP.2020.1234567 这样）' };
+      const project = typeof d.project === 'string' ? d.project.trim().slice(0, 80) : '';
+      const tags = Array.isArray(d.tags) && d.tags.length ? d.tags.slice(0, 10).map(String) : null;
+      r = list.length ? downloads.submit(list, { by: 'windose', force: true, project, tags }) : { ok: false, msg: '没找到 DOI（要像 10.1109/TAP.2020.1234567 这样）' };
     }
     else if (what === 'pdfq/continue') r = pdfq.resume(String(d.site || ''));
     else if (what === 'pdfq/retry') r = pdfq.retry(key);
@@ -557,8 +580,8 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     return true;
   }
 
-  return { handle, morning, mirror, feed, cards, notes, kb, kbStruct, evidence, paradigm, benchmark, profile, intake, reader, api, vision, survey, review, history, pdfq, downloads,
-    stop: () => { mirror.stop(); intake.stop(); feed.stop(); review.stop(); pdfq.stop(); absjob.stop(); downloads.stop(); if (agentSock) agentSock.stop(); if (kbStruct) kbStruct.close(); } };
+  return { handle, morning, mirror, feed, cards, notes, kb, kbStruct, evidence, paradigm, benchmark, profile, intake, reader, api, vision, survey, review, history, pdfq, downloads, projects: projectLib, tags: tagger, agentRoutes,
+    stop: () => { mirror.stop(); intake.stop(); feed.stop(); review.stop(); pdfq.stop(); absjob.stop(); downloads.stop(); projectLib.stop(); if (agentSock) agentSock.stop(); if (kbStruct) kbStruct.close(); } };
 }
 
 module.exports = { createLiterature };

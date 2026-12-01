@@ -17,6 +17,8 @@ export function mount(el, ctx) {
   const q = h('input', { class: 'field lb-q', type: 'search', placeholder: '搜标题、作者、摘要、citekey' });
   const filt = h('select', { class: 'field', title: '筛选' }, h('option', { value: '', text: '全部' }), h('option', { value: 'star', text: '★ 星标' }),
     h('option', { value: 'card', text: '有卡片' }), h('option', { value: 'nocard', text: '没卡片' }), h('option', { value: 'notes', text: '有批注' }), h('option', { value: 'nopdf', text: '没 PDF' }));
+  // 标签: the labels agents put on papers (Zotero tags "#...", server/literature/tags.js); none: no picker
+  const labSel = h('select', { class: 'field lb-lab', title: '按标签筛选（agent 给文献加的 # 标签）', hidden: true }, h('option', { value: '', text: '全部标签' }));
   const count = h('span', { class: 'lit-st' });
   const back = h('button', { class: 'btn lb-back', type: 'button', text: '‹ 列表', onclick: () => el.classList.remove('viewing') });
   backnav.pane(el, 'viewing', () => back.click());                              // (a phone's back gesture: js/backnav.js)
@@ -25,7 +27,7 @@ export function mount(el, ctx) {
   el.classList.add('lb');
   const pdfq = pdfqBox(ctx);                                                    // 图书馆通道: PDFs on their way, what waits for the user
   const dl = downloadBox(ctx);                                                  // 按 DOI 下载 (also what agents asked for)
-  el.append(h('div', { class: 'lit-sub' }, back, colSel, q, filt, count), dl.el, pdfq.el, h('div', { class: 'lb-main' }, listEl, view));
+  el.append(h('div', { class: 'lit-sub' }, back, colSel, q, filt, labSel, count), dl.el, pdfq.el, h('div', { class: 'lb-main' }, listEl, view));
   let items = [], cur = null, cols = [], qT = null, vbox = null, absOpen = '';
 
   async function loadCols() {
@@ -36,17 +38,28 @@ export function mount(el, ctx) {
     walk('', 0);
     const keep = colSel.value; colSel.replaceChildren(...opts); colSel.value = keep;
   }
+  async function loadLabels() {
+    const r = await get('/api/lit/tags');
+    const ls = (r && r.items) || [];
+    const keep = labSel.value;
+    labSel.replaceChildren(h('option', { value: '', text: '全部标签' }), ...ls.map((x) => h('option', { value: x.tag, text: `${x.tag}（${x.n}）` })));
+    labSel.value = ls.some((x) => x.tag === keep) ? keep : '';
+    labSel.hidden = !ls.length;
+  }
   async function loadList() {
     const r = await get(`/api/lit/library?col=${encodeURIComponent(colSel.value)}&q=${encodeURIComponent(q.value.trim())}`);
     items = (r && r.items) || [];
     const f = filt.value;
-    const shown = items.filter((x) => !f || (f === 'star' ? x.card && x.card.starred : f === 'card' ? !!x.card && x.card.status !== 'none' : f === 'nocard' ? !x.card || x.card.status === 'none' : f === 'notes' ? x.notes > 0 : !x.pdf));
+    const lab = labSel.value;
+    const shown = items.filter((x) => !f || (f === 'star' ? x.card && x.card.starred : f === 'card' ? !!x.card && x.card.status !== 'none' : f === 'nocard' ? !x.card || x.card.status === 'none' : f === 'notes' ? x.notes > 0 : !x.pdf))
+      .filter((x) => !lab || (x.labels || []).includes(lab));
     count.textContent = `${shown.length} 篇`;
     listEl.replaceChildren(...shown.map((x) => h('div', { class: 'lb-i' + (cur === x.key ? ' sel' : ''), dataset: { key: x.key } },
       h('div', { class: 'lb-t' }, x.card && x.card.starred ? h('i', { class: 'star', text: '★' }) : null, h('span', { text: x.title || '（无题）' })),
       h('div', { class: 'lb-m' }, h('span', { text: [authors(x.creators), x.year].filter(Boolean).join(' · ') }),
         x.pdf ? h('i', { class: 'tag', text: 'PDF' }) : null, x.notes ? h('i', { class: 'tag', text: `批注 ${x.notes}` }) : null,
-        x.card && STATUS[x.card.status] ? h('i', { class: 'tag c', text: STATUS[x.card.status] }) : null))));
+        x.card && STATUS[x.card.status] ? h('i', { class: 'tag c', text: STATUS[x.card.status] }) : null,
+        ...(x.labels || []).map((t) => h('i', { class: 'tag lab', text: t }))))));
     if (!shown.length) listEl.append(h('p', { class: 'lit-empty', text: '没有符合的文献。' }));
   }
 
@@ -149,9 +162,9 @@ export function mount(el, ctx) {
     loadList();
   }
   listEl.addEventListener('click', (e) => { const it = e.target.closest('.lb-i'); if (it) show(it.dataset.key); });
-  colSel.addEventListener('change', loadList); filt.addEventListener('change', loadList);
+  colSel.addEventListener('change', loadList); filt.addEventListener('change', loadList); labSel.addEventListener('change', loadList);
   q.addEventListener('input', () => { clearTimeout(qT); qT = setTimeout(loadList, 250); });
   let first = true;
-  async function refresh() { pdfq.refresh(); dl.refresh(); if (first) { first = false; await loadCols(); } await loadList(); }
-  return { refresh, select, prefillDoi, search, onLit: (w) => { if (w === 'library') { loadCols(); loadList(); } if (w === 'pdfq') pdfq.refresh(); if (/^(downloads|pdfq|library)$/.test(w)) dl.refresh(); if (cur && (w === 'card:' + cur || w === 'kb' || w === 'pdfq')) show(cur, true); } };
+  async function refresh() { pdfq.refresh(); dl.refresh(); loadLabels(); if (first) { first = false; await loadCols(); } await loadList(); }
+  return { refresh, select, prefillDoi, search, onLit: (w) => { if (w === 'library') { loadCols(); loadLabels(); loadList(); } if (w === 'tags') loadLabels(); if (w === 'pdfq') pdfq.refresh(); if (/^(downloads|pdfq|library)$/.test(w)) dl.refresh(); if (cur && (w === 'card:' + cur || w === 'kb' || w === 'pdfq')) show(cur, true); } };
 }
