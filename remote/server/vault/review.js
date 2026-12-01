@@ -91,10 +91,23 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     if(Buffer.byteLength(JSON.stringify(items))>400000)throw Error('所选内容超过 400 KB，请分批整理，未截断或发送内容');
     return items;
   }
-  function validSnapshot(items){
+  function validSnapshot(items,chosenGroups=null){
+    let usedTargets=null,hasCreate=true;
+    if(Array.isArray(chosenGroups)){
+      usedTargets=new Set();hasCreate=false;
+      for(const g of chosenGroups)for(const o of g?.operations||[]){
+        if(o.action==='create')hasCreate=true;
+        else if(o.target)usedTargets.add(o.target);
+      }
+    }
     for(const x of items){const r=x.ref;
-      if(r.kind==='memory'){const row=db.prepare('SELECT revision FROM memory WHERE id=?').get(r.id);if(!row||row.revision!==r.revision)throw Error('分析后原记忆已有更新，请重新对齐');}
-      else if(memory.readObserved(r.machine,r.path)?.sha256!==r.sha256)throw Error('分析后来源文件已有更新，请重新对齐');
+      if(r.kind==='memory'){
+        if(usedTargets&&!usedTargets.has(x.label))continue;
+        const row=db.prepare('SELECT revision FROM memory WHERE id=?').get(r.id);
+        if(!row||row.revision!==r.revision)throw Error(`分析后原记忆已有更新（${x.name}），请重新对齐或忽略本组`);
+      }else if(hasCreate&&memory.readObserved(r.machine,r.path)?.sha256!==r.sha256){
+        throw Error(`分析后来源文件已有更新（${x.name}），请重新对齐`);
+      }
     }
   }
   function alignment(refs){
@@ -219,7 +232,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   }
   function apply(d){
     const review=read(d.id);if(!review||review.status!=='ready')throw Error('方案尚未就绪或已处理');
-    const items=review.snapshot.items;validSnapshot(items);
+    const items=review.snapshot.items;
     const result=JSON.parse(JSON.stringify(review.result));
     // Support appending custom user-authored groups before validation
     if(Array.isArray(d.addedGroups)&&d.addedGroups.length){
@@ -247,13 +260,14 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
     validate(result,items);
     const chosenGroups=d.groups.map(i=>result.groups[i]);
+    validSnapshot(items,chosenGroups);
     const newProjects=unregisteredProjects(chosenGroups);
     const approved=new Set(Array.isArray(d.approveProjects)?d.approveProjects:[]);
     const missing=newProjects.filter(p=>!approved.has(p));
     if(missing.length)throw Error(NEW_PROJECT_PREFIX+missing.join(', '));
     return transaction(()=>{
       if(raw(d.id)?.status!=='ready')throw Error('方案已被处理，请刷新');
-      validSnapshot(items);const changed=[],targets=new Set();
+      validSnapshot(items,chosenGroups);const changed=[],targets=new Set();
       for(const p of newProjects)memory.project({id:p,name:p,paths:[]});
       for(const i of d.groups)for(const o of result.groups[i].operations){
         const old=items.find(x=>x.label===o.target),id=old?.ref.id;
@@ -269,9 +283,9 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       let remainingId=null;
       if(d.keepUnselected===true){
         const chosenSet=new Set(d.groups);
-        // Update snapshot revisions for any memory items modified in this apply so remaining groups stay valid!
+        // Only refresh snapshot revisions for memories modified by this apply; external updates stay detectable.
         const updatedItems=items.map(it=>{
-          if(it.kind==='memory'){
+          if(it.kind==='memory'&&targets.has(it.ref.id)){
             const cur=db.prepare('SELECT revision,body,name,scope,owner,enabled FROM memory WHERE id=?').get(it.ref.id);
             if(cur)return {...it,body:cur.body,name:cur.name,scope:cur.scope,owner:cur.owner,enabled:cur.enabled,ref:{...it.ref,revision:cur.revision}};
           }
@@ -402,7 +416,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     const lastMonth=db.prepare("SELECT value FROM vault_meta WHERE key='last_monthly_review_month'").get()?.value||'';
     if(!opts.force&&lastMonth===month)return {skipped:true,reason:'already-ran-for-month',month};
     if(db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n)return {skipped:true,reason:'running',month};
-    const enabled=memory.list().filter(m=>m.enabled);
+    const enabled=memory.list().filter(m=>m.enabled&&(m.tier||'rule')!=='brief');
     if(!enabled.length)return {skipped:true,reason:'no-memories',month};
     if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
     const chosen=[];let budget=0;

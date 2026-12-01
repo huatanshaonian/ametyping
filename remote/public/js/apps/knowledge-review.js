@@ -288,7 +288,47 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
         };
         for (const [oi, op] of group.operations.entries()) renderOp(op, oi, false);
         const groupBar = h('div', { class: 'capi-btns' });
+        const groupErr = h('p', { class: 'gnote bad' });
         if (r.status === 'ready') {
+          const applyBtn = button('确认并应用本组（含手动修改）', async () => {
+            groupErr.textContent = '';
+            applyBtn.disabled = true;
+            try {
+              const ops = groupEdits.map(x => ({
+                action: x.action.value, target: x.action.value === 'create' ? '' : x.target.value,
+                scope: x.scope.value, owner: x.scope.value === 'global' ? '' : x.owner.value.trim(),
+                name: x.name.value.trim(), body: x.body.value,
+              }));
+              const res = await applyReview({ id, groups: [gi], groupOperations: { [gi]: ops }, keepUnselected: true });
+              if (!dead) {
+                notify('本组修改已应用并同步；' + (res.remainingId ? '其余未处理分组已保留在当前方案中' : '全部待办组已处理完毕'));
+                await applied();
+                if (res.remainingId) await show(res.remainingId);
+              }
+            } catch (e) {
+              groupErr.textContent = '⚠️ ' + e.message;
+              notify(e.message, true);
+            } finally {
+              applyBtn.disabled = false;
+            }
+          }, 'go');
+          const ignoreBtn = button('忽略本组', async () => {
+            groupErr.textContent = '';
+            ignoreBtn.disabled = true;
+            try {
+              const res = await send('review/ignore-group', { id, group: gi });
+              if (!dead) {
+                notify(res.remaining ? `已忽略该分组，剩余 ${res.remaining} 组待处理` : '已忽略最后一组的方案');
+                await applied();
+                if (res.remaining) await show(id);
+              }
+            } catch (e) {
+              groupErr.textContent = '⚠️ ' + e.message;
+              notify(e.message, true);
+            } finally {
+              ignoreBtn.disabled = false;
+            }
+          });
           groupBar.append(
             button('+ 在本组追加手动修改', () => {
               const defTarget = memoryItems[0];
@@ -302,31 +342,8 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               }, groupEdits.length, true);
               pick.checked = true;
             }),
-            button('确认并应用本组（含手动修改）', async () => {
-              try {
-                const ops = groupEdits.map(x => ({
-                  action: x.action.value, target: x.action.value === 'create' ? '' : x.target.value,
-                  scope: x.scope.value, owner: x.scope.value === 'global' ? '' : x.owner.value.trim(),
-                  name: x.name.value.trim(), body: x.body.value,
-                }));
-                const res = await applyReview({ id, groups: [gi], groupOperations: { [gi]: ops }, keepUnselected: true });
-                if (!dead) {
-                  notify('本组修改已应用并同步；' + (res.remainingId ? '其余未处理分组已保留在当前方案中' : '全部待办组已处理完毕'));
-                  await applied();
-                  if (res.remainingId) await show(res.remainingId);
-                }
-              } catch (e) { notify(e.message, true); }
-            }, 'go'),
-            button('忽略本组', async () => {
-              try {
-                const res = await send('review/ignore-group', { id, group: gi });
-                if (!dead) {
-                  notify(res.remaining ? `已忽略该分组，剩余 ${res.remaining} 组待处理` : '已忽略最后一组的方案');
-                  await applied();
-                  if (res.remaining) await show(id);
-                }
-              } catch (e) { notify(e.message, true); }
-            })
+            applyBtn,
+            ignoreBtn
           );
         }
         const catBadgeCls = ['conflict', 'defensive', 'outdated'].includes(group.category) ? 'scope-project' : 'scope-global';
@@ -336,16 +353,17 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
             h('b', { text: group.title + (r.status === 'applied' ? (r.appliedGroups.includes(gi) ? '（已应用）' : '（未选择）') : '') })),
           h('p', { class: 'ghint', text: group.reason }),
           opsContainer,
-          groupBar);
+          groupBar,
+          groupErr);
         box.append(card);
       }
       const actBar = h('div', { class: 'capi-btns' });
+      const actErr = h('p', { class: 'gnote bad' });
       if (r.status === 'ready') {
         box.append(h('p', { class: 'ghint', text: '勾选完整分组后应用。拆分组中的新增和停用会一起提交；原记忆或来源更新后，需重新分析。' }));
-        actBar.append(
-          button('全选所有分组', () => { for (const x of chosen) x.pick.checked = true; }),
-          button('取消全选分组', () => { for (const x of chosen) x.pick.checked = false; }),
-          button('应用勾选分组', async () => {
+        const batchBtn = button('应用勾选分组', async () => {
+          actErr.textContent = '';
+          batchBtn.disabled = true;
           try {
             const groups = chosen.filter(x => x.pick.checked).map(x => x.gi);
             const groupOperations = {};
@@ -364,11 +382,24 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               })),
             });
             if (!dead) { notify('所选方案已应用并发布，修订历史已保留'); await applied(); }
-          } catch (e) { notify(e.message, true); }
-        }, 'go'));
+          } catch (e) {
+            actErr.textContent = '⚠️ ' + e.message;
+            notify(e.message, true);
+          } finally {
+            batchBtn.disabled = false;
+          }
+        }, 'go');
+        actBar.append(
+          button('全选所有分组', () => { for (const x of chosen) x.pick.checked = true; }),
+          button('取消全选分组', () => { for (const x of chosen) x.pick.checked = false; }),
+          batchBtn);
       }
-      if (['ready', 'failed'].includes(r.status)) actBar.append(button('丢弃此方案', async () => { try { await send('review/discard', { id }); await applied(); await show(id); } catch (e) { notify(e.message, true); } }));
-      if (actBar.childNodes.length) box.append(actBar);
+      if (['ready', 'failed'].includes(r.status)) actBar.append(button('丢弃此方案', async () => {
+        actErr.textContent = '';
+        try { await send('review/discard', { id }); await applied(); await show(id); }
+        catch (e) { actErr.textContent = '⚠️ ' + e.message; notify(e.message, true); }
+      }));
+      if (actBar.childNodes.length) box.append(actBar, actErr);
       report.replaceChildren(box);
       report.scrollIntoView({ block: 'start' });
       await loadHistory(false);

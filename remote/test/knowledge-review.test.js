@@ -191,3 +191,32 @@ test('reviews may propose new project IDs, but registering them requires explici
     assert.throws(()=>f.review.manual({refs:[{kind:'memory',id:bad.id}],groups:[group([proj('global','n','b')])]}),/未知/);
   }finally{f.close();}
 });
+test('unrelated stale memory does not block other groups, while stale target group stays blocked and monthlyReview skips brief tier',async()=>{
+  let sent='';
+  const f=fixture(async(prompt)=>{
+    sent=prompt;
+    return {
+      summary:'月度体检',
+      groups:[
+        {title:'更新条目A',reason:'优化表述',category:'expression',operations:[op('update','item1','rule-a','A-new')]},
+        {title:'更新条目B',reason:'优化表述',category:'expression',operations:[op('update','item2','rule-b','B-new')]}
+      ]
+    };
+  });
+  try{
+    const a=f.memory.save({scope:'global',owner:'',name:'rule-a',body:'A-old',tier:'rule'});
+    const b=f.memory.save({scope:'global',owner:'',name:'rule-b',body:'B-old',tier:'rule'});
+    f.memory.save({scope:'global',owner:'',name:'近期态势简报',body:'每日自动简报',tier:'brief'});
+    const res=await f.review.monthlyReview({month:'2026-12'});
+    assert.ok(!sent.includes('近期态势简报'));
+    // Externally update B after monthlyReview snapshot was taken
+    f.memory.save({...b,body:'B-external-v2'});
+    // Group 0 only touches A -> must succeed even though B changed
+    const applied=f.review.apply({id:res.id,groups:[0],keepUnselected:true});
+    assert.equal(applied.changed.length,1);
+    assert.equal(f.memory.list().find(x=>x.id===a.id).body,'A-new');
+    assert.ok(applied.remainingId);
+    // Remaining group touches B -> must still be blocked with B's name in error (no silent rebase)
+    assert.throws(()=>f.review.apply({id:applied.remainingId,groups:[0]}),/分析后原记忆已有更新（rule-b）/);
+  }finally{f.close();}
+});
