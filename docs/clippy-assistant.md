@@ -66,7 +66,8 @@ Windose 桌面右下角常驻的经典 Office 97 回形针助手（`Clippy`）�
 | `/todo` | `[新计划文本]`，别名 `/plan` | 列出未完成重要计划（星标置顶、标出今日到期/逾期），支持直接勾选完成或附带文字快速新增 |
 | `/open` | `<名称>`，别名 `/go` | 二级模糊联想并直达 15 个桌面窗口/子标签、全部协同项目（`#proj=...`）或跨机工作目录 |
 | `/scope` | `<omni\|project\|all\|lit\|reports>` | 二级联想秒切 Clippy 检索范围（支持中英文别名，如 `/scope 文献`、`/scope 日报`） |
-| `/clear` | 别名 `/reset` | 清空当前多轮问答上下文并回到当前范围欢迎页 |
+| `/new` | 别名 `/clear`、`/reset` | 开始新聊天；当前会话已自动保存，可在 `/history` 找回 |
+| `/history` | 别名 `/hist`、`/chats` | 列出历史会话（标题、所属项目或范围、轮数、更新时间），点击恢复，🗑 删除 |
 | `/help` | 别名 `/?` | 查看斜杠指令列表与四大全域能力点击体验入口 |
 
 ### 4.2 二级参数联想与 `/gpu` 实测视图
@@ -76,6 +77,25 @@ Windose 桌面右下角常驻的经典 Office 97 回形针助手（`Clippy`）�
 | `/open` 二级窗口/项目/目录联想 | `/gpu` 深夜主题实时算力秒回 |
 | --- | --- |
 | ![Clippy /open 二级参数联想](img/clippy-slash-open.png) | ![Clippy /gpu 实时算力视图](img/clippy-gpu.png) |
+
+### 4.3 多轮会话与持久化
+
+会话保存在服务端（NAS），刷新页面或换一台电脑打开都能接着聊。浏览器只在 `localStorage` 的 `ame.clippy.conversation` 里记住当前会话 id。
+
+| 环节 | 做法 | 位置 |
+| --- | --- | --- |
+| 存储 | 每个会话一个 JSON：`<dataDir>/clippy-conversations/<id>.json`；最多 200 个会话，每个最多 60 轮，超出删最旧的 | `remote/server/research/clippy-conversations.js` |
+| 接口 | `POST /api/research/assistant` 带 `conversationId` 时由服务端重建历史；`GET …/assistant/conversations?project=&limit=`；`GET …/assistant/conversation?id=`；`POST …/assistant/conversation/delete` | `remote/server/research/service.js` |
+| 进 prompt 的历史 | 最近 4 轮的问题（≤300 字）和回答摘要（headline + answer + 关键结果，≤600 字） | `clippy-omni.js` |
+| 追问检索 | 问题 ≤16 字，或带“它/那个/上面/…呢”等指代时判为追问：检索词合并上一轮问题，并把上一轮引用的证据、文献、日报并回 E/P/R 编号池 | `isFollowUpQuestion` / `buildRetrievalQuery` |
+| 切换项目 | 接上该项目最近的会话，没有就开新会话 | `clippy.js` `resumeLatestForProject` |
+| 历史动作卡 | 从服务端恢复的回合不再显示确认卡，避免重复执行 | `clippy.js` `renderAnswer` |
+
+| 回答上方的本会话轮次（可点回看） | `/history` 历史会话 |
+| --- | --- |
+| ![Clippy 多轮会话轨迹](img/clippy-chat-trail.png) | ![Clippy 历史会话列表](img/clippy-chat-history.png) |
+
+验收：`node --test remote/test/clippy-conversations.test.js`；界面 `node remote/test/ui-clippy-chat.js`（假 Magpie 网关 + 无头 Chrome，29 项检查，截图在 `remote/test/out/shots/clippy-chat/`）。
 
 ---
 

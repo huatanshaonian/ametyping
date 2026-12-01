@@ -14,7 +14,8 @@ export const SLASH_COMMANDS = [
   { cmd: '/todo', short: '/todo 待办', argHint: '[新计划]', desc: '查看、勾选重要计划，或附文字快速新增一条计划', aliases: ['/todos', '/plan'] },
   { cmd: '/open', short: '/open 打开', argHint: '<名称>', desc: '模糊匹配并直达任意桌面窗口、协同项目或目录', takesArg: true, aliases: ['/go'] },
   { cmd: '/scope', short: '/scope 范围', argHint: '<范围>', desc: '切换检索范围（omni / project / all / lit / reports）', takesArg: true, aliases: [] },
-  { cmd: '/clear', short: '/clear 清空', argHint: '', desc: '清空当前问答上下文并回到欢迎页', aliases: ['/reset'] },
+  { cmd: '/new', short: '/new 新聊天', argHint: '', desc: '开始新聊天（当前会话已自动保存，可在 /history 找回）', aliases: ['/clear', '/reset'] },
+  { cmd: '/history', short: '/history 历史', argHint: '', desc: '查看、恢复或删除已保存的历史会话', aliases: ['/hist', '/chats'] },
   { cmd: '/help', short: '/help 指令', argHint: '', desc: '查看全部秒回斜杠指令与全域助手能力说明', aliases: ['/?'] },
 ];
 
@@ -589,7 +590,7 @@ function collectOpenTargets(ctx) {
   return out;
 }
 
-export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onChangeScope, onClearHistory, onQueueSnapshot }) {
+export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onChangeScope, onClearHistory, onOpenHistory, onQueueSnapshot }) {
   function headerBar(cmdText, rerunFn) {
     return h('div', { class: 'clippy-q-echo' },
       h('span', { text: `命令：${cmdText}` }),
@@ -1051,8 +1052,12 @@ export function createSlashRunner({ bodyArea, getCtx, onBack, onAsk, onChangeSco
     if (cmd === '/todo' || cmd === '/todos' || cmd === '/plan') return renderTodo(arg);
     if (cmd === '/open' || cmd === '/go') return renderOpen(arg);
     if (cmd === '/scope') return renderScope(arg);
-    if (cmd === '/clear' || cmd === '/reset') {
+    if (cmd === '/new' || cmd === '/clear' || cmd === '/reset') {
       if (typeof onClearHistory === 'function') onClearHistory();
+      return;
+    }
+    if (cmd === '/history' || cmd === '/hist' || cmd === '/chats') {
+      if (typeof onOpenHistory === 'function') onOpenHistory();
       return;
     }
     if (cmd === '/help' || cmd === '/?' || cmd === '/') return renderHelp('');

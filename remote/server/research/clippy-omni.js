@@ -178,6 +178,37 @@ function extractTokens(q) {
   return out.slice(0, 12);
 }
 
+// A short question or one with anaphora ("那它呢", "上面那个的残差") leans on the previous turn,
+// so retrieval also uses the previous question. Long self-contained questions retrieve alone.
+const FOLLOW_UP_RE = /^(?:那|它|这|那个|这个|那些|这些|上面|上述|刚才|刚刚|继续|还有|然后|另外|再|并且|以及|同样|对比一下|换成)|(?:它的|它们|这个|那个|这些|那些|上面|上述|上一|刚才|前面|同一|该方案|该算例|该目录)|[呢吗么]\s*[？?]?\s*$/;
+
+function isFollowUpQuestion(q) {
+  const s = String(q || '').trim();
+  if (!s) return false;
+  return s.length <= 16 || FOLLOW_UP_RE.test(s);
+}
+
+function lastHistoryTurn(history) {
+  if (!Array.isArray(history) || !history.length) return null;
+  const t = history[history.length - 1];
+  return t && typeof t === 'object' ? t : null;
+}
+
+// Returns { rq, tokens, followUp, prevQ }: rq feeds semantic retrieval; tokens keep the current question first.
+function buildRetrievalQuery(q, history) {
+  const prev = lastHistoryTurn(history);
+  const prevQ = prev ? String(prev.q || '').trim().slice(0, 300) : '';
+  const own = extractTokens(q);
+  if (!prevQ || !isFollowUpQuestion(q)) return { rq: q, tokens: own, followUp: false, prevQ };
+  const seen = new Set(own.map((t) => t.toLowerCase()));
+  const merged = [...own];
+  for (const t of extractTokens(prevQ)) {
+    if (merged.length >= 12) break;
+    if (!seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); merged.push(t); }
+  }
+  return { rq: `${prevQ}\n${q}`, tokens: merged, followUp: true, prevQ };
+}
+
 function parsePageInt(val) {
   if (typeof val === 'number' && Number.isFinite(val) && val >= 1) return Math.trunc(val);
   const m = /(\d+)/.exec(String(val || '').trim());
@@ -977,7 +1008,8 @@ async function runClippyOmni({
     targetProjs = [];
   }
 
-  const tokens = extractTokens(q);
+  const { rq, tokens, followUp } = buildRetrievalQuery(q, history);
+  const carried = (lastHistoryTurn(history) || {}).cited || {};
   const matchedCatalogNames = (effectiveScope === 'lit' || effectiveScope === 'reports') && tokens.length
     ? cat
         .filter((p) => tokens.some((tk) => `${p.id || ''} ${p.name || ''}`.toLowerCase().includes(tk.toLowerCase())))
@@ -1040,6 +1072,11 @@ async function runClippyOmni({
     });
   }
 
+  // Follow-ups: keep the evidence the previous answer cited so the model can still quote it.
+  if (followUp) {
+    for (const ev of (Array.isArray(carried.evidence) ? carried.evidence : []).slice(0, 4)) addEv(ev);
+  }
+
   // Search raw research_events by tokens in project / all / omni scopes
   if (tokens.length && db && ['project', 'all', 'omni'].includes(effectiveScope)) {
     try {
@@ -1076,10 +1113,10 @@ async function runClippyOmni({
   if (embed && embed.search) {
     const [memRes, sessRes] = await Promise.all([
       typeof embed.search.queryMemories === 'function'
-        ? embed.search.queryMemories(q, { topK: 15, kinds: ['memory'] }).catch(() => ({ ok: false, items: [] }))
+        ? embed.search.queryMemories(rq, { topK: 15, kinds: ['memory'] }).catch(() => ({ ok: false, items: [] }))
         : Promise.resolve({ ok: false, items: [] }),
       typeof embed.search.querySessions === 'function'
-        ? embed.search.querySessions(q, { topChunks: 30, maxSessions: 8, hitsPerSession: 2 }).catch(() => ({ ok: false, sessions: [] }))
+        ? embed.search.querySessions(rq, { topChunks: 30, maxSessions: 8, hitsPerSession: 2 }).catch(() => ({ ok: false, sessions: [] }))
         : Promise.resolve({ ok: false, sessions: [] }),
     ]);
     if (memRes.ok || sessRes.ok) {
@@ -1128,7 +1165,7 @@ async function runClippyOmni({
 
   const lit = typeof getLit === 'function' ? getLit() : null;
   const { paperPool, litEvidence, litContradictions, litBenchmarks } = await buildPaperPool({
-    q,
+    q: rq,
     tokens,
     effectiveScope,
     embed,
@@ -1136,7 +1173,7 @@ async function runClippyOmni({
   });
 
   const refPool = buildRefPool({
-    q,
+    q: rq,
     tokens,
     effectiveScope,
     getSummary,
@@ -1144,13 +1181,49 @@ async function runClippyOmni({
     semanticPassages,
   });
 
+  // Follow-ups: append papers / report-mail-session refs the previous answer cited, if not already pooled.
+  if (followUp) {
+    const havePapers = new Set(paperPool.map((p) => p.zoteroKey));
+    for (const p of (Array.isArray(carried.papers) ? carried.papers : []).slice(0, 4)) {
+      if (!p || !p.zoteroKey || havePapers.has(p.zoteroKey)) continue;
+      havePapers.add(p.zoteroKey);
+      paperPool.push({
+        ref: 'P' + (paperPool.length + 1),
+        zoteroKey: String(p.zoteroKey),
+        citekey: String(p.citekey || ''),
+        title: String(p.title || p.zoteroKey),
+        year: String(p.year || ''),
+        venue: String(p.venue || ''),
+        page: Math.max(1, parsePageInt(p.page) || 1),
+        snippet: ('[上一轮引用] ' + String(p.note || '')).slice(0, 320),
+        verifiedRatio: typeof p.verifiedRatio === 'number' ? p.verifiedRatio : 0,
+        fields: {},
+      });
+    }
+    const haveRefs = new Set(refPool.map((r) => `${r.kind}:${r.id}`));
+    for (const r of (Array.isArray(carried.refs) ? carried.refs : []).slice(0, 4)) {
+      if (!r || !r.kind || !r.id || haveRefs.has(`${r.kind}:${r.id}`)) continue;
+      haveRefs.add(`${r.kind}:${r.id}`);
+      refPool.push({
+        ref: 'R' + (refPool.length + 1),
+        kind: String(r.kind),
+        id: String(r.id),
+        title: String(r.title || ''),
+        date: String(r.date || ''),
+        snippet: ('[上一轮引用] ' + String(r.snippet || '')).slice(0, 260),
+        machine: String(r.machine || ''),
+        session: String(r.session || ''),
+      });
+    }
+  }
+
   const openTodos = buildOpenTodosSnapshot(getTodos);
   const computeSnapshot = buildComputeSnapshot({ getMachines, getComputeQueue });
 
   const recentTurns = Array.isArray(history)
     ? history.slice(-4).map((h) => ({
         q: String(h.q || '').slice(0, 300),
-        a: String(h.a || '').slice(0, 500),
+        a: String(h.a || '').slice(0, 600),
       }))
     : [];
 
@@ -1185,7 +1258,8 @@ async function runClippyOmni({
     '   - Schema 中不适用的字符串字段统一填 ""，不适用的整数字段填 0。',
     '9. follow_ups：固定返回空数组 []。',
     '',
-    recentTurns.length ? '最近对话上下文：\n' + JSON.stringify(recentTurns) + '\n' : '',
+    recentTurns.length ? '最近对话上下文（按时间先后，最后一条是上一轮）：\n' + JSON.stringify(recentTurns) + '\n' : '',
+    followUp ? '当前问题是对上一轮的追问：请结合最近对话上下文解析“它/那个/上面”等指代；上一轮引用过的证据、文献与日报已并入下方各编号池（文献与日报片段标有 [上一轮引用]），可直接引用。\n' : '',
     projData.length ? '输入 1：结构化项目总览与各目录工作总结：\n' + JSON.stringify(projData) : (matchedCatalogNames.length ? '输入 1：匹配到的项目名参考：\n' + JSON.stringify(matchedCatalogNames) : '输入 1：当前无已登记项目或不在目录总结范围内（[]）。'),
     memories.length ? '\n输入 2：相关全局与项目记忆：\n' + JSON.stringify(memories.map((m) => ({ id: m.id, scope: m.scope, owner: m.owner, tier: m.tier || 'rule', name: m.name, body: String(m.body || '').slice(0, 320) }))) : '',
     evidencePool.length ? '\n输入 3：原文证据池（编号 E1..En）：\n' + JSON.stringify(evidencePool.map(({ event_id, ...rest }) => rest)) : '',
@@ -1309,6 +1383,8 @@ module.exports = {
   VALID_SCOPES,
   resolveEffectiveScope,
   extractTokens,
+  isFollowUpQuestion,
+  buildRetrievalQuery,
   buildPaperPool,
   buildRefPool,
   buildComputeSnapshot,

@@ -6,6 +6,7 @@ const fs = require('fs'), path = require('path');
 const {createPilots}=require('./pilots');
 const {createReview}=require('./review');
 const {createDirectories}=require('./directories');
+const {createClippyConversations,isConversationId}=require('./clippy-conversations');
 const { writeJsonAtomic } = require('../lib/json-store');
 
 const VALID_SCOPES = new Set(['project', 'all', 'lit', 'reports', 'omni']);
@@ -19,6 +20,7 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
   const review=createReview({vault,pilots,listProjects,saveProject});
   if(control)review.seed();
   const directories=createDirectories({vault,review,store,getMagpie,egress,getEmbed,getLit,getSummary,getMail,getMachines,getComputeQueue,getTodos,assistantCall,listProjects,saveProject});
+  const conversations=createClippyConversations({dir:path.join(path.dirname(vault.file),'clippy-conversations')});
   const settingsFile = path.join(path.dirname(vault.file),'research-api.json');
   const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile,'utf8')); } catch(e) { if(e.code==='ENOENT')return {};throw Error('NAS DeepSeek 专用配置无法读取'); } };
   const credentials = resolve || (() => resolveDeepseek({...config,...readSettings()}));
@@ -106,6 +108,14 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
         if(url.pathname==='/api/research/overview'){const project=checkProject(url.searchParams.get('project'));json(res,200,{ok:true,item:directories.getOverview(project)});return true;}
         if(url.pathname==='/api/research/directories'){const project=checkProject(url.searchParams.get('project'));json(res,200,{ok:true,items:directories.list(project)});return true;}
         if(url.pathname==='/api/research/review/projects'){json(res,200,{ok:true,items:review.catalog()});return true;}
+        if(url.pathname==='/api/research/assistant/conversations'){
+          const p=url.searchParams.get('project');
+          json(res,200,{ok:true,items:conversations.list({project:p===null?null:p,limit:url.searchParams.get('limit')})});return true;
+        }
+        if(url.pathname==='/api/research/assistant/conversation'){
+          const conv=conversations.get(url.searchParams.get('id')||'');
+          json(res,200,conv?{ok:true,item:conv}:{ok:false,msg:'会话不存在或已删除'});return true;
+        }
         if(url.pathname==='/api/research/review/items'){const project=checkProject(url.searchParams.get('project'));json(res,200,{ok:true,items:review.items(project)});return true;}
         if(url.pathname==='/api/research/pilots'){json(res,200,{ok:true,...pilots.list()});return true;}
         if(url.pathname==='/api/research/pilot'){json(res,200,{ok:true,item:pilots.read(url.searchParams.get('id'))});return true;}
@@ -178,9 +188,21 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
         const hasProject=typeof body.project==='string'&&body.project.trim().length>0;
         const effectiveScope=(rawScope==='project'&&!hasProject)?'omni':rawScope;
         if(rawScope==='project'&&hasProject)checkProject(body.project);
-        const item=await directories.askAssistant({...body,scope:effectiveScope});
+        // A known conversationId supplies server-side history (with cited evidence); legacy callers may still pass history.
+        const convId=isConversationId(body.conversationId)?body.conversationId:'';
+        const conv=convId?conversations.get(convId):null;
+        const history=conv?conversations.historyFor(conv):(Array.isArray(body.history)?body.history.slice(-6):[]);
+        const item=await directories.askAssistant({...body,history,scope:effectiveScope});
         audit('research-assistant',body.project||effectiveScope,String(body.question||'').slice(0,40));
-        json(res,200,{ok:true,item});return true;
+        const saved=conversations.appendTurn(conv?conv.id:'',{q:String(body.question||'').trim(),scope:effectiveScope,project:hasProject?body.project.trim():'',item});
+        json(res,200,{ok:true,item,conversation:conversations.summaryOf(saved)});return true;
+      }
+      if(url.pathname==='/api/research/assistant/conversation/delete'){
+        const body=JSON.parse(await readBody(req,4*1024));
+        if(!isConversationId(body.id))throw Error('会话编号无效');
+        conversations.remove(body.id);
+        audit('research-assistant-delete',body.id,'');
+        json(res,200,{ok:true});return true;
       }
       if(url.pathname==='/api/research/review'){
         const body=JSON.parse(await readBody(req,256*1024)),items=review.change(body);

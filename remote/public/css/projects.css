@@ -497,6 +497,107 @@
   background: var(--clippy-accent);
   color: var(--on-solid);
 }
+
+/* Multi-turn conversation: welcome strip, turn trail, history list */
+.clippy-conv-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px dashed var(--clippy-line);
+  border-radius: 4px;
+  font-size: var(--fs-meta);
+  color: var(--clippy-ink);
+}
+.clippy-conv-strip-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.clippy-trail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 4px;
+  border-bottom: 1px dotted var(--clippy-line);
+}
+.clippy-trail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-meta);
+  color: var(--clippy-muted);
+}
+.clippy-trail-more {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--clippy-accent);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.clippy-trail-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-size: var(--fs-meta);
+  color: var(--clippy-ink);
+  cursor: pointer;
+}
+.clippy-trail-row:hover { border-color: var(--clippy-line); background: var(--clippy-card); }
+.clippy-trail-row.is-active { background: var(--clippy-bar); font-weight: bold; }
+.clippy-trail-n {
+  flex: none;
+  min-width: 16px;
+  text-align: center;
+  border-radius: 8px;
+  background: var(--clippy-card);
+  border: 1px solid var(--clippy-line);
+  color: var(--clippy-accent);
+}
+.clippy-trail-q { flex: none; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clippy-trail-a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--clippy-muted); font-weight: normal; }
+.clippy-hist-list { display: flex; flex-direction: column; gap: 4px; }
+.clippy-hist-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  border: 1px solid var(--clippy-line);
+  border-radius: 4px;
+  background: var(--clippy-card);
+}
+.clippy-hist-row.is-current { border-color: var(--clippy-accent); }
+.clippy-hist-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 4px 7px;
+  cursor: pointer;
+  color: var(--clippy-ink);
+}
+.clippy-hist-open:hover { background: var(--clippy-bar); }
+.clippy-hist-title { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clippy-hist-meta { font-size: var(--fs-meta); color: var(--clippy-muted); }
+.clippy-hist-last { font-size: var(--fs-meta); color: var(--clippy-accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clippy-hist-del {
+  flex: none;
+  background: none;
+  border: none;
+  border-left: 1px dotted var(--clippy-line);
+  padding: 0 8px;
+  cursor: pointer;
+  color: var(--clippy-ink);
+  opacity: .85;
+}
+.clippy-hist-del:hover { opacity: 1; background: var(--clippy-alert-bg); }
 .clippy-headline {
   font-weight: bold;
   color: var(--clippy-accent);

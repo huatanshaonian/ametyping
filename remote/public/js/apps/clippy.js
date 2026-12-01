@@ -1,8 +1,10 @@
 // Desktop-resident Classic Office 97 Clippy AI Assistant for Windose:
 // Omni-knowledge retrieval (5 scopes, zero-project ready), instant /slash commands,
 // paper/report/mail/session deep-link cards, confirm-gated action previews, and quiet foot capsule cues.
+// Multi-turn conversations are persisted server-side (/api/research/assistant/conversations); this tab
+// remembers only the active conversation id in localStorage.
 import { h, zoom } from '../util.js';
-import { post } from '../net.js';
+import { post, getJson } from '../net.js';
 import { open as openExplorer } from './explorer.js';
 import {
   matchSlashSuggestions,
@@ -47,6 +49,20 @@ const SCOPE_LOADING_LABELS = {
   lit: '正在检索「文献库」的卡片、深读记录与 PDF 页码依据…',
   reports: '正在检索「日报与邮件」的近期进展、遗留事项与通知…',
 };
+
+const SCOPE_LABELS = { omni: '全域', project: '项目', all: '跨项目', lit: '文献库', reports: '日报邮件' };
+const CONV_KEY = 'ame.clippy.conversation';
+const TRAIL_COLLAPSED = 4;
+
+function relTime(ms) {
+  const d = Date.now() - (Number(ms) || 0);
+  if (d < 60e3) return '刚刚';
+  if (d < 3600e3) return Math.floor(d / 60e3) + ' 分钟前';
+  if (d < 86400e3) return Math.floor(d / 3600e3) + ' 小时前';
+  if (d < 7 * 86400e3) return Math.floor(d / 86400e3) + ' 天前';
+  const t = new Date(Number(ms) || 0);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+}
 
 let singleton = null;
 
@@ -94,9 +110,14 @@ function createClippyWidget() {
   let busy = false;
   let scope = 'omni';
   let userPickedScope = false;
-  let viewMode = 'welcome'; // 'welcome' | 'answer' | 'slash' | 'loading'
-  let history = [];
-  let lastAnswer = null;
+  let viewMode = 'welcome'; // 'welcome' | 'answer' | 'slash' | 'loading' | 'history'
+  // Active conversation: { id, title, project, scope, turns: [{ q, item, fresh }] }; null = new chat.
+  // fresh=false marks turns restored from the server: their action cards are not re-offered.
+  let conversation = null;
+  let convSeq = 0; // bumps on every switch so late loads cannot clobber a newer choice
+  let restoreTried = false;
+  let trailExpanded = false;
+  let lastAnswer = null; // { q, res, idx } — the turn currently shown in answer view
   let animTimer = null;
   let idleTimer = null;
   let suppressClickUntil = 0;
@@ -116,7 +137,8 @@ function createClippyWidget() {
     if (balloonOpen) {
       playOnce('wave', 2200);
       await ensureProjectsLoaded();
-      if (!lastAnswer && !busy && viewMode !== 'slash') renderWelcome();
+      if (!restoreTried) await restoreConversationOnce();
+      else if (!lastAnswer && !busy && viewMode !== 'slash' && viewMode !== 'history') renderWelcome();
       setTimeout(() => qInput.focus(), 60);
     }
   }
@@ -141,9 +163,7 @@ function createClippyWidget() {
       ctx.project = picked.id;
       ctx.projectName = picked.name;
       ctx.dirCount = (picked.directories || []).length;
-      history = [];
-      lastAnswer = null;
-      if (!busy) renderWelcome();
+      resumeLatestForProject(picked.id);
     }
   });
 
@@ -176,8 +196,23 @@ function createClippyWidget() {
     },
   });
 
+  const newChatBtn = h('button', {
+    class: 'clippy-head-btn',
+    type: 'button',
+    title: '新聊天（/new）：当前会话自动保存，可在历史会话里找回',
+    text: '＋',
+    onclick: () => { if (!busy) startNewChat(); },
+  });
+  const historyBtn = h('button', {
+    class: 'clippy-head-btn',
+    type: 'button',
+    title: '历史会话（/history）',
+    text: '☰',
+    onclick: () => { if (!busy) renderHistory(); },
+  });
+
   // Compact top bar inside balloon without any title/name text
-  const topBar = h('div', { class: 'clippy-top-bar' }, scopeSelect, projSelect, h('span', { style: 'margin-left:auto' }), modelBtn, closeBtn);
+  const topBar = h('div', { class: 'clippy-top-bar' }, scopeSelect, projSelect, h('span', { style: 'margin-left:auto' }), newChatBtn, historyBtn, modelBtn, closeBtn);
   const bodyArea = h('div', { class: 'clippy-body' });
   const slashMenuEl = h('div', { class: 'clippy-slash-menu', hidden: true });
   const slashListEl = h('div', { class: 'clippy-slash-list' });
@@ -410,15 +445,188 @@ function createClippyWidget() {
       syncScopeUI();
     },
     onClearHistory: () => {
-      history = [];
-      lastAnswer = null;
+      startNewChat();
       playOnce('wave', 1800);
-      renderWelcome();
     },
+    onOpenHistory: () => renderHistory(),
     onQueueSnapshot: (qRes) => {
       if (pillMonitor) pillMonitor.ingestQueueSnapshot(qRes);
     },
   });
+
+  // ── Conversation persistence ────────────────────────────────────────────
+  function rememberConversation(id) {
+    try {
+      if (id) localStorage.setItem(CONV_KEY, id);
+      else localStorage.removeItem(CONV_KEY);
+    } catch {}
+  }
+
+  function showLatestOrWelcome() {
+    if (busy || !balloonOpen || viewMode === 'slash') return;
+    if (lastAnswer) renderAnswer(lastAnswer.res, lastAnswer.q, lastAnswer.idx);
+    else renderWelcome();
+  }
+
+  function adoptConversation(conv, { fresh = false } = {}) {
+    conversation = {
+      id: conv.id,
+      title: conv.title || '',
+      project: conv.project || '',
+      scope: conv.scope || 'omni',
+      turns: (Array.isArray(conv.turns) ? conv.turns : []).map((t) => ({ q: t.q || '', item: t.item || {}, fresh })),
+    };
+    const n = conversation.turns.length;
+    lastAnswer = n ? { q: conversation.turns[n - 1].q, res: conversation.turns[n - 1].item, idx: n - 1 } : null;
+    trailExpanded = false;
+    rememberConversation(conversation.id);
+  }
+
+  function startNewChat({ render = true } = {}) {
+    convSeq++;
+    conversation = null;
+    lastAnswer = null;
+    trailExpanded = false;
+    rememberConversation('');
+    if (render && !busy) renderWelcome();
+  }
+
+  async function fetchConversation(id) {
+    const r = await getJson('/api/research/assistant/conversation?id=' + encodeURIComponent(id), null);
+    return r && r.ok && r.item ? r.item : null;
+  }
+
+  // Bring scope / project selectors in line with a conversation the user explicitly opened.
+  function applyConversationContext(conv) {
+    if (conv.scope && SCOPE_LABELS[conv.scope]) {
+      scope = conv.scope;
+      userPickedScope = true;
+    }
+    const proj = conv.project ? ctx.projects.find((p) => p.id === conv.project) : null;
+    if (proj) {
+      ctx.project = proj.id;
+      ctx.projectName = proj.name;
+      ctx.dirCount = (proj.directories || []).length;
+    }
+    syncProjectSelect();
+  }
+
+  async function openConversation(id) {
+    const seq = ++convSeq;
+    const conv = await fetchConversation(id);
+    if (seq !== convSeq) return;
+    if (!conv) {
+      playOnce('alert', 2000);
+      renderHistory('该会话不存在或已被删除');
+      return;
+    }
+    adoptConversation(conv);
+    applyConversationContext(conv);
+    playOnce('explain', 1800);
+    showLatestOrWelcome();
+  }
+
+  // Switching project picks up that project's most recent conversation, or starts a new one.
+  async function resumeLatestForProject(projectId) {
+    if (conversation && conversation.project === (projectId || '')) return;
+    const seq = ++convSeq;
+    if (!projectId) {
+      startNewChat({ render: false });
+      showLatestOrWelcome();
+      return;
+    }
+    const r = await getJson('/api/research/assistant/conversations?limit=1&project=' + encodeURIComponent(projectId), null);
+    if (seq !== convSeq) return;
+    const latest = r && r.ok && r.items && r.items[0];
+    const conv = latest ? await fetchConversation(latest.id) : null;
+    if (seq !== convSeq) return;
+    if (conv) adoptConversation(conv);
+    else { conversation = null; lastAnswer = null; rememberConversation(''); }
+    showLatestOrWelcome();
+  }
+
+  // First open after a page load: continue the conversation this browser was last in.
+  async function restoreConversationOnce() {
+    restoreTried = true;
+    let id = '';
+    try { id = localStorage.getItem(CONV_KEY) || ''; } catch {}
+    const seq = ++convSeq;
+    const conv = id ? await fetchConversation(id) : null;
+    if (seq !== convSeq) { showLatestOrWelcome(); return; }
+    if (!conv) {
+      rememberConversation('');
+      if (ctx.project) await resumeLatestForProject(ctx.project);
+      else showLatestOrWelcome();
+      return;
+    }
+    // A page bound to another project wins over the remembered conversation.
+    if (ctx.project && conv.project && conv.project !== ctx.project) {
+      await resumeLatestForProject(ctx.project);
+      return;
+    }
+    adoptConversation(conv);
+    if (conv.scope && SCOPE_LABELS[conv.scope] && !userPickedScope) {
+      scope = conv.scope;
+      syncScopeUI();
+    }
+    showLatestOrWelcome();
+  }
+
+  async function deleteConversation(id) {
+    const r = await post('/api/research/assistant/conversation/delete', { id });
+    if (!r.ok) return renderHistory(r.msg || '删除失败');
+    if (conversation && conversation.id === id) startNewChat({ render: false });
+    renderHistory();
+  }
+
+  async function renderHistory(notice = '') {
+    viewMode = 'history';
+    balloonOpen = true;
+    syncVisibility();
+    hideSlashHint();
+    const head = h('div', { class: 'clippy-q-echo' },
+      h('span', { text: '历史会话' }),
+      h('span', { class: 'clippy-q-actions' },
+        h('button', { class: 'clippy-back-btn', type: 'button', text: '＋ 新聊天', onclick: () => startNewChat() }),
+        h('button', { class: 'clippy-back-btn', type: 'button', text: '返回', onclick: () => { viewMode = 'welcome'; showLatestOrWelcome(); } })
+      )
+    );
+    bodyArea.replaceChildren(head, h('p', { class: 'clippy-muted-note', text: '正在读取…' }));
+    const r = await getJson('/api/research/assistant/conversations?limit=40', null);
+    if (viewMode !== 'history') return;
+    const items = r && r.ok && Array.isArray(r.items) ? r.items : [];
+    const projName = (id) => (ctx.projects.find((p) => p.id === id) || {}).name || id;
+    const rows = items.map((s) => {
+      const where = s.project ? '项目 · ' + projName(s.project) : (SCOPE_LABELS[s.scope] || '全域');
+      const isCur = conversation && conversation.id === s.id;
+      return h('div', { class: 'clippy-hist-row' + (isCur ? ' is-current' : '') },
+        h('button', {
+          class: 'clippy-hist-open',
+          type: 'button',
+          title: s.lastQ ? '最近一问：' + s.lastQ : '',
+          onclick: () => openConversation(s.id),
+        },
+          h('span', { class: 'clippy-hist-title', text: (isCur ? '● ' : '') + (s.title || '（无标题）') }),
+          h('span', { class: 'clippy-hist-meta', text: `${where} · ${s.turns} 轮 · ${relTime(s.updated)}` }),
+          s.lastHeadline ? h('span', { class: 'clippy-hist-last', text: s.lastHeadline }) : null
+        ),
+        h('button', {
+          class: 'clippy-hist-del',
+          type: 'button',
+          title: '删除这个会话',
+          text: '🗑',
+          onclick: () => { if (confirm(`删除会话「${s.title || '无标题'}」？删除后无法恢复。`)) deleteConversation(s.id); },
+        })
+      );
+    });
+    bodyArea.replaceChildren(...[
+      head,
+      notice ? h('div', { class: 'clippy-err', text: notice }) : null,
+      rows.length
+        ? h('div', { class: 'clippy-hist-list' }, ...rows)
+        : h('p', { class: 'clippy-muted-note', text: r ? '还没有保存的会话。提问后会自动保存在这里，刷新页面或换电脑也能接着聊。' : '历史会话读取失败，请稍后重试。' }),
+    ].filter(Boolean));
+  }
 
   async function runSlash(rawCmd) {
     const cmd = String(rawCmd || '/help').trim();
@@ -691,7 +899,24 @@ function createClippyWidget() {
     viewMode = 'welcome';
     syncScopeUI();
     const { greet, starters } = welcomeConfigForScope();
+    const n = conversation ? conversation.turns.length : 0;
     bodyArea.replaceChildren(...[
+      n ? h('div', { class: 'clippy-conv-strip' },
+        h('span', { class: 'clippy-conv-strip-text', text: `当前会话「${conversation.title || '无标题'}」· ${n} 轮 · 继续提问会接上上下文` }),
+        h('span', { class: 'clippy-q-actions' },
+          h('button', {
+            class: 'clippy-back-btn',
+            type: 'button',
+            text: '看回答',
+            onclick: () => {
+              const last = conversation.turns[n - 1];
+              lastAnswer = { q: last.q, res: last.item, idx: n - 1 };
+              renderAnswer(last.item, last.q, n - 1);
+            },
+          }),
+          h('button', { class: 'clippy-back-btn', type: 'button', text: '＋ 新聊天', onclick: () => startNewChat() })
+        )
+      ) : null,
       ctx.changedCount > 0 && typeof ctx.onUpdateOverview === 'function' ? h('button', {
         class: 'clippy-update-alert',
         type: 'button',
@@ -788,17 +1013,57 @@ function createClippyWidget() {
     );
   }
 
-  function renderAnswer(res, askedQ) {
+  // Earlier turns of the active conversation, newest last; click to view that turn.
+  function renderTrail(idx) {
+    const turns = conversation ? conversation.turns : [];
+    if (turns.length < 2) return null;
+    const start = trailExpanded ? 0 : Math.max(0, turns.length - TRAIL_COLLAPSED);
+    return h('div', { class: 'clippy-trail' },
+      h('div', { class: 'clippy-trail-head' },
+        h('span', { text: `本会话共 ${turns.length} 轮` }),
+        start > 0 ? h('button', {
+          class: 'clippy-trail-more',
+          type: 'button',
+          text: `展开更早的 ${start} 轮`,
+          onclick: () => { trailExpanded = true; renderAnswer(lastAnswer.res, lastAnswer.q, lastAnswer.idx); },
+        }) : null
+      ),
+      ...turns.slice(start).map((t, k) => {
+        const i = start + k;
+        return h('button', {
+          class: 'clippy-trail-row' + (i === idx ? ' is-active' : ''),
+          type: 'button',
+          title: t.q,
+          onclick: () => {
+            lastAnswer = { q: t.q, res: t.item, idx: i };
+            renderAnswer(t.item, t.q, i);
+          },
+        },
+          h('span', { class: 'clippy-trail-n', text: String(i + 1) }),
+          h('span', { class: 'clippy-trail-q', text: t.q }),
+          t.item && t.item.headline ? h('span', { class: 'clippy-trail-a', text: '→ ' + t.item.headline }) : null
+        );
+      })
+    );
+  }
+
+  function renderAnswer(res, askedQ, idx = lastAnswer ? lastAnswer.idx : -1) {
     viewMode = 'answer';
     const locs = Array.isArray(res.locations) ? res.locations : [];
     const metrics = Array.isArray(res.key_results) ? res.key_results : [];
     const evs = Array.isArray(res.evidence) ? res.evidence : [];
     const followUps = Array.isArray(res.follow_ups) ? res.follow_ups : [];
-    const actions = Array.isArray(res.actions) ? res.actions : [];
+    const turn = conversation && idx >= 0 ? conversation.turns[idx] : null;
+    // Restored turns came from storage: re-offering their confirm cards could double-run an old action.
+    const stale = !!(turn && !turn.fresh);
+    const actions = Array.isArray(res.actions) && !stale ? res.actions : [];
+    const hiddenActions = stale && Array.isArray(res.actions) ? res.actions.length : 0;
+    const total = conversation ? conversation.turns.length : 0;
 
     bodyArea.replaceChildren(...[
+      renderTrail(idx),
       h('div', { class: 'clippy-q-echo' },
-        h('span', { text: '问：' + askedQ }),
+        h('span', { text: (total > 1 && idx >= 0 ? `第 ${idx + 1} 轮 · ` : '') + '问：' + askedQ }),
         h('button', {
           class: 'clippy-back-btn',
           type: 'button',
@@ -843,6 +1108,7 @@ function createClippyWidget() {
       renderPapersSection(res),
       renderRefsSection(res),
       renderActionCards(actions, { getCtx: () => ctx }),
+      hiddenActions ? h('p', { class: 'clippy-muted-note', text: `这一轮有 ${hiddenActions} 张历史动作预览卡，恢复会话时已隐藏，避免重复执行；如需执行请重新提问。` }) : null,
       evs.length ? h('div', { class: 'clippy-sec' },
         h('b', { text: '原文对话依据：' }),
         h('div', { class: 'clippy-ev-list' },
@@ -909,7 +1175,7 @@ function createClippyWidget() {
         project: ctx.project || '',
         question: q,
         scope: effectiveScope,
-        history,
+        conversationId: conversation ? conversation.id : '',
       });
       clearTimeout(thinkSwitch);
       busy = false;
@@ -928,10 +1194,21 @@ function createClippyWidget() {
         return;
       }
       const item = r.item;
-      history.push({ q, a: `${item.headline || ''} ${item.answer || ''}`.trim() });
-      if (history.length > 6) history = history.slice(-6);
-      lastAnswer = { q, res: item };
-      renderAnswer(item, q);
+      const meta = r.conversation || null;
+      // The server answers into the same conversation, or into a fresh one if ours was deleted elsewhere.
+      if (meta && (!conversation || conversation.id !== meta.id)) {
+        conversation = { id: meta.id, title: meta.title || q.slice(0, 40), project: meta.project || '', scope: meta.scope || effectiveScope, turns: [] };
+        trailExpanded = false;
+      }
+      if (conversation) {
+        conversation.turns.push({ q, item, fresh: true });
+        if (meta) Object.assign(conversation, { title: meta.title || conversation.title, project: meta.project || '', scope: meta.scope || conversation.scope });
+        rememberConversation(conversation.id);
+      }
+      convSeq++;
+      const idx = conversation ? conversation.turns.length - 1 : -1;
+      lastAnswer = { q, res: item, idx };
+      renderAnswer(item, q, idx);
       playOnce(item.mood || 'explain', 3500);
     } catch {
       clearTimeout(thinkSwitch);
@@ -963,10 +1240,9 @@ function createClippyWidget() {
     }
     syncProjectSelect();
     pillMonitor.refresh();
-    if (prevProject !== ctx.project) {
-      history = [];
-      lastAnswer = null;
-      if (balloonOpen && !busy && viewMode !== 'slash') renderWelcome();
+    if (prevProject !== ctx.project && ctx.project) {
+      // Before the first open, restoreConversationOnce() handles the bound project itself.
+      if (restoreTried) resumeLatestForProject(ctx.project);
     } else if (balloonOpen && !busy && viewMode === 'welcome') {
       renderWelcome();
     }
