@@ -130,7 +130,7 @@ test('ame-mesh tool bridge (MCP & CLI) communicates over local loopback to NAS m
     const taskTool = MCP_TOOLS.find((t) => t.name === 'mesh_task');
     assert.ok(taskTool);
     assert.deepEqual(taskTool.inputSchema.required, ['action']);
-    assert.deepEqual(taskTool.inputSchema.properties.action.enum, ['list', 'add', 'claim', 'update', 'remove']);
+    assert.deepEqual(taskTool.inputSchema.properties.action.enum, ['list', 'add', 'claim', 'update', 'remove', 'track_list', 'track_upsert', 'track_remove']);
     assert.deepEqual(taskTool.inputSchema.properties.status.enum, ['pending', 'in_progress', 'review', 'done', 'blocked']);
 
     const channelTool = MCP_TOOLS.find((t) => t.name === 'mesh_channel');

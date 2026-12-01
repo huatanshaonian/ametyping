@@ -45,6 +45,7 @@ function createMeshRoutes(ctx) {
     postBoard,
     readBoard,
     manageChannel,
+    manageTrack,
     manageTask,
     flushInbox,
     requestTransfer,
@@ -265,6 +266,12 @@ function createMeshRoutes(ctx) {
       json(res, 200, r);
       return true;
     }
+    if (p === '/api/mesh/track') {
+      const r = manageTrack(d);
+      if (r.ok) audit('mesh-track', ip, String(d.action || ''), String(d.trackId || d.id || d.name || '').slice(0, 40));
+      json(res, 200, r);
+      return true;
+    }
     if (p === '/api/mesh/worktree-check') {
       const r = await checkNodeWorktree(d.projectId, d.nodeId);
       json(res, 200, r);
@@ -468,6 +475,8 @@ function createMeshRoutes(ctx) {
             ...(out.msg ? { msg: out.msg } : {}),
             ...(pid ? { projectId: pid } : {}),
             ...(out.task ? { task: out.task } : {}),
+            ...(out.track ? { track: out.track } : {}),
+            ...(Array.isArray(out.tracks) ? { tracks: out.tracks } : {}),
             ...(Array.isArray(out.unlockedTasks) && out.unlockedTasks.length ? { unlockedTasks: out.unlockedTasks } : {}),
           };
         } else if (out.project) {
@@ -540,6 +549,10 @@ function createMeshRoutes(ctx) {
       }
       if (op === 'channel') {
         const r = manageChannel({ ...d, fromNodeId: d.fromNodeId || callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
+        return reply(r);
+      }
+      if (op === 'track') {
+        const r = manageTrack({ ...d, fromNodeId: d.fromNodeId || callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
         return reply(r);
       }
       if (op === 'workspace') {

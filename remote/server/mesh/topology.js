@@ -210,6 +210,63 @@ function createMeshTopology(ctx) {
     return null;
   }
 
+  function normalizeTrackId(raw) {
+    const s = cleanStr(raw, 32).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    return s || 'main';
+  }
+
+  function normalizeTracks(proj) {
+    const nodes = proj.nodes || [];
+    const masterNode = nodes.find((n) => n.role === 'master') || null;
+    const rawTracks = Array.isArray(proj.tracks) ? proj.tracks : [];
+    const byId = new Map();
+    for (let i = 0; i < rawTracks.length; i++) {
+      const tr = rawTracks[i];
+      if (!tr || typeof tr !== 'object') continue;
+      const id = normalizeTrackId(tr.id || tr.name);
+      if (byId.has(id)) continue;
+      byId.set(id, {
+        id,
+        name: cleanStr(tr.name, 48) || (id === 'main' ? '主线' : id),
+        leadNodeId: cleanStr(tr.leadNodeId, 60) || (id === 'main' && masterNode ? masterNode.id : ''),
+        channel: cleanStr(tr.channel, 40) || id,
+        desc: cleanStr(tr.desc, 200),
+        order: Number.isFinite(tr.order) ? tr.order : (id === 'main' ? 0 : i + 1),
+        createdAt: tr.createdAt || proj.createdAt || Date.now(),
+      });
+    }
+    if (!byId.has('main')) {
+      byId.set('main', {
+        id: 'main',
+        name: '主线',
+        leadNodeId: masterNode ? masterNode.id : '',
+        channel: 'main',
+        desc: '项目主控推进主线',
+        order: 0,
+        createdAt: proj.createdAt || Date.now(),
+      });
+    }
+    for (const t of proj.tasks || []) {
+      const tid = normalizeTrackId(t && t.track);
+      if (!byId.has(tid)) {
+        byId.set(tid, {
+          id: tid,
+          name: tid === 'main' ? '主线' : tid,
+          leadNodeId: '',
+          channel: tid,
+          desc: '',
+          order: byId.size,
+          createdAt: (t && t.createdAt) || Date.now(),
+        });
+      }
+    }
+    return [...byId.values()].sort((a, b) => {
+      if (a.id === 'main') return -1;
+      if (b.id === 'main') return 1;
+      return (a.order - b.order) || (a.createdAt - b.createdAt);
+    });
+  }
+
   function enrichProject(proj) {
     const workspaces = (proj.workspaces || []).map((w) => {
       const cat = fsCatalog ? fsCatalog.get(w.machine, w.path) : null;
@@ -239,6 +296,7 @@ function createMeshTopology(ctx) {
       ...proj,
       workspaces,
       nodes,
+      tracks: normalizeTracks(proj),
       tasks: proj.tasks || [],
       channels: board.getChannels(proj.id),
       boardSeq: board.latestSeq(proj.id),
@@ -504,6 +562,7 @@ function createMeshTopology(ctx) {
         workspacesLocked: !!d.workspacesLocked,
         nodes: [],
         edges: [],
+        tracks: [],
         tasks: [],
         transfers: [],
         triggers: [],
@@ -513,6 +572,7 @@ function createMeshTopology(ctx) {
       };
       data.projects.unshift(proj);
     } else {
+      if (!Array.isArray(proj.tracks)) proj.tracks = [];
       if (!Array.isArray(proj.tasks)) proj.tasks = [];
       if (name) proj.name = name;
       if (typeof d.desc === 'string') proj.desc = cleanStr(d.desc, 500);

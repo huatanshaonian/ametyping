@@ -59,13 +59,20 @@ description: >
 - 派单前先读入口文件、公共数据结构、IPC/RPC 协议或文件格式定义；
 - 把字段名、函数签名、目录路径、输出格式写死在 `mesh_spawn` 的 `goal` / `prompt` / `stopCondition` 里，禁止让下游节点自由发挥架构设计。
 
-### ② 用 `mesh_task` 建表并切出无碰撞 `boundaries`
-- 用 `mesh_task(action="add", blockedBy=[...])` 显式建出任务依赖图，下游由服务端在前置任务 `done` 时确定性自动解锁；
+### ② 用 `mesh_task` 建推进泳道并切出无碰撞 `boundaries`（仅 Master 模式）
+- **克制原则（零额外废话）**：仅在用户明确开启协同/大项目（由你担任 Master）时才建任务表；普通单线项目直接用默认 `main` 泳道，填好 `phase`（阶段列，如 `Phase 1 · 接口基准`）和 `blockedBy` 即可自动生成「推进泳道」图，**不要为小任务强行拆子泳道**。
+- **子项目泳道（按需启用）**：仅当存在“本身相对独立、内部多轮试错需要独立黑板频道隔绝噪音、但关键节点与主线任务有关联”的子模块时，由 Master 调用 `mesh_task(action="track_upsert", trackId="sub-xxx", name="...", leadNodeId="...")` 开子泳道：
+  - 服务端会自动创建同名黑板频道并**仅订阅 `leadNodeId`（绝不订阅主 Master）**；
+  - 子泳道内部日常交流与同轨解锁全留在子频道，不打扰主 Master；当子泳道任务**跨泳道解锁主线任务**（`blockedBy` 指向子泳道任务 ID）、**`milestone=true` 关键节点达成**或状态变为 **`blocked`** 时，服务端自动在 `main` 频道发帖并 `@master` 唤醒主控。
 - 为每个并行作者划定**互不重叠的文件/目录白名单 `boundaries`**（完全由 Master 自动拆分配置，无需向用户请求审批），并附带编号的 **`doneWhen`** 与必跑的 **`checks`**；
 - 同机同仓库需要多作者并发改代码时，按需启用隔离工作区；清理前先检查未合提交。
 
 ```text
-mesh_task(action="add", title="...", ownerNodeId="worker-a", blockedBy=["task_0"],
+# 按需建子项目泳道（普通单线项目跳过此步）
+mesh_task(action="track_upsert", trackId="sub-solver", name="GPU 求解器子项目", leadNodeId="lead-solver")
+# 建任务并挂靠泳道、阶段与跨轨依赖
+mesh_task(action="add", taskId="M3", title="全机耦合联调", track="main", phase="Phase 3 · 耦合联调",
+  milestone=true, ownerNodeId="worker-a", blockedBy=["M2", "S2"],
   boundaries=["remote/server/foo.js"], doneWhen=["1. 单测全绿"], checks=["node --test ..."])
 ```
 

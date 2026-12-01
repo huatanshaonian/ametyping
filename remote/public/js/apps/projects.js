@@ -13,6 +13,7 @@ import * as mesh from '../mesh.js';
 import * as catalog from '../fs-catalog.js';
 import { confirmBox, askText } from '../dialog.js';
 import { researchTab } from './project-research.js';
+import { createRoadmapView } from './proj-roadmap.js';
 import { createBoardTab } from './proj-board.js';
 import { createTopologyView } from './proj-topo.js';
 import { renderNodeCard, renderVfsTab, renderEventsTab } from './proj-panels.js';
@@ -62,7 +63,9 @@ function mount(initialProjectId, initialOpts = {}) {
   let activeTab = normalizeTab(initialOpts.tab || (initialOpts.node ? 'topo' : initialOpts.seq ? 'board' : 'research'));
   let pendingNode = initialOpts.node || null;
   let pendingSeq = initialOpts.seq || null;
+  let pendingChannel = initialOpts.channel || null;
   let researchView = null;
+  let roadmapView = null;
   let boardView = null;
   let topoView = null;
   let expandedTreeKey = null;
@@ -73,7 +76,7 @@ function mount(initialProjectId, initialOpts = {}) {
 
   function normalizeTab(t) {
     if (t === 'xfer') return 'vfs';
-    return ['research', 'board', 'topo', 'vfs', 'events'].includes(t) ? t : 'research';
+    return ['research', 'roadmap', 'board', 'topo', 'vfs', 'events'].includes(t) ? t : 'research';
   }
 
   async function refreshAuxStats() {
@@ -173,11 +176,15 @@ function mount(initialProjectId, initialOpts = {}) {
 
   function renderTabs(proj) {
     const reviewCount = (proj.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
-    const taskCount = (proj.tasks || []).length;
+    const tasks = proj.tasks || [];
+    const taskCount = tasks.length;
+    const doneCount = tasks.filter((t) => t.status === 'done').length;
+    const roadmapSuffix = taskCount ? ` (${doneCount}/${taskCount})` : '';
     const boardSuffix = proj.boardSeq ? ` (#${proj.boardSeq})` : (taskCount ? ` (${taskCount})` : '');
     const vfsSuffix = ` (${(proj.workspaces || []).length})`;
     const tabs = [
       ['research', '研究与计算', icon('magnifying_glass', true), ''],
+      ['roadmap', '推进泳道', icon('tree', true), roadmapSuffix],
       ['board', '黑板与任务', icon('notepad_file', true), boardSuffix],
       ['topo', '协同拓扑与契约', icon('projects', true), reviewCount ? ` (${reviewCount})` : ''],
       ['vfs', '跨机目录与权限', icon('tree', true), vfsSuffix],
@@ -254,6 +261,7 @@ function mount(initialProjectId, initialOpts = {}) {
   function renderMain() {
     const proj = currentProject();
     if (researchView && (!proj || activeTab !== 'research' || researchView.projectId !== proj.id)) { researchView.destroy(); researchView = null; }
+    if (roadmapView && (!proj || activeTab !== 'roadmap' || roadmapView.projectId !== proj.id)) { roadmapView.destroy(); roadmapView = null; }
     if (boardView && (!proj || activeTab !== 'board' || boardView.projectId !== proj.id)) { boardView.destroy(); boardView = null; }
     if (topoView && (!proj || activeTab !== 'topo' || topoView.projectId !== proj.id)) { topoView.destroy(); topoView = null; }
     if (!proj) {
@@ -266,12 +274,31 @@ function mount(initialProjectId, initialOpts = {}) {
     renderTabs(proj);
     if (activeTab === 'research') {
       if (!researchView) { researchView = researchTab(proj); mainBody.replaceChildren(researchView.root); }
+    } else if (activeTab === 'roadmap') {
+      if (!roadmapView) {
+        roadmapView = createRoadmapView(proj, {
+          say,
+          onOpenChannel: (ch) => {
+            pendingChannel = ch;
+            activeTab = 'board';
+            renderMain();
+          },
+        });
+        mainBody.replaceChildren(roadmapView.root);
+      } else {
+        roadmapView.update(proj);
+      }
     } else if (activeTab === 'board') {
       if (!boardView) {
         boardView = createBoardTab(proj, { say, boardDrafts });
         mainBody.replaceChildren(boardView.root);
       } else {
         boardView.update(proj);
+      }
+      if (pendingChannel) {
+        const ch = pendingChannel;
+        pendingChannel = null;
+        if (typeof boardView.switchChannel === 'function') boardView.switchChannel(ch);
       }
       if (pendingSeq != null) {
         const s = pendingSeq;
@@ -339,6 +366,7 @@ function mount(initialProjectId, initialOpts = {}) {
       destroyed = true;
       clearInterval(auxTimer);
       if (researchView) researchView.destroy();
+      if (roadmapView) roadmapView.destroy();
       if (boardView) boardView.destroy();
       if (topoView) topoView.destroy();
       offMesh();

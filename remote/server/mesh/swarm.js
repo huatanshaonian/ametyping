@@ -645,6 +645,140 @@ function createMeshSwarm(ctx) {
     return { ok: false, msg: '未知的 channel 操作：' + action };
   }
 
+  function sanitizeTrackId(raw) {
+    const s = cleanStr(raw, 32).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    return s || '';
+  }
+
+  function ensureTrackRecord(proj, trackId, opts = {}) {
+    proj.tracks = Array.isArray(proj.tracks) ? proj.tracks : [];
+    const id = sanitizeTrackId(trackId) || 'main';
+    let tr = proj.tracks.find((x) => x && x.id === id);
+    if (!tr) {
+      tr = {
+        id,
+        name: cleanStr(opts.name, 48) || (id === 'main' ? '主线' : id),
+        leadNodeId: cleanStr(opts.leadNodeId, 60),
+        channel: cleanStr(opts.channel, 40) || id,
+        desc: cleanStr(opts.desc, 200),
+        order: Number.isFinite(opts.order) ? opts.order : (id === 'main' ? 0 : proj.tracks.length + 1),
+        createdAt: Date.now(),
+      };
+      proj.tracks.push(tr);
+    }
+    return tr;
+  }
+
+  function manageTrack(d = {}) {
+    const resolved = resolveCaller({
+      projectId: d.projectId,
+      nodeId: d.fromNodeId || d.nodeId,
+      machine: d.fromMachine || d.machine,
+      sessionId: d.fromSessionId || d.sessionId,
+      callerCwd: d.callerCwd || d.cwd,
+    });
+    const proj = resolved.project;
+    if (!proj) return { ok: false, msg: '找不到所属项目' };
+    proj.tracks = Array.isArray(proj.tracks) ? proj.tracks : [];
+    const action = cleanStr(d.action, 20) || 'list';
+
+    const resolveNodeRef = (raw) => {
+      const val = cleanStr(raw, 60);
+      if (!val) return '';
+      const matched = (proj.nodes || []).find((n) => n.id === val || n.alias === val);
+      return matched ? matched.id : val;
+    };
+
+    if (action === 'list') {
+      const ep = enrichProject(proj);
+      return { ok: true, tracks: ep.tracks, project: ep };
+    }
+
+    if (action === 'upsert' || action === 'add' || action === 'update') {
+      const rawId = sanitizeTrackId(d.trackId || d.id || d.channel || d.name);
+      const id = rawId || (d.name ? `sub-${Date.now().toString(36).slice(-4)}` : '');
+      if (!id) return { ok: false, msg: '泳道 ID 或名称不能为空' };
+      const existing = proj.tracks.find((x) => x && x.id === id);
+      const name = cleanStr(d.name, 48) || (existing ? existing.name : (id === 'main' ? '主线' : id));
+      const leadNodeId = typeof d.leadNodeId === 'string' ? resolveNodeRef(d.leadNodeId) : (existing ? existing.leadNodeId : '');
+      const rawCh = typeof d.channel === 'string' && d.channel.trim()
+        ? cleanStr(d.channel, 40).replace(/^#+/, '').toLowerCase()
+        : (existing ? existing.channel : id);
+      const channel = (id === 'main') ? 'main' : (rawCh || id);
+      const desc = typeof d.desc === 'string' ? cleanStr(d.desc, 200) : (existing ? existing.desc : '');
+      const order = Number.isFinite(d.order) ? d.order : (existing ? existing.order : (id === 'main' ? 0 : proj.tracks.length + 1));
+
+      if (existing) {
+        existing.name = name;
+        existing.leadNodeId = leadNodeId;
+        existing.channel = channel;
+        existing.desc = desc;
+        existing.order = order;
+      } else {
+        if (proj.tracks.length >= 24) return { ok: false, msg: '项目泳道数量已达上限 (24)' };
+        proj.tracks.push({ id, name, leadNodeId, channel, desc, order, createdAt: Date.now() });
+      }
+
+      // 子泳道自动建立同名黑板频道，并仅订阅小队长（绝不自动订阅主 Master）
+      if (id !== 'main' && channel && channel !== 'main' && /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,32}$/.test(channel)) {
+        const chList = board.getChannels(proj.id);
+        const hasCh = chList.some((c) => String(c.name || '').toLowerCase() === channel && !c.archived);
+        if (!hasCh) {
+          board.append(proj.id, {
+            channel,
+            kind: 'control',
+            agent: '泳道管理',
+            nodeId: null,
+            text: `[频道控制] 创建子泳道频道 #${channel}（${name}）`,
+            control: { op: 'channel_create', channel, desc: desc || `子项目泳道：${name}` },
+          });
+        }
+        if (leadNodeId) {
+          const leadNode = (proj.nodes || []).find((n) => n.id === leadNodeId);
+          if (!leadNode || leadNode.role !== 'master') {
+            const chObj = board.getChannels(proj.id).find((c) => String(c.name || '').toLowerCase() === channel);
+            const alreadySub = chObj && Array.isArray(chObj.subscribers) && chObj.subscribers.includes(leadNodeId);
+            if (!alreadySub) {
+              board.append(proj.id, {
+                channel,
+                kind: 'control',
+                agent: '泳道管理',
+                nodeId: null,
+                text: `[频道控制] 子泳道负责人 ${leadNodeId} 自动订阅频道 #${channel}`,
+                control: { op: 'channel_subscribe', channel, nodeId: leadNodeId },
+              });
+            }
+          }
+        }
+      }
+
+      save();
+      const ep = enrichProject(proj);
+      return { ok: true, track: ep.tracks.find((x) => x.id === id), tracks: ep.tracks, project: ep };
+    }
+
+    if (action === 'remove') {
+      const id = sanitizeTrackId(d.trackId || d.id);
+      if (!id || id === 'main') return { ok: false, msg: '默认主线泳道 main 不可删除' };
+      const before = proj.tracks.length;
+      proj.tracks = proj.tracks.filter((x) => x && x.id !== id);
+      for (const t of proj.tasks || []) {
+        if ((t.track || 'main') === id) {
+          t.track = 'main';
+          t.updatedAt = Date.now();
+        }
+      }
+      if (proj.tracks.length === before && !(proj.tasks || []).some((t) => t.track === id)) {
+        // Still save in case tasks were migrated
+      }
+      save();
+      const ep = enrichProject(proj);
+      return { ok: true, tracks: ep.tracks, project: ep };
+    }
+
+    return { ok: false, msg: '未知的 track 操作：' + action };
+  }
+
   async function manageTask(d = {}) {
     const resolved = resolveCaller({
       projectId: d.projectId,
@@ -665,8 +799,12 @@ function createMeshSwarm(ctx) {
       return matched ? matched.id : val;
     };
 
+    if (action === 'track_list') return manageTrack({ ...d, action: 'list' });
+    if (action === 'track_upsert') return manageTrack({ ...d, action: 'upsert' });
+    if (action === 'track_remove') return manageTrack({ ...d, action: 'remove' });
+
     if (action === 'list') {
-      return { ok: true, tasks: proj.tasks, project: enrichProject(proj) };
+      return { ok: true, tasks: proj.tasks, tracks: enrichProject(proj).tracks, project: enrichProject(proj) };
     }
 
     if (action === 'add') {
@@ -674,10 +812,15 @@ function createMeshSwarm(ctx) {
       if (!title) return { ok: false, msg: '任务标题不能为空' };
       if (proj.tasks.length >= 200) return { ok: false, msg: '项目任务数量已达上限 (200)' };
       const now = Date.now();
+      const trackId = sanitizeTrackId(d.track) || 'main';
+      if (trackId !== 'main') ensureTrackRecord(proj, trackId);
       const task = {
         id: cleanStr(d.taskId || d.id, 40) || idGen('task'),
         title,
         desc: cleanStr(d.desc, 2000),
+        track: trackId,
+        phase: cleanStr(d.phase, 60),
+        milestone: Boolean(d.milestone),
         ownerNodeId: resolveOwnerId(d.ownerNodeId),
         status: ['pending', 'in_progress', 'review', 'done', 'blocked'].includes(d.status) ? d.status : 'pending',
         blockedBy: normalizeStrArray(d.blockedBy, 20, 40),
@@ -720,6 +863,13 @@ function createMeshSwarm(ctx) {
       const prevStatus = task.status;
       if (typeof d.title === 'string' && d.title.trim()) task.title = cleanStr(d.title, 200);
       if (typeof d.desc === 'string') task.desc = cleanStr(d.desc, 2000);
+      if (typeof d.track === 'string') {
+        const nextTrack = sanitizeTrackId(d.track) || 'main';
+        task.track = nextTrack;
+        if (nextTrack !== 'main') ensureTrackRecord(proj, nextTrack);
+      }
+      if (typeof d.phase === 'string') task.phase = cleanStr(d.phase, 60);
+      if (typeof d.milestone === 'boolean') task.milestone = d.milestone;
       if (typeof d.ownerNodeId === 'string') task.ownerNodeId = resolveOwnerId(d.ownerNodeId);
       if (['pending', 'in_progress', 'review', 'done', 'blocked'].includes(d.status)) task.status = d.status;
       if (Array.isArray(d.blockedBy)) task.blockedBy = normalizeStrArray(d.blockedBy, 20, 40);
@@ -733,7 +883,14 @@ function createMeshSwarm(ctx) {
       task.updatedAt = Date.now();
       save();
 
+      const epTracks = enrichProject(proj).tracks || [];
+      const findTrack = (tid) => epTracks.find((x) => x.id === (tid || 'main')) || null;
+      const srcTrackId = task.track || 'main';
+      const srcTrack = findTrack(srcTrackId);
+      const masterNode = (proj.nodes || []).find((n) => n.role === 'master') || null;
       const unlockedTasks = [];
+      let notifiedMasterOnMain = false;
+
       if (prevStatus !== 'done' && task.status === 'done') {
         for (const t of proj.tasks) {
           if (t.status !== 'pending' || !Array.isArray(t.blockedBy) || !t.blockedBy.includes(task.id)) continue;
@@ -742,18 +899,53 @@ function createMeshSwarm(ctx) {
             return dep && dep.status === 'done';
           });
           if (allDepsDone) {
-            const ownerNode = (t.ownerNodeId && proj.nodes.find((n) => n.id === t.ownerNodeId || n.alias === t.ownerNodeId)) ||
-              proj.nodes.find((n) => n.role === 'master') || null;
+            const dstTrackId = t.track || 'main';
+            const dstTrack = findTrack(dstTrackId);
+            const isCrossTrack = srcTrackId !== dstTrackId;
+            const targetChannel = dstTrackId === 'main' ? 'main' : ((dstTrack && dstTrack.channel) || dstTrackId);
+            const leadNode = dstTrack && dstTrack.leadNodeId
+              ? (proj.nodes || []).find((n) => n.id === dstTrack.leadNodeId || n.alias === dstTrack.leadNodeId)
+              : null;
+            const ownerNode = (t.ownerNodeId && (proj.nodes || []).find((n) => n.id === t.ownerNodeId || n.alias === t.ownerNodeId)) ||
+              (dstTrackId === 'main' ? masterNode : (leadNode || masterNode)) || null;
             const prefix = ownerNode ? `${mentionTokenOf(ownerNode)} ` : '';
+            const crossNote = isCrossTrack
+              ? `[跨泳道解锁] 泳道「${(srcTrack && srcTrack.name) || srcTrackId}」的前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。`
+              : `前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。`;
             await postBoard({
               projectId: proj.id,
+              channel: targetChannel,
               agent: '任务调度',
               kind: 'task',
-              text: `${prefix}前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。`,
+              text: `${prefix}${crossNote}`,
             });
+            if (targetChannel === 'main' && masterNode && ownerNode && ownerNode.id === masterNode.id) {
+              notifiedMasterOnMain = true;
+            }
             unlockedTasks.push(t);
           }
         }
+        // 子泳道的关键里程碑完成时，自动向主线汇报（不依赖是否有下游任务）
+        if (srcTrackId !== 'main' && task.milestone && !notifiedMasterOnMain) {
+          const masterPrefix = masterNode ? `${mentionTokenOf(masterNode)} ` : '';
+          await postBoard({
+            projectId: proj.id,
+            channel: 'main',
+            agent: '任务调度',
+            kind: 'task',
+            text: `${masterPrefix}[里程碑达成] 子泳道「${(srcTrack && srcTrack.name) || srcTrackId}」的关键节点 [${task.id}]「${task.title}」已完成。`,
+          });
+        }
+      } else if (prevStatus !== 'blocked' && task.status === 'blocked' && srcTrackId !== 'main') {
+        // 子泳道任务受阻时自动向主线呼救
+        const masterPrefix = masterNode ? `${mentionTokenOf(masterNode)} ` : '';
+        await postBoard({
+          projectId: proj.id,
+          channel: 'main',
+          agent: '任务调度',
+          kind: 'task',
+          text: `${masterPrefix}[子泳道受阻] 泳道「${(srcTrack && srcTrack.name) || srcTrackId}」的任务 [${task.id}]「${task.title}」标记为受阻，请关注或介入协调。`,
+        });
       }
       return { ok: true, task, unlockedTasks, tasks: proj.tasks, project: enrichProject(proj) };
     }
@@ -944,8 +1136,12 @@ function createMeshSwarm(ctx) {
         };
       }
 
+      const leadSubTrack = (masterNode && masterNode.role !== 'master')
+        ? (enrichProject(proj).tracks || []).find((tr) => tr.id !== 'main' && tr.leadNodeId === masterNode.id)
+        : null;
+      const briefChannel = leadSubTrack ? (leadSubTrack.channel || leadSubTrack.id) : 'main';
       const briefEntry = board.append(proj.id, {
-        channel: 'main',
+        channel: briefChannel,
         kind: 'brief',
         agent: masterNode ? (masterNode.alias || masterNode.id) : '主控会话',
         nodeId: masterNode ? masterNode.id : null,
@@ -1429,14 +1625,24 @@ function createMeshSwarm(ctx) {
       ctx.watchdog.onNodeReport(proj.id, workerNode.id, workerNode.reviewStatus);
     }
 
-    const inEdge = proj.edges.find((e) => e.to === workerNode.id && e.type === 'master-worker');
+    const epTracks = enrichProject(proj).tracks || [];
+    const subLeadEdge = (proj.edges || []).find((e) => {
+      if (e.to !== workerNode.id || (e.type !== 'master-worker' && e.type !== 'handoff')) return false;
+      return epTracks.some((tr) => tr.id !== 'main' && tr.leadNodeId && tr.leadNodeId === e.from && tr.leadNodeId !== workerNode.id);
+    });
+    const subTrackForWorker = subLeadEdge
+      ? epTracks.find((tr) => tr.id !== 'main' && tr.leadNodeId === subLeadEdge.from)
+      : null;
+
+    const inEdge = subLeadEdge || proj.edges.find((e) => e.to === workerNode.id && e.type === 'master-worker');
     const masterNode = (inEdge && proj.nodes.find((n) => n.id === inEdge.from)) ||
       proj.nodes.find((n) => n.role === 'master' && n.id !== workerNode.id);
+    const reportChannel = subTrackForWorker ? (subTrackForWorker.channel || subTrackForWorker.id) : 'main';
 
     const masterTag = masterNode ? (masterNode.alias || masterNode.id) : '';
     const statusTag = workerNode.reviewStatus === 'blocked' ? '[blocked]' : '[done]';
     const entry = board.append(proj.id, {
-      channel: 'main',
+      channel: reportChannel,
       kind: 'report',
       agent: workerNode.alias || workerNode.id,
       nodeId: workerNode.id,
@@ -1816,6 +2022,7 @@ function createMeshSwarm(ctx) {
     postBoard,
     readBoard,
     manageChannel,
+    manageTrack,
     manageTask,
     spawnWorker,
     checkNodeWorktree,

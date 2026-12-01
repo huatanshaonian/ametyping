@@ -3,69 +3,10 @@ import { h, ago } from '../util.js';
 import * as mesh from '../mesh.js';
 import { askText } from '../dialog.js';
 import { TASK_STATUSES, BOARD_KINDS, BOARD_KIND_LABELS, renderPostBody, formatAuditMessage } from './proj-const.js';
+import { openTaskEditDialog } from './proj-roadmap.js';
 
 export function openNewTaskDialog(proj, { say }) {
-  const nodes = proj.nodes || [];
-  const existingTasks = proj.tasks || [];
-  const titleIn = h('input', { class: 'field', type: 'text', placeholder: '例如：修复导出脚本中英混排字形映射' });
-  const ownerSel = h('select', { class: 'field' },
-    h('option', { value: '', text: '（暂不指派，放入待认领队列）' }),
-    ...nodes.map((n) => h('option', { value: n.id, text: `${n.alias || n.label || n.id} (${n.machine} · ${n.role || 'worker'})` }))
-  );
-  const blockedIn = h('input', {
-    class: 'field',
-    type: 'text',
-    placeholder: existingTasks.length
-      ? `可选，逗号分隔前置任务 ID，如 ${existingTasks.slice(0, 2).map((t) => t.id).join(', ')}`
-      : '可选，逗号分隔前置任务 ID，如 task_1, task_2',
-  });
-  const boundIn = h('textarea', {
-    class: 'field xnote-ta',
-    rows: 2,
-    placeholder: '可选，逗号或换行分隔允许修改的文件/目录边界，如 remote/public/js/mesh.js',
-  });
-
-  const done = () => wrap.remove();
-  const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
-    h('div', { class: 'dlgt' }, h('span', { text: '新建共享任务' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
-    h('div', { class: 'dlgb' },
-      h('label', { class: 'xnote-lbl', text: '任务标题：' }),
-      titleIn,
-      h('label', { class: 'xnote-lbl', text: '负责节点：' }),
-      ownerSel,
-      h('label', { class: 'xnote-lbl', text: '前置依赖 (blockedBy)：' }),
-      blockedIn,
-      h('label', { class: 'xnote-lbl', text: '文件边界 (boundaries)：' }),
-      boundIn,
-      h('div', { class: 'dlga' },
-        h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
-        h('button', { class: 'btn go', type: 'submit', text: '创建任务' })
-      )
-    )
-  );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const title = titleIn.value.trim();
-    if (!title) { titleIn.focus(); return; }
-    const blockedBy = blockedIn.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-    const boundaries = boundIn.value.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean);
-    done();
-    say('正在创建共享任务…');
-    const r = await mesh.task({
-      action: 'add',
-      projectId: proj.id,
-      title,
-      ownerNodeId: ownerSel.value || '',
-      blockedBy,
-      boundaries,
-    });
-    say(r.ok ? '已创建共享任务' : (r.msg || '创建任务失败'));
-  });
-  form.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
-  const wrap = h('div', { class: 'dlg' }, form);
-  wrap.addEventListener('pointerdown', (e) => { if (e.target === wrap) done(); });
-  document.body.append(wrap);
-  titleIn.focus();
+  return openTaskEditDialog(proj, null, { say });
 }
 
 export function createBoardTab(proj, { say, boardDrafts }) {
@@ -417,6 +358,17 @@ export function createBoardTab(proj, { say, boardDrafts }) {
     jumpToSeq(seqNum) {
       if (loading && !entries.length) { pendingSeq = seqNum; return; }
       jumpToSeq(seqNum);
+    },
+    switchChannel(chName) {
+      const target = String(chName || '').trim().toLowerCase();
+      if (!target || target === activeChannel) return;
+      const channels = getChannels(curProj);
+      if (channels.some((c) => String(c.name || '').toLowerCase() === target)) {
+        activeChannel = target;
+        entries = [];
+        renderChannels(curProj);
+        loadBoard();
+      }
     },
     update(nextProj) {
       curProj = nextProj;

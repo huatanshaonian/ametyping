@@ -194,6 +194,7 @@ function createMesh({
     postBoard: ctx.postBoard,
     readBoard: ctx.readBoard,
     manageTask: ctx.manageTask,
+    manageTrack: ctx.manageTrack,
     manageChannel: ctx.manageChannel,
     checkNodeWorktree: ctx.checkNodeWorktree,
     removeNodeWorktree: ctx.removeNodeWorktree,
