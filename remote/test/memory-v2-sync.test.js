@@ -169,17 +169,19 @@ describe('memory-v2 sync & tier routing', () => {
 });
 
 describe('readL1BriefIfMain', () => {
-  it('skips L1 in minimal mode or mesh worker, and reads global + project briefs for main sessions', () => {
+  it('disables startup L1 injection by default (on-demand via MCP) and supports explicit opt-in with AME_MEMORY_AUTO_BRIEF=1', () => {
     const tmp = mkTmp('ame-l1-');
     const briefsDir = path.join(tmp, '.ametyping', 'memory', 'briefs');
     fs.mkdirSync(briefsDir, { recursive: true });
     fs.writeFileSync(path.join(briefsDir, 'global.md'), 'GLOBAL_BRIEF', 'utf8');
     fs.writeFileSync(path.join(briefsDir, 'proj_x.md'), 'PROJ_BRIEF', 'utf8');
 
-    assert.equal(readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: { AME_MEMORY_MODE: 'minimal' } }), '');
-    assert.equal(readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: { AME_MESH_WORKER: '1' } }), '');
+    // Default: no startup injection to avoid context pollution
+    assert.equal(readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: {} }), '');
+    assert.equal(readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: { AME_MEMORY_AUTO_BRIEF: '1', AME_MEMORY_MODE: 'minimal' } }), '');
+    assert.equal(readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: { AME_MEMORY_AUTO_BRIEF: '1', AME_MESH_WORKER: '1' } }), '');
 
-    const full = readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: {} });
+    const full = readL1BriefIfMain({ home: tmp, projectId: 'proj_x', env: { AME_MEMORY_AUTO_BRIEF: '1' } });
     assert.ok(full.includes('GLOBAL_BRIEF'));
     assert.ok(full.includes('PROJ_BRIEF'));
   });

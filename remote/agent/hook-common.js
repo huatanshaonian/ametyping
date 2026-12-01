@@ -187,9 +187,11 @@ function runJsonHook({
   }
 }
 
-// Read L1 session briefs for main interactive sessions; minimal mode and mesh workers skip L1.
+// L1 session briefs are on-demand via windose-memory MCP (memory_brief) by default to avoid context pollution.
+// Opt in to startup injection only when AME_MEMORY_AUTO_BRIEF=1 is explicitly set (still skipped in minimal/worker mode).
 function readL1BriefIfMain({ home = os.homedir(), cwd = '', projectId = '', env = process.env } = {}) {
   const e = env || process.env;
+  if (e.AME_MEMORY_AUTO_BRIEF !== '1') return '';
   if (e.AME_MEMORY_MODE === 'minimal' || e.AME_MESH_WORKER === '1') return '';
   const memRoot = path.join(home, '.ametyping', 'memory');
   const briefsDir = path.join(memRoot, 'briefs');

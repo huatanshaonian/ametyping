@@ -336,7 +336,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       budget+=b;
     }
     const existingRefs=[];
-    for(const m of memory.list().filter(x=>x.enabled)){
+    for(const m of memory.list().filter(x=>x.enabled&&(x.tier||'rule')!=='brief')){
       const b=Buffer.byteLength(m.body||'');
       if(chosenSources.length+existingRefs.length>=100||budget+b>300000)break;
       existingRefs.push({kind:'memory',id:m.id,revision:m.revision});
