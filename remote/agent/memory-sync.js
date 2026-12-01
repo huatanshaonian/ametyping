@@ -154,9 +154,17 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     const results=[];
     const retire=async(file,target)=>{
       try{
+        let st=null;try{st=fs.lstatSync(file);}catch(e){if(e.code!=='ENOENT'&&e.code!=='ENOTDIR')throw e;}
+        if(!st){
+          if(state.files[file]){delete state.files[file];atomic(stateFile,JSON.stringify(state));}
+          send({t:'memory-applied',target:'retired:'+file,revision:'',ok:true,msg:''});
+          return true;
+        }
         if(target!=='global')await folder(path.dirname(file));
         else if(!sources().some(s=>s.file===file))throw Error('不在已知全局记忆入口内');
-        if(fs.existsSync(file))update(file,'');return true;
+        update(file,'');
+        send({t:'memory-applied',target:'retired:'+file,revision:'',ok:true,msg:''});
+        return true;
       }catch(e){send({t:'memory-applied',target:'retired:'+file,revision:'',ok:false,msg:e.message});return false;}
     };
     // Explicitly adopted sources are retired only when their last observed content still matches.

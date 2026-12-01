@@ -257,8 +257,19 @@ test('agent writes every directory and expanded worktree, excludes generated fil
     // Rename: the same files now belong to the new ID and must stay written.
     await sync.handle(bundle('cem'));
     for(const d of [repo,wt,plain])assert.match(fs.readFileSync(path.join(d,'AGENTS.md'),'utf8'),/CEM-MANAGED/,d);
-    await sync.handle({t:'memory-bundle',machine:'box',projects:[],targets:[]});
-    for(const d of [repo,wt,plain])assert.equal(fs.readFileSync(path.join(d,'AGENTS.md'),'utf8'),'');
+    // Deleting a worktree directory on disk before retirement must retire cleanly without ENOENT conflict loops.
+    fs.rmSync(wt,{recursive:true,force:true});
+    const dirVault=temp(),v=openVault(dirVault),mem=createMemory(v);
+    try{
+      mem.deployed('box',{target:'retired:'+path.join(wt,'AGENTS.md'),revision:'',ok:false,msg:'找不到这个文件或文件夹'});
+      assert.equal(mem.deployments().filter(x=>x.target.startsWith('retired:')).length,1);
+      await sync.handle({t:'memory-bundle',machine:'box',projects:[],targets:[]});
+      for(const msg of sent.filter(x=>x.t==='memory-applied'&&String(x.target).startsWith('retired:')))mem.deployed('box',msg);
+      assert.equal(mem.deployments().filter(x=>x.target.startsWith('retired:')).length,0);
+    }finally{v.close();fs.rmSync(dirVault,{recursive:true,force:true});}
+    assert.ok(!fs.existsSync(wt));
+    for(const d of [repo,plain])assert.equal(fs.readFileSync(path.join(d,'AGENTS.md'),'utf8'),'');
+    assert.ok(!sent.some(x=>x.t==='memory-applied'&&x.ok===false));
   }finally{fs.rmSync(home,{recursive:true,force:true});}
 });
 

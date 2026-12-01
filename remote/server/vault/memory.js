@@ -239,7 +239,12 @@ function createMemory(vault,{linked=()=>[]}={}){
       return list.length?list.map(x=>({id:p.id,name:p.name,mesh:p.mesh,...x})):[{id:p.id,name:p.name,mesh:p.mesh,machine:null,path:null,source:null}];
     }),
     deployments:()=>db.prepare('SELECT * FROM memory_deployments ORDER BY machine,target').all().map(x=>{let d=[];try{d=x.dirs?JSON.parse(x.dirs):[];}catch{}return {...x,dirs:d};}),
-    deployed:(machine,d)=>{if(typeof d.target==='string'&&typeof d.revision==='string')db.prepare('INSERT OR REPLACE INTO memory_deployments(machine,target,revision,status,detail,updated,dirs) VALUES(?,?,?,?,?,?,?)')
-      .run(machine,d.target.slice(0,200),d.revision.slice(0,64),d.ok?'applied':'conflict',String(d.msg||'').slice(0,500),Date.now(),dirReport(d.dirs));}};
+    deployed:(machine,d)=>{
+      if(typeof d.target!=='string'||typeof d.revision!=='string')return;
+      const t=d.target.slice(0,200);
+      if(d.ok&&t.startsWith('retired:')){db.prepare('DELETE FROM memory_deployments WHERE machine=? AND target=?').run(machine,t);return;}
+      db.prepare('INSERT OR REPLACE INTO memory_deployments(machine,target,revision,status,detail,updated,dirs) VALUES(?,?,?,?,?,?,?)')
+        .run(machine,t,d.revision.slice(0,64),d.ok?'applied':'conflict',String(d.msg||'').slice(0,500),Date.now(),dirReport(d.dirs));
+    }};
 }
 module.exports={createMemory,MAX,ID};

@@ -1,4 +1,4 @@
-# AmeTyping 一键安装（Windows）：糖糖桌宠 + 看板 agent + Claude Code hooks + 开机自启
+﻿# AmeTyping 一键安装（Windows）：糖糖桌宠 + 看板 agent + Claude Code hooks + 开机自启
 #
 # 运行（任选其一）：
 #   irm https://raw.githubusercontent.com/huatanshaonian/ametyping/main/install/install-windows.ps1 | iex
@@ -174,29 +174,51 @@ if ((Get-Command agy -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $e
 Step '开机自启（登录后在后台运行）'
 # the signed-in account as Windows names it (MACHINE\user): over SSH USERDOMAIN is WORKGROUP, which no account maps to
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$bootHeadless = $headless -and $isAdmin
+$interactivePrincipal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$principal = if ($bootHeadless) {
+  New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+} else {
+  $interactivePrincipal
+}
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-foreach ($t in 'AmeTyping Pet', 'AmeTyping Headless', 'AmeTyping Agent') {
+foreach ($t in 'AmeTyping Pet', 'AmeTyping Headless', 'AmeTyping Desktop Bridge', 'AmeTyping Agent') {
   if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask $t -ErrorAction SilentlyContinue; Unregister-ScheduledTask $t -Confirm:$false }
 }
 
-$t1 = New-ScheduledTaskTrigger -AtLogOn -User $user; $t1.Delay = 'PT15S'
+$t1Logon = New-ScheduledTaskTrigger -AtLogOn -User $user; $t1Logon.Delay = 'PT15S'
+$t1 = if ($bootHeadless) {
+  $t1Boot = New-ScheduledTaskTrigger -AtStartup; $t1Boot.Delay = 'PT15S'
+  @($t1Boot, $t1Logon)
+} else { $t1Logon }
 # (agent and headless service: started again within a minute when they stop)
 $settings2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 if ($headless) {
   $front = 'AmeTyping Headless'
   Register-ScheduledTask -TaskName $front -Description 'Ame 无头服务（代替糖糖桌宠接 hooks）' -Principal $principal -Settings $settings2 -Trigger $t1 `
     -Action (New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$(Join-Path $Dir 'headless\ame-headless-win.js')`"" -WorkingDirectory (Join-Path $Dir 'headless')) | Out-Null
+  if ($bootHeadless) {
+    $tHelper = New-ScheduledTaskTrigger -AtLogOn -User $user; $tHelper.Delay = 'PT10S'
+    Register-ScheduledTask -TaskName 'AmeTyping Desktop Bridge' -Description 'Ame 桌面终端桥接助手（跨 Session 转发控制台按键）' -Principal $interactivePrincipal -Settings $settings2 -Trigger $tHelper `
+      -Action (New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$(Join-Path $Dir 'headless\ame-headless-win.js')`" --desktop-helper" -WorkingDirectory (Join-Path $Dir 'headless')) | Out-Null
+  }
 } else {
   $front = 'AmeTyping Pet'
   $petExe = Join-Path $Dir 'app\node_modules\electron\dist\electron.exe'
-  Register-ScheduledTask -TaskName $front -Description '糖糖桌宠' -Principal $principal -Settings $settings -Trigger $t1 `
+  Register-ScheduledTask -TaskName $front -Description '糖糖桌宠' -Principal $principal -Settings $settings -Trigger $t1Logon `
     -Action (New-ScheduledTaskAction -Execute $petExe -Argument '.' -WorkingDirectory (Join-Path $Dir 'app')) | Out-Null
 }
-$t2 = New-ScheduledTaskTrigger -AtLogOn -User $user; $t2.Delay = 'PT20S'
+$t2Logon = New-ScheduledTaskTrigger -AtLogOn -User $user; $t2Logon.Delay = 'PT20S'
+$t2 = if ($bootHeadless) {
+  $t2Boot = New-ScheduledTaskTrigger -AtStartup; $t2Boot.Delay = 'PT20S'
+  @($t2Boot, $t2Logon)
+} else { $t2Logon }
 Register-ScheduledTask -TaskName 'AmeTyping Agent' -Description 'Ame 看板 agent' -Principal $principal -Settings $settings2 -Trigger $t2 `
   -Action (New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$(Join-Path $Dir 'remote\agent\agent.js')`"" -WorkingDirectory (Join-Path $Dir 'remote')) | Out-Null
-Start-ScheduledTask $front; Start-Sleep 5; Start-ScheduledTask 'AmeTyping Agent'; Start-Sleep 4
+Start-ScheduledTask $front
+if ($bootHeadless) { Start-ScheduledTask 'AmeTyping Desktop Bridge' -ErrorAction SilentlyContinue }
+Start-Sleep 5; Start-ScheduledTask 'AmeTyping Agent'; Start-Sleep 4
 
 $agentUp = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*agent\agent.js*'
 Step '完成'

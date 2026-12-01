@@ -6,7 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const bridge = require('../app/bridge');
+const baseBridge = require('../app/bridge');
 const { createPermissions } = require('../app/permissions');
 const { normalizeSession } = require('../app/session-source');
 const { createRemoteControl } = require('../app/remote-control');
@@ -15,6 +15,7 @@ const { lineage } = require('../app/running-sessions');
 const { CLAUDE_EXE, TERM_HOSTS, createLocator } = require('../app/session-locate');
 const { PERM_END, createControlGuard, createCliUpdateTracker } = require('../app/control-guard');
 const { createWinSessions } = require('./sessions-win');
+const { createDesktopBridgeRegistry, createRoutedBridge, startDesktopHelper } = require('./desktop-bridge');
 
 const PORT = +process.env.AME_PORT || 3940;
 const HOME = os.homedir();
@@ -27,6 +28,23 @@ function log(msg) {
     fs.appendFileSync(LOG, `${new Date().toISOString()} ${msg}\n`);
   } catch {}
 }
+
+if (process.argv.includes('--desktop-helper')) {
+  startDesktopHelper({ mainPort: PORT, home: HOME, baseBridge, log }).then((helper) => {
+    const quit = () => { helper.stop().finally(() => process.exit(0)); };
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, quit);
+  }).catch((e) => { log('desktop-helper 启动失败：' + e.message); process.exit(1); });
+  return;
+}
+
+let runAdopt = () => {};
+const desktopHelpers = createDesktopBridgeRegistry({
+  onRegister: ({ pid, port }) => {
+    log(`桌面桥接助手已接入（pid ${pid}, 127.0.0.1:${port}）`);
+    setTimeout(() => runAdopt(), 500);
+  },
+});
+const bridge = createRoutedBridge(baseBridge, desktopHelpers);
 
 const { locate, procAlive } = createLocator({ bridge });
 const permissions = createPermissions((sid, end) => {
@@ -78,6 +96,7 @@ async function onControl(req, res, body) {
   if (!controlOk(req)) return out(403, { ok: false });
   if (req.method === 'GET' && req.url === '/control/state') return out(200, { sessions: controlState(), cliUpdates: cliUpdates.values() });
   let d = {}; try { d = JSON.parse(body || '{}'); } catch {}
+  if (req.method === 'POST' && req.url === '/control/desktop-bridge') return out(200, desktopHelpers.register(d));
   if (req.method === 'POST' && req.url === '/control/title') {
     const s = typeof d.id === 'string' && sessions.map.get(d.id), t = typeof d.title === 'string' ? d.title.trim().slice(0, 60) : '';
     if (s && t) s.title = t;
@@ -138,12 +157,13 @@ const server = http.createServer((req, res) => {
 
 setInterval(() => sessions.expire(), 5000).unref();
 server.on('error', (e) => { log(`监听 127.0.0.1:${PORT} 失败：${e.message}（糖糖桌宠还开着？两者只能开一个）`); process.exit(1); });
+runAdopt = () => adoptRunning({ sessions: sessions.map, bridge, home: HOME, isClaude: (n) => CLAUDE_EXE.test(n), isTerminal: (n) => TERM_HOSTS.test(n), onChange: () => {} })
+  .then((n) => { if (n) log(`接回了 ${n} 个已在运行的会话`); }, (e) => log('adopt: ' + e.message));
 server.listen(PORT, '127.0.0.1', () => {
   writeToken();
   log(`无头服务启动，监听 127.0.0.1:${PORT}（pid ${process.pid}）`);
   bridge.start();
-  setTimeout(() => adoptRunning({ sessions: sessions.map, bridge, home: HOME, isClaude: (n) => CLAUDE_EXE.test(n), isTerminal: (n) => TERM_HOSTS.test(n), onChange: () => {} })
-    .then((n) => { if (n) log(`接回了 ${n} 个已在运行的会话`); }, (e) => log('adopt: ' + e.message)), 1500);
+  setTimeout(runAdopt, 1500);
 });
 function stop() { permissions.clear(); removeToken(); bridge.stop(); process.exit(0); }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, stop);
