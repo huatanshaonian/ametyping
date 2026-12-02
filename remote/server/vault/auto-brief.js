@@ -130,9 +130,13 @@ function compactDailyReportForBrief(report) {
   return raw.length > 16000 ? raw.slice(0, 16000) : raw;
 }
 
-function collectL0AuthorityContext(memory, maxChars = 6000) {
+function collectL0AuthorityContext(memory, maxChars = 6000, projectOwner = '') {
   if (!memory || typeof memory.list !== 'function') return '';
-  const rules = memory.list().filter((m) => m && m.enabled && (m.tier || 'rule') === 'rule');
+  const rules = memory.list().filter((m) => {
+    if (!m || !m.enabled || (m.tier || 'rule') !== 'rule') return false;
+    if (!projectOwner) return true;
+    return m.scope === 'global' || (m.scope === 'project' && m.owner === projectOwner);
+  });
   if (!rules.length) return '';
   const lines = [];
   let used = 0;
@@ -147,35 +151,163 @@ function collectL0AuthorityContext(memory, maxChars = 6000) {
   return lines.join('\n');
 }
 
+function normPathCmp(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function matchVaultProject(reportProj, vaultProjects = []) {
+  if (!reportProj || !Array.isArray(vaultProjects) || !vaultProjects.length) return null;
+  const rawName = String(reportProj.name || '').trim();
+  const rawId = String(reportProj.id || '').trim();
+  const lowName = rawName.toLowerCase();
+  const lowId = rawId.toLowerCase();
+
+  // 1) Exact id / mesh / name match
+  for (const vp of vaultProjects) {
+    const vid = String(vp.id || '').toLowerCase();
+    const vname = String(vp.name || '').toLowerCase();
+    const vmesh = String(vp.mesh || '').toLowerCase();
+    if ((lowId && (lowId === vid || lowId === vmesh)) || (lowName && (lowName === vid || lowName === vname || lowName === vmesh))) {
+      return vp;
+    }
+  }
+  // 2) Directory prefix match via reportProj.cwd / path / dirs
+  const candDirs = [reportProj.cwd, reportProj.path, ...(Array.isArray(reportProj.dirs) ? reportProj.dirs : [])]
+    .map(normPathCmp).filter(Boolean);
+  if (candDirs.length) {
+    for (const vp of vaultProjects) {
+      const vpDirs = [
+        ...(vp.path ? [vp.path] : []),
+        ...(Array.isArray(vp.paths) ? vp.paths.map((x) => (typeof x === 'string' ? x : x && x.path)) : []),
+        ...(Array.isArray(vp.dirs) ? vp.dirs.map((x) => (typeof x === 'string' ? x : x && x.path)) : []),
+      ].map(normPathCmp).filter(Boolean);
+      for (const cd of candDirs) {
+        if (vpDirs.some((vd) => cd === vd || cd.startsWith(vd + '/'))) return vp;
+      }
+    }
+  }
+  // 3) Token / containment match (e.g. "AmeTyping / Windose" -> ametyping, "CEM 电磁求解器" -> cem)
+  if (lowName) {
+    const tokens = lowName.split(/[\s/()（）：:·\-_,]+/).filter((t) => t.length >= 2);
+    for (const vp of vaultProjects) {
+      const vid = String(vp.id || '').toLowerCase();
+      const vname = String(vp.name || '').toLowerCase();
+      if ((vid.length >= 3 && (tokens.includes(vid) || lowName.includes(vid))) || (vname.length >= 3 && lowName.includes(vname))) {
+        return vp;
+      }
+    }
+  }
+  return null;
+}
+
+function compactSingleProjectForBrief(p) {
+  const item = { name: p.name || p.id || '' };
+  if (p.category) item.category = p.category;
+  if (p.headline) item.headline = String(p.headline).slice(0, 300);
+  if (p.summary) item.summary = String(p.summary).slice(0, 1500);
+  if (Array.isArray(p.done) && p.done.length) item.done = p.done.slice(0, 25);
+  if (Array.isArray(p.decisions) && p.decisions.length) item.decisions = p.decisions.slice(0, 20);
+  if (Array.isArray(p.open) && p.open.length) item.open = p.open.slice(0, 20);
+  if (Array.isArray(p.commits) && p.commits.length) item.commits = p.commits.slice(0, 15);
+  return JSON.stringify(item).slice(0, 8000);
+}
+
 async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
   if (!memory) throw Error('mineAndRefreshBrief 需要 memory 实例');
   const d = date || (report && report.date) || new Date().toISOString().slice(0, 10);
-  const existingRow = typeof memory.list === 'function'
-    ? memory.list().find((m) => m.enabled && m.scope === 'global' && (m.tier || 'rule') === 'brief' && m.name === '近期态势简报')
-    : null;
-  const existingBody = existingRow ? String(existingRow.body || '').trim() : '';
-  const l0Context = collectL0AuthorityContext(memory, 6000);
-  let briefBody = '';
-  let candidates = [];
+  const allMem = typeof memory.list === 'function' ? memory.list() : [];
+  const vaultProjects = typeof memory.projects === 'function' ? memory.projects() : [];
+  const existingGlobalRow = allMem.find((m) => m.enabled && m.scope === 'global' && (m.tier || 'rule') === 'brief' && m.name === '近期态势简报') || null;
+  const existingBody = existingGlobalRow ? String(existingGlobalRow.body || '').trim() : '';
 
+  const projectBriefs = [];
+  const candidates = [];
+  const updatedProjectSummaries = [];
+  const unmatchedProjects = [];
+
+  // Step 1: Split report.projects into registered vault projects (per-project L1 briefs) vs unmatched/misc
+  const reportProjects = report && typeof report === 'object' && Array.isArray(report.projects) ? report.projects : [];
+  const groupedByVault = new Map(); // vaultId -> { vp, items: [] }
+  for (const rp of reportProjects) {
+    const vp = matchVaultProject(rp, vaultProjects);
+    if (vp && vp.id) {
+      if (!groupedByVault.has(vp.id)) groupedByVault.set(vp.id, { vp, items: [] });
+      groupedByVault.get(vp.id).items.push(rp);
+    } else {
+      unmatchedProjects.push(rp);
+    }
+  }
+
+  for (const [pid, { vp, items }] of groupedByVault.entries()) {
+    const existingProjRow = allMem.find((m) => m.enabled && m.scope === 'project' && m.owner === pid && (m.tier || 'rule') === 'brief' && m.name === '项目态势简报') || null;
+    const prevProjBody = existingProjRow ? String(existingProjRow.body || '').trim() : '';
+    const l0Proj = collectL0AuthorityContext(memory, 4000, pid);
+    const projDigest = items.map(compactSingleProjectForBrief).join('\n');
+    let nextProjBody = '';
+
+    if (typeof ask === 'function') {
+      try {
+        const prompt = [
+          `请结合「当前生效 L0 权威规则」、「已有项目态势简报」与「${d} 当日项目进展」，滚动更新项目「${vp.name || pid} (${pid})」专属的 L1「项目态势简报」(brief)：`,
+          '- 只写该项目自身的内容，不要混入其他项目；篇幅控制在 3.5 KB 以内；',
+          '- 固定收拢为三块：① 最新进展与当前状态（按事实合并，不按日期叠流水账）；② 当前生效决定（新决定直接替代旧决定）；③ 真正未决项（已完结/已部署/已清理的必须彻底删除）；',
+          '- 仅在当日进展出现明确「用户纠正」或「实测验证结论」时提取 L2 候选(candidates，scope="project", owner="' + pid + '")。',
+          '',
+          l0Proj ? `【L0 权威规则基线（冲突时以 L0 为准）】\n${l0Proj}\n` : '',
+          prevProjBody ? `【已有项目态势简报】\n${prevProjBody.slice(0, 4000)}\n` : '',
+          `【${d} 该项目进展】\n${projDigest}`,
+        ].join('\n');
+        const res = await ask(prompt, BRIEF_SCHEMA, 'memory');
+        if (res && typeof res.brief === 'string' && res.brief.trim()) {
+          nextProjBody = res.brief.trim();
+          if (Array.isArray(res.candidates)) candidates.push(...res.candidates);
+        }
+      } catch {}
+    }
+    if (!nextProjBody) {
+      const fallback = `## ${d} ${vp.name || pid}\n` + items.map((p) => '- ' + (p.headline || p.summary || (Array.isArray(p.done) ? p.done.join('；') : '进展更新'))).join('\n');
+      nextProjBody = mergeRollingBrief(prevProjBody, fallback, d);
+    }
+    const row = memory.upsertBrief({
+      scope: 'project',
+      owner: pid,
+      name: '项目态势简报',
+      body: nextProjBody,
+      source: 'auto-brief:' + d,
+    });
+    projectBriefs.push(row);
+    const firstLine = nextProjBody.split(/\r?\n/).find((l) => l.trim() && !l.startsWith('#')) || nextProjBody.slice(0, 120);
+    updatedProjectSummaries.push(`- **${vp.name || pid}** (\`${pid}\`)：${firstLine.trim().slice(0, 160)}`);
+  }
+
+  // Step 2: Refresh concise Global L1 overview (cross-project 1-line index + unmatched/misc items)
+  const l0Global = collectL0AuthorityContext(memory, 4000);
+  let briefBody = '';
   if (typeof ask === 'function' && report) {
     try {
-      const compactReport = compactDailyReportForBrief(report);
+      const globalReportPayload = groupedByVault.size > 0
+        ? compactDailyReportForBrief({
+          ...(typeof report === 'object' ? report : { summary: report }),
+          projects: unmatchedProjects,
+        })
+        : compactDailyReportForBrief(report);
       const prompt = [
-        `请结合「当前生效 L0 权威规则基线」、「已有近期态势简报」与「${d} 新日报」，滚动更新一份精炼且口径一致的全局 L1「近期态势简报」(brief)：`,
-        '- 保留近 7~14 天仍在推进的活跃项目进度、未决问题与近期重要结论，不要因为昨天事情少就洗白前几天仍在推进的工作；',
-        '- 严格自洽与去重：凡在新日报、已有进度或 L0 规则中已完结/已部署/已清理的条目，必须从「未决」列表中彻底删除；同一主题的新决定或最新 L0 规则直接替代旧口径，禁止新旧口径并列堆叠导致前后矛盾；',
-        '- 按项目合并为“最新状态 + 关键决定 + 真正未决项”，控制在 8 KB 以内；',
-        '- 仅在日报中出现明确的「用户纠正」或「跑通实测的验证结论」时提取 L2 候选记忆(candidates)，绝不把模型未验证的猜测写进候选。',
+        `请结合「当前生效 L0 权威规则基线」、「已有全局近期态势简报」、各已注册项目的最新状态以及「${d} 未归属杂项/日报」，更新一份精简的全局 L1「近期态势简报」(brief)：`,
+        groupedByVault.size > 0
+          ? '- 已注册项目的详细进展已拆入各自的项目级 L1 简报，全局简报中对每个活跃项目只保留 1 行索引摘要，重点记录跨项目全局事项与尚未注册项目的临时课题/杂项；篇幅控制在 2.5 KB 以内；'
+          : '- 保留近 7~14 天仍在推进的活跃项目进度、未决问题与近期重要结论，篇幅控制在 6 KB 以内；',
+        '- 严格自洽与去重：已完结/已部署/已清理条目必须从未决列表彻底删除；新决定或最新 L0 规则直接替代旧口径；',
+        '- 仅在出现明确「用户纠正」或「实测验证结论」时提取 L2 候选记忆(candidates)。',
         '',
-        l0Context ? `【当前生效 L0 权威规则基线（若旧简报/旧决定与此冲突，一律以 L0 为准）】\n${l0Context}\n` : '',
-        existingBody ? `【已有近期态势简报】\n${existingBody.slice(0, 8000)}\n` : '',
-        `【${d} 日报（已剔除冗长文件清单与噪声会话）】\n${compactReport}`,
+        l0Global ? `【当前生效 L0 权威规则基线】\n${l0Global}\n` : '',
+        updatedProjectSummaries.length ? `【今日已独立更新的项目级 L1 简报】\n${updatedProjectSummaries.join('\n')}\n` : '',
+        existingBody ? `【已有全局近期态势简报】\n${existingBody.slice(0, 5000)}\n` : '',
+        `【${d} 日报（未归属项目与全局摘要）】\n${globalReportPayload}`,
       ].join('\n');
       const res = await ask(prompt, BRIEF_SCHEMA, 'memory');
       if (res && typeof res.brief === 'string' && res.brief.trim()) {
         briefBody = res.brief.trim();
-        if (Array.isArray(res.candidates)) candidates = res.candidates;
+        if (Array.isArray(res.candidates)) candidates.push(...res.candidates);
       }
     } catch {}
   }
@@ -183,7 +315,7 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
   if (!briefBody) {
     const todaySection = formatDailyReportFallback(report || {}, d);
     briefBody = mergeRollingBrief(existingBody, todaySection, d);
-    candidates = extractDailyCorrectionsFallback(report);
+    candidates.push(...extractDailyCorrectionsFallback(report));
   }
 
   const briefRow = memory.upsertBrief({
@@ -213,7 +345,7 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
     memory.observe('nas', { items: observedItems });
   }
   const pruned = typeof memory.pruneStaleBriefs === 'function' ? memory.pruneStaleBriefs(14) : { pruned: 0 };
-  return { brief: briefRow, observedCount: observedItems.length, pruned: pruned.pruned };
+  return { brief: briefRow, projectBriefs, observedCount: observedItems.length, pruned: pruned.pruned };
 }
 
 const RETRO_RE = /\[done\]|验收|结论|避坑/i;

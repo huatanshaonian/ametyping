@@ -593,7 +593,9 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       const r = await send('review/auto', { apiOnly: apiOnly.checked });
       if (dead) return;
       if (r.skipped) {
-        notify('当前没有未审阅的新增记忆来源（未调用大模型）');
+        notify(r.reason === 'running' ? '已有记忆整理任务正在后台运行，请稍候…' : '当前没有未审阅的新增记忆来源（未调用大模型）');
+      } else if (r.status === 'running' || r.async) {
+        notify('增量自动审阅已在后台启动（预计 1~2 分钟），队列将自动刷新结果…');
       } else {
         notify(`增量自动审阅完成：已自动入库 ${r.autoApplied || 0} 条无争议记忆；${r.pendingManual || 0} 条待人工确认`);
         if (r.autoApplied > 0) await applied();
@@ -608,6 +610,8 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       if (dead) return;
       if (r.skipped) {
         notify('当前没有可体检的启用记忆或已有整理任务运行中');
+      } else if (r.status === 'running' || r.async) {
+        notify('月度全量记忆体检已在后台启动（预计 2~3 分钟），队列将自动轮询刷新，无需守候…');
       } else {
         notify(`月度记忆体检完成：共发现 ${r.pendingManual || 0} 条修订建议，已加入统一待审阅队列`);
       }

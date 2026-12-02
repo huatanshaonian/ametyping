@@ -33,7 +33,8 @@ test('memory.js supports tier, suspect, flag/unflag, setTier, upsertBrief, prune
 
     const flagged = memory.flag(r1.id, { reason: '与源码不符', suggestedFix: '改用 v2 接口', by: 'tester' });
     assert.equal(flagged.suspect, 1);
-    assert.match(flagged.suspect_reason, /与源码不符 \| 建议：改用 v2 接口/);
+    assert.equal(flagged.suspect_reason, '与源码不符');
+    assert.equal(flagged.suspect_fix, '改用 v2 接口');
     assert.ok(flagged.suspect_at > 0);
 
     // Editing body clears suspect automatically

@@ -416,7 +416,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     const lastMonth=db.prepare("SELECT value FROM vault_meta WHERE key='last_monthly_review_month'").get()?.value||'';
     if(!opts.force&&lastMonth===month)return {skipped:true,reason:'already-ran-for-month',month};
     if(db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n)return {skipped:true,reason:'running',month};
-    const enabled=memory.list().filter(m=>m.enabled&&(m.tier||'rule')!=='brief');
+    const enabled=memory.list().filter(m=>m.enabled);
     if(!enabled.length)return {skipped:true,reason:'no-memories',month};
     if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
     const chosen=[];let budget=0;

@@ -214,7 +214,11 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         if(briefItems.length)atomic(briefFile,render(briefItems));
         else try{if(fs.existsSync(briefFile))fs.unlinkSync(briefFile);}catch{}
         let body=render(ruleItems);
-        if(t.target==='global'&&body.trim())body=body.trimEnd()+'\n\n'+GLOBAL_ROUTING_AXIOM+'\n';
+        if(t.target==='global'&&body.trim()){
+          const projList=(bundle.projects||[]).filter(p=>p&&p.id).map(p=>p.name&&p.name!==p.id?`${p.id}(${p.name})`:p.id);
+          const projLine=projList.length?`\n- **已登记项目 L1 索引**（跨目录提及这些项目时可调 \`memory_brief(project="...")\`）：${projList.join('、')}`:'';
+          body=body.trimEnd()+'\n\n'+GLOBAL_ROUTING_AXIOM+projLine+'\n';
+        }
         let content=body;
         // Keep startup instructions small; full, untruncated documents remain in generated Markdown files.
         if(Buffer.byteLength(body)>36000)content='# NAS 统一记忆索引\n\n按当前任务读取以下文件：\n'+files.map(x=>'- '+x.item.name+': '+x.file.replace(/\\/g,'/')).join('\n');
@@ -252,6 +256,21 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         results.push({target:t.target,revision:t.revision,ok:true,...(dirs?{dirs}:{}),...(bad.length?{msg:'部分目录未写入：'+bad.map(d=>d.path+'：'+d.msg).join('；')}:{})});
       }catch(e){results.push({target:t.target,revision:t.revision,ok:false,msg:e.message,...(dirsOf.has(t.target)?{dirs:dirsOf.get(t.target)}:{})});}
     }
+    // Write lightweight local project keyword index for UserPromptSubmit hook on-demand L1 brief push.
+    try{
+      const idxProjects=[];
+      for(const p of bundle.projects||[]){
+        if(!p||!p.id)continue;
+        const pDirs=[...(p.path?[p.path]:[]),...(Array.isArray(p.dirs)?p.dirs.map(d=>typeof d==='string'?d:d&&d.path):[])].filter(Boolean);
+        const kws=new Set();
+        const addKw=s=>{const v=String(s||'').trim().toLowerCase();if(v.length>=2&&v.length<=40)kws.add(v);};
+        addKw(p.id);
+        for(const tok of String(p.name||'').split(/[\s/()（）：:·\-_,]+/))addKw(tok);
+        for(const dir of pDirs)addKw(path.basename(String(dir).replace(/[\\/]+$/,'')));
+        idxProjects.push({id:p.id,name:p.name||p.id,dirs:pDirs,keywords:[...kws]});
+      }
+      atomic(path.join(root,'briefs','index.json'),JSON.stringify({updated:Date.now(),projects:idxProjects},null,2));
+    }catch{}
     for(const target of Object.keys(state.targets))if(!bundle.targets.some(t=>t.target===target)){
       const failed=[];for(const file of state.targets[target])if(!written.has(file)&&!await retire(file,target))failed.push(file);
       if(failed.length)state.targets[target]=failed;else delete state.targets[target];atomic(stateFile,JSON.stringify(state));

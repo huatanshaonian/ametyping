@@ -14,6 +14,7 @@ const {
   runJsonHook,
   readL1BriefIfMain,
   reportMeshNodeSession,
+  matchProjectBriefForPrompt,
 } = require('./remote/agent/hook-common');
 
 const PORTS = [Number(process.env.AME_PORT) || 3940];
@@ -179,6 +180,17 @@ function run() {
             hookSpecificOutput: {
               hookEventName: 'SessionStart',
               additionalContext: `[Windose L1 近期态势简报 — 仅作参考初值，实测与当前源码永远优先]\n\n${brief}`,
+            },
+          });
+        }
+      }
+      if (p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && p.prompt) {
+        const projBrief = matchProjectBriefForPrompt({ prompt: p.prompt, sessionId: p.session_id || '', cwd: p.cwd || '' });
+        if (projBrief) {
+          return ctx.finish({
+            hookSpecificOutput: {
+              hookEventName: 'UserPromptSubmit',
+              additionalContext: projBrief,
             },
           });
         }

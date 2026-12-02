@@ -287,6 +287,95 @@ function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 250, env = pro
   });
 }
 
+// Keyword / cwd-based on-demand project L1 brief push for UserPromptSubmit hooks.
+// Runs locally (<2ms, zero model calls) and injects each project brief at most once per session.
+function matchProjectBriefForPrompt({ prompt = '', sessionId = '', cwd = '', home = os.homedir(), env = process.env } = {}) {
+  const e = env || process.env;
+  if (e.AME_MEMORY_MODE === 'minimal' || e.AME_MESH_WORKER === '1') return '';
+  const text = String(prompt || '').trim();
+  if (!text) return '';
+
+  const briefsDir = path.join(home, '.ametyping', 'memory', 'briefs');
+  let index;
+  try { index = JSON.parse(fs.readFileSync(path.join(briefsDir, 'index.json'), 'utf8')); } catch { return ''; }
+  const projects = Array.isArray(index && index.projects) ? index.projects : [];
+  if (!projects.length) return '';
+
+  const normDir = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const matched = [];
+  const addMatch = (p) => { if (p && p.id && !matched.some((x) => x.id === p.id)) matched.push(p); };
+
+  // 1) Check if current cwd is inside a registered project directory (including subdirectories/worktrees)
+  const normCwd = normDir(cwd);
+  if (normCwd) {
+    let best = null;
+    for (const p of projects) {
+      for (const d of p.dirs || []) {
+        const nd = normDir(d);
+        if (nd && (normCwd === nd || normCwd.startsWith(nd + '/'))) {
+          if (!best || nd.length > best.len) best = { p, len: nd.length };
+        }
+      }
+    }
+    if (best) addMatch(best.p);
+  }
+
+  // 2) Scan user prompt for project keywords (handles sessions started in D:\ or Desktop)
+  const textLow = text.toLowerCase();
+  for (const p of projects) {
+    if (matched.length >= 2) break;
+    const kws = Array.isArray(p.keywords) ? p.keywords : [p.id];
+    const hit = kws.some((kw) => {
+      const k = String(kw || '').trim().toLowerCase();
+      if (k.length < 2) return false;
+      if (/^[a-z0-9_-]+$/.test(k)) {
+        const esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?:^|[^a-z0-9_])${esc}(?:$|[^a-z0-9_])`, 'i').test(textLow);
+      }
+      return textLow.includes(k);
+    });
+    if (hit) addMatch(p);
+  }
+  if (!matched.length) return '';
+
+  // 3) Per-session deduplication: inject each project brief at most once per session
+  const sid = String(sessionId || '').trim();
+  const stateFile = path.join(briefsDir, '.injected.json');
+  let injected = {};
+  if (sid) {
+    try { injected = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch {}
+    const now = Date.now();
+    for (const k of Object.keys(injected)) {
+      if (!injected[k] || now - (injected[k].ts || 0) > 86400e3) delete injected[k];
+    }
+  }
+  const already = new Set(sid && injected[sid] && Array.isArray(injected[sid].ids) ? injected[sid].ids : []);
+  const parts = [];
+  const newlyInjected = [];
+  for (const p of matched) {
+    if (already.has(p.id)) continue;
+    const file = path.join(briefsDir, `${p.id}.md`);
+    let content = '';
+    try { content = fs.readFileSync(file, 'utf8').trim(); } catch {}
+    if (!content) continue;
+    const buf = Buffer.from(content, 'utf8');
+    const clipped = buf.length > 6000 ? buf.subarray(0, 6000).toString('utf8').replace(/\uFFFD+$/, '') : content;
+    parts.push(`[Windose 项目 L1 态势简报 · ${p.name || p.id}（${p.id}）— 仅作参考，实测与当前源码永远优先]\n\n${clipped}`);
+    newlyInjected.push(p.id);
+  }
+  if (!parts.length) return '';
+
+  if (sid && newlyInjected.length) {
+    injected[sid] = { ts: Date.now(), ids: [...already, ...newlyInjected] };
+    try {
+      const tmp = `${stateFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(injected), 'utf8');
+      fs.renameSync(tmp, stateFile);
+    } catch {}
+  }
+  return parts.join('\n\n---\n\n');
+}
+
 module.exports = {
   cut,
   cutRawWs,
@@ -297,4 +386,5 @@ module.exports = {
   runJsonHook,
   readL1BriefIfMain,
   reportMeshNodeSession,
+  matchProjectBriefForPrompt,
 };

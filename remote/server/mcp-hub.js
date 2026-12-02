@@ -130,7 +130,8 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
       if (d.op === 'info') return { ok: true, instructions: memMcp.INSTRUCTIONS, tools: api.tools || memMcp.TOOLS };
       if (d.op === 'call') {
         audit('mcp-call', m.name, client, 'memory', String(args.name).slice(0, 40));
-        try { return { ok: true, result: await api.call(String(args.name || ''), args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) }; }
+        const caller = { machine: m.name, ...(args.caller && typeof args.caller === 'object' ? args.caller : {}) };
+        try { return { ok: true, result: await api.call(String(args.name || ''), args.arguments && typeof args.arguments === 'object' ? args.arguments : {}, caller) }; }
         catch (e) { return { ok: false, msg: e.message }; }
       }
     }

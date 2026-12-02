@@ -66,9 +66,11 @@ async function savePdf(a, call) {
 // research project this conversation is bound to by them -- never by the working folder (literature: 项目文献)
 function callerOf(env = process.env) {
   const t = env.CODEX_THREAD_ID ? (env.CODEX_THREAD_ID.startsWith('codex:') ? env.CODEX_THREAD_ID : 'codex:' + env.CODEX_THREAD_ID) : '';
+  let cwd = '';
+  try { cwd = process.cwd(); } catch {}
   const c = { projectId: env.AME_PROJECT_ID || env.AME_MESH_PROJECT_ID || '', nodeId: env.AME_NODE_ID || env.AME_MESH_NODE_ID || '',
-    sessionId: env.AME_SESSION_ID || env.CLAUDE_SESSION_ID || t };
-  for (const k of Object.keys(c)) { c[k] = String(c[k]).slice(0, 120); if (!c[k]) delete c[k]; }
+    sessionId: env.AME_SESSION_ID || env.CLAUDE_SESSION_ID || t, cwd };
+  for (const k of Object.keys(c)) { c[k] = String(c[k]).slice(0, k === 'cwd' ? 500 : 120); if (!c[k]) delete c[k]; }
   return c;
 }
 

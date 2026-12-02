@@ -116,8 +116,27 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       if(p==='/api/knowledge/save')result=memory.save(d);
       else if(p==='/api/knowledge/align')result=review.alignmentWithSemantic(d.refs);
       else if(p==='/api/knowledge/review/start')result=review.start(d);
-      else if(p==='/api/knowledge/review/auto')result=await review.autoReview(d);
-      else if(p==='/api/knowledge/review/monthly')result=await review.monthlyReview({...d,force:d.force!==false});
+      else if(p==='/api/knowledge/review/auto'){
+        if(d.async===false)result=await review.autoReview(d);
+        else{
+          if(vault.db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n)result={skipped:true,reason:'running'};
+          else if(!review.pendingObserved().length)result={skipped:true,reason:'no-new-sources',autoApplied:0,pendingManual:0};
+          else{
+            setImmediate(()=>{review.autoReview(d).then(r=>{if(r&&r.autoApplied>0)publishAll();}).catch(()=>{});});
+            result={status:'running',async:true};
+          }
+        }
+      }
+      else if(p==='/api/knowledge/review/monthly'){
+        if(d.async===false)result=await review.monthlyReview({...d,force:d.force!==false});
+        else{
+          if(vault.db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n)result={skipped:true,reason:'running'};
+          else{
+            setImmediate(()=>{review.monthlyReview({...d,force:d.force!==false}).catch(()=>{});});
+            result={status:'running',async:true};
+          }
+        }
+      }
       else if(p==='/api/knowledge/review/manual')result=review.manual(d);
       else if(p==='/api/knowledge/review/apply')result=review.apply(d);
       else if(p==='/api/knowledge/review/ignore-group')result=review.ignoreGroup(d);

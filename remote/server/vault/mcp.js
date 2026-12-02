@@ -112,10 +112,52 @@ function createTools({ vault, memory, getEmbed = () => null }) {
     return true;
   };
 
-  async function memoryBrief(args = {}) {
-    const project = typeof args.project === 'string' ? args.project.trim() : '';
-    const items = memory.list()
-      .filter((m) => m.enabled && (m.tier || 'rule') === 'brief' && (m.scope === 'global' || (project && m.scope === 'project' && m.owner === project)))
+  function resolveProjectOwner(rawProject, caller = {}) {
+    const projects = typeof memory.projects === 'function' ? memory.projects() : [];
+    const normP = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const q = String(rawProject || '').trim();
+    if (q) {
+      const ql = q.toLowerCase();
+      const exact = projects.find((p) => String(p.id || '').toLowerCase() === ql || String(p.mesh || '').toLowerCase() === ql || String(p.name || '').toLowerCase() === ql);
+      if (exact) return exact.id;
+      const partial = projects.find((p) => String(p.id || '').toLowerCase().includes(ql) || String(p.name || '').toLowerCase().includes(ql));
+      if (partial) return partial.id;
+      return q;
+    }
+    const callerPid = String((caller && caller.projectId) || '').trim().toLowerCase();
+    if (callerPid) {
+      const byMesh = projects.find((p) => String(p.mesh || '').toLowerCase() === callerPid || String(p.id || '').toLowerCase() === callerPid);
+      if (byMesh) return byMesh.id;
+    }
+    const callerCwd = normP(caller && caller.cwd);
+    const callerMachine = String((caller && caller.machine) || '').trim();
+    if (callerCwd) {
+      let best = null;
+      for (const p of projects) {
+        const dirs = [
+          ...(p.path ? [{ machine: p.machine, path: p.path }] : []),
+          ...(Array.isArray(p.paths) ? p.paths : []),
+          ...(Array.isArray(p.dirs) ? p.dirs : []),
+        ];
+        for (const d of dirs) {
+          if (callerMachine && d.machine && d.machine !== callerMachine) continue;
+          const dp = normP(typeof d === 'string' ? d : d && d.path);
+          if (!dp) continue;
+          if (callerCwd === dp || callerCwd.startsWith(dp + '/')) {
+            if (!best || dp.length > best.len) best = { id: p.id, len: dp.length };
+          }
+        }
+      }
+      if (best) return best.id;
+    }
+    return '';
+  }
+
+  async function memoryBrief(args = {}, caller = {}) {
+    const resolvedProject = resolveProjectOwner(args.project, caller);
+    const allBriefs = memory.list().filter((m) => m.enabled && (m.tier || 'rule') === 'brief');
+    const items = allBriefs
+      .filter((m) => m.scope === 'global' || (resolvedProject && m.scope === 'project' && m.owner === resolvedProject))
       .map((m) => ({
         id: m.id,
         scope: m.scope,
@@ -126,7 +168,15 @@ function createTools({ vault, memory, getEmbed = () => null }) {
         suspect: !!m.suspect,
         ...(m.suspect ? { warning: '⚠️ 疑似过时/有误：' + (m.suspect_reason || '待核实') } : {}),
       }));
-    return { project: project || null, count: items.length, items };
+    const availableProjects = !resolvedProject
+      ? allBriefs.filter((m) => m.scope === 'project' && m.owner).map((m) => ({ project: m.owner, name: m.name, updated: m.updated }))
+      : undefined;
+    return {
+      project: resolvedProject || null,
+      count: items.length,
+      items,
+      ...(availableProjects && availableProjects.length ? { availableProjects } : {}),
+    };
   }
 
   async function memorySearch(args = {}) {
@@ -262,8 +312,8 @@ function createTools({ vault, memory, getEmbed = () => null }) {
     return { ok: true, item };
   }
 
-  async function call(name, args = {}) {
-    if (name === 'memory_brief') return memoryBrief(args);
+  async function call(name, args = {}, caller = {}) {
+    if (name === 'memory_brief') return memoryBrief(args, caller);
     if (name === 'memory_search') return memorySearch(args);
     if (name === 'memory_get') return memoryGet(args);
     if (name === 'memory_list') return memoryList(args);

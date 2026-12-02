@@ -9,6 +9,8 @@ const { openVault } = require('../server/vault/database');
 const { createMemory } = require('../server/vault/memory');
 const { createReview } = require('../server/vault/review');
 const { mineAndRefreshBrief } = require('../server/vault/auto-brief');
+const { createTools } = require('../server/vault/mcp');
+const { matchProjectBriefForPrompt } = require('../agent/hook-common');
 
 function makeDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ame-mem-v2-'));
@@ -183,6 +185,107 @@ describe('Memory Review V2: suspect_fix, unified queue, auto-rebase, and auto-br
       assert.ok(capturedPrompt.includes('答辩 PPT 技能'), 'later project must not be truncated away');
       assert.ok(capturedPrompt.includes('L0 权威口径测试'), 'L0 authority rules must be included for cross-alignment');
       assert.ok(!capturedPrompt.includes('file_399.js'), 'bloated files list should be stripped');
+    } finally {
+      vault.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('splits daily report into per-project L1 briefs, auto-resolves memory_brief by cwd/meshId/alias, and pushes project brief once per session on prompt keywords', async () => {
+    const dir = makeDir();
+    const vault = openVault(dir);
+    try {
+      const mem = createMemory(vault);
+      mem.project({
+        id: 'ametyping',
+        name: 'AmeTyping',
+        mesh: 'proj_9457029fce',
+        paths: [{ machine: 'huatanshaonian', path: 'D:/ametyping' }],
+      });
+      mem.project({
+        id: 'cem',
+        name: 'CEM 电磁求解器',
+        mesh: 'proj_91c5faab73',
+        paths: [{ machine: 'huatanshaonian', path: 'G:/CEM/cem_base' }],
+      });
+
+      const res = await mineAndRefreshBrief({
+        memory: mem,
+        date: '2026-12-02',
+        report: {
+          date: '2026-12-02',
+          projects: [
+            { name: 'AmeTyping / Windose', done: ['上线统一待审阅队列与 Git Diff'] },
+            { name: 'CEM 电磁求解器', done: ['S0-A 合并完成'] },
+            { name: '答辩 PPT 技能', done: ['整理模板'] },
+          ],
+        },
+        ask: async (prompt) => {
+          if (prompt.includes('AmeTyping (ametyping)')) return { brief: 'AmeTyping 最新状态：待审阅队列上线', candidates: [] };
+          if (prompt.includes('CEM 电磁求解器 (cem)')) return { brief: 'CEM 最新状态：S0-A 完成', candidates: [] };
+          return { brief: '全局总览：AmeTyping 与 CEM 均已更新；杂项：答辩 PPT 技能', candidates: [] };
+        },
+      });
+
+      assert.equal(res.projectBriefs.length, 2);
+      assert.ok(res.projectBriefs.some((b) => b.scope === 'project' && b.owner === 'ametyping'));
+      assert.ok(res.projectBriefs.some((b) => b.scope === 'project' && b.owner === 'cem'));
+
+      // memory_brief resolves automatically by cwd subdirectory, mesh projectId, or project name
+      const mcp = createTools({ vault, memory: mem });
+      const byCwd = await mcp.call('memory_brief', {}, { machine: 'huatanshaonian', cwd: 'G:/CEM/cem_base/solvers/mom' });
+      assert.equal(byCwd.project, 'cem');
+      assert.ok(byCwd.items.some((x) => x.scope === 'project' && x.owner === 'cem'));
+
+      const byMesh = await mcp.call('memory_brief', {}, { projectId: 'proj_9457029fce' });
+      assert.equal(byMesh.project, 'ametyping');
+      assert.ok(byMesh.items.some((x) => x.scope === 'project' && x.owner === 'ametyping'));
+
+      const byRootNoProject = await mcp.call('memory_brief', {}, { machine: 'huatanshaonian', cwd: 'D:/' });
+      assert.equal(byRootNoProject.project, null);
+      assert.equal(byRootNoProject.availableProjects.length, 2);
+
+      // UserPromptSubmit keyword push from D:\ root: injects once per session, skips second prompt and workers
+      const fakeHome = makeDir();
+      try {
+        const briefsDir = path.join(fakeHome, '.ametyping', 'memory', 'briefs');
+        fs.mkdirSync(briefsDir, { recursive: true });
+        fs.writeFileSync(path.join(briefsDir, 'ametyping.md'), 'AmeTyping 最新状态：待审阅队列上线', 'utf8');
+        fs.writeFileSync(path.join(briefsDir, 'index.json'), JSON.stringify({
+          projects: [{ id: 'ametyping', name: 'AmeTyping', dirs: ['D:/ametyping'], keywords: ['ametyping', 'windose'] }],
+        }), 'utf8');
+
+        const first = matchProjectBriefForPrompt({
+          prompt: '去 ametyping 里面处理下记忆审阅的样式',
+          sessionId: 'sess-1',
+          cwd: 'D:/',
+          home: fakeHome,
+          env: {},
+        });
+        assert.match(first, /AmeTyping 最新状态/);
+
+        // Same session mentioning ametyping again -> deduplicated (returns '')
+        const second = matchProjectBriefForPrompt({
+          prompt: '再帮我看一下 ametyping 的日志',
+          sessionId: 'sess-1',
+          cwd: 'D:/',
+          home: fakeHome,
+          env: {},
+        });
+        assert.equal(second, '');
+
+        // Worker mode -> skipped
+        const worker = matchProjectBriefForPrompt({
+          prompt: '去 ametyping 改代码',
+          sessionId: 'sess-2',
+          cwd: 'D:/',
+          home: fakeHome,
+          env: { AME_MESH_WORKER: '1' },
+        });
+        assert.equal(worker, '');
+      } finally {
+        fs.rmSync(fakeHome, { recursive: true, force: true });
+      }
     } finally {
       vault.close();
       fs.rmSync(dir, { recursive: true, force: true });
