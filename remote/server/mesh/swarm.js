@@ -18,6 +18,7 @@ const {
   mentionTokenOf,
   deliverPromptFor,
   inferToolFromSessionId,
+  sessionIdsMatch,
   evaluateGitAudit,
   formatAuditWarnings,
 } = require('./helpers');
@@ -47,13 +48,17 @@ function createMeshSwarm(ctx) {
     enrichProject,
     findBySession,
     findProjectNode,
+    ensureMasterSessionBind,
+    unboundMasterWarning,
     resolveCaller,
     saveProject,
     checkWorkspaceAccess,
     upsertNode,
   } = ctx;
 
-  // Deliver a message to a target node immediately if idle/closed(with autoResume), or queue in inbox if working
+  const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
+
+  // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working
   async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0 } = {}) {
     const inboxItem = (extra = {}) => ({
       id: idGen('msg'),
@@ -101,6 +106,37 @@ function createMeshSwarm(ctx) {
     }
 
     const safeEnvelope = deliverPromptFor(targetNode.tool, envelopeText);
+    if (isClosed && (allowAuto || forceWake)) {
+      const now = Date.now();
+      const prevResumeTs = resumingNodes.get(targetNode.id) || 0;
+      if (now - prevResumeTs < 60e3) {
+        targetNode.inbox = targetNode.inbox || [];
+        if (targetNode.inbox.length < MAX_INBOX) {
+          targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
+        }
+        save();
+        return { ok: true, queued: true, resuming: true, msg: '目标会话正在恢复交互终端，消息已合并至收件箱，就绪后自动投递' };
+      }
+      const resRes = await sendToAgent(targetNode.machine, {
+        t: 'resume',
+        id: targetNode.sessionId,
+        ...(targetNode.cwd ? { cwd: targetNode.cwd } : {}),
+        meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: targetNode.id },
+      });
+      if (resRes && resRes.ok) {
+        resumingNodes.set(targetNode.id, now);
+        targetNode.inbox = targetNode.inbox || [];
+        if (targetNode.inbox.length < MAX_INBOX) {
+          targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
+        }
+        if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
+        targetNode.updatedAt = now;
+        save();
+        return { ok: true, resumed: true, queued: true, msg: '目标会话已关闭，已自动重新拉起原交互终端，就绪后自动投递消息' };
+      }
+      // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
+    }
+
     const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope });
     if (!r.ok) {
       targetNode.inbox = targetNode.inbox || [];
@@ -442,7 +478,16 @@ function createMeshSwarm(ctx) {
     });
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
-    const fromNode = resolved.node || null;
+    let fromNode = resolved.node || null;
+    if (!fromNode && (d.fromMachine || d.machine) && (d.fromSessionId || d.sessionId)) {
+      const bindRes = ensureMasterSessionBind(proj, {
+        machine: d.fromMachine || d.machine,
+        sessionId: d.fromSessionId || d.sessionId,
+        callerCwd: d.callerCwd || d.cwd,
+        callerNodeId: d.fromNodeId || d.nodeId,
+      });
+      if (bindRes.node) fromNode = bindRes.node;
+    }
 
     let text = cleanStr(d.text, 12000);
     if (!text) return { ok: false, msg: '发帖内容不能为空' };
@@ -515,8 +560,25 @@ function createMeshSwarm(ctx) {
       }
     }
 
+    const mentionsMaster = Array.isArray(entry.mentions)
+      && entry.mentions.some((m) => String(m || '').toLowerCase() === 'master');
+    const deliveredBoundMaster = targets.some((t) => t.role === 'master' && Boolean(t.sessionId));
+    let masterUnbound = false;
+    if (mentionsMaster && !deliveredBoundMaster && d.skipWake !== true) {
+      masterUnbound = true;
+      if (typeof notify === 'function') {
+        const isWatchdog = kind === 'watchdog' || /^@master\s+\[W\d+\]/i.test(text);
+        notify({
+          title: isWatchdog ? `蜂群看门狗告警 · ${proj.name}` : `@master 新消息 (#${entry.seq}) · ${proj.name}`,
+          body: `${agentName}：${text.replace(/\s+/g, ' ').slice(0, 140)}（主控未绑定，请到看板查看或用 mesh_status 补绑）`,
+          tag: `mesh-master-${proj.id}-${entry.seq}`,
+          url: `/#proj=${proj.id}`,
+        });
+      }
+    }
+
     save();
-    return { ok: true, entry, deliveries, project: enrichProject(proj) };
+    return { ok: true, entry, deliveries, ...(masterUnbound ? { masterUnbound: true } : {}), project: enrichProject(proj) };
   }
 
   function readBoard(d = {}) {
@@ -1020,14 +1082,13 @@ function createMeshSwarm(ctx) {
       masterNode = proj.nodes.find((n) => n.role === 'master') || null;
     }
     if (!masterNode && fromMachine && fromSessionId) {
-      const mr = upsertNode(proj.id, {
+      const bindRes = ensureMasterSessionBind(proj, {
         machine: fromMachine,
         sessionId: fromSessionId,
-        role: 'master',
-        alias: '主控会话',
-        ...(callerCwd ? { cwd: callerCwd } : {}),
+        callerCwd,
+        callerNodeId: fromNodeId,
       });
-      if (mr.ok) masterNode = mr.node;
+      if (bindRes.node) masterNode = bindRes.node;
     }
 
     const access = checkWorkspaceAccess(proj, machine, cwd, true);
@@ -1155,7 +1216,14 @@ function createMeshSwarm(ctx) {
         masterNode.lastReadSeq = Math.max(masterNode.lastReadSeq || 0, briefEntry.seq);
       }
       save();
-      return { ok: true, node: nr.node, project: enrichProject(proj), msg: launchRes.msg || '已在目标电脑启动协同会话' };
+      const warning = unboundMasterWarning(proj);
+      return {
+        ok: true,
+        node: nr.node,
+        project: enrichProject(proj),
+        ...(warning ? { warning } : {}),
+        msg: launchRes.msg || '已在目标电脑启动协同会话',
+      };
     };
 
     if (effectivePool) {
@@ -1718,7 +1786,7 @@ function createMeshSwarm(ctx) {
     let dirty = false;
     const now = Date.now();
     for (const [k, arr] of pendingSpawns) {
-      const keep = arr.filter((x) => now - x.t0 < 120e3);
+      const keep = arr.filter((x) => now - x.t0 < 900e3);
       if (keep.length) pendingSpawns.set(k, keep); else pendingSpawns.delete(k);
     }
 
@@ -1737,6 +1805,7 @@ function createMeshSwarm(ctx) {
         const found = findBySession(machineName, s.id);
         if (found) {
           const node = found.node;
+          resumingNodes.delete(node.id);
           const parts = [];
           let autoMsgs = [];
           if (Array.isArray(node.inbox) && node.inbox.length > 0) {
@@ -1948,12 +2017,11 @@ function createMeshSwarm(ctx) {
       targetNode = (proj.nodes || []).find((n) => n.id === trig.targetNodeId);
     }
     if (!targetNode && d.sessionId && d.machine) {
-      targetNode = (proj.nodes || []).find((n) => n.machine === d.machine && n.sessionId === d.sessionId);
+      targetNode = (proj.nodes || []).find((n) => n.machine === d.machine && sessionIdsMatch(n.sessionId, d.sessionId));
     }
     if (!targetNode) {
-      targetNode = (proj.nodes || []).find((n) => n.role === 'master') ||
-                   (proj.nodes || []).find((n) => n.machine === d.machine) ||
-                   (proj.nodes || [])[0];
+      // Only fall back to the active Master node — never arbitrarily attribute an unbound job to proj.nodes[0].
+      targetNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master') || null;
     }
 
     const summary = d.summary || (d.source === 'run'
@@ -1991,13 +2059,22 @@ function createMeshSwarm(ctx) {
       await deliverToNode(proj, targetNode, envelopeText);
     }
 
-    if (d.source === 'run' && d.exitCode !== 0 && typeof notify === 'function') {
-      notify({
-        title: `后台作业异常退出 (${d.exitCode}) · ${d.label || '后台作业'}`,
-        body: `${proj.name} (${machLabel})`,
-        tag: `run-${evt.id}`,
-        url: `/#proj=${proj.id}`,
-      });
+    if (d.source === 'run' && typeof notify === 'function') {
+      if (d.exitCode !== 0) {
+        notify({
+          title: `后台作业异常退出 (${d.exitCode}) · ${d.label || '后台作业'}`,
+          body: `${proj.name} (${machLabel})`,
+          tag: `run-${evt.id}`,
+          url: `/#proj=${proj.id}`,
+        });
+      } else if (!targetNode || !targetNode.sessionId) {
+        notify({
+          title: `后台作业已完成 · ${d.label || '后台作业'}`,
+          body: `${proj.name} (${machLabel})（未绑定可唤醒会话，请到看板查看结果）`,
+          tag: `run-${evt.id}`,
+          url: `/#proj=${proj.id}`,
+        });
+      }
     }
 
     save();
@@ -2013,6 +2090,42 @@ function createMeshSwarm(ctx) {
     node.inbox = [];
     save();
     return deliverToNode(proj, node, combined, { forceWake: true });
+  }
+
+  // On-demand resume of a specific node's interactive terminal (e.g. one-click Master restore from Projects UI).
+  async function resumeNodeTerminal(projectId, nodeId) {
+    const proj = data.projects.find((x) => x.id === projectId);
+    if (!proj) return { ok: false, msg: '找不到该项目' };
+    const node = nodeId
+      ? (proj.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId)
+      : (proj.nodes || []).find((n) => !n.archived && n.role === 'master');
+    if (!node) return { ok: false, msg: '找不到目标节点（请先绑定 Master 会话）' };
+    if (node.archived) return { ok: false, msg: '该节点已归档退役，无法拉起' };
+    if (!node.sessionId) return { ok: false, msg: '该节点尚未绑定 sessionId，无法恢复原对话' };
+
+    const live = liveSessionOf(node.machine, node.sessionId);
+    const state = live ? live.state : 'history';
+    if (live && state !== 'history' && state !== 'ended') {
+      return { ok: true, alreadyOnline: true, nodeId: node.id, sessionId: node.sessionId, msg: '该会话当前在线，无需重复拉起' };
+    }
+    const now = Date.now();
+    const prev = resumingNodes.get(node.id) || 0;
+    if (now - prev < 30e3) {
+      return { ok: true, resuming: true, nodeId: node.id, sessionId: node.sessionId, msg: '正在拉起该终端窗口，请稍候…' };
+    }
+    const r = await sendToAgent(node.machine, {
+      t: 'resume',
+      id: node.sessionId,
+      ...(node.cwd ? { cwd: node.cwd } : {}),
+      meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: node.id },
+    });
+    if (!r || !r.ok) {
+      return { ok: false, msg: (r && r.msg) || '在目标电脑拉起原会话终端失败' };
+    }
+    resumingNodes.set(node.id, now);
+    node.updatedAt = now;
+    save();
+    return { ok: true, resumed: true, nodeId: node.id, sessionId: node.sessionId, msg: r.msg || '已在目标电脑拉起交互终端恢复原对话' };
   }
 
   return {
@@ -2031,6 +2144,7 @@ function createMeshSwarm(ctx) {
     sendMessage,
     reportResult,
     flushInbox,
+    resumeNodeTerminal,
     onMachineState,
     onSessionMeta,
     syncAgentTriggers,

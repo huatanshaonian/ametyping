@@ -48,6 +48,7 @@ function createMeshRoutes(ctx) {
     manageTrack,
     manageTask,
     flushInbox,
+    resumeNodeTerminal,
     requestTransfer,
     confirmTransfer,
     upsertTrigger,
@@ -141,7 +142,7 @@ function createMeshRoutes(ctx) {
     let d = {};
     try { d = JSON.parse(await readBody(req, 32768)); } catch {}
     // Operations that act on remote machines require a fresh TOTP session
-    const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p);
+    const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/resume', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p);
     if (needsStepUp && typeof isFresh === 'function' && !isFresh()) {
       json(res, 200, { ok: false, need: 'totp', msg: '远程操作前请再输一次验证码' });
       return true;
@@ -189,6 +190,12 @@ function createMeshRoutes(ctx) {
     }
     if (p === '/api/mesh/flush') {
       const r = await flushInbox(d.projectId, d.nodeId);
+      json(res, 200, r);
+      return true;
+    }
+    if (p === '/api/mesh/resume') {
+      const r = await resumeNodeTerminal(d.projectId, d.nodeId);
+      if (r.ok && r.resumed) audit('mesh-resume', ip, String(d.nodeId || 'master').slice(0, 40), String(d.projectId || '').slice(0, 40));
       json(res, 200, r);
       return true;
     }
@@ -493,6 +500,21 @@ function createMeshRoutes(ctx) {
       const op = d.op;
       const callerNodeId = d.fromNodeId || d.nodeId;
       const callerCwd = d.callerCwd || d.cwd;
+      if (op === 'bind_session') {
+        const resolved = ctx.resolveCaller({
+          projectId: d.projectId,
+          nodeId: callerNodeId,
+          machine: d.machine || machineName,
+          sessionId: d.sessionId || d.fromSessionId,
+          callerCwd,
+        });
+        return reply({
+          ok: Boolean(resolved && resolved.node),
+          projectId: resolved && resolved.project ? resolved.project.id : (d.projectId || ''),
+          nodeId: resolved && resolved.node ? resolved.node.id : '',
+          sessionId: resolved && resolved.node ? resolved.node.sessionId : '',
+        });
+      }
       if (op === 'status' || op === 'scope') {
         return reply(scopedViewFor({ projectId: d.projectId, nodeId: callerNodeId, machine: d.machine || machineName, sessionId: d.sessionId || d.fromSessionId, callerCwd, includeTree: d.includeTree === true }));
       }

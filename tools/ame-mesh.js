@@ -404,7 +404,7 @@ const MCP_TOOLS = [
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID（不填则自动按当前会话匹配）' },
-        sessionId: { type: 'string', description: '可选，当前会话 ID' },
+        sessionId: { type: 'string', description: '可选，当前会话 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>，OpenCode 传 opencode:<id>）；当项目尚无已绑定 Master 时，传入 projectId + sessionId 可直接补绑 Master（不受围栏锁定限制）' },
         includeTree: { type: 'boolean', description: '可选，是否附带目录完整文件树（默认 false，只返回轻量摘要防输出过大；需查文件树请按需调 mesh_tree）' },
       },
     },
@@ -445,7 +445,7 @@ const MCP_TOOLS = [
       properties: {
         projectId: { type: 'string', description: '可选，所属项目 ID' },
         projectName: { type: 'string', description: '若尚未创建项目，自动新建的项目名' },
-        sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（如 agy:<Conversation ID>）；手动开启的 Master 首次派活时传入，服务端会精准将你绑定为 Master（绝不盲猜）' },
+        sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；手动开启的 Master 首次派活或补绑时传入，服务端精准绑定为 Master（绝不盲猜）' },
         machine: { type: 'string', description: '目标电脑名称' },
         cwd: { type: 'string', description: '目标电脑上的工作目录绝对路径（需在项目允许访问范围内）' },
         tool: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'], description: '启动的 Coding Agent 类型' },
@@ -659,7 +659,7 @@ const MCP_TOOLS = [
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID（不填且提供 projectName 时自动建项目）' },
         projectName: { type: 'string', description: '可选，新建项目的名称' },
-        sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（如 agy:<Conversation ID>）；手动开启的 Master 首次建项目时传入，服务端精准将你绑定为 Master' },
+        sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；首次建项目或围栏已锁定时补绑 Master 均可传入，服务端自动规范化前缀并精准绑定' },
         workspaces: {
           type: 'array',
           description: '允许访问的跨机器文件夹列表',

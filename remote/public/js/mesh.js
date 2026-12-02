@@ -72,6 +72,7 @@ export const sendMessage = (d) => post('send', d);
 export const reportResult = (d) => post('report', d);
 export const reviewNode = (projectId, nodeId, action = 'approve', note = '', closeTerminal = false) => post('review', { projectId, nodeId, action, note, ...(closeTerminal ? { closeTerminal: true } : {}) });
 export const flushInbox = (projectId, nodeId) => post('flush', { projectId, nodeId });
+export const resumeNode = (projectId, nodeId = '') => post('resume', { projectId, nodeId });
 export const requestTransfer = (d) => post('transfer', d);
 export const confirmTransfer = (projectId, transferId, opts = {}) => post('transfer-confirm', { projectId, transferId, ...opts });
 export const trigger = (d) => post(d && (d.op === 'remove' || d.op === 'delete') ? 'trigger-remove' : 'trigger-upsert', d);

@@ -13,6 +13,7 @@ const {
   postLoopbackJson,
   runJsonHook,
   readL1BriefIfMain,
+  reportMeshNodeSession,
 } = require('./remote/agent/hook-common');
 
 const PORTS = [Number(process.env.AME_PORT) || 3940];
@@ -158,13 +159,19 @@ function run() {
         eventAt: ctx.eventAt,
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());
-      await Promise.all(PORTS.map((port) => postLoopbackJson({
-        port,
-        route: `/event/${event}`,
-        body: payload,
-        timeoutMs: budget,
-        parseJson: false,
-      })));
+      const shouldBackfillMesh = !p.agent_id && p.session_id && (p.hook_event_name === 'SessionStart' || p.hook_event_name === 'UserPromptSubmit');
+      await Promise.all([
+        ...PORTS.map((port) => postLoopbackJson({
+          port,
+          route: `/event/${event}`,
+          body: payload,
+          timeoutMs: budget,
+          parseJson: false,
+        })),
+        shouldBackfillMesh
+          ? reportMeshNodeSession({ sessionId: p.session_id, cwd: p.cwd || '', timeoutMs: Math.min(250, budget) })
+          : Promise.resolve(false),
+      ]);
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
         const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
         if (brief) {

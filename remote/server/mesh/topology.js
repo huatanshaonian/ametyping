@@ -14,6 +14,8 @@ const {
   normFolderPath,
   isSubPath,
   inferToolFromSessionId,
+  normalizeSessionId,
+  sessionIdsMatch,
   summarizeSnapshot,
   summarizeCatalogItem,
 } = require('./helpers');
@@ -314,10 +316,23 @@ function createMeshTopology(ctx) {
     return p ? enrichProject(p) : null;
   }
 
+  function normSidFor(rawSid, machineName = '') {
+    return normalizeSessionId(rawSid, { machine: machineName, machines, store });
+  }
+
+  function unboundMasterWarning(proj) {
+    if (!proj) return '';
+    const hasBoundMaster = (proj.nodes || []).some((n) => !n.archived && n.role === 'master' && Boolean(n.sessionId));
+    if (hasBoundMaster) return '';
+    return `当前项目（${proj.id}）尚未绑定 Master 会话，@master 黑板通知与作业回调无法自动回推；请调用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID或agy:<UUID>>") 补绑（不受围栏锁定限制）。`;
+  }
+
   function findBySession(machineName, sessionId) {
+    const normSid = normSidFor(sessionId, machineName);
     for (const p of data.projects) {
       const node = (p.nodes || []).find((n) =>
-        (n.machine === machineName && n.sessionId === sessionId) || n.id === sessionId || n.alias === sessionId
+        (n.machine === machineName && ((normSid && sessionIdsMatch(n.sessionId, normSid)) || n.sessionId === sessionId))
+        || n.id === sessionId || n.alias === sessionId
       );
       if (node) return { project: p, node };
     }
@@ -342,15 +357,14 @@ function createMeshTopology(ctx) {
 
   function maybeBindNodeSession(matchedProj, node, rawSessionId, rawMachine) {
     if (!matchedProj || !node || node.sessionId) return;
-    const cleanSid = cleanStr(rawSessionId, 120);
-    if (!cleanSid || cleanSid.length < 2 || /\s/.test(cleanSid)) return;
-    if (cleanSid === node.id || cleanSid === node.alias) return;
-    if (/^(?:node|proj|task|msg|evt|trig)_[0-9a-f]+$/i.test(cleanSid)) return;
     const cleanMach = cleanStr(rawMachine, 60);
     if (cleanMach && node.machine && cleanMach !== node.machine) return;
     const targetMachine = node.machine || cleanMach;
+    const cleanSid = normSidFor(rawSessionId, targetMachine);
+    if (!cleanSid) return;
+    if (cleanSid === node.id || cleanSid === node.alias) return;
     const alreadyUsed = data.projects.some((p) =>
-      (p.nodes || []).some((n) => n !== node && (!targetMachine || n.machine === targetMachine) && n.sessionId === cleanSid)
+      (p.nodes || []).some((n) => n !== node && (!targetMachine || n.machine === targetMachine) && sessionIdsMatch(n.sessionId, cleanSid))
     );
     if (alreadyUsed) return;
     node.sessionId = cleanSid;
@@ -369,14 +383,64 @@ function createMeshTopology(ctx) {
     save();
   }
 
+  // Explicitly bind or backfill the Master node's sessionId when the caller provides a valid sessionId.
+  // Never guesses a session when sessionId is omitted; never overwrites an already-bound active Master.
+  function ensureMasterSessionBind(proj, { machine = '', sessionId = '', callerCwd = '', callerNodeId = '' } = {}) {
+    if (!proj) return { bound: false, node: null, sessionId: '' };
+    const cleanMach = cleanStr(machine, 60);
+    const normSid = normSidFor(sessionId, cleanMach);
+    if (!normSid) return { bound: false, node: null, sessionId: '' };
+
+    if (callerNodeId) {
+      const explicitNode = (proj.nodes || []).find((n) => n.id === callerNodeId || n.alias === callerNodeId);
+      if (explicitNode && explicitNode.role !== 'master') {
+        return { bound: false, node: explicitNode, sessionId: normSid };
+      }
+    }
+
+    // If this session is already bound to any node in this project, do not hijack it.
+    const existingSame = (proj.nodes || []).find((n) =>
+      (!cleanMach || !n.machine || n.machine === cleanMach) && sessionIdsMatch(n.sessionId, normSid)
+    );
+    if (existingSame) return { bound: false, node: existingSame, sessionId: existingSame.sessionId };
+
+    const activeMaster = (proj.nodes || []).find((n) => !n.archived && n.role === 'master') || null;
+    if (activeMaster && activeMaster.sessionId) {
+      return { bound: false, node: activeMaster, sessionId: activeMaster.sessionId };
+    }
+
+    if (activeMaster && !activeMaster.sessionId) {
+      activeMaster.sessionId = normSid;
+      if (!activeMaster.machine && cleanMach) activeMaster.machine = cleanMach;
+      activeMaster.tool = inferToolFromSessionId(normSid);
+      if (!activeMaster.cwd && callerCwd) activeMaster.cwd = cleanStr(callerCwd, 500);
+      activeMaster.updatedAt = Date.now();
+      syncMarksGroup(proj);
+      save();
+      return { bound: true, node: activeMaster, sessionId: normSid };
+    }
+
+    if (!cleanMach) return { bound: false, node: null, sessionId: normSid };
+    const mr = upsertNode(proj.id, {
+      machine: cleanMach,
+      sessionId: normSid,
+      role: 'master',
+      alias: '主控会话',
+      cwd: callerCwd || '',
+    });
+    if (!mr.ok) return { bound: false, node: null, sessionId: normSid };
+    return { bound: true, node: mr.node, sessionId: normSid };
+  }
+
   function resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd } = {}) {
     const proj = projectId ? data.projects.find((x) => x.id === projectId) || null : null;
     if (projectId && !proj) return { project: null, node: null };
+    const normSid = normSidFor(sessionId, machine);
 
     if (proj && nodeId) {
       const node = (proj.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId) || null;
       if (node) {
-        maybeBindNodeSession(proj, node, sessionId, machine);
+        maybeBindNodeSession(proj, node, normSid || sessionId, machine);
         return { project: proj, node };
       }
     }
@@ -385,25 +449,29 @@ function createMeshTopology(ctx) {
       for (const p of data.projects) {
         const node = (p.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId);
         if (node) {
-          maybeBindNodeSession(p, node, sessionId, machine);
+          maybeBindNodeSession(p, node, normSid || sessionId, machine);
           return { project: p, node };
         }
       }
     }
 
-    if (machine && sessionId) {
+    if (machine && (normSid || sessionId)) {
+      const matchSid = normSid || sessionId;
       if (proj) {
         const node = (proj.nodes || []).find((n) =>
-          (n.machine === machine && n.sessionId === sessionId) || n.id === sessionId || n.alias === sessionId
+          (n.machine === machine && (sessionIdsMatch(n.sessionId, matchSid) || n.sessionId === sessionId))
+          || n.id === sessionId || n.alias === sessionId
         ) || null;
         if (node) return { project: proj, node };
       } else {
-        const found = findBySession(machine, sessionId);
+        const found = findBySession(machine, matchSid);
         if (found) return found;
       }
     }
 
-    if (machine && callerCwd) {
+    // Only fall back to callerCwd matching when the caller did NOT provide an explicit sessionId;
+    // otherwise an unbound Master calling from the same cwd as a Worker would be misidentified as that Worker.
+    if (machine && callerCwd && !normSid) {
       const normCaller = normFolderPath(callerCwd);
       const searchProjs = proj ? [proj] : data.projects;
       const candidates = [];
@@ -508,7 +576,15 @@ function createMeshTopology(ctx) {
   }
 
   function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false }) {
-    const { project: proj, node: selfNode } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd });
+    let { project: proj, node: selfNode } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd });
+    let masterBound = false;
+    if (proj && !selfNode && sessionId) {
+      const bindRes = ensureMasterSessionBind(proj, { machine, sessionId, callerCwd, callerNodeId: nodeId });
+      if (bindRes.bound && bindRes.node) {
+        selfNode = bindRes.node;
+        masterBound = true;
+      }
+    }
     const roleCatalog = roleStore.catalog();
     const pools = modelRouter.getPoolsSummary();
     const machList = ctx.machinesSummary();
@@ -536,10 +612,13 @@ function createMeshTopology(ctx) {
     const projectView = includeTree
       ? enriched
       : { ...enriched, workspaces: (enriched.workspaces || []).map((w) => ({ ...w, snapshot: summarizeSnapshot(w.snapshot, false) })) };
+    const warning = unboundMasterWarning(proj);
     return {
       ok: true,
       project: projectView,
       self: selfNode ? projectView.nodes.find((n) => n.id === selfNode.id) : null,
+      ...(masterBound ? { masterBound: true } : {}),
+      ...(warning ? { warning } : {}),
       roleCatalog,
       pools,
       machines: machList,
@@ -629,13 +708,14 @@ function createMeshTopology(ctx) {
     if (proj.nodes.length >= MAX_NODES && !d.id) return { ok: false, msg: '项目节点数已达上限' };
 
     const machine = cleanStr(d.machine, 60);
-    const sessionId = cleanStr(d.sessionId, 120);
+    const rawSessionId = cleanStr(d.sessionId, 120);
+    const sessionId = rawSessionId ? (normSidFor(rawSessionId, machine) || rawSessionId) : '';
     if (typeof d.role === 'string' && d.role.trim()) {
       const ra = normalizeRoleAlias({ role: cleanStr(d.role, 60), alias: cleanStr(d.alias, 60), knownRoles: knownRoles(), autoAlias: d.autoAlias === true });
       if (ra.fixed) d = { ...d, role: ra.role, alias: ra.alias };
     }
     let node = (d.id && proj.nodes.find((n) => n.id === d.id)) ||
-      (machine && sessionId && proj.nodes.find((n) => n.machine === machine && n.sessionId === sessionId));
+      (machine && sessionId && proj.nodes.find((n) => n.machine === machine && (sessionIdsMatch(n.sessionId, sessionId) || n.sessionId === sessionId)));
 
     if (!node) {
       const roleVal = cleanStr(d.role, 32) || 'worker';
@@ -748,6 +828,27 @@ function createMeshTopology(ctx) {
     }
     if (!proj) return { ok: false, msg: '找不到所属项目' };
 
+    // Allow pure Master late-binding (projectId + sessionId without modifying workspaces) even when locked.
+    if ((!Array.isArray(workspaces) || !workspaces.length) && fromMachine && fromSessionId) {
+      const bindRes = ensureMasterSessionBind(proj, {
+        machine: fromMachine,
+        sessionId: fromSessionId,
+        callerCwd,
+        callerNodeId: fromNodeId,
+      });
+      if (bindRes.bound && bindRes.node) {
+        return {
+          ok: true,
+          masterBound: true,
+          self: enrichProject(proj).nodes.find((n) => n.id === bindRes.node.id) || bindRes.node,
+          workspaces: proj.workspaces,
+          workspacesLocked: proj.workspacesLocked,
+          project: enrichProject(proj),
+          msg: `已补绑 Master 主控会话（${bindRes.sessionId}），未改动安全围栏`,
+        };
+      }
+    }
+
     if (proj.workspacesLocked === true && userApproved !== true) {
       return {
         ok: false,
@@ -786,14 +887,19 @@ function createMeshTopology(ctx) {
     proj.workspacesLocked = lock !== false;
     proj.updatedAt = Date.now();
 
-    if (!resolved.node && fromMachine && fromSessionId) {
-      upsertNode(proj.id, {
+    let masterNode = resolved.node;
+    let masterBound = false;
+    if (!masterNode && fromMachine && fromSessionId) {
+      const bindRes = ensureMasterSessionBind(proj, {
         machine: fromMachine,
         sessionId: fromSessionId,
-        role: 'master',
-        alias: '主控会话',
-        cwd: callerCwd || '',
+        callerCwd,
+        callerNodeId: fromNodeId,
       });
+      if (bindRes.node) {
+        masterNode = bindRes.node;
+        masterBound = bindRes.bound;
+      }
     }
 
     const fenceList = cleaned.map((w) => `${w.machine}:${w.path} (${w.mode})`).join('；');
@@ -804,14 +910,17 @@ function createMeshTopology(ctx) {
     board.append(proj.id, {
       channel: 'main',
       kind: wasLocked ? 'control' : 'brief',
-      agent: (resolved.node && (resolved.node.alias || resolved.node.id)) || 'Master',
-      nodeId: resolved.node ? resolved.node.id : '',
+      agent: (masterNode && (masterNode.alias || masterNode.id)) || 'Master',
+      nodeId: masterNode ? masterNode.id : '',
       text: noteText,
       control: wasLocked ? { op: 'workspaces_update', locked: proj.workspacesLocked, reason: cleanReason } : undefined,
     });
     save();
+    const warning = unboundMasterWarning(proj);
     return {
       ok: true,
+      ...(masterBound ? { masterBound: true } : {}),
+      ...(warning ? { warning } : {}),
       workspaces: proj.workspaces,
       workspacesLocked: proj.workspacesLocked,
       project: enrichProject(proj),
@@ -862,6 +971,8 @@ function createMeshTopology(ctx) {
     getProject,
     findBySession,
     findProjectNode,
+    ensureMasterSessionBind,
+    unboundMasterWarning,
     resolveCaller,
     collectAvailableFolders,
     scopedViewFor,

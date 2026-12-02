@@ -202,6 +202,7 @@ function createMesh({
     requestTransfer: ctx.requestTransfer,
     confirmTransfer: ctx.confirmTransfer,
     flushInbox: ctx.flushInbox,
+    resumeNodeTerminal: ctx.resumeNodeTerminal,
     configureWorkspaces: ctx.configureWorkspaces,
     checkWorkspaceAccess: ctx.checkWorkspaceAccess,
     onMachineState: ctx.onMachineState,

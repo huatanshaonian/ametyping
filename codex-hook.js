@@ -2,7 +2,7 @@
 'use strict';
 // Codex lifecycle + permission adapter. stdout is reserved for the hook protocol.
 const path = require('path');
-const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain } = require('./remote/agent/hook-common');
+const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession } = require('./remote/agent/hook-common');
 
 function mapHook(p, eventAt = Date.now()) {
   if (!p || typeof p.session_id !== 'string' || !p.session_id) return null;
@@ -85,12 +85,22 @@ function run() {
       const budget = permission ? ctx.permissionTimeoutMs : ctx.notifyBudgetMs();
       if (!permission && budget <= 0) return ctx.finish({});
       ctx.setGuardTimeout(budget, {});
-      const res = await postLoopbackJson({
-        route: mapped.route,
-        body: mapped.body,
-        timeoutMs: budget,
-        parseJson: permission,
-      });
+      const shouldBackfillMesh = !permission && !p.agent_id && (p.hook_event_name === 'SessionStart' || p.hook_event_name === 'UserPromptSubmit');
+      const [res] = await Promise.all([
+        postLoopbackJson({
+          route: mapped.route,
+          body: mapped.body,
+          timeoutMs: budget,
+          parseJson: permission,
+        }),
+        shouldBackfillMesh
+          ? reportMeshNodeSession({
+            sessionId: p.session_id.startsWith('codex:') ? p.session_id : `codex:${p.session_id}`,
+            cwd: p.cwd || '',
+            timeoutMs: Math.min(250, budget),
+          })
+          : Promise.resolve(false),
+      ]);
       if (permission) return ctx.finish(res.ok ? decision(res.data) : {});
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
         const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
