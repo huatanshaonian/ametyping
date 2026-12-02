@@ -458,8 +458,180 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       throw e;
     }
   }
+  const autoRebaseAttempts=new Map(); // memoryId -> { count, ts }
+  const activeRebases=new Set();      // "reviewId:groupIndex" currently rebasing
+
+  // Flatten all ready review groups into a single unified Pending Review Queue.
+  function listPendingProposals(){
+    const readyRows=db.prepare("SELECT id,kind,snapshot,result,created,updated FROM memory_reviews WHERE status='ready' ORDER BY updated DESC, created DESC LIMIT 100").all();
+    const memMap=new Map(memory.list().map(m=>[m.id,m]));
+    const proposals=[];
+    for(const row of readyRows){
+      let snap={},res={};
+      try{snap=JSON.parse(row.snapshot||'{}');}catch{}
+      try{res=JSON.parse(row.result||'{}');}catch{}
+      const items=Array.isArray(snap.items)?snap.items:[];
+      const byLabel=new Map(items.map(x=>[x.label,x]));
+      const groups=Array.isArray(res.groups)?res.groups:[];
+      for(let gi=0;gi<groups.length;gi++){
+        const g=groups[gi];
+        if(!g||!Array.isArray(g.operations))continue;
+        const staleTargets=[];
+        const seenStale=new Set();
+        const ops=g.operations.map((op,oi)=>{
+          const snapItem=op.target?byLabel.get(op.target):null;
+          let before=null;
+          if(snapItem&&snapItem.kind==='memory'&&snapItem.ref&&snapItem.ref.id){
+            const cur=memMap.get(snapItem.ref.id)||null;
+            const isStale=!cur||cur.revision!==snapItem.ref.revision;
+            if(isStale&&!seenStale.has(snapItem.ref.id)){
+              seenStale.add(snapItem.ref.id);
+              staleTargets.push({
+                label:snapItem.label,
+                id:snapItem.ref.id,
+                name:cur?cur.name:snapItem.name,
+                oldRev:snapItem.ref.revision,
+                curRev:cur?cur.revision:null,
+                deleted:!cur,
+              });
+            }
+            before={
+              id:snapItem.ref.id,
+              label:snapItem.label,
+              name:cur?cur.name:snapItem.name,
+              scope:cur?cur.scope:snapItem.scope,
+              owner:cur?cur.owner:snapItem.owner,
+              source:cur?cur.source:snapItem.source,
+              baseBody:snapItem.body||'',
+              baseRev:snapItem.ref.revision,
+              currentBody:cur?cur.body:'',
+              currentRev:cur?cur.revision:null,
+              stale:isStale,
+            };
+          }
+          return {...op,oi,before};
+        });
+        const key=`${row.id}:${gi}`;
+        proposals.push({
+          key,
+          reviewId:row.id,
+          groupIndex:gi,
+          kind:row.kind||'ai',
+          title:g.title||'待审阅提案',
+          reason:g.reason||'',
+          category:g.category||'rewrite',
+          operations:ops,
+          stale:staleTargets.length>0,
+          staleTargets,
+          rebasing:activeRebases.has(key),
+          created:row.created,
+          updated:row.updated,
+        });
+      }
+    }
+    const running=db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n;
+    return {proposals,running,rebasing:activeRebases.size};
+  }
+
+  // Re-draft a single stale/selected group against the latest memory revisions.
+  // If the latest memory already satisfies the original intent, resolves & drops the obsolete group automatically.
+  async function rebaseGroup(d={}){
+    if(closed)throw Error('服务已停止');
+    if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
+    const reviewId=String(d.id||d.reviewId||'').trim();
+    const gi=Number(d.group??d.groupIndex);
+    const review=read(reviewId);
+    if(!review||review.status!=='ready')throw Error('该提案所属方案不存在或已处理');
+    const group=review.result&&Array.isArray(review.result.groups)?review.result.groups[gi]:null;
+    if(!group)throw Error('找不到指定待审阅提案');
+    const key=`${reviewId}:${gi}`;
+    if(activeRebases.has(key))return {status:'rebasing',key,msg:'正在重新对齐中，请稍候'};
+    activeRebases.add(key);
+    try{
+      const oldItems=Array.isArray(review.snapshot&&review.snapshot.items)?review.snapshot.items:[];
+      const byLabel=new Map(oldItems.map(x=>[x.label,x]));
+      const targetMemIds=new Set();
+      for(const op of group.operations||[]){
+        const it=op.target?byLabel.get(op.target):null;
+        if(it&&it.kind==='memory'&&it.ref&&it.ref.id)targetMemIds.add(it.ref.id);
+      }
+      const freshRefs=[];
+      for(const mid of targetMemIds){
+        const cur=db.prepare('SELECT id,revision FROM memory WHERE id=?').get(mid);
+        if(cur)freshRefs.push({kind:'memory',id:cur.id,revision:cur.revision});
+      }
+      // Keep observed sources from original snapshot if still present (bounded)
+      for(const it of oldItems){
+        if(it.kind==='observed'&&it.ref&&freshRefs.length<20){
+          const obs=db.prepare('SELECT machine,path,sha256 FROM observed_memory WHERE machine=? AND path=?').get(it.ref.machine,it.ref.path);
+          if(obs)freshRefs.push({kind:'observed',machine:obs.machine,path:obs.path,sha256:obs.sha256});
+        }
+      }
+      if(!freshRefs.length){
+        ignoreGroup({id:reviewId,group:gi});
+        return {status:'resolved',removed:true,msg:'原记忆已不存在，已自动移除该过时提案'};
+      }
+      const freshItems=snapshot(freshRefs);
+      const apiOnly=d.apiOnly===true;
+      const oldOpsSummary=JSON.stringify({title:group.title,category:group.category,reason:group.reason,operations:group.operations});
+      const prompt=`你是记忆自动重对齐助手（类似 Git Rebase）。\n`+
+        `之前系统基于旧版记忆起草了一份修改提案，但原记忆随后被更新了。请对照「旧提案的修改意图」和「当前最新记忆正文」重新起草：\n`+
+        `1. 如果最新记忆正文已经满足了旧提案的意图（例如用户已手动改好或已清理过时内容），请返回空的 groups: []，不要重复提案。\n`+
+        `2. 如果仍需要合并/修订，请基于当前最新记忆正文（使用 freshItems 里的新 label）生成干净、最小改动的 1 组操作，保留最新正文中用户刚刚新增的事实与规范，不要回退用户新改的内容。\n`+
+        `3. 禁止删除原始来源；update/disable 的 target 只能使用最新记忆数据的 label，create 的 target 必须为空。\n`+
+        projectContext()+
+        `旧提案意图：${oldOpsSummary}\n当前最新记忆数据：${JSON.stringify(freshItems)}`;
+      const result=validate(await ask(prompt,SCHEMA,'memory',{apiOnly}),freshItems);
+      if(closed)return {status:'closed'};
+      // Remove the stale group from the old batch first
+      try{ignoreGroup({id:reviewId,group:gi});}catch{}
+      if(!result.groups.length){
+        return {status:'resolved',removed:true,msg:'最新原文已包含该变更意图，旧提案已自动消案'};
+      }
+      const newId=crypto.randomUUID(),now=Date.now();
+      const snap={items:freshItems,instruction:`[自动重对齐] ${group.title}`,apiOnly,rebasedFrom:key,model:model()};
+      db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(newId,'ready','rebase',JSON.stringify(snap),JSON.stringify(result),'',now,now);
+      return {status:'rebased',id:newId,groups:result.groups.length,msg:'已基于最新原文重新对齐并生成新提案'};
+    }finally{
+      activeRebases.delete(key);
+    }
+  }
+
+  // Triggered whenever one or more memories are saved/updated: automatically rebase stale pending proposals.
+  function onMemoryChanged(ids){
+    if(closed||!ask)return;
+    const idList=(Array.isArray(ids)?ids:[ids]).filter(Boolean);
+    if(!idList.length)return;
+    const idSet=new Set(idList);
+    const now=Date.now();
+    // Rate-limit auto-rebase per memory id (max 2 auto-rebases within 10 minutes)
+    const eligibleIds=new Set();
+    for(const mid of idSet){
+      const rec=autoRebaseAttempts.get(mid);
+      if(!rec||now-rec.ts>600e3){
+        autoRebaseAttempts.set(mid,{count:1,ts:now});
+        eligibleIds.add(mid);
+      }else if(rec.count<2){
+        rec.count++;
+        rec.ts=now;
+        eligibleIds.add(mid);
+      }
+    }
+    if(!eligibleIds.size)return;
+    const {proposals}=listPendingProposals();
+    const toRebase=proposals.filter(p=>p.stale&&!p.rebasing&&p.staleTargets.some(t=>eligibleIds.has(t.id)));
+    if(!toRebase.length)return;
+    setImmediate(async()=>{
+      for(const p of toRebase){
+        if(closed)break;
+        try{await rebaseGroup({id:p.reviewId,group:p.groupIndex,apiOnly:false});}catch{}
+      }
+    });
+  }
+
   return {alignment,alignmentWithSemantic,semanticDuplicates,start,apply,ignoreGroup,manual,autoReview,monthlyReview,read,pendingObserved,
-    pendingReviewsCount:()=>db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='ready'").get().n,
+    listPendingProposals,rebaseGroup,onMemoryChanged,
+    pendingReviewsCount:()=>listPendingProposals().proposals.length,
     list:()=>db.prepare('SELECT id,status,kind,error,created,updated FROM memory_reviews ORDER BY created DESC LIMIT 100').all(),
     discard:id=>{const r=db.prepare("UPDATE memory_reviews SET status='discarded',updated=? WHERE id=? AND status IN ('ready','failed')").run(Date.now(),id);if(!r.changes)throw Error('运行中或已应用的方案不能丢弃');},
     close(){closed=true;}};

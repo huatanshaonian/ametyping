@@ -1,5 +1,6 @@
 import { h } from '../util.js';
 import * as net from '../net.js';
+import { renderGitDiff } from './diff-view.js';
 const scopes = { global: '共享全局', machine: '机器', project: '项目' };
 const categories = {
   duplicate: '去重合并',
@@ -272,6 +273,21 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           const entry = { gi, oi, action: actionSel, target: targetSel, scope, owner, name, body };
           edits.push(entry);
           groupEdits.push(entry);
+          const opDiffWrap = h('div', { class: 'git-diff-live-wrap' });
+          const refreshOpDiff = () => {
+            const act = actionSel.value;
+            const beforeBody = before ? before.body : '';
+            opDiffWrap.replaceChildren(
+              renderGitDiff(beforeBody, body.value, {
+                mode: act === 'create' ? 'create' : act === 'disable' ? 'disable' : 'update',
+                title: act === 'create' ? '新增内容预览' : act === 'disable' ? '将停用的原记忆' : `修改对比（v${before?.ref?.revision ?? '?'} → 修订稿）`,
+              })
+            );
+          };
+          body.addEventListener('input', refreshOpDiff);
+          actionSel.addEventListener('change', refreshOpDiff);
+          targetSel.addEventListener('change', refreshOpDiff);
+          refreshOpDiff();
           const opBox = h('div', { class: 'knowledge-op-item' },
             h('div', { class: 'knowledge-card-head' },
               h('b', { text: (isAdded ? '➕ 手动追加操作：' : ({ create: '新增', update: '修改', disable: '停用' })[op.action] + '：') + (op.name || '新条目') }),
@@ -281,9 +297,11 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                 opBox.remove();
               }) : null
             ),
-            ...(before ? [h('details', { class: 'knowledge-version-item' }, h('summary', { text: '原文 · v' + before.ref.revision + ' · ' + before.source }), h('pre', { text: before.body }))] : []),
-            h('div', { class: 'knowledge-toolbar' }, actionSel, targetSel, scope, owner, name),
-            body);
+            opDiffWrap,
+            h('details', { class: 'knowledge-version-item' },
+              h('summary', { text: '微调字段与正文' }),
+              h('div', { class: 'knowledge-toolbar' }, actionSel, targetSel, scope, owner, name),
+              body));
           opsContainer.append(opBox);
         };
         for (const [oi, op] of group.operations.entries()) renderOp(op, oi, false);
@@ -405,6 +423,170 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       await loadHistory(false);
     } catch (e) { if (!dead) notify(e.message, true); }
   }
+  const kindLbl = k => k === 'monthly' ? '📅 月度体检' : k === 'auto' ? '⚡ 增量审阅' : k === 'rebase' ? '🔄 自动重对齐' : k === 'ai' ? '智能整理' : '手动对齐';
+
+  async function loadQueue() {
+    try {
+      const q = await get('/review/queue');
+      if (dead) return;
+      currentReviewId = null;
+      const box = h('div', { class: 'knowledge-card' });
+      const head = h('div', { class: 'knowledge-queue-head' },
+        h('div', {},
+          h('h3', { class: 'knowledge-section-title', style: 'margin:0', text: `📥 统一待审阅队列（${q.proposals.length} 条待确认）` }),
+          (q.running || q.rebasing)
+            ? h('small', { class: 'ghint', text: `正在后台分析/重对齐中（运行 ${q.running || 0}，自动重对齐 ${q.rebasing || 0}）…` })
+            : h('small', { class: 'ghint', text: '所有来源的待审阅提案集中于此；原记忆被改动后将自动作废旧草案并基于最新原文重新起草。' })
+        ),
+        button('刷新队列', () => loadQueue())
+      );
+      box.append(head);
+
+      if (!q.proposals.length) {
+        box.append(h('p', { class: 'ghint', text: q.running || q.rebasing ? '后台正在生成/重新对齐提案，稍后自动刷新…' : '当前没有待审阅的记忆修改提案，所有记忆已对齐。' }));
+      } else {
+        for (const p of q.proposals) {
+          const opsWrap = h('div', { class: 'knowledge-ops-wrap' });
+          const opInputs = [];
+          for (const op of p.operations) {
+            const scopeSel = h('select', { class: 'field', style: 'max-width:110px' }, ...Object.entries(scopes).map(([k, v]) => h('option', { value: k, text: v, selected: k === op.scope })));
+            const ownerIn = h('input', { class: 'field', style: 'max-width:160px', value: op.owner || '', placeholder: '机器/项目' });
+            const nameIn = h('input', { class: 'field', value: op.name || '', placeholder: '名称' });
+            const bodyIn = h('textarea', { class: 'field knowledge-body' });
+            bodyIn.value = op.body || '';
+            const diffWrap = h('div', { class: 'git-diff-live-wrap' });
+            const beforeText = op.before ? (op.before.currentBody ?? op.before.baseBody ?? '') : '';
+            const refreshDiff = () => {
+              diffWrap.replaceChildren(renderGitDiff(beforeText, bodyIn.value, {
+                mode: op.action === 'create' ? 'create' : op.action === 'disable' ? 'disable' : 'update',
+                title: op.action === 'create'
+                  ? `新增：${nameIn.value || op.name}`
+                  : op.action === 'disable'
+                    ? `停用：${nameIn.value || op.name}`
+                    : `修改对比（当前 v${op.before?.currentRev ?? op.before?.baseRev ?? '?'} → 提案稿）`,
+              }));
+            };
+            bodyIn.addEventListener('input', refreshDiff);
+            nameIn.addEventListener('input', refreshDiff);
+            refreshDiff();
+            opInputs.push({ op, scopeSel, ownerIn, nameIn, bodyIn });
+
+            opsWrap.append(
+              h('div', { class: 'knowledge-op-item' },
+                h('div', { class: 'knowledge-card-head' },
+                  h('b', { text: `${({ create: '新增', update: '修改', disable: '停用' })[op.action] || op.action}：${op.name || '新条目'}` }),
+                  h('small', { class: 'knowledge-badge scope-' + (op.scope || 'global'), text: (scopes[op.scope] || op.scope) + (op.owner ? ' · ' + op.owner : '') })
+                ),
+                diffWrap,
+                h('details', { class: 'knowledge-version-item' },
+                  h('summary', { text: '手动微调正文或归属' }),
+                  h('div', { class: 'knowledge-toolbar' }, scopeSel, ownerIn, nameIn),
+                  bodyIn
+                )
+              )
+            );
+          }
+
+          const cardErr = h('p', { class: 'gnote bad' });
+          const rebaseBtn = button(p.rebasing ? '正在重新对齐…' : '🔄 重新对齐最新原文', async () => {
+            cardErr.textContent = '';
+            rebaseBtn.disabled = true;
+            rebaseBtn.textContent = '正在重新对齐…';
+            try {
+              const r = await send('review/rebase', { id: p.reviewId, group: p.groupIndex, apiOnly: apiOnly.checked });
+              if (!dead) {
+                notify(r.msg || '已完成重新对齐');
+                await applied();
+                await loadQueue();
+              }
+            } catch (e) {
+              cardErr.textContent = '⚠️ ' + e.message;
+              notify(e.message, true);
+              rebaseBtn.disabled = false;
+              rebaseBtn.textContent = '🔄 重新对齐最新原文';
+            }
+          }, p.stale ? 'go' : '');
+          rebaseBtn.disabled = !!p.rebasing;
+
+          const staleBar = p.stale ? h('div', { class: 'knowledge-stale-bar' },
+            h('span', { text: `⚠️ 原记忆已有更新（${p.staleTargets.map(t => `${t.name} v${t.oldRev}→${t.deleted ? '已删' : 'v' + t.curRev}`).join('、')}），需先重新对齐最新原文。` }),
+            rebaseBtn
+          ) : null;
+
+          const applyBtn = button('✓ 应用本条修订', async () => {
+            cardErr.textContent = '';
+            applyBtn.disabled = true;
+            try {
+              const ops = opInputs.map(x => ({
+                action: x.op.action,
+                target: x.op.action === 'create' ? '' : (x.op.target || ''),
+                scope: x.scopeSel.value,
+                owner: x.scopeSel.value === 'global' ? '' : x.ownerIn.value.trim(),
+                name: x.nameIn.value.trim(),
+                body: x.bodyIn.value,
+              }));
+              await applyReview({ id: p.reviewId, groups: [p.groupIndex], groupOperations: { [p.groupIndex]: ops }, keepUnselected: true });
+              if (!dead) {
+                notify('修订已应用并同步（受影响的其他待审提案将自动在后台重新对齐）');
+                await applied();
+                await loadQueue();
+              }
+            } catch (e) {
+              cardErr.textContent = '⚠️ ' + e.message;
+              notify(e.message, true);
+            } finally {
+              applyBtn.disabled = false;
+            }
+          }, p.stale ? '' : 'go');
+          if (p.stale) {
+            applyBtn.disabled = true;
+            applyBtn.title = '原记忆已更新，请先点「重新对齐最新原文」';
+          }
+
+          const ignoreBtn = button('忽略', async () => {
+            cardErr.textContent = '';
+            ignoreBtn.disabled = true;
+            try {
+              await send('review/ignore-group', { id: p.reviewId, group: p.groupIndex });
+              if (!dead) {
+                notify('已忽略该提案');
+                await applied();
+                await loadQueue();
+              }
+            } catch (e) {
+              cardErr.textContent = '⚠️ ' + e.message;
+              notify(e.message, true);
+              ignoreBtn.disabled = false;
+            }
+          });
+
+          const catBadgeCls = ['conflict', 'defensive', 'outdated'].includes(p.category) ? 'scope-project' : 'scope-global';
+          box.append(
+            h('section', { class: 'knowledge-proposal' },
+              h('div', { class: 'knowledge-proposal-title' },
+                h('span', { class: 'knowledge-badge ' + catBadgeCls, text: categories[p.category] || p.category }),
+                h('span', { class: 'knowledge-badge source-badge', text: kindLbl(p.kind) }),
+                h('b', { text: p.title })
+              ),
+              p.reason ? h('p', { class: 'ghint', text: p.reason }) : null,
+              staleBar,
+              opsWrap,
+              h('div', { class: 'capi-btns' }, applyBtn, ...(!p.stale ? [rebaseBtn] : []), ignoreBtn),
+              cardErr
+            )
+          );
+        }
+      }
+
+      report.replaceChildren(box);
+      clearTimeout(timer);
+      if (q.running || q.rebasing) {
+        timer = setTimeout(() => { if (!dead) loadQueue(); }, 2500);
+      }
+      await loadHistory(false);
+    } catch (e) { if (!dead) notify(e.message, true); }
+  }
+
   async function runAuto() {
     try {
       notify('正在对新增/变更的记忆来源执行增量自动审阅…');
@@ -413,11 +595,10 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       if (r.skipped) {
         notify('当前没有未审阅的新增记忆来源（未调用大模型）');
       } else {
-        notify(`增量自动审阅完成：已自动入库 ${r.autoApplied || 0} 条无争议记忆；${r.pendingManual || 0} 组存在矛盾/争议待人工确认`);
+        notify(`增量自动审阅完成：已自动入库 ${r.autoApplied || 0} 条无争议记忆；${r.pendingManual || 0} 条待人工确认`);
         if (r.autoApplied > 0) await applied();
-        if (r.id) await show(r.id);
       }
-      await loadHistory(false);
+      await loadQueue();
     } catch (e) { if (!dead) notify(e.message, true); }
   }
   async function runMonthly() {
@@ -428,27 +609,26 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       if (r.skipped) {
         notify('当前没有可体检的启用记忆或已有整理任务运行中');
       } else {
-        notify(`月度记忆体检完成：共发现 ${r.pendingManual || 0} 组修订建议，请手动确认或修改后应用`);
-        if (r.id) await show(r.id);
+        notify(`月度记忆体检完成：共发现 ${r.pendingManual || 0} 条修订建议，已加入统一待审阅队列`);
       }
-      await loadHistory(false);
+      await loadQueue();
     } catch (e) { if (!dead) notify(e.message, true); }
   }
-  async function loadHistory(autoOpenReady = true) {
+  async function loadHistory(autoOpenQueue = true) {
     try {
       const d = await get('/reviews');
       if (dead) return;
-      const kindLbl = k => k === 'monthly' ? '📅 月度记忆体检' : k === 'auto' ? '⚡ 每日增量审阅' : k === 'ai' ? '智能整理' : '手动对齐';
+      const doneItems = d.items.filter(x => x.status !== 'ready');
       history.replaceChildren(
-        h('div', { class: 'knowledge-card-head' },
-          h('h3', { class: 'knowledge-section-title', text: '📋 整理方案历史' }),
-          button('刷新方案历史', () => loadHistory(false))),
-        d.items.length
-          ? h('div', { class: 'capi-btns' }, ...d.items.map(x => button(new Date(x.created).toLocaleString() + ' · ' + kindLbl(x.kind) + ' · ' + statuses[x.status], () => show(x.id), x.status === 'ready' ? 'go' : '')))
-          : h('p', { class: 'ghint', text: '暂无整理方案记录。' }));
-      if (autoOpenReady && !currentReviewId) {
-        const targetId = initialReviewId || d.items.find(x => x.status === 'ready')?.id;
-        if (targetId) await show(targetId);
+        h('details', { class: 'knowledge-history-fold' },
+          h('summary', { text: `📜 历史处理记录（${doneItems.length} 条已应用/已丢弃/失败）` }),
+          doneItems.length
+            ? h('div', { class: 'capi-btns', style: 'margin-top:6px' }, ...doneItems.slice(0, 30).map(x => button(new Date(x.created).toLocaleString() + ' · ' + kindLbl(x.kind) + ' · ' + statuses[x.status], () => show(x.id))))
+            : h('p', { class: 'ghint', text: '暂无历史记录。' })
+        )
+      );
+      if (autoOpenQueue) {
+        await loadQueue();
       }
     } catch (e) { if (!dead) notify(e.message, true); }
   }

@@ -189,7 +189,28 @@
 .knowledge-badge.suspect-badge { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); font-weight: bold; }
 
 .knowledge-row.is-suspect { border-left-color: var(--warn-line); background: var(--warn-bg); }
-.knowledge-suspect-note { font-size: var(--fs-meta); color: var(--warn-fg); background: var(--surface); border: 1px dashed var(--warn-line); padding: 3px 7px; }
+.knowledge-suspect-note { font-size: var(--fs-meta); color: var(--warn-fg); background: var(--surface); border: 1px dashed var(--warn-line); padding: 4px 8px; }
+.knowledge-editor-suspect { font-size: var(--fs-meta); color: var(--warn-fg); background: #fff8e6; border: 1px solid #d4a72c; padding: 8px 10px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+.knowledge-editor-suspect-fix { font-size: 12px; background: var(--surface); border: 1px dashed var(--line); padding: 6px 8px; white-space: pre-wrap; max-height: 160px; overflow: auto; margin: 0; }
+.git-diff-box { border: 1px solid var(--line); background: var(--surface); margin: 6px 0 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.git-diff-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; background: var(--well); border-bottom: 1px solid var(--line); font-family: var(--font); font-size: 12px; }
+.git-diff-title { font-weight: 600; }
+.git-diff-stat-add { color: #1a7f37; font-weight: 700; }
+.git-diff-stat-del { color: #cf222e; font-weight: 700; }
+.git-diff-stat-eq { color: var(--muted); }
+.git-diff-body { max-height: 260px; overflow: auto; }
+.git-diff-empty { padding: 8px 10px; color: var(--muted); font-family: var(--font); font-size: 12px; }
+.git-diff-skip { padding: 2px 10px; color: var(--muted); background: var(--well); font-family: var(--font); font-size: 11px; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); }
+.git-diff-line { display: grid; grid-template-columns: 34px 34px 16px 1fr; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.git-diff-line.is-add { background: rgba(46, 160, 67, 0.16); color: #116329; }
+.git-diff-line.is-del { background: rgba(248, 81, 73, 0.16); color: #82071e; }
+.git-diff-ln { text-align: right; padding: 0 5px 0 2px; color: var(--muted); user-select: none; border-right: 1px solid rgba(128,128,128,0.18); font-size: 11px; }
+.git-diff-sign { text-align: center; font-weight: 700; user-select: none; }
+.git-diff-code { padding: 0 6px; }
+.knowledge-stale-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; margin-bottom: 6px; background: #fff8eb; border: 1px solid #d4a72c; color: #7a4b00; font-size: 12px; }
+.knowledge-queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.knowledge-history-fold { margin-top: 10px; }
+.knowledge-history-fold > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .knowledge-tier-pick { width: auto; min-width: 86px; padding: 1px 4px; font-size: var(--fs-meta); height: auto; }
 .knowledge-unflag-btn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); }
 @media (max-width: 780px) {

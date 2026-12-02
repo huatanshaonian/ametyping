@@ -66,6 +66,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         else if(p==='/api/knowledge/observed')json(res,200,{ok:true,item:memory.readObserved(url.searchParams.get('machine'),url.searchParams.get('path'))});
         else if(p==='/api/knowledge/history')json(res,200,{ok:true,items:memory.history(url.searchParams.get('id'))});
         else if(p==='/api/knowledge/reviews')json(res,200,{ok:true,items:review.list()});
+        else if(p==='/api/knowledge/review/queue')json(res,200,{ok:true,...review.listPendingProposals()});
         else if(p==='/api/knowledge/review')json(res,200,{ok:true,item:review.read(url.searchParams.get('id'))});
         else if(p==='/api/knowledge/preview')json(res,200,{ok:true,...memory.bundle(url.searchParams.get('machine')||'')});
         else if(p==='/api/knowledge/similar'){
@@ -120,6 +121,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       else if(p==='/api/knowledge/review/manual')result=review.manual(d);
       else if(p==='/api/knowledge/review/apply')result=review.apply(d);
       else if(p==='/api/knowledge/review/ignore-group')result=review.ignoreGroup(d);
+      else if(p==='/api/knowledge/review/rebase')result=await review.rebaseGroup(d);
       else if(p==='/api/knowledge/review/discard')review.discard(d.id);
       else if(p==='/api/knowledge/promote')result=memory.promoted(d);
       else if(p==='/api/knowledge/flag')result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
@@ -134,6 +136,12 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         publishAll();
         const embed=typeof getEmbed==='function'?getEmbed():null;
         if(embed&&embed.job&&typeof embed.job.syncMemoriesOnce==='function')setImmediate(()=>{embed.job.syncMemoriesOnce().catch(()=>{});});
+      }
+      if(p==='/api/knowledge/save'&&result&&result.id){
+        review.onMemoryChanged([result.id]);
+      }else if(p==='/api/knowledge/review/apply'&&result&&Array.isArray(result.changed)){
+        const ids=result.changed.map(x=>x&&x.id).filter(Boolean);
+        if(ids.length)review.onMemoryChanged(ids);
       }
       audit('knowledge-change',p,String(d.id||d.machine||'').slice(0,200));
       json(res,200,{ok:true,item:result});

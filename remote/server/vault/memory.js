@@ -41,6 +41,7 @@ function createMemory(vault,{linked=()=>[]}={}){
   if(!memCols.includes('tier'))db.exec("ALTER TABLE memory ADD COLUMN tier TEXT NOT NULL DEFAULT 'rule'");
   if(!memCols.includes('suspect'))db.exec("ALTER TABLE memory ADD COLUMN suspect INTEGER NOT NULL DEFAULT 0");
   if(!memCols.includes('suspect_reason'))db.exec("ALTER TABLE memory ADD COLUMN suspect_reason TEXT NOT NULL DEFAULT ''");
+  if(!memCols.includes('suspect_fix'))db.exec("ALTER TABLE memory ADD COLUMN suspect_fix TEXT NOT NULL DEFAULT ''");
   if(!memCols.includes('suspect_at'))db.exec("ALTER TABLE memory ADD COLUMN suspect_at INTEGER NOT NULL DEFAULT 0");
   const bump=()=>db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('memory_version',?)").run(crypto.randomUUID());
   function linkedDirs(meshId){
@@ -64,25 +65,26 @@ function createMemory(vault,{linked=()=>[]}={}){
       if(old&&d.revision!==old.revision)throw Error('记忆已被修改，请刷新后合并，未覆盖新版本');
       const tier=d.tier!==undefined?d.tier:(old&&old.tier)||'rule';
       if(!TIERS.includes(tier))throw Error('记忆层级不正确（仅支持 rule / brief / wiki）');
-      let suspect=old?(old.suspect||0):0,suspect_reason=old?(old.suspect_reason||''):'',suspect_at=old?(old.suspect_at||0):0;
+      let suspect=old?(old.suspect||0):0,suspect_reason=old?(old.suspect_reason||''):'',suspect_fix=old?(old.suspect_fix||''):'',suspect_at=old?(old.suspect_at||0):0;
       if(d.suspect===false){
-        suspect=0;suspect_reason='';suspect_at=0;
+        suspect=0;suspect_reason='';suspect_fix='';suspect_at=0;
       }else if(d.suspect===true){
         suspect=1;
         suspect_reason=typeof d.suspect_reason==='string'?d.suspect_reason.slice(0,1000):suspect_reason;
+        suspect_fix=typeof d.suspect_fix==='string'?d.suspect_fix.slice(0,20000):suspect_fix;
         suspect_at=Number.isFinite(d.suspect_at)?d.suspect_at:(suspect_at||Date.now());
       }else if(old&&d.body!==old.body){
-        suspect=0;suspect_reason='';suspect_at=0;
+        suspect=0;suspect_reason='';suspect_fix='';suspect_at=0;
       }
       const row={id:old?old.id:crypto.randomUUID(),scope:d.scope,owner:d.owner,name:d.name.trim(),body:d.body,
         revision:old?old.revision+1:1,enabled:d.enabled===false||d.enabled===0?0:1,source:typeof d.source==='string'?d.source.slice(0,4096):'dashboard',updated:Date.now(),
-        tier,suspect,suspect_reason,suspect_at};
-      db.prepare(`INSERT INTO memory(id,scope,owner,name,body,revision,enabled,source,updated,tier,suspect,suspect_reason,suspect_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        tier,suspect,suspect_reason,suspect_fix,suspect_at};
+      db.prepare(`INSERT INTO memory(id,scope,owner,name,body,revision,enabled,source,updated,tier,suspect,suspect_reason,suspect_fix,suspect_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         scope=excluded.scope,owner=excluded.owner,name=excluded.name,body=excluded.body,
         revision=excluded.revision,enabled=excluded.enabled,source=excluded.source,updated=excluded.updated,
-        tier=excluded.tier,suspect=excluded.suspect,suspect_reason=excluded.suspect_reason,suspect_at=excluded.suspect_at`)
-        .run(row.id,row.scope,row.owner,row.name,row.body,row.revision,row.enabled,row.source,row.updated,row.tier,row.suspect,row.suspect_reason,row.suspect_at);
+        tier=excluded.tier,suspect=excluded.suspect,suspect_reason=excluded.suspect_reason,suspect_fix=excluded.suspect_fix,suspect_at=excluded.suspect_at`)
+        .run(row.id,row.scope,row.owner,row.name,row.body,row.revision,row.enabled,row.source,row.updated,row.tier,row.suspect,row.suspect_reason,row.suspect_fix,row.suspect_at);
       db.prepare('INSERT INTO memory_revisions VALUES(?,?,?,?,?,?)').run(row.id,row.revision,row.body,row.enabled,row.source,row.updated);
       db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('memory_version',?)").run(crypto.randomUUID());
       return row;
@@ -174,9 +176,10 @@ function createMemory(vault,{linked=()=>[]}={}){
     return transaction(()=>{
       const old=db.prepare('SELECT * FROM memory WHERE id=?').get(id);
       if(!old)throw Error('找不到这条记忆');
-      const text=(String(reason||'')+(suggestedFix?' | 建议：'+suggestedFix:'')).slice(0,1000);
+      const reasonText=String(reason||'').trim().slice(0,1000);
+      const fixText=String(suggestedFix||'').trim().slice(0,20000);
       const now=Date.now();
-      db.prepare('UPDATE memory SET suspect=1,suspect_reason=?,suspect_at=? WHERE id=?').run(text,now,id);
+      db.prepare('UPDATE memory SET suspect=1,suspect_reason=?,suspect_fix=?,suspect_at=? WHERE id=?').run(reasonText,fixText,now,id);
       bump();
       return db.prepare('SELECT * FROM memory WHERE id=?').get(id);
     });
@@ -185,7 +188,7 @@ function createMemory(vault,{linked=()=>[]}={}){
     return transaction(()=>{
       const old=db.prepare('SELECT * FROM memory WHERE id=?').get(id);
       if(!old)throw Error('找不到这条记忆');
-      db.prepare("UPDATE memory SET suspect=0,suspect_reason='',suspect_at=0 WHERE id=?").run(id);
+      db.prepare("UPDATE memory SET suspect=0,suspect_reason='',suspect_fix='',suspect_at=0 WHERE id=?").run(id);
       bump();
       return db.prepare('SELECT * FROM memory WHERE id=?').get(id);
     });

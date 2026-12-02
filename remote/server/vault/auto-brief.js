@@ -101,6 +101,35 @@ function resolveVaultProjectId(memory, project) {
   return { scope: 'global', owner: '' };
 }
 
+function compactDailyReportForBrief(report) {
+  if (typeof report === 'string') return report.slice(0, 14000);
+  if (!report || typeof report !== 'object') return '';
+  const out = {};
+  if (report.date) out.date = report.date;
+  if (report.headline) out.headline = String(report.headline).slice(0, 500);
+  if (report.summary) out.summary = String(report.summary).slice(0, 2000);
+  if (Array.isArray(report.projects)) {
+    out.projects = report.projects.slice(0, 20).map((p) => {
+      const item = { name: p.name || p.id || '' };
+      if (p.category) item.category = p.category;
+      if (p.headline) item.headline = String(p.headline).slice(0, 300);
+      if (p.summary) item.summary = String(p.summary).slice(0, 1200);
+      if (Array.isArray(p.done) && p.done.length) item.done = p.done.slice(0, 20);
+      if (Array.isArray(p.decisions) && p.decisions.length) item.decisions = p.decisions.slice(0, 15);
+      if (Array.isArray(p.open) && p.open.length) item.open = p.open.slice(0, 15);
+      if (Array.isArray(p.commits) && p.commits.length) item.commits = p.commits.slice(0, 10);
+      return item;
+    });
+  }
+  if (Array.isArray(report.todosDone) && report.todosDone.length) out.todosDone = report.todosDone.slice(0, 20);
+  if (Array.isArray(report.open) && report.open.length) out.open = report.open.slice(0, 20);
+  if (Array.isArray(report.decisions) && report.decisions.length) out.decisions = report.decisions.slice(0, 15);
+  if (Array.isArray(report.corrections) && report.corrections.length) out.corrections = report.corrections.slice(0, 15);
+  if (Array.isArray(report.findings) && report.findings.length) out.findings = report.findings.slice(0, 15);
+  const raw = JSON.stringify(out);
+  return raw.length > 16000 ? raw.slice(0, 16000) : raw;
+}
+
 async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
   if (!memory) throw Error('mineAndRefreshBrief 需要 memory 实例');
   const d = date || (report && report.date) || new Date().toISOString().slice(0, 10);
@@ -113,14 +142,16 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
 
   if (typeof ask === 'function' && report) {
     try {
+      const compactReport = compactDailyReportForBrief(report);
       const prompt = [
-        `请结合「已有近期态势简报」与「${d} 新日报」，滚动更新一份精炼的全局 L1「近期态势简报」(brief)：`,
+        `请结合「已有近期态势简报」与「${d} 新日报」，滚动更新一份精炼且口径一致的全局 L1「近期态势简报」(brief)：`,
         '- 保留近 7~14 天仍在推进的活跃项目进度、未决问题与近期重要结论，不要因为昨天事情少就洗白前几天仍在推进的工作；',
-        '- 划掉已彻底完结且无需再追踪的旧条目，控制在 10 KB 以内；',
+        '- 严格自洽与去重：凡在新日报或已有进度中已完结/已部署/已清理的条目，必须从「未决」列表中彻底删除；同一主题的新决定直接替代旧决定，禁止新旧口径并列堆叠导致前后矛盾；',
+        '- 按项目合并为“最新状态 + 关键决定 + 真正未决项”，控制在 8 KB 以内；',
         '- 仅在日报中出现明确的「用户纠正」或「跑通实测的验证结论」时提取 L2 候选记忆(candidates)，绝不把模型未验证的猜测写进候选。',
         '',
         existingBody ? `【已有近期态势简报】\n${existingBody.slice(0, 8000)}\n` : '',
-        `【${d} 日报】\n${typeof report === 'string' ? report : JSON.stringify(report).slice(0, 12000)}`,
+        `【${d} 日报（已剔除冗长文件清单与噪声会话）】\n${compactReport}`,
       ].join('\n');
       const res = await ask(prompt, BRIEF_SCHEMA, 'memory');
       if (res && typeof res.brief === 'string' && res.brief.trim()) {

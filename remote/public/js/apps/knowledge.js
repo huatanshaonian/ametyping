@@ -4,6 +4,7 @@ import * as wm from '../wm.js';
 import * as mesh from '../mesh.js';
 import { createReviewPanel } from './knowledge-review.js';
 import { renderCiteNodes } from './cite-link.js';
+import { renderGitDiff } from './diff-view.js';
 
 const ICON = icon('memory', true);
 let app = null;
@@ -39,6 +40,14 @@ const TIER_META = {
   wiki: { label: 'L2 百科', short: 'L2', cls: 'tier-wiki', desc: '按需检索长记忆，不占静态预算' }
 };
 const normTier = (t) => (t === 'brief' || t === 'wiki') ? t : 'rule';
+function parseSuspect(m) {
+  const rawReason = String((m && m.suspect_reason) || '').trim();
+  const explicitFix = String((m && m.suspect_fix) || '').trim();
+  if (explicitFix) return { reason: rawReason, fix: explicitFix };
+  const idx = rawReason.indexOf(' | 建议：');
+  if (idx >= 0) return { reason: rawReason.slice(0, idx).trim(), fix: rawReason.slice(idx + 6).trim() };
+  return { reason: rawReason, fix: '' };
+}
 
 export function panel(initialArg='memory'){
   const initOpts=normOpenArg(initialArg);
@@ -148,21 +157,51 @@ export function panel(initialArg='memory'){
     projPick.addEventListener('change',()=>{if(projPick.value)owner.value=projPick.value;});
     scope.addEventListener('change',()=>{projPick.hidden=scope.value!=='project';});
     const name=h('input',{class:'field',value:item.name||'',placeholder:'记忆名称'}),body=h('textarea',{class:'field knowledge-body'});
-    body.value=item.body||'';
+    const originalBody=item.body||'';
+    const isSuspect=Number(item.suspect)===1;
+    const suspectInfo=isSuspect?parseSuspect(item):{reason:'',fix:''};
+    body.value=originalBody;
+    const diffWrap=h('div',{class:'git-diff-live-wrap'});
+    const refreshDiff=()=>{
+      diffWrap.replaceChildren(
+        renderGitDiff(originalBody,body.value,{
+          mode:item.id&&!source?'update':'create',
+          title:item.id&&!source?'修改前（当前正文）→ 修改后（当前编辑稿）':'新增内容预览'
+        })
+      );
+    };
+    body.addEventListener('input',refreshDiff);
+    refreshDiff();
+    const suspectBox=isSuspect?h('div',{class:'knowledge-editor-suspect'},
+      h('div',{},h('b',{text:'⚠️ 疑似过时原因：'}),h('span',{text:suspectInfo.reason||'已标记为疑似与当前代码或环境不符'})),
+      ...(suspectInfo.fix?[
+        h('div',{},h('b',{text:'💡 建议修正内容：'})),
+        h('pre',{class:'knowledge-editor-suspect-fix',text:suspectInfo.fix}),
+        h('div',{class:'capi-btns'},
+          button('一键填入建议内容并对比',()=>{body.value=suspectInfo.fix;refreshDiff();},'go'),
+          button('还原当前原文',()=>{body.value=originalBody;refreshDiff();})
+        )
+      ]:[])
+    ):null;
     const enabled=h('input',{type:'checkbox',checked:item.enabled===undefined?true:!!item.enabled});
     const adopt=h('input',{type:'checkbox',checked:false});
     const form=h('form',{class:'knowledge-editor knowledge-card'},
-      h('h3',{class:'knowledge-section-title',text:source?'导入来源并发布记忆':(item.id?'编辑记忆：'+item.name:'新增统一记忆')}),
+      h('h3',{class:'knowledge-section-title',text:source?'导入来源并发布记忆':(item.id?(isSuspect?'核对并修订疑似过时记忆：'+item.name:'编辑记忆：'+item.name):'新增统一记忆')}),
+      ...(suspectBox?[suspectBox]:[]),
       h('div',{class:'knowledge-editor-grid'},
         h('label',{},h('span',{class:'knowledge-field-lbl',text:'作用域范围'}),scope),
         h('label',{},h('span',{class:'knowledge-field-lbl',text:'归属机器/项目'}),owner,projPick),
         h('label',{},h('span',{class:'knowledge-field-lbl',text:'记忆层级'}),tierSel),
         h('label',{},h('span',{class:'knowledge-field-lbl',text:'记忆名称'}),name)
       ),
-      h('label',{class:'knowledge-editor-body-lbl'},h('span',{class:'knowledge-field-lbl',text:'记忆正文 (Markdown)'}),body),
+      diffWrap,
+      h('label',{class:'knowledge-editor-body-lbl'},h('span',{class:'knowledge-field-lbl',text:'修订后正文 (Markdown，修改上方对比将实时刷新)'}),body),
       h('label',{class:'knowledge-check-lbl'},enabled,'启用并自动下发同步'),
       ...(source?[h('label',{class:'knowledge-check-lbl'},adopt,'接管来源：备份原文后移入托管区块，后续以 NAS 为准（确认记忆发布快照不会改写）')]:[]),
-      h('div',{class:'capi-btns'},h('button',{class:'btn go',type:'submit',text:source?'导入并发布':'保存并发布'}),button('取消',draw)));
+      h('div',{class:'capi-btns'},
+        h('button',{class:'btn go',type:'submit',text:source?'导入并发布':(isSuspect?'应用修订并解除告警':'保存并发布')}),
+        ...(isSuspect?[button('保留原文（忽略告警）',async()=>{await post('unflag',{id:item.id});})]:[]),
+        button('取消',draw)));
     form.addEventListener('submit',async e=>{e.preventDefault();const ownerVal=scope.value==='global'?'':owner.value.trim();
       const d={...item,scope:scope.value,owner:ownerVal,tier:tierSel.value,name:name.value.trim(),body:body.value,enabled:enabled.checked};
       if(source){delete d.id;delete d.revision;Object.assign(d,{machine:source.machine,path:source.path,sha256:source.sha256,adopt:adopt.checked});}
@@ -188,10 +227,11 @@ export function panel(initialArg='memory'){
       const ok=await post('tier',{id:m.id,tier:next});
       if(!ok)tierPick.value=tier;
     });
+    const suspectInfo=isSuspect?parseSuspect(m):{reason:'',fix:''};
     const actions=h('div',{class:'capi-btns knowledge-card-actions'},
       ...(isSuspect?[
-        button('编辑修订',()=>editor(m)),
-        button('解除标记',()=>post('unflag',{id:m.id}),'knowledge-unflag-btn')
+        button(suspectInfo.fix?'查看对比 / 应用修订':'核对并修订',()=>editor(m),'go'),
+        button('保留原文（忽略告警）',()=>post('unflag',{id:m.id}),'knowledge-unflag-btn')
       ]:[
         button('编辑',()=>editor(m))
       ]),
@@ -210,7 +250,8 @@ export function panel(initialArg='memory'){
     }}):null;
     const suspectNote=isSuspect?h('div',{class:'knowledge-suspect-note'},
       h('b',{text:'⚠️ 疑似过时原因：'}),
-      h('span',{text:m.suspect_reason||'已标记为疑似与当前代码或环境不符'}),
+      h('span',{text:suspectInfo.reason||'已标记为疑似与当前代码或环境不符'}),
+      suspectInfo.fix?h('span',{style:'margin-left:6px;color:#116329;font-weight:600',text:'（已附建议修订，点下方「查看对比 / 应用修订」核对）'}):null,
       m.suspect_at?h('small',{text:' · '+new Date(m.suspect_at).toLocaleString()}):null):null;
     return h('div',{class:'knowledge-row knowledge-fact '+scopeCls+(isSuspect?' is-suspect':'')},
       h('div',{class:'knowledge-card-head'},
