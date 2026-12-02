@@ -150,9 +150,18 @@ function createPetClient({
       });
     } else if (d.t === 'resume' && typeof d.id === 'string' && (/^opencode:ses_[A-Za-z0-9]{6,80}$/.test(d.id) || /^(codex:|agy:|kiro:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(d.id))) {
       const f = sessionFile(d.id);
-      const cwd = !f ? '' : (f.codex || f.opencode || f.agy || f.kiro) ? f.cwd || '' : records.lastCwd(f.file);
+      let cwd = !f ? '' : (f.codex || f.opencode || f.agy || f.kiro) ? f.cwd || '' : records.lastCwd(f.file);
+      if (!cwd && typeof d.cwd === 'string' && d.cwd.trim() && browse.enabled) {
+        try { cwd = await browse.folder(d.cwd); } catch {}
+      }
       if (!cwd) return { ok: false, msg: '这台电脑上找不到这个会话的记录' };
-      r = await petCall('POST', '/control/launch', { cwd, resume: d.id, api: /^(codex|opencode|agy|kiro):/.test(d.id) ? undefined : api || undefined });
+      const meshEnv = cleanMeshEnv(d.meshEnv);
+      r = await petCall('POST', '/control/launch', {
+        cwd,
+        resume: d.id,
+        api: /^(codex|opencode|agy|kiro):/.test(d.id) ? undefined : api || undefined,
+        ...(meshEnv ? { meshEnv } : {}),
+      });
     } else if (d.t === 'decide' && typeof d.id === 'string' && typeof d.perm === 'string' && ['allow', 'always', 'deny', 'defer', 'answer', 'chat'].includes(d.choice)) {
       r = await petCall('POST', '/control/decide', { session: d.id, id: d.perm, choice: d.choice, answers: d.choice === 'answer' ? d.answers : undefined });
     } else if (d.t === 'worktree-check') {

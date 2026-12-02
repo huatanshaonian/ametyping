@@ -226,6 +226,67 @@ function readL1BriefIfMain({ home = os.homedir(), cwd = '', projectId = '', env 
   return buf.subarray(0, 16000).toString('utf8').replace(/\uFFFD+$/, '');
 }
 
+// Fast non-blocking mesh worker session backfill: when launched by mesh_spawn (AME_PROJECT_ID + AME_NODE_ID
+// present in env), notify the local agent's mesh-bridge so the server binds node.sessionId immediately without
+// relying on the pendingSpawns timeout window or MCP env passthrough.
+function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 250, env = process.env, home = os.homedir() } = {}) {
+  const projectId = String(env.AME_PROJECT_ID || env.AME_MESH_PROJECT_ID || '').trim();
+  const nodeId = String(env.AME_NODE_ID || env.AME_MESH_NODE_ID || '').trim();
+  const sid = String(sessionId || '').trim();
+  if (!projectId || !nodeId || !sid) return Promise.resolve(false);
+  const meshPort = Number(env.AME_MESH_PORT || env.AME_MESH_BRIDGE_PORT) || 3941;
+  let token = '';
+  let port = meshPort;
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, '.ametyping', `mesh-token-${meshPort}`), 'utf8'));
+    token = String(auth.token || '');
+    if (Number(auth.port) > 0) port = Number(auth.port);
+  } catch {
+    return Promise.resolve(false);
+  }
+  if (!token) return Promise.resolve(false);
+  const payload = JSON.stringify({
+    op: 'bind_session',
+    projectId,
+    nodeId,
+    sessionId: sid,
+    callerCwd: String(cwd || ''),
+  });
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      try { req.destroy(); } catch {}
+      done(false);
+    }, Math.max(50, timeoutMs));
+    if (timer.unref) timer.unref();
+
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/mesh/rpc',
+      method: 'POST',
+      headers: {
+        'X-Ame-Mesh': token,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      res.resume();
+      res.on('error', () => done(false));
+      res.on('end', () => done(res.statusCode === 200));
+      res.on('close', () => done(res.statusCode === 200));
+    });
+    req.on('error', () => done(false));
+    req.end(payload);
+  });
+}
+
 module.exports = {
   cut,
   cutRawWs,
@@ -235,4 +296,5 @@ module.exports = {
   postLoopbackJson,
   runJsonHook,
   readL1BriefIfMain,
+  reportMeshNodeSession,
 };

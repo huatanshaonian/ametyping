@@ -235,6 +235,28 @@ function mount(initialProjectId, initialOpts = {}) {
           text: '⚙ 模型池与角色',
           onclick: () => { location.hash = '#ai?tab=models'; },
         }),
+        (() => {
+          const master = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.sessionId);
+          if (!master) return null;
+          const isOffline = master.liveState === 'history' || master.liveState === 'ended';
+          return h('button', {
+            class: 'btn' + (isOffline ? ' go' : ''),
+            type: 'button',
+            title: isOffline
+              ? `在 ${master.machine} 上按需恢复 Master 原交互终端（不会自动拉起其他历史节点）`
+              : `Master 当前在线（${master.liveState}），点击前往糖糖看板查看主控对话`,
+            text: isOffline ? '▶ 拉起主控终端' : '💬 主控在线',
+            onclick: async () => {
+              if (!isOffline) {
+                dashboard.openSession(master.machine, master.sessionId);
+                return;
+              }
+              say(`正在 ${master.machine} 上拉起 Master 原交互终端…`);
+              const r = await mesh.resumeNode(proj.id, master.id);
+              say((r && r.msg) || (r && r.ok ? '已拉起主控终端' : '拉起主控终端失败'));
+            },
+          });
+        })(),
         h('label', { class: 'pm-chk', style: 'margin-left:auto' },
           h('input', {
             type: 'checkbox',

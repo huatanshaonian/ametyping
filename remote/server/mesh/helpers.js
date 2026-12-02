@@ -114,6 +114,110 @@ function inferToolFromSessionId(sid = '') {
   return 'claude';
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OPENCODE_RAW_RE = /^ses_[A-Za-z0-9]{6,80}$/;
+const INTERNAL_MESH_ID_RE = /^(?:node|proj|task|msg|evt|trig|tx)_[0-9a-f]+$/i;
+const SESSION_PREFIX_ALIASES = {
+  claude: '',
+  cc: '',
+  'claude-code': '',
+  claudecode: '',
+  agy: 'agy',
+  antigravity: 'agy',
+  codex: 'codex',
+  openai: 'codex',
+  opencode: 'opencode',
+  oc: 'opencode',
+  kiro: 'kiro',
+  'kiro-cli': 'kiro',
+};
+
+function canonicalizeSessionIdBasic(rawSid) {
+  const s = cleanStr(rawSid, 120);
+  if (!s || s.length < 2 || /\s/.test(s) || INTERNAL_MESH_ID_RE.test(s)) return '';
+  const colonIdx = s.indexOf(':');
+  if (colonIdx > 0) {
+    const rawPrefix = s.slice(0, colonIdx).toLowerCase();
+    const rest = s.slice(colonIdx + 1).trim();
+    if (!rest || /\s/.test(rest)) return '';
+    if (Object.prototype.hasOwnProperty.call(SESSION_PREFIX_ALIASES, rawPrefix)) {
+      const normPrefix = SESSION_PREFIX_ALIASES[rawPrefix];
+      const isUuid = UUID_RE.test(rest);
+      const normRest = isUuid ? rest.toLowerCase() : rest;
+      if (!normPrefix) {
+        // Only strip `claude:` / `cc:` alias when the inner id is a real UUID (Claude Code canonical format).
+        // Preserve synthetic non-UUID ids (e.g. test fixtures like `claude:worker-1`).
+        return isUuid ? normRest : `${rawPrefix}:${normRest}`;
+      }
+      return `${normPrefix}:${normRest}`;
+    }
+  }
+  if (UUID_RE.test(s)) return s.toLowerCase();
+  if (OPENCODE_RAW_RE.test(s)) return `opencode:${s}`;
+  return s;
+}
+
+function stripKnownSessionPrefix(sid) {
+  const s = String(sid || '');
+  const m = /^(?:agy|codex|opencode|kiro):(.+)$/i.exec(s);
+  return m ? m[1] : s;
+}
+
+// Normalize a caller-provided sessionId (accepts aliases like `claude:<uuid>`, uppercase UUIDs,
+// bare `ses_...`, or bare UUIDs that uniquely match a live/stored prefixed session on the same machine).
+// Never guesses a different session — only resolves prefix/casing of the exact ID provided by the caller.
+function normalizeSessionId(rawSid, { machine = '', machines = null, store = null } = {}) {
+  const basic = canonicalizeSessionIdBasic(rawSid);
+  if (!basic) return '';
+  const bare = stripKnownSessionPrefix(basic);
+  const bareLower = UUID_RE.test(bare) ? bare.toLowerCase() : bare;
+
+  if (machine && (machines || store)) {
+    const liveM = machines && typeof machines.get === 'function' ? machines.get(machine) : null;
+    const liveIds = liveM && liveM.sessions ? [...liveM.sessions.keys()] : [];
+    if (liveIds.includes(basic)) return basic;
+
+    // Exact bare-ID match among live sessions on this machine (e.g. caller passed bare UUID for an agy/codex session,
+    // or passed `claude:<uuid>` when the live session is actually `codex:<uuid>`).
+    const liveMatches = liveIds.filter((id) => {
+      const idBare = stripKnownSessionPrefix(id);
+      return (UUID_RE.test(idBare) ? idBare.toLowerCase() : idBare) === bareLower;
+    });
+    if (liveMatches.length === 1) return liveMatches[0];
+
+    // Fallback to stored session metadata on this machine for offline/history sessions.
+    if (store && typeof store.info === 'function') {
+      if (store.info(machine, basic)) return basic;
+      const candidates = UUID_RE.test(bareLower)
+        ? [bareLower, `agy:${bareLower}`, `codex:${bareLower}`, `kiro:${bareLower}`]
+        : OPENCODE_RAW_RE.test(bare)
+          ? [`opencode:${bare}`]
+          : [];
+      const storedMatches = candidates.filter((cand) => Boolean(store.info(machine, cand)));
+      if (storedMatches.length === 1) return storedMatches[0];
+    }
+  }
+
+  return basic;
+}
+
+function sessionIdsMatch(a, b) {
+  const na = canonicalizeSessionIdBasic(a);
+  const nb = canonicalizeSessionIdBasic(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ba = stripKnownSessionPrefix(na);
+  const bb = stripKnownSessionPrefix(nb);
+  if (!ba || !bb) return false;
+  const la = UUID_RE.test(ba) ? ba.toLowerCase() : ba;
+  const lb = UUID_RE.test(bb) ? bb.toLowerCase() : bb;
+  if (la !== lb) return false;
+  // Same UUID/ses_id: match if at least one side omitted tool prefix (e.g. bare UUID vs `agy:<uuid>`)
+  const pa = na.includes(':') ? na.slice(0, na.indexOf(':')) : '';
+  const pb = nb.includes(':') ? nb.slice(0, nb.indexOf(':')) : '';
+  return !pa || !pb || pa === pb;
+}
+
 function summarizeSnapshot(snap, includeTree = false) {
   if (!snap || typeof snap !== 'object') return null;
   if (includeTree) return snap;
@@ -271,6 +375,9 @@ module.exports = {
   sanitizeForOpenCode,
   deliverPromptFor,
   inferToolFromSessionId,
+  canonicalizeSessionIdBasic,
+  normalizeSessionId,
+  sessionIdsMatch,
   summarizeSnapshot,
   summarizeCatalogItem,
   compactProjectForRpc,
