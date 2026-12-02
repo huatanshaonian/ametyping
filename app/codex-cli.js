@@ -19,14 +19,26 @@ function send(bridge, pid, text) {
   return sendMultiline(bridge, pid, text);
 }
 
+function isCodexTrustPrompt(text) {
+  const s = String(text || '');
+  return /Do you trust the contents of this directory/i.test(s)
+    || /Trust this folder\?/i.test(s)
+    || (/Trust and continue/i.test(s) && /Open restricted|Folder access|trust/i.test(s));
+}
+
+function codexTrustNeedsUp(text) {
+  const s = String(text || '');
+  return /[›>❯]\s*(?:2\.\s*No|(?:\d+\.\s*)?(?:Open restricted|Open existing task|Quit|Back to Agent Command Center))/i.test(s);
+}
+
 async function greet(bridge, pid, prompt, onUpdate = null) {
   let updateNotified = false;
   for (let n = 0; n < 45; n++) {
     await sleep(700);
     const text = await bridge.screen(pid);
     if (text == null) return;
-    if (/Do you trust the contents of this directory/i.test(text)) {
-      if (/[›>❯]\s*2\.\s*No/i.test(text)) await bridge.key(pid, 'up');
+    if (isCodexTrustPrompt(text)) {
+      if (codexTrustNeedsUp(text)) await bridge.key(pid, 'up');
       await bridge.key(pid, 'enter');
     } else if (/Update available|New version available/i.test(text) && /(\d)\.\s*(?:Skip|Not now|Ignore|Dismiss|Later|Continue without)/i.test(text)) {
       if (!updateNotified && typeof onUpdate === 'function') {
@@ -74,4 +86,4 @@ function resume(id, cwd, text) {
   return p;
 }
 
-module.exports = { CODEX_EXE, findCodex, send, greet, started, command, resume };
+module.exports = { CODEX_EXE, findCodex, send, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp };

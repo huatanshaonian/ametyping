@@ -12,6 +12,7 @@ const { modeFromScreen } = require('./permission-mode');
 const { tidyScreen, plainScreen } = require('./screen-text');
 const { sleep, cleanMeshEnv } = require('./cli-common');
 const codexCli = require('./codex-cli');
+const { prepareCodexTrust } = require('./codex-trust');
 const codexSessions = require('./codex-sessions');
 const agyCli = require('./agy-cli');
 const agySessions = require('./agy-sessions');
@@ -301,8 +302,10 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     const modelArgs = (!resume && model) ? ['--model', model] : [];
     // (Codex/agy/kiro first message is typed into it once it is up, not passed along: it may be started through
     // cmd.exe, where a sentence with quotes or an & in it does not survive as an argument)
-    const codexNoUpdate = ['-c', 'check_for_update_on_startup=false'];
-    const args = thread ? [...cx.args, ...codexNoUpdate, 'resume', thread] : codex ? [...cx.args, ...codexNoUpdate, ...modelArgs]
+    const viaCmdShim = Boolean(codex && cx && /cmd\.exe$/i.test(cx.exe));
+    const codexTrust = codex ? prepareCodexTrust(cwd, { home: home(), cmdSafe: viaCmdShim }) : null;
+    const codexFlags = ['-c', 'check_for_update_on_startup=false', ...(codexTrust ? codexTrust.cliArgs : [])];
+    const args = thread ? [...cx.args, ...codexFlags, 'resume', thread] : codex ? [...cx.args, ...codexFlags, ...modelArgs]
       : agyThread ? [...cx.args, '--conversation', agyThread] : agy ? [...cx.args, ...modelArgs]
       : kiroThread ? [...cx.args, 'chat', '--resume-id', kiroThread] : kiro ? [...cx.args, 'chat']
       : [...(resume ? ['--resume', resume] : [...modelArgs, ...(first ? [first] : [])])];

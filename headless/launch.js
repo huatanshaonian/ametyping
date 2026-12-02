@@ -23,6 +23,8 @@ const { agyBin, threadOf: agyThreadOf } = require('./agy');
 const { kiroBin, threadOf: kiroThreadOf } = require('./kiro');
 const { findUnixBin } = require('./cli-bin');
 const { cleanMeshEnv } = require('../app/cli-common');
+const { prepareCodexTrust } = require('../app/codex-trust');
+const { isCodexTrustPrompt, codexTrustNeedsUp } = require('../app/codex-cli');
 const opencode = require('../app/opencode');
 const claudeApi = require('../app/claude-api');
 
@@ -33,15 +35,19 @@ function cleanModel(v) {
   return typeof v === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(v.trim()) ? v.trim() : '';
 }
 
-function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model = '' }) {
+function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model = '', trustArgs = [] }) {
   const trimmed = prompt && prompt.trim();
   const m = !resume && !thread && !agyThread && !kiroThread ? cleanModel(model) : '';
   const mFlag = m ? ' --model ' + q(m) : '';
   const codexNoUpdate = ' -c check_for_update_on_startup=false';
-  return thread ? codexNoUpdate + ' resume ' + q(thread) : agyThread ? ' --conversation ' + q(agyThread)
+  const codexTrust = Array.isArray(trustArgs) && trustArgs.length
+    ? trustArgs.map((a) => ' ' + q(a)).join('')
+    : '';
+  const codexFlags = codexNoUpdate + codexTrust;
+  return thread ? codexFlags + ' resume ' + q(thread) : agyThread ? ' --conversation ' + q(agyThread)
     : kiroThread ? ' chat --resume-id ' + q(kiroThread) : kiro ? ' chat' + (trimmed ? ' ' + q(prompt) : '')
     : agy ? mFlag + (trimmed ? ' -i ' + q(trimmed) : '')
-    : codex ? codexNoUpdate + mFlag + (trimmed ? ' ' + q(prompt) : '')
+    : codex ? codexFlags + mFlag + (trimmed ? ' ' + q(prompt) : '')
     : resume ? ' --resume ' + q(resume) : mFlag + (trimmed ? ' ' + q(prompt) : '');
 }
 
@@ -111,7 +117,8 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     const hp = codex ? harnessProxy('codex') : '';
     const viaProxy = hp ? `export ${['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map((k) => `${k}=${q(hp)}`).join(' ')} NO_PROXY=${q(harnessNoProxy)} no_proxy=${q(harnessNoProxy)}; ` : '';
     // every alias uses the default ~/.claude memory, even if launch.sh or a recent session set another one
-    const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod });
+    const codexTrust = codex ? prepareCodexTrust(cwd, { codexHome: (env && env.CODEX_HOME) || '' }) : null;
+    const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod, trustArgs: codexTrust ? codexTrust.cliArgs : [] });
     const cmd = `. ${q(envFile)}; rm -f ${q(envFile)}; [ -f ${q(pre)} ] && . ${q(pre)}; unset CLAUDE_CONFIG_DIR; ${direct}${explicit}${viaProxy}exec ${q(bin)}${settings}${tail}`;
     newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {
       if (err) { try { fs.unlinkSync(envFile); } catch {} if (sf) sf.cleanup(); return resolve({ ok: false, msg: '启动失败：' + String(stderr || err.message).trim().slice(0, 150) }); }
@@ -154,7 +161,7 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null) {
       return void setTimeout(tick, 700);
     }
     if (codex) {
-      if (/Do you trust the contents of this directory/i.test(text)) { if (/[›>❯]\s*2\.\s*No/i.test(text)) await keys('Up'); await keys('Enter'); }
+      if (isCodexTrustPrompt(text)) { if (codexTrustNeedsUp(text)) await keys('Up'); await keys('Enter'); }
       else if (/Update available|New version available/i.test(text) && /(\d)\.\s*(?:Skip|Not now|Ignore|Dismiss|Later|Continue without)/i.test(text)) {
         // [暂时没用] 当前启动 Codex 已默认传入 `-c check_for_update_on_startup=false` 禁用启动更新弹窗，
         // 此处的 cli-update 信号回传与自动按 Skip 仅保留作兜底，暂不再主动触发。

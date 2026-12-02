@@ -123,7 +123,7 @@ function kill(pid) { if (pid) spawnSync('taskkill.exe', ['/T', '/F', '/PID', Str
   await until(async () => (await current())?.via === 'resume', 'background run left permanently busy');
   check('completed background run becomes resumable', true);
   assert.ok((await control('launch', { cwd, resume: sid })).ok);
-  const resumed = await until(() => rows().find((r) => r.kind === 'start' && !r.exec && r.args[0] === 'resume'), 'resumed fixture not started');
+  const resumed = await until(() => rows().find((r) => r.kind === 'start' && !r.exec && r.args.includes('resume') && r.args[r.args.length - 1] === id), 'resumed fixture not started');
   const resumedChain = await bridge.ancestors(resumed.pid);
   if (resumedChain[1]?.name.toLowerCase() === 'cmd.exe') fixtureWrappers.add(resumedChain[1].pid);
   await until(async () => (await current())?.via === 'terminal', 'reopened Codex not interactive');

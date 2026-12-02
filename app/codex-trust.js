@@ -1,0 +1,225 @@
+// Pre-trust Codex project directories before launching an interactive Codex session so ame-team / dashboard
+// launches skip the "Trust this folder? -> Trust and continue" gate without touching login or model settings.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+let atomicWriteText = null;
+try {
+  ({ atomicWriteText } = require('../remote/agent/hook-installer-common'));
+} catch {}
+
+const EPHEMERAL_DIR_RE = /[\\/]\.(?:ame-worktrees|claude[\\/]worktrees)(?:[\\/]|$)|[\\/]ame-(?:launch|mode|key|perm)test/i;
+
+function codexDirOf({ home = os.homedir(), codexHome = '' } = {}) {
+  return codexHome || process.env.CODEX_HOME || path.join(home, '.codex');
+}
+
+function codexConfigPath(opts = {}) {
+  return path.join(codexDirOf(opts), 'config.toml');
+}
+
+function stripExtendedPrefix(p) {
+  return String(p || '').replace(/^\\\\\?\\/, '');
+}
+
+function normalizeProjectKey(dir, platform = process.platform) {
+  let raw = String(dir || '').trim();
+  if (!raw) return '';
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  try {
+    if (platform === process.platform && fs.existsSync(raw)) raw = fs.realpathSync.native(raw);
+    else raw = pathMod.resolve(raw);
+  } catch {
+    try { raw = pathMod.resolve(raw); } catch {}
+  }
+  raw = stripExtendedPrefix(raw);
+  if (platform === 'win32') {
+    raw = raw.replace(/\//g, '\\');
+    // Strip trailing backslashes except drive root (e.g. C:\)
+    raw = raw.replace(/\\+$/, (m, offset, str) => (offset === 2 && /^[A-Za-z]:/.test(str) ? '\\' : ''));
+    if (/^[A-Za-z]:$/.test(raw)) raw += '\\';
+    return raw.toLowerCase();
+  }
+  raw = raw.replace(/\\/g, '/');
+  if (raw.length > 1) raw = raw.replace(/\/+$/, '');
+  return raw;
+}
+
+// Fast pure-JS upward lookup for the nearest .git directory/file (works for both normal repos and git worktrees).
+function findGitRoot(dir) {
+  let cur;
+  try {
+    cur = fs.existsSync(dir) ? fs.realpathSync.native(dir) : path.resolve(dir);
+  } catch {
+    cur = path.resolve(dir);
+  }
+  for (let i = 0; i < 30; i++) {
+    try {
+      if (fs.existsSync(path.join(cur, '.git'))) return cur;
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+function isEphemeralDir(dir, platform = process.platform, tmpDir = os.tmpdir()) {
+  const norm = normalizeProjectKey(dir, platform);
+  if (!norm) return true;
+  if (EPHEMERAL_DIR_RE.test(norm)) return true;
+  const tmpNorm = tmpDir ? normalizeProjectKey(tmpDir, platform) : '';
+  if (tmpNorm) {
+    const sep = platform === 'win32' ? '\\' : '/';
+    const prefix = tmpNorm.endsWith(sep) ? tmpNorm : tmpNorm + sep;
+    if (norm === tmpNorm || norm.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function formatTomlKey(key) {
+  const s = String(key || '');
+  if (!s.includes("'") && !/[\r\n\t\x00-\x1f\x7f]/.test(s)) return `'${s}'`;
+  return JSON.stringify(s);
+}
+
+// Parse a TOML [projects.'...'] or [projects."..."] section header into its raw project path.
+function parseProjectSectionHeader(line) {
+  const trimmed = String(line || '').trim();
+  let m = /^\[projects\.'([^']*)'\]\s*(?:#.*)?$/.exec(trimmed);
+  if (m) return m[1];
+  m = /^\[projects\.("(?:[^"\\]|\\.)*")\]\s*(?:#.*)?$/.exec(trimmed);
+  if (m) {
+    try { return JSON.parse(m[1]); } catch { return ''; }
+  }
+  return '';
+}
+
+function canonicalComparable(rawPath, platform = process.platform) {
+  let s = stripExtendedPrefix(String(rawPath || '').trim());
+  if (!s) return '';
+  if (platform === 'win32') {
+    s = s.replace(/\//g, '\\');
+    s = s.replace(/\\+$/, (m, offset, str) => (offset === 2 && /^[A-Za-z]:/.test(str) ? '\\' : ''));
+    if (/^[A-Za-z]:$/.test(s)) s += '\\';
+    return s.toLowerCase();
+  }
+  s = s.replace(/\\/g, '/');
+  if (s.length > 1) s = s.replace(/\/+$/, '');
+  return s;
+}
+
+// Pure function: appends missing [projects.'<dir>'] trust_level = "trusted" entries without altering existing sections.
+// Any project already listed in config.toml (whether trusted or explicitly untrusted) is left untouched.
+function mergeCodexProjectTrust(raw, dirs, { platform = process.platform } = {}) {
+  const src = String(raw || '');
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+  const existing = new Set();
+  for (const line of src.split(/\r?\n/)) {
+    const p = parseProjectSectionHeader(line);
+    if (p) existing.add(canonicalComparable(p, platform));
+  }
+
+  const added = [];
+  const blocks = [];
+  for (const dir of dirs || []) {
+    const key = canonicalComparable(dir, platform);
+    if (!key || existing.has(key)) continue;
+    existing.add(key);
+    added.push(key);
+    blocks.push(`[projects.${formatTomlKey(key)}]${eol}trust_level = "trusted"`);
+  }
+  if (!blocks.length) return { next: src, added: [], changed: false };
+
+  const body = src.replace(/(?:\r?\n)*$/, '');
+  const next = body ? `${body}${eol}${eol}${blocks.join(`${eol}${eol}`)}${eol}` : `${blocks.join(`${eol}${eol}`)}${eol}`;
+  return { next, added, changed: next !== src };
+}
+
+function writeTextAtomic(file, content) {
+  if (typeof atomicWriteText === 'function') {
+    atomicWriteText(file, content, { backupExt: '.ame-backup-trust', backupOnce: true });
+    return;
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.ame-tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+// Resolve target project keys (cwd + git root if different) for Codex trust.
+function targetProjectKeys(cwd, platform = process.platform) {
+  const keys = [];
+  const add = (p) => {
+    const k = normalizeProjectKey(p, platform);
+    if (k && !keys.includes(k)) keys.push(k);
+  };
+  const gitRoot = findGitRoot(cwd);
+  if (gitRoot) add(gitRoot);
+  add(cwd);
+  return keys;
+}
+
+// Build `-c projects.'<path>'.trust_level='trusted'` CLI args for one-shot launch override.
+// When launched via Windows cmd.exe shim (codex.cmd), skip keys containing cmd metacharacters (&|<>^%!).
+function buildCodexTrustArgs(keys, { cmdSafe = false } = {}) {
+  const out = [];
+  for (const key of keys || []) {
+    if (!key || /[\r\n\x00-\x1f\x7f]/.test(key)) continue;
+    if (cmdSafe && /[&|<>^%!]/.test(key)) continue;
+    out.push('-c', `projects.${formatTomlKey(key)}.trust_level='trusted'`);
+  }
+  return out;
+}
+
+// Main entry used before launching Codex:
+// - Persists non-ephemeral target directories into ~/.codex/config.toml (if missing)
+// - Always returns `-c` CLI args covering both regular and ephemeral/worktree directories
+function prepareCodexTrust(cwd, { home = os.homedir(), codexHome = '', platform = process.platform, persist = true, cmdSafe = false, tmpDir = os.tmpdir() } = {}) {
+  const keys = targetProjectKeys(cwd, platform);
+  const cliArgs = buildCodexTrustArgs(keys, { cmdSafe });
+  const configPath = codexConfigPath({ home, codexHome });
+  const persisted = [];
+  const skippedEphemeral = [];
+
+  if (persist && keys.length) {
+    const toPersist = [];
+    for (const k of keys) {
+      if (isEphemeralDir(k, platform, tmpDir)) skippedEphemeral.push(k);
+      else toPersist.push(k);
+    }
+    if (toPersist.length) {
+      try {
+        const dir = path.dirname(configPath);
+        if (fs.existsSync(configPath) || fs.existsSync(dir)) {
+          const raw = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+          const merged = mergeCodexProjectTrust(raw, toPersist, { platform });
+          if (merged.changed) {
+            writeTextAtomic(configPath, merged.next);
+            persisted.push(...merged.added);
+          }
+        }
+      } catch {
+        // Non-fatal: CLI -c override and TUI greet fallback still protect the launch.
+      }
+    }
+  }
+
+  return { keys, cliArgs, persisted, skippedEphemeral, configPath };
+}
+
+module.exports = {
+  codexDirOf,
+  codexConfigPath,
+  normalizeProjectKey,
+  findGitRoot,
+  isEphemeralDir,
+  formatTomlKey,
+  parseProjectSectionHeader,
+  mergeCodexProjectTrust,
+  targetProjectKeys,
+  buildCodexTrustArgs,
+  prepareCodexTrust,
+};
