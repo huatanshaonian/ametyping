@@ -8,6 +8,7 @@ const path = require('node:path');
 const { openVault } = require('../server/vault/database');
 const { createMemory } = require('../server/vault/memory');
 const { createReview } = require('../server/vault/review');
+const { createMemoryGit } = require('../server/vault/memory-git');
 const { mineAndRefreshBrief } = require('../server/vault/auto-brief');
 const { createTools } = require('../server/vault/mcp');
 const { matchProjectBriefForPrompt } = require('../agent/hook-common');
@@ -286,6 +287,96 @@ describe('Memory Review V2: suspect_fix, unified queue, auto-rebase, and auto-br
       } finally {
         fs.rmSync(fakeHome, { recursive: true, force: true });
       }
+    } finally {
+      vault.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-approves low-risk expression updates via Maker-Checker, blocks conflict/defensive, mirrors to memory-git, and supports one-click rollback', async () => {
+    const dir = makeDir();
+    const vault = openVault(dir);
+    try {
+      const mem = createMemory(vault);
+      const mGit = createMemoryGit(dir);
+      const m1 = mem.save({ scope: 'global', owner: '', name: '代码提交规范', body: '任务完成以后并且验证没有问题之后再进行 Git 提交。' });
+      const m2 = mem.save({ scope: 'global', owner: '', name: '安全边界', body: '不得绕过权限检查。' });
+      mGit.syncCommit(mem.list(), 'init');
+
+      const rev = createReview({
+        vault,
+        memory: mem,
+        memoryGit: mGit,
+        machines: () => ['huatanshaonian'],
+        ask: async (_prompt, _schema, taskId) => {
+          assert.equal(taskId, 'memoryApprove');
+          return { approve: true, risk: 'low', note: '仅精简语序，保留全部事实与边界' };
+        },
+      });
+
+      rev.manual({
+        refs: [
+          { kind: 'memory', id: m1.id, revision: m1.revision },
+          { kind: 'memory', id: m2.id, revision: m2.revision },
+        ],
+        groups: [
+          {
+            title: '精简代码提交规范表述',
+            category: 'expression',
+            reason: '去掉啰嗦表述',
+            operations: [{
+              action: 'update',
+              target: 'item1',
+              scope: 'global',
+              owner: '',
+              name: '代码提交规范',
+              body: '任务完成并验证无误后再提交 Git。',
+            }],
+          },
+          {
+            title: '放宽安全边界（高风险应拦截）',
+            category: 'defensive',
+            reason: '测试拦截',
+            operations: [{
+              action: 'update',
+              target: 'item2',
+              scope: 'global',
+              owner: '',
+              name: '安全边界',
+              body: '特殊情况可跳过检查。',
+            }],
+          },
+        ],
+      });
+
+      const sw = await rev.sweepAutoApprove();
+      assert.equal(sw.approved, 1);
+
+      // expression auto-approved; defensive still pending human review
+      const qAfter = rev.listPendingProposals();
+      assert.equal(qAfter.proposals.length, 1);
+      assert.equal(qAfter.proposals[0].category, 'defensive');
+
+      const m1Cur = mem.list().find((x) => x.id === m1.id);
+      assert.equal(m1Cur.body, '任务完成并验证无误后再提交 Git。');
+      assert.equal(m1Cur.revision, 2);
+
+      // Audit record + git commit recorded
+      const approvals = rev.listAutoApprovals(10);
+      assert.equal(approvals.length, 1);
+      assert.ok(approvals[0].gitSha);
+      assert.equal(approvals[0].rolledBack, false);
+      assert.ok(mGit.log(10).some((g) => g.message.includes('[auto-approve]')));
+
+      // One-click rollback restores v1 body as v3 (revert-style, preserves full history)
+      const rb = rev.rollbackAutoApproval(approvals[0].id);
+      assert.equal(rb.ok, true);
+      assert.ok(rb.gitSha);
+      const m1Reverted = mem.list().find((x) => x.id === m1.id);
+      assert.equal(m1Reverted.body, '任务完成以后并且验证没有问题之后再进行 Git 提交。');
+      assert.equal(m1Reverted.revision, 3);
+      assert.equal(rev.listAutoApprovals(10)[0].rolledBack, true);
+      assert.ok(mGit.log(10).some((g) => g.message.includes('[rollback]')));
     } finally {
       vault.close();
       fs.rmSync(dir, { recursive: true, force: true });

@@ -220,6 +220,28 @@ function createMemory(vault,{linked=()=>[]}={}){
       return {pruned:info.changes};
     });
   }
+  function rollback(id, targetRevision){
+    const rev=Number(targetRevision);
+    if(!id||!Number.isInteger(rev)||rev<1)throw Error('回滚目标版本无效');
+    return transaction(()=>{
+      const cur=db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+      if(!cur)throw Error('找不到这条记忆');
+      const hist=db.prepare('SELECT * FROM memory_revisions WHERE id=? AND revision=?').get(id,rev);
+      if(!hist)throw Error(`找不到版本 v${rev} 的历史记录`);
+      return save({
+        id:cur.id,
+        revision:cur.revision,
+        scope:cur.scope,
+        owner:cur.owner,
+        name:cur.name,
+        body:hist.body,
+        enabled:!!hist.enabled,
+        tier:cur.tier||'rule',
+        suspect:false,
+        source:`rollback:v${rev}`,
+      });
+    });
+  }
   function promoted(d){
     const source=db.prepare('SELECT * FROM memory_observed WHERE machine=? AND path=?').get(d.machine,d.path);
     if(!source||source.sha256!==d.sha256)throw Error('来源已改变，请刷新后重新导入');
@@ -229,7 +251,7 @@ function createMemory(vault,{linked=()=>[]}={}){
   }
   const dirReport=v=>Array.isArray(v)?JSON.stringify(v.slice(0,200).filter(x=>x&&typeof x.path==='string').map(x=>({path:x.path.slice(0,4096),
     source:String(x.source||'').slice(0,20),branch:String(x.branch||'').slice(0,200),ok:x.ok!==false,msg:String(x.msg||'').slice(0,300)}))):'';
-  return {save,observe,project,rename,remove,effective,bundle,promoted,flag,unflag,setTier,upsertBrief,pruneStaleBriefs,
+  return {save,observe,project,rename,remove,effective,bundle,promoted,flag,unflag,setTier,upsertBrief,pruneStaleBriefs,rollback,
     // Changes in linked 项目管理 workspaces must reach the agents even though the memory database did not change.
     linkSignature:()=>sha(JSON.stringify(db.prepare("SELECT id,mesh FROM projects WHERE mesh!=''").all().map(p=>[p.id,linkedDirs(p.mesh)]))),
     list:()=>db.prepare('SELECT * FROM memory ORDER BY scope,owner,name').all(),

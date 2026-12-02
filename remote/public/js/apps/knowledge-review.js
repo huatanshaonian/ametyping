@@ -427,18 +427,52 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
 
   async function loadQueue() {
     try {
-      const q = await get('/review/queue');
+      const [q, ap] = await Promise.all([
+        get('/review/queue'),
+        get('/auto-approvals').catch(() => ({ enabled: false, sweeping: false, items: [], gitLog: [] })),
+      ]);
       if (dead) return;
       currentReviewId = null;
       const box = h('div', { class: 'knowledge-card' });
+      const autoChk = h('input', { type: 'checkbox', checked: !!(q.autoApproveEnabled ?? ap.enabled) });
+      autoChk.addEventListener('change', async () => {
+        try {
+          await send('review/auto-approve-config', { enabled: autoChk.checked });
+          notify(autoChk.checked ? '已开启低风险自动审批（独立审批角色复核润色/整理/无损去重，留痕可一键回滚）' : '已关闭自动审批，恢复全人工确认');
+        } catch (e) {
+          autoChk.checked = !autoChk.checked;
+          notify(e.message, true);
+        }
+      });
+      const sweepBtn = button(q.sweeping || ap.sweeping ? '🤖 正在自动过筛…' : '🤖 自动过筛低风险提案', async () => {
+        sweepBtn.disabled = true;
+        sweepBtn.textContent = '🤖 正在自动过筛…';
+        try {
+          const r = await send('review/sweep-approve', { apiOnly: apiOnly.checked });
+          if (!dead) {
+            notify(r.skipped ? '自动审批助手正在运行中，请稍候…' : '已启动独立审批官过筛低风险提案（冲突/停用/防御性规则仍保留人工裁决）…');
+            await loadQueue();
+          }
+        } catch (e) {
+          notify(e.message, true);
+          sweepBtn.disabled = false;
+          sweepBtn.textContent = '🤖 自动过筛低风险提案';
+        }
+      });
+      sweepBtn.disabled = !!(q.sweeping || ap.sweeping || !q.proposals.length);
+
       const head = h('div', { class: 'knowledge-queue-head' },
         h('div', {},
           h('h3', { class: 'knowledge-section-title', style: 'margin:0', text: `📥 统一待审阅队列（${q.proposals.length} 条待确认）` }),
-          (q.running || q.rebasing)
-            ? h('small', { class: 'ghint', text: `正在后台分析/重对齐中（运行 ${q.running || 0}，自动重对齐 ${q.rebasing || 0}）…` })
-            : h('small', { class: 'ghint', text: '所有来源的待审阅提案集中于此；原记忆被改动后将自动作废旧草案并基于最新原文重新起草。' })
+          (q.running || q.rebasing || q.sweeping)
+            ? h('small', { class: 'ghint', text: `后台处理中（分析 ${q.running || 0} · 重对齐 ${q.rebasing || 0}${q.sweeping ? ' · 自动过筛中' : ''}）…` })
+            : h('small', { class: 'ghint', text: '所有来源的待审阅提案集中于此；低风险润色/去重可交由独立审批官自动放行并支持一键回滚。' })
         ),
-        button('刷新队列', () => loadQueue())
+        h('div', { class: 'capi-btns' },
+          h('label', { class: 'knowledge-check-lbl', title: '开启后，月度体检产出的纯润色/整理/无损去重提案将由独立审批模型复核放行，冲突与防御性规则仍保留人工审批' }, autoChk, '自动审批低风险'),
+          sweepBtn,
+          button('刷新队列', () => loadQueue())
+        )
       );
       box.append(head);
 
@@ -578,9 +612,61 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
         }
       }
 
+      if (ap && ((ap.items && ap.items.length) || (ap.gitLog && ap.gitLog.length))) {
+        const autoSection = h('details', { class: 'knowledge-history-fold', open: Boolean(ap.items && ap.items.some(x => !x.rolledBack)) },
+          h('summary', { text: `🤖 自动审批记录与 Git 版本日志（${(ap.items || []).length} 笔自动放行 · ${(ap.gitLog || []).length} 条 Git 提交）` })
+        );
+        for (const a of (ap.items || []).slice(0, 15)) {
+          const rbBtn = a.rolledBack
+            ? h('span', { class: 'knowledge-badge source-badge', text: '已回滚' })
+            : button('↩ 一键回滚到改前版本', async () => {
+              rbBtn.disabled = true;
+              try {
+                await send('review/rollback-approval', { id: a.id });
+                if (!dead) {
+                  notify(`已回滚自动审批「${a.title}」并同步各机`);
+                  await applied();
+                  await loadQueue();
+                }
+              } catch (e) {
+                notify(e.message, true);
+                rbBtn.disabled = false;
+              }
+            });
+          const diffNodes = (a.changes || []).map(ch => renderGitDiff(ch.beforeBody || '', ch.afterBody || '', {
+            mode: 'update',
+            title: `${ch.name}（v${ch.beforeRev} → v${ch.afterRev}）`,
+          }));
+          autoSection.append(
+            h('div', { class: 'knowledge-op-item', style: 'margin-top:6px' },
+              h('div', { class: 'knowledge-card-head' },
+                h('div', {},
+                  h('span', { class: 'knowledge-badge scope-global', text: categories[a.category] || a.category }),
+                  ' ',
+                  h('b', { text: a.title }),
+                  a.gitSha ? h('small', { class: 'ghint', style: 'margin-left:6px', text: `git:${a.gitSha}` }) : null
+                ),
+                rbBtn
+              ),
+              h('p', { class: 'ghint', style: 'margin:4px 0', text: `审批官结论：${a.verdict || '低风险放行'} · ${new Date(a.created).toLocaleString()}` }),
+              ...diffNodes
+            )
+          );
+        }
+        if (ap.gitLog && ap.gitLog.length) {
+          autoSection.append(
+            h('details', { class: 'knowledge-version-item', style: 'margin-top:6px' },
+              h('summary', { text: `📜 本地 memory-git 提交历史（最近 ${ap.gitLog.length} 条）` }),
+              h('pre', { text: ap.gitLog.map(g => `${g.sha}  ${new Date(g.ts).toLocaleString()}  ${g.message}`).join('\n') })
+            )
+          );
+        }
+        box.append(autoSection);
+      }
+
       report.replaceChildren(box);
       clearTimeout(timer);
-      if (q.running || q.rebasing) {
+      if (q.running || q.rebasing || q.sweeping) {
         timer = setTimeout(() => { if (!dead) loadQueue(); }, 2500);
       }
       await loadHistory(false);

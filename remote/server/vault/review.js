@@ -12,14 +12,19 @@ const SCHEMA={type:'object',additionalProperties:false,properties:{summary:{type
   properties:{title:{type:'string'},reason:{type:'string'},category:{type:'string',enum:CATEGORIES},
     operations:{type:'array',minItems:1,maxItems:60,items:{type:'object',additionalProperties:false,properties:{action:{type:'string',enum:['create','update','disable']},
       target:{type:'string'},scope:{type:'string',enum:['global','machine','project']},owner:{type:'string'},name:{type:'string'},body:{type:'string'}},required:['action','target','scope','owner','name','body']}}},required:['title','reason','category','operations']}}},required:['summary','groups']};
-function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null}){
+const APPROVE_SCHEMA={type:'object',additionalProperties:false,properties:{approve:{type:'boolean'},risk:{type:'string',enum:['low','medium','high']},note:{type:'string'}},required:['approve','risk','note']};
+const LOW_RISK_CATEGORIES=new Set(['expression','rewrite','duplicate']);
+function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null}){
   const {db,transaction}=vault;let closed=false;
   db.exec(`CREATE TABLE IF NOT EXISTS memory_reviews(id TEXT PRIMARY KEY,status TEXT NOT NULL,kind TEXT NOT NULL,
     snapshot TEXT NOT NULL,result TEXT NOT NULL,error TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS memory_review_applies(id TEXT PRIMARY KEY,review_id TEXT NOT NULL,groups_json TEXT NOT NULL,
     changes_json TEXT NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS memory_observed_reviewed(machine TEXT NOT NULL,path TEXT NOT NULL,sha256 TEXT NOT NULL,
-    review_id TEXT NOT NULL,status TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(machine,path));`);
+    review_id TEXT NOT NULL,status TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(machine,path));
+    CREATE TABLE IF NOT EXISTS memory_auto_approvals(id TEXT PRIMARY KEY,review_id TEXT NOT NULL,group_title TEXT NOT NULL,
+    category TEXT NOT NULL,reason TEXT NOT NULL,verdict TEXT NOT NULL,changes_json TEXT NOT NULL,git_sha TEXT NOT NULL DEFAULT '',
+    rolled_back INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);`);
   db.prepare("UPDATE memory_reviews SET status='failed',error='服务已重启，请重新分析',updated=? WHERE status='running'").run(Date.now());
   const raw=id=>db.prepare('SELECT * FROM memory_reviews WHERE id=?').get(id);
   const registeredProjects=()=>new Set(memory.projects().map(x=>x.id));
@@ -451,6 +456,13 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       db.prepare('UPDATE memory_reviews SET status=?,result=?,updated=? WHERE id=?').run(status,JSON.stringify(finalResult),Date.now(),id);
       db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_monthly_review_month',?)").run(month);
       const outcome={ok:true,skipped:false,kind:'monthly',month,id,autoApplied:0,pendingManual:result.groups.length,summary:summaryText};
+      if(getAutoApproveEnabled()&&result.groups.length){
+        try{
+          const sw=await sweepAutoApprove({apiOnly,reviewId:id});
+          outcome.autoApplied=sw.approved||0;
+          outcome.pendingManual=Math.max(0,result.groups.length-(sw.approved||0));
+        }catch{}
+      }
       try{onAutoApplied(outcome);}catch{}
       return outcome;
     }catch(e){
@@ -629,8 +641,160 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     });
   }
 
+  function getAutoApproveEnabled(){
+    const row=db.prepare("SELECT value FROM vault_meta WHERE key='auto_approve_low_risk'").get();
+    return Boolean(row&&row.value==='1');
+  }
+  function setAutoApproveEnabled(on){
+    const val=on?'1':'0';
+    db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('auto_approve_low_risk',?)").run(val);
+    return {enabled:val==='1'};
+  }
+
+  // Hard deterministic gate before calling the independent Maker-Checker approver model.
+  function isLowRiskCandidate(proposal){
+    if(!proposal||proposal.stale||proposal.rebasing)return false;
+    if(!LOW_RISK_CATEGORIES.has(proposal.category))return false;
+    const ops=Array.isArray(proposal.operations)?proposal.operations:[];
+    if(!ops.length||ops.length>5)return false;
+    for(const op of ops){
+      if(op.action!=='update')return false;
+      if(!op.before||op.before.stale)return false;
+      if(op.scope!==op.before.scope||String(op.owner||'')!==String(op.before.owner||''))return false;
+      const newBody=String(op.body||'').trim();
+      const oldBody=String(op.before.currentBody||'').trim();
+      if(!newBody)return false;
+      if(oldBody.length>80&&Buffer.byteLength(newBody,'utf8')<Math.floor(Buffer.byteLength(oldBody,'utf8')*0.5))return false;
+    }
+    return true;
+  }
+
+  // Independent Maker-Checker approval for a single low-risk proposal.
+  async function autoApproveProposal({id,group,apiOnly=false}={}){
+    if(closed)throw Error('服务已停止');
+    if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
+    const {proposals}=listPendingProposals();
+    const p=proposals.find(x=>x.reviewId===id&&x.groupIndex===Number(group));
+    if(!p)return {approved:false,reason:'找不到该待审阅提案'};
+    if(!isLowRiskCandidate(p))return {approved:false,reason:'超出低风险自动审批红线（仅允许同作用域的 expression/rewrite/duplicate 更新，禁止停用或大幅删减）'};
+
+    const diffSummary=p.operations.map((op,idx)=>[
+      `### 操作 ${idx+1}：${op.name}（${op.scope}${op.owner?':'+op.owner:''}）`,
+      `【修改前】\n${op.before.currentBody}`,
+      `【修改后】\n${op.body}`,
+    ].join('\n')).join('\n\n');
+
+    const approvePrompt=[
+      '你是独立的「记忆自动审批官」（Maker-Checker 独立复核角色）。',
+      '你的职责是严格把关一份由起草模型生成的低风险记忆修订提案，判断能否免人工确认直接放行。',
+      '只有同时满足以下全部条件时才能返回 approve=true, risk="low"：',
+      '1. 仅做表达润色、去 AI 腔、结构整理或明显重复合并，未改变规则或事实的核心语义；',
+      '2. 没有删除任何具体数字、路径、命令、日期、版本、公式、环境变量或用户明确提出的行为边界；',
+      '3. 不涉及矛盾裁决（conflict）、放宽/删减安全或协作限制（defensive），也不存在可疑幻觉或凭空编造。',
+      '只要有任何拿不准的地方，务必返回 approve=false，留给人工看 Diff 决定。',
+      '',
+      `提案类别：${p.category}`,
+      `提案标题：${p.title}`,
+      `修改理由：${p.reason}`,
+      '',
+      diffSummary,
+    ].join('\n');
+
+    const verdict=await ask(approvePrompt,APPROVE_SCHEMA,'memoryApprove',{apiOnly});
+    if(closed)return {approved:false,reason:'服务已停止'};
+    if(!verdict||verdict.approve!==true||verdict.risk!=='low'){
+      return {approved:false,risk:verdict?.risk||'medium',note:verdict?.note||'独立审批官建议保留人工确认'};
+    }
+
+    // Re-read current memory snapshots before applying so rollback has exact before/after metadata
+    const beforeMap=new Map(p.operations.map(op=>[op.before.id,{
+      id:op.before.id,
+      name:op.before.name,
+      beforeRev:op.before.currentRev,
+      beforeBody:op.before.currentBody,
+      afterBody:op.body,
+    }]));
+
+    const appliedRes=apply({id:p.reviewId,groups:[p.groupIndex],keepUnselected:true});
+    const changes=(appliedRes.changed||[]).map(ch=>{
+      const b=beforeMap.get(ch.id)||{id:ch.id,name:ch.name,beforeRev:Math.max(1,(ch.revision||2)-1),beforeBody:'',afterBody:''};
+      return {...b,afterRev:ch.revision,name:ch.name||b.name};
+    });
+
+    const gitSha=memoryGit&&typeof memoryGit.syncCommit==='function'
+      ?(memoryGit.syncCommit(memory.list(),`[auto-approve] ${p.category}: ${p.title}`)||'')
+      :'';
+    const approvalId=crypto.randomUUID();
+    db.prepare('INSERT INTO memory_auto_approvals VALUES(?,?,?,?,?,?,?,?,0,?)')
+      .run(approvalId,p.reviewId,p.title,p.category,p.reason,String(verdict.note||'低风险润色/去重自动放行').slice(0,500),JSON.stringify(changes),gitSha,Date.now());
+    return {approved:true,approvalId,gitSha,changes,note:verdict.note||'',remainingId:appliedRes.remainingId||null};
+  }
+
+  let sweeping=false;
+  async function sweepAutoApprove({apiOnly=false,reviewId=''}={}){
+    if(closed)return {skipped:true,reason:'closed',approved:0,kept:0};
+    if(sweeping)return {skipped:true,reason:'running',approved:0,kept:0};
+    if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
+    sweeping=true;
+    let approved=0,kept=0;
+    const items=[];
+    try{
+      const seenKeys=new Set();
+      for(let guard=0;guard<30;guard++){
+        if(closed)break;
+        const {proposals}=listPendingProposals();
+        const next=proposals.find(p=>(!reviewId||p.reviewId===reviewId)&&!seenKeys.has(p.key)&&isLowRiskCandidate(p));
+        if(!next)break;
+        seenKeys.add(next.key);
+        try{
+          const res=await autoApproveProposal({id:next.reviewId,group:next.groupIndex,apiOnly});
+          if(res.approved){
+            approved++;
+            items.push({title:next.title,approvalId:res.approvalId,gitSha:res.gitSha,note:res.note});
+          }else{
+            kept++;
+          }
+        }catch{
+          kept++;
+        }
+      }
+      return {ok:true,approved,kept,items};
+    }finally{
+      sweeping=false;
+    }
+  }
+
+  function listAutoApprovals(limit=30){
+    const rows=db.prepare('SELECT * FROM memory_auto_approvals ORDER BY created DESC LIMIT ?').all(Math.max(1,Math.min(100,Number(limit)||30)));
+    return rows.map(r=>{
+      let changes=[];try{changes=JSON.parse(r.changes_json||'[]');}catch{}
+      return {id:r.id,reviewId:r.review_id,title:r.group_title,category:r.category,reason:r.reason,verdict:r.verdict,changes,gitSha:r.git_sha,rolledBack:!!r.rolled_back,created:r.created};
+    });
+  }
+
+  function rollbackAutoApproval(approvalId){
+    const row=db.prepare('SELECT * FROM memory_auto_approvals WHERE id=?').get(approvalId);
+    if(!row)throw Error('找不到该自动审批记录');
+    if(row.rolled_back)throw Error('该笔自动审批已经回滚过');
+    let changes=[];try{changes=JSON.parse(row.changes_json||'[]');}catch{}
+    if(!changes.length)throw Error('该记录没有可回滚的记忆变更');
+    const reverted=[];
+    for(const c of changes){
+      if(!c.id||!c.beforeRev)continue;
+      const r=memory.rollback(c.id,c.beforeRev);
+      reverted.push({id:r.id,name:r.name,restoredFromRev:c.beforeRev,newRevision:r.revision});
+    }
+    db.prepare('UPDATE memory_auto_approvals SET rolled_back=1 WHERE id=?').run(approvalId);
+    const gitSha=memoryGit&&typeof memoryGit.syncCommit==='function'
+      ?(memoryGit.syncCommit(memory.list(),`[rollback] 撤销自动审批：${row.group_title}`)||'')
+      :'';
+    return {ok:true,id:approvalId,reverted,gitSha};
+  }
+
   return {alignment,alignmentWithSemantic,semanticDuplicates,start,apply,ignoreGroup,manual,autoReview,monthlyReview,read,pendingObserved,
     listPendingProposals,rebaseGroup,onMemoryChanged,
+    getAutoApproveEnabled,setAutoApproveEnabled,isLowRiskCandidate,autoApproveProposal,sweepAutoApprove,listAutoApprovals,rollbackAutoApproval,
+    isSweeping:()=>sweeping,
     pendingReviewsCount:()=>listPendingProposals().proposals.length,
     list:()=>db.prepare('SELECT id,status,kind,error,created,updated FROM memory_reviews ORDER BY created DESC LIMIT 100').all(),
     discard:id=>{const r=db.prepare("UPDATE memory_reviews SET status='discarded',updated=? WHERE id=? AND status IN ('ready','failed')").run(Date.now(),id);if(!r.changes)throw Error('运行中或已应用的方案不能丢弃');},

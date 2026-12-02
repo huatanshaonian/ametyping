@@ -107,8 +107,16 @@ export function panel(initialArg='memory'){
   async function showHistory(m){
     try{
       const d=await get('/history?id='+encodeURIComponent(m.id));
-      const versions=d.items.map(x=>h('details',{class:'knowledge-version-item'},h('summary',{text:'v'+x.revision+' · '+new Date(x.updated).toLocaleString()}),
-        h('pre',{text:x.body}),button('以此版本编辑',()=>editor({...m,body:x.body}))));
+      const versions=d.items.map(x=>h('details',{class:'knowledge-version-item'},
+        h('summary',{text:'v'+x.revision+(x.revision===m.revision?'（当前版本）':'')+' · '+new Date(x.updated).toLocaleString()+(x.source?' · '+x.source:'')}),
+        x.revision!==m.revision?renderGitDiff(m.body,x.body,{mode:'update',title:`若回滚至 v${x.revision} 的变化（当前 v${m.revision} → v${x.revision}）`}):h('pre',{text:x.body}),
+        h('div',{class:'capi-btns'},
+          ...(x.revision!==m.revision?[button(`↩ 一键回滚到 v${x.revision}`,async()=>{
+            if(!confirm(`确认将「${m.name}」回滚到 v${x.revision} 吗？（会以新版本保存并同步，不会丢失历史）`))return;
+            await post('rollback',{id:m.id,revision:x.revision});
+          },'go')]:[]),
+          button('以此版本编辑',()=>editor({...m,body:x.body}))
+        )));
       content.replaceChildren(h('div',{class:'knowledge-toolbar'},button('返回',draw),h('b',{text:'修订历史：'+m.name})),...versions);
     }catch(e){say(e.message,true);}
   }

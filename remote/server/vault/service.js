@@ -3,10 +3,11 @@ const {openVault}=require('./database');
 const {createMemory}=require('./memory');
 const {convert}=require('./opencode');
 const {createReview}=require('./review');
+const {createMemoryGit}=require('./memory-git');
 const {mineAndRefreshBrief,retroMeshProject}=require('./auto-brief');
 const drain=res=>new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});
 function createVaultService({dir,machines,control,fresh,audit,log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null}){
-  const vault=openVault(dir),memory=createMemory(vault,{linked});
+  const vault=openVault(dir),memory=createMemory(vault,{linked}),memoryGit=createMemoryGit(dir);
   // Linked 项目管理 workspaces live outside SQLite, so their signature is part of the published version.
   const version=()=>(vault.db.prepare("SELECT value FROM vault_meta WHERE key='memory_version'").get()?.value||'')+':'+memory.linkSignature();
   let publishedVersion=version();
@@ -18,8 +19,8 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     if(ws)try{ws.send(JSON.stringify({t:'memory-bundle',...memory.bundle(name)}));}catch{log('记忆下发连接中断，重连后同步：'+name);}
   }
   const publishAll=()=>{for(const name of machines.keys())publish(name);publishedVersion=version();};
-  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,
-    onAutoApplied:outcome=>{if(outcome.autoApplied>0)publishAll();if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
+  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,
+    onAutoApplied:outcome=>{if(outcome.autoApplied>0){publishAll();try{memoryGit.syncCommit(memory.list(),`[${outcome.kind||'auto'}] 自动应用 ${outcome.autoApplied} 条记忆`);}catch{}}if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
   // Also notice migrations performed through the same memory module by an administrator on the NAS.
   const timer=setInterval(()=>{try{if(version()!==publishedVersion)publishAll();}catch(e){log('记忆版本检查失败：'+e.message);}},5000);timer.unref();
   function message(machine,d,ws){
@@ -66,7 +67,8 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         else if(p==='/api/knowledge/observed')json(res,200,{ok:true,item:memory.readObserved(url.searchParams.get('machine'),url.searchParams.get('path'))});
         else if(p==='/api/knowledge/history')json(res,200,{ok:true,items:memory.history(url.searchParams.get('id'))});
         else if(p==='/api/knowledge/reviews')json(res,200,{ok:true,items:review.list()});
-        else if(p==='/api/knowledge/review/queue')json(res,200,{ok:true,...review.listPendingProposals()});
+        else if(p==='/api/knowledge/review/queue')json(res,200,{ok:true,...review.listPendingProposals(),autoApproveEnabled:review.getAutoApproveEnabled(),sweeping:review.isSweeping()});
+        else if(p==='/api/knowledge/auto-approvals')json(res,200,{ok:true,enabled:review.getAutoApproveEnabled(),sweeping:review.isSweeping(),items:review.listAutoApprovals(30),gitLog:memoryGit.log(20)});
         else if(p==='/api/knowledge/review')json(res,200,{ok:true,item:review.read(url.searchParams.get('id'))});
         else if(p==='/api/knowledge/preview')json(res,200,{ok:true,...memory.bundle(url.searchParams.get('machine')||'')});
         else if(p==='/api/knowledge/similar'){
@@ -114,6 +116,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       if(!fresh(sess)){json(res,200,{ok:false,need:'totp',msg:'需要再输一次验证码'});return true;}
       const d=JSON.parse(await readBody(req,2*1024*1024));let result;
       if(p==='/api/knowledge/save')result=memory.save(d);
+      else if(p==='/api/knowledge/rollback')result=memory.rollback(d.id,d.revision);
       else if(p==='/api/knowledge/align')result=review.alignmentWithSemantic(d.refs);
       else if(p==='/api/knowledge/review/start')result=review.start(d);
       else if(p==='/api/knowledge/review/auto'){
@@ -141,6 +144,19 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       else if(p==='/api/knowledge/review/apply')result=review.apply(d);
       else if(p==='/api/knowledge/review/ignore-group')result=review.ignoreGroup(d);
       else if(p==='/api/knowledge/review/rebase')result=await review.rebaseGroup(d);
+      else if(p==='/api/knowledge/review/auto-approve-config')result=review.setAutoApproveEnabled(Boolean(d.enabled));
+      else if(p==='/api/knowledge/review/sweep-approve'){
+        if(d.async===false){
+          result=await review.sweepAutoApprove({apiOnly:d.apiOnly===true});
+          if(result&&result.approved>0)publishAll();
+        }else if(review.isSweeping()){
+          result={skipped:true,reason:'running'};
+        }else{
+          setImmediate(()=>{review.sweepAutoApprove({apiOnly:d.apiOnly===true}).then(r=>{if(r&&r.approved>0)publishAll();}).catch(()=>{});});
+          result={status:'running',async:true};
+        }
+      }
+      else if(p==='/api/knowledge/review/rollback-approval')result=review.rollbackAutoApproval(d.id);
       else if(p==='/api/knowledge/review/discard')review.discard(d.id);
       else if(p==='/api/knowledge/promote')result=memory.promoted(d);
       else if(p==='/api/knowledge/flag')result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
@@ -151,12 +167,17 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         if(!machines.get(d.machine)?.online)throw Error('目标电脑离线，已发布的记忆会在重连时同步');
         publish(d.machine);
       }else throw Error('未知的管理操作');
-      if(['/api/knowledge/save','/api/knowledge/promote','/api/knowledge/flag','/api/knowledge/unflag','/api/knowledge/tier','/api/knowledge/project','/api/knowledge/review/apply','/api/knowledge/review/auto'].includes(p)){
+      if(['/api/knowledge/save','/api/knowledge/rollback','/api/knowledge/promote','/api/knowledge/flag','/api/knowledge/unflag','/api/knowledge/tier','/api/knowledge/project','/api/knowledge/review/apply','/api/knowledge/review/auto','/api/knowledge/review/rollback-approval'].includes(p)){
         publishAll();
         const embed=typeof getEmbed==='function'?getEmbed():null;
         if(embed&&embed.job&&typeof embed.job.syncMemoriesOnce==='function')setImmediate(()=>{embed.job.syncMemoriesOnce().catch(()=>{});});
+        if(['/api/knowledge/save','/api/knowledge/rollback','/api/knowledge/promote','/api/knowledge/review/apply'].includes(p)){
+          const tag=p.split('/').pop();
+          const label=(result&&result.name)||d.name||d.id||'';
+          setImmediate(()=>{try{memoryGit.syncCommit(memory.list(),`[${tag}] ${String(label).slice(0,80)}`);}catch{}});
+        }
       }
-      if(p==='/api/knowledge/save'&&result&&result.id){
+      if((p==='/api/knowledge/save'||p==='/api/knowledge/rollback')&&result&&result.id){
         review.onMemoryChanged([result.id]);
       }else if(p==='/api/knowledge/review/apply'&&result&&Array.isArray(result.changed)){
         const ids=result.changed.map(x=>x&&x.id).filter(Boolean);
