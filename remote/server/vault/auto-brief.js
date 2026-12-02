@@ -130,6 +130,23 @@ function compactDailyReportForBrief(report) {
   return raw.length > 16000 ? raw.slice(0, 16000) : raw;
 }
 
+function collectL0AuthorityContext(memory, maxChars = 6000) {
+  if (!memory || typeof memory.list !== 'function') return '';
+  const rules = memory.list().filter((m) => m && m.enabled && (m.tier || 'rule') === 'rule');
+  if (!rules.length) return '';
+  const lines = [];
+  let used = 0;
+  for (const r of rules) {
+    const tag = r.scope === 'global' ? '全局' : `${r.scope}:${r.owner || ''}`;
+    const snippet = String(r.body || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    const line = `- [${tag}] ${r.name}：${snippet}`;
+    if (used + line.length + 1 > maxChars) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return lines.join('\n');
+}
+
 async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
   if (!memory) throw Error('mineAndRefreshBrief 需要 memory 实例');
   const d = date || (report && report.date) || new Date().toISOString().slice(0, 10);
@@ -137,6 +154,7 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
     ? memory.list().find((m) => m.enabled && m.scope === 'global' && (m.tier || 'rule') === 'brief' && m.name === '近期态势简报')
     : null;
   const existingBody = existingRow ? String(existingRow.body || '').trim() : '';
+  const l0Context = collectL0AuthorityContext(memory, 6000);
   let briefBody = '';
   let candidates = [];
 
@@ -144,12 +162,13 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
     try {
       const compactReport = compactDailyReportForBrief(report);
       const prompt = [
-        `请结合「已有近期态势简报」与「${d} 新日报」，滚动更新一份精炼且口径一致的全局 L1「近期态势简报」(brief)：`,
+        `请结合「当前生效 L0 权威规则基线」、「已有近期态势简报」与「${d} 新日报」，滚动更新一份精炼且口径一致的全局 L1「近期态势简报」(brief)：`,
         '- 保留近 7~14 天仍在推进的活跃项目进度、未决问题与近期重要结论，不要因为昨天事情少就洗白前几天仍在推进的工作；',
-        '- 严格自洽与去重：凡在新日报或已有进度中已完结/已部署/已清理的条目，必须从「未决」列表中彻底删除；同一主题的新决定直接替代旧决定，禁止新旧口径并列堆叠导致前后矛盾；',
+        '- 严格自洽与去重：凡在新日报、已有进度或 L0 规则中已完结/已部署/已清理的条目，必须从「未决」列表中彻底删除；同一主题的新决定或最新 L0 规则直接替代旧口径，禁止新旧口径并列堆叠导致前后矛盾；',
         '- 按项目合并为“最新状态 + 关键决定 + 真正未决项”，控制在 8 KB 以内；',
         '- 仅在日报中出现明确的「用户纠正」或「跑通实测的验证结论」时提取 L2 候选记忆(candidates)，绝不把模型未验证的猜测写进候选。',
         '',
+        l0Context ? `【当前生效 L0 权威规则基线（若旧简报/旧决定与此冲突，一律以 L0 为准）】\n${l0Context}\n` : '',
         existingBody ? `【已有近期态势简报】\n${existingBody.slice(0, 8000)}\n` : '',
         `【${d} 日报（已剔除冗长文件清单与噪声会话）】\n${compactReport}`,
       ].join('\n');

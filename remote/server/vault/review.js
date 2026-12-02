@@ -432,7 +432,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       `1. 过度防御性表述（category="defensive"）：因单次偶发 bug 或局部上下文写出的过于绝对、死板、冗长的限制性语句，建议收敛为合理、清晰的工程边界；\n`+
       `2. 奇怪或生硬的表达（category="expression"）：存在语病、重复啰嗦、AI 腔过重、指代不明或逻辑生硬的段落，建议润色为自然简明的中文；\n`+
       `3. 需要更新或已过时的内容（category="outdated"）：带有旧日期、旧版本号、已收尾的一次性重构任务或不再适用的临时配置，指出需更新点并给出 update 或 disable 建议；\n`+
-      `4. 跨条目重复或混杂（category="duplicate" 或 "split"）：合并重复内容或将混杂长文拆分为一事一条。\n`+
+      `4. 跨条目重复、混杂或 L0/L1/L2 口径自相矛盾（category="conflict" / "duplicate" / "split"）：重点核对 L1 态势简报与 L0 铁律/L2 记忆是否前后矛盾，删去已完结的旧未决项，合并重复内容并统一为最新口径。\n`+
       `请在每个分组的 reason 中明确说明原记忆存在哪类问题及依据；若某条记忆清晰准确无需改动，则不必为其生成操作。`;
     const snap={items,instruction,apiOnly,month,model:model()};
     db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(id,'running','monthly',JSON.stringify(snap),'{}','',now,now);

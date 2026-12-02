@@ -154,6 +154,7 @@ describe('Memory Review V2: suspect_fix, unified queue, auto-rebase, and auto-br
     let capturedPrompt = '';
     try {
       const mem = createMemory(vault);
+      mem.save({ scope: 'global', owner: '', name: 'L0 权威口径测试', body: '已取消 50MB 限制，L1 不再启动自动注入。', tier: 'rule' });
       const hugeReport = {
         date: '2026-12-02',
         headline: '多项目推进',
@@ -180,6 +181,7 @@ describe('Memory Review V2: suspect_fix, unified queue, auto-rebase, and auto-br
         },
       });
       assert.ok(capturedPrompt.includes('答辩 PPT 技能'), 'later project must not be truncated away');
+      assert.ok(capturedPrompt.includes('L0 权威口径测试'), 'L0 authority rules must be included for cross-alignment');
       assert.ok(!capturedPrompt.includes('file_399.js'), 'bloated files list should be stripped');
     } finally {
       vault.close();
