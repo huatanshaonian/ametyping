@@ -194,7 +194,23 @@ export function panel(initialArg='memory'){
           button('一键填入建议内容并对比',()=>{body.value=suspectInfo.fix;refreshDiff();},'go'),
           button('还原当前原文',()=>{body.value=originalBody;refreshDiff();})
         )
-      ]:[])
+      ]:[
+        h('div',{class:'capi-btns'},
+          (()=>{
+            const draftBtn=button('🤖 按过时原因起草修订稿',async()=>{
+              draftBtn.disabled=true;draftBtn.textContent='正在起草修订稿…';
+              try{
+                const r=await net.post('/api/knowledge/draft-fix',{id:item.id});
+                if(!r.ok||!r.item?.body)throw Error(r.msg||'起草失败');
+                if(!dead){body.value=r.item.body;refreshDiff();say('已生成建议修订稿，请核对下方 +/- 对比后再点击「应用修订并解除告警」');}
+              }catch(err){if(!dead)say(err.message||'起草失败',true);}
+              finally{if(!dead){draftBtn.disabled=false;draftBtn.textContent='🤖 按过时原因起草修订稿';}}
+            },'go');
+            return draftBtn;
+          })(),
+          button('还原当前原文',()=>{body.value=originalBody;refreshDiff();})
+        )
+      ])
     ):null;
     const enabled=h('input',{type:'checkbox',checked:item.enabled===undefined?true:!!item.enabled});
     const adopt=h('input',{type:'checkbox',checked:false});

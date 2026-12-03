@@ -289,20 +289,14 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       let remainingId=null;
       if(d.keepUnselected===true){
         const chosenSet=new Set(d.groups);
-        // Only refresh snapshot revisions for memories modified by this apply; external updates stay detectable.
-        const updatedItems=items.map(it=>{
-          if(it.kind==='memory'&&targets.has(it.ref.id)){
-            const cur=db.prepare('SELECT revision,body,name,scope,owner,enabled FROM memory WHERE id=?').get(it.ref.id);
-            if(cur)return {...it,body:cur.body,name:cur.name,scope:cur.scope,owner:cur.owner,enabled:cur.enabled,ref:{...it.ref,revision:cur.revision}};
-          }
-          return it;
-        });
+        // Keep original snapshot items unchanged so any remaining group targeting a just-modified memory
+        // naturally becomes STALE and triggers Auto-Rebase instead of silently overwriting newer edits.
         const remainingGroups=result.groups.filter((_,idx)=>!chosenSet.has(idx));
         if(remainingGroups.length){
           remainingId=crypto.randomUUID();
           const now=Date.now();
           db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(remainingId,'ready',review.kind,
-            JSON.stringify({...review.snapshot,items:updatedItems}),JSON.stringify({summary:result.summary,groups:remainingGroups}),'',now,now);
+            JSON.stringify({...review.snapshot,items}),JSON.stringify({summary:result.summary,groups:remainingGroups}),'',now,now);
         }
       }
       return {changed,remainingId};
@@ -710,9 +704,13 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     const beforeMap=new Map();
     for(const op of p.operations){
       if(op.before&&op.before.id){
+        const curRow=db.prepare('SELECT scope,owner,name,tier FROM memory WHERE id=?').get(op.before.id);
         beforeMap.set(op.before.id,{
           id:op.before.id,
-          name:op.before.name,
+          name:curRow?.name||op.before.name,
+          beforeScope:curRow?.scope||op.before.scope,
+          beforeOwner:curRow?.owner??op.before.owner??'',
+          beforeTier:curRow?.tier||'rule',
           action:op.action,
           beforeRev:op.before.currentRev,
           beforeBody:op.before.currentBody,
@@ -774,6 +772,8 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
           if(res.approved){
             approved++;
             items.push({title:next.title,approvalId:res.approvalId,gitSha:res.gitSha,note:res.note});
+            const changedIds=(res.changes||[]).map(c=>c&&c.id).filter(Boolean);
+            if(changedIds.length)onMemoryChanged(changedIds);
           }else{
             kept++;
           }
@@ -812,7 +812,12 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         }
         continue;
       }
-      const r=memory.rollback(c.id,c.beforeRev);
+      const r=memory.rollback(c.id,c.beforeRev,{
+        scope:c.beforeScope,
+        owner:c.beforeOwner,
+        name:c.name,
+        tier:c.beforeTier,
+      });
       reverted.push({id:r.id,name:r.name,restoredFromRev:c.beforeRev,newRevision:r.revision});
     }
     db.prepare('UPDATE memory_auto_approvals SET rolled_back=1 WHERE id=?').run(approvalId);
@@ -822,9 +827,37 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return {ok:true,id:approvalId,reverted,gitSha};
   }
 
+  // Draft a suggested revision for a suspect memory whose suspect_fix is empty (read-only; user reviews Diff before saving).
+  async function draftSuspectFix({id,apiOnly=false}={}){
+    if(closed)throw Error('服务已停止');
+    if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
+    const row=db.prepare('SELECT * FROM memory WHERE id=?').get(String(id||'').trim());
+    if(!row)throw Error('找不到这条记忆');
+    const reason=String(row.suspect_reason||'').trim();
+    const DRAFT_SCHEMA={type:'object',additionalProperties:false,properties:{body:{type:'string'},note:{type:'string'}},required:['body','note']};
+    const prompt=[
+      '你是记忆修订起草助手。下面是一条被标记为「疑似过时」的记忆及其过时原因。',
+      '请基于原正文和过时原因，生成一份干净、最小改动的修订后正文（body）：',
+      '- 保留所有仍然有效的事实、路径、命令、日期和约束，只修正或删去过时原因明确指出的旧内容；',
+      '- 不要凭空编造未提及的事实；保持简洁的 Markdown 列表风格。',
+      '',
+      `记忆名称：${row.name}（${row.scope}${row.owner?':'+row.owner:''}）`,
+      `疑似过时原因：${reason||'内容可能已过时，请核对精简'}`,
+      '',
+      `【当前正文】\n${row.body}`,
+    ].join('\n');
+    const res=await ask(prompt,DRAFT_SCHEMA,'memory',{apiOnly});
+    if(!res||typeof res.body!=='string'||!res.body.trim())throw Error('模型未生成有效修订稿');
+    const nextFix=res.body.trim().slice(0,20000);
+    if(row.suspect===1){
+      db.prepare('UPDATE memory SET suspect_fix=? WHERE id=?').run(nextFix,row.id);
+    }
+    return {id:row.id,body:nextFix,note:String(res.note||'').slice(0,300)};
+  }
+
   return {alignment,alignmentWithSemantic,semanticDuplicates,start,apply,ignoreGroup,manual,autoReview,monthlyReview,read,pendingObserved,
     listPendingProposals,rebaseGroup,onMemoryChanged,
-    getAutoApproveEnabled,setAutoApproveEnabled,isLowRiskCandidate,autoApproveProposal,sweepAutoApprove,listAutoApprovals,rollbackAutoApproval,
+    getAutoApproveEnabled,setAutoApproveEnabled,isLowRiskCandidate,autoApproveProposal,sweepAutoApprove,listAutoApprovals,rollbackAutoApproval,draftSuspectFix,
     isSweeping:()=>sweeping,
     pendingReviewsCount:()=>listPendingProposals().proposals.length,
     list:()=>db.prepare('SELECT id,status,kind,error,created,updated FROM memory_reviews ORDER BY created DESC LIMIT 100').all(),

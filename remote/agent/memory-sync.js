@@ -125,7 +125,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     '## 共享全局 · MCP 路由速查表与实测压倒记忆公理',
     '',
     '- **实测压倒记忆**：当前代码、实测输出与运行结果永远高于历史记忆；发现冲突或过时时立即调用 `memory_flag` 标记。',
-    '- **windose-memory**：L1 近期态势简报与 L2 长期记忆均按需读取（不自动注入）。跨目录操作其他项目时先读该目录 `AGENTS.md`/`CLAUDE.md` 或调 `memory_list`；需回顾近期进展/历史约定调 `memory_brief` / `memory_search`；踩坑、被纠正或发现记忆过时调 `memory_propose` / `memory_flag`。',
+    '- **windose-memory**：L1 近期态势简报与 L2 长期记忆均按需读取（Claude Code / Codex 跨目录提及已登记项目时 Hook 会每会话自动推送一次该项目 L1）。跨目录操作其他项目时可调 `memory_brief` / `memory_list` / `memory_search`；踩坑、被纠正或发现记忆过时调 `memory_propose` / `memory_flag`。',
     '- **windose-research**：已存档项目的历史研究结论、计算记录与原文证据只读追溯（不可替代当前实测）。',
     '- **windose-literature**：Zotero 本地文献库检索、PDF 下载与正文证据核验。',
     '- **windose-hpc**：Mini-Slurm / 曙光 / Colab 算力队列查询、作业提交与日志拉取。',

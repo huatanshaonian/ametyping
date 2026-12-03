@@ -220,7 +220,7 @@ function createMemory(vault,{linked=()=>[]}={}){
       return {pruned:info.changes};
     });
   }
-  function rollback(id, targetRevision){
+  function rollback(id, targetRevision, meta = {}){
     const rev=Number(targetRevision);
     if(!id||!Number.isInteger(rev)||rev<1)throw Error('回滚目标版本无效');
     return transaction(()=>{
@@ -228,15 +228,19 @@ function createMemory(vault,{linked=()=>[]}={}){
       if(!cur)throw Error('找不到这条记忆');
       const hist=db.prepare('SELECT * FROM memory_revisions WHERE id=? AND revision=?').get(id,rev);
       if(!hist)throw Error(`找不到版本 v${rev} 的历史记录`);
+      const scope=['global','machine','project'].includes(meta.scope)?meta.scope:cur.scope;
+      const owner=scope==='global'?'':(typeof meta.owner==='string'?meta.owner:cur.owner);
+      const name=typeof meta.name==='string'&&meta.name.trim()?meta.name.trim():cur.name;
+      const tier=TIERS.includes(meta.tier)?meta.tier:(cur.tier||'rule');
       return save({
         id:cur.id,
         revision:cur.revision,
-        scope:cur.scope,
-        owner:cur.owner,
-        name:cur.name,
+        scope,
+        owner,
+        name,
         body:hist.body,
         enabled:!!hist.enabled,
-        tier:cur.tier||'rule',
+        tier,
         suspect:false,
         source:`rollback:v${rev}`,
       });

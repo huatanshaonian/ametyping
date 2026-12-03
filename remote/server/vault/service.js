@@ -157,6 +157,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         }
       }
       else if(p==='/api/knowledge/review/rollback-approval')result=review.rollbackAutoApproval(d.id);
+      else if(p==='/api/knowledge/draft-fix')result=await review.draftSuspectFix({id:d.id,apiOnly:d.apiOnly===true});
       else if(p==='/api/knowledge/review/discard')review.discard(d.id);
       else if(p==='/api/knowledge/promote')result=memory.promoted(d);
       else if(p==='/api/knowledge/flag')result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
