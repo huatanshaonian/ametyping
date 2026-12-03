@@ -55,11 +55,17 @@ export function panel(initialArg='memory'){
   const kpiBar=h('div',{class:'knowledge-kpis'});
   const tabs=h('div',{class:'capi-btns knowledge-tabs'}),content=h('div',{class:'knowledge-body-wrap'}),refresh=h('button',{class:'btn',text:'刷新',onclick:()=>load()});
   let data=null,dead=false,mode=initOpts.tab||'memory',page=0,seq=0,reviewPanel=null,scopeFilter=initOpts.scope||'all',tierFilter=initOpts.tier||'all',ownerFilter=initOpts.owner||'',pendingCompose=initOpts.compose||null;
+  const button=(text,onclick,cls='')=>h('button',{class:'btn'+(cls?' '+cls:''),type:'button',text,onclick});
   const selected=new Map();
   const selection=h('span',{class:'knowledge-sel-pill',text:'已选 0 条'});
+  const selActions=h('span',{class:'capi-btns',style:'display:none'},
+    selection,
+    button('整理所选',()=>show('review'),'go'),
+    button('清空',()=>{selected.clear();selectionChanged();draw();}));
   const selectionChanged=()=>{
     selection.textContent='已选 '+selected.size+' 条';
     selection.classList.toggle('has-sel',selected.size>0);
+    selActions.style.display=selected.size>0?'inline-flex':'none';
   };
   const check=(key,ref)=>{
     const box=h('input',{type:'checkbox',checked:selected.has(key)});
@@ -69,7 +75,6 @@ export function panel(initialArg='memory'){
   const say=(s,bad=false)=>{note.textContent=s;note.className='gnote'+(bad?' bad':'');};
   const get=async p=>{const r=await fetch('/api/knowledge'+p,{cache:'no-store'});if(!r.ok)throw Error('读取失败');const d=await r.json();if(d.ok===false)throw Error(d.msg||'读取失败');return d;};
   async function post(p,d){const r=await net.post('/api/knowledge/'+p,d);if(!r.ok){say(r.msg||'保存失败',true);return false;}await load();say('已保存到 NAS；在线电脑会同步，离线电脑重连后同步');return true;}
-  const button=(text,onclick,cls='')=>h('button',{class:'btn'+(cls?' '+cls:''),type:'button',text,onclick});
 
   function renderKpis(){
     if(!data)return;
@@ -284,14 +289,13 @@ export function panel(initialArg='memory'){
       const scope=h('select',{class:'field', style:'max-width:150px'},...['all','global','machine','project','disabled'].map((v,i)=>h('option',{value:v,text:['全部范围','共享全局','机器记忆','项目记忆','已停用'][i]})));
       scope.value=scopeFilter;
       const countBadge=h('small',{class:'ghint'});
-      const selectAllBtn=button('勾选当前列表',()=>{});
-      const unselectAllBtn=button('取消全选',()=>{});
+      const selectAllBtn=button('全选当前',()=>{});
       const ownerPill=ownerFilter?h('span',{class:'knowledge-sel-pill has-sel'},
         '归属：'+ownerFilter+' ',
         h('button',{type:'button',class:'btn',style:'padding:0 4px;margin-left:4px',text:'×',title:'清除归属筛选',onclick:()=>{ownerFilter='';draw();}})
       ):null;
       const topBar=h('div',{class:'knowledge-toolbar knowledge-filter-bar'},
-        search,scope,ownerPill,countBadge,selectAllBtn,unselectAllBtn,button('新增记忆',()=>editor(ownerFilter?{scope:scopeFilter==='machine'?'machine':'project',owner:ownerFilter,tier:'rule',name:'',body:'',enabled:1}:undefined),'go'));
+        search,scope,ownerPill,countBadge,selectAllBtn,button('+ 新增记忆',()=>editor(ownerFilter?{scope:scopeFilter==='machine'?'machine':'project',owner:ownerFilter,tier:'rule',name:'',body:'',enabled:1}:undefined),'go'));
       const enabledMems=data.memories.filter(m=>m.enabled);
       const suspectMems=enabledMems.filter(m=>Number(m.suspect)===1);
       const l0Mems=enabledMems.filter(m=>normTier(m.tier)==='rule');
@@ -354,10 +358,8 @@ export function panel(initialArg='memory'){
       content.append(
         ...(suspectBanner?[suspectBanner]:[]),
         ...(data.pendingReviews?[h('div',{class:'knowledge-banner',style:'border-left-color:#c97a10;background:#fff8eb'},
-          h('span',{text:`⚠️ 当前有 ${data.pendingReviews} 份待人工确认方案（含冲突裁决或月度体检建议），点击可直接添加手动修改、勾选确认或丢弃。`}),
-          button('前往裁决与修改',()=>{show('review');if(data.latestReadyReviewId)reviewPanel?.show(data.latestReadyReviewId);},'go'))]:[]),
-        h('div',{class:'knowledge-banner'},
-          h('span',{text:'💡 记忆按「L0 铁律（64KB 静态预算）→ L1 态势简报 → L2 长记忆百科」三层与「全局 / 机器 / 项目」三级作用域管理。'})),
+          h('span',{text:`⚠️ 当前有 ${data.pendingReviews} 条待审阅提案，点击直接看 Diff 确认、自动过筛或忽略。`}),
+          button('前往待审阅队列',()=>{show('review');},'go'))]:[]),
         budgetBar,
         topBar,tierTabsWrap,groupsWrap);
 
@@ -384,7 +386,6 @@ export function panel(initialArg='memory'){
         });
         countBadge.textContent=list.length+' 条记忆';
         selectAllBtn.onclick=()=>{for(const m of list)selected.set('m:'+m.id,{kind:'memory',id:m.id});selectionChanged();filter();};
-        unselectAllBtn.onclick=()=>{selected.clear();selectionChanged();filter();};
 
         const sections=[];
         const buildGroup=(cls,iconStr,title,desc,items,subGroupFn=null)=>{
@@ -627,9 +628,7 @@ export function panel(initialArg='memory'){
   const headerBar=h('div',{class:'knowledge-top-bar'},
     tabs,
     h('div',{class:'knowledge-toolbar knowledge-sel-bar'},
-      selection,
-      button('对齐所选',()=>show('review')),
-      button('清空选择',()=>{selected.clear();selectionChanged();draw();}),
+      selActions,
       refresh));
   root.append(kpiBar,headerBar,note,stats,content);load();return{root,show,applyOpts,destroy(){dead=true;seq++;reviewPanel?.destroy();}};
 }

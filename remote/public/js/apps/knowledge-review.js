@@ -132,11 +132,8 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       selBanner.style.borderLeftColor = '#15996b';
       selBanner.style.background = '#eefaf4';
       selBanner.replaceChildren(
-        h('span', { text: `📌 当前已选中 ${curRefs.length} 项待整理内容（统一记忆 ${memCount} 条、采集来源 ${obsCount} 份）—— 确认下方整理要求与 AI 模型后，点击「智能整理所选」即可开始生成审阅方案！` }),
-        h('div', { class: 'capi-btns' },
-          button('立即智能整理所选', start, 'go'),
-          button('核对所选原文', align),
-          ...(clearSelection ? [button('取消全选', () => { clearSelection(); renderSelBanner(); notify('已清空当前勾选内容'); })] : []))
+        h('span', { text: `📌 已勾选 ${curRefs.length} 项（记忆 ${memCount} 条、来源 ${obsCount} 份），填写下方整理要求后点「智能整理所选」即可。` }),
+        ...(clearSelection ? [button('清空已选', () => { clearSelection(); renderSelBanner(); notify('已清空当前勾选内容'); })] : [])
       );
     } else {
       selBanner.style.borderLeftColor = '';
@@ -463,15 +460,16 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
 
       const head = h('div', { class: 'knowledge-queue-head' },
         h('div', {},
-          h('h3', { class: 'knowledge-section-title', style: 'margin:0', text: `📥 统一待审阅队列（${q.proposals.length} 条待确认）` }),
+          h('h3', { class: 'knowledge-section-title', style: 'margin:0', text: `📥 待审阅队列（${q.proposals.length} 条）` }),
           (q.running || q.rebasing || q.sweeping)
             ? h('small', { class: 'ghint', text: `后台处理中（分析 ${q.running || 0} · 重对齐 ${q.rebasing || 0}${q.sweeping ? ' · 自动过筛中' : ''}）…` })
-            : h('small', { class: 'ghint', text: '所有来源的待审阅提案集中于此；低风险润色/去重可交由独立审批官自动放行并支持一键回滚。' })
+            : h('small', { class: 'ghint', text: '仅展示需人工确认的提案；低风险项可交由独立审批官自动放行，所有变更可一键回滚。' })
         ),
         h('div', { class: 'capi-btns' },
-          h('label', { class: 'knowledge-check-lbl', title: '开启后，月度体检产出的纯润色/整理/无损去重提案将由独立审批模型复核放行，冲突与防御性规则仍保留人工审批' }, autoChk, '自动审批低风险'),
+          button('▶ 全量体检', runMonthly, 'go'),
           sweepBtn,
-          button('刷新队列', () => loadQueue())
+          h('label', { class: 'knowledge-check-lbl', title: '开启后，体检产出的常规润色/去重/过时更新由独立审批官复核放行，冲突与防御规则仍留人工' }, autoChk, '自动审批低风险'),
+          button('刷新', () => loadQueue())
         )
       );
       box.append(head);
@@ -605,7 +603,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               p.reason ? h('p', { class: 'ghint', text: p.reason }) : null,
               staleBar,
               opsWrap,
-              h('div', { class: 'capi-btns' }, applyBtn, ...(!p.stale ? [rebaseBtn] : []), ignoreBtn),
+              h('div', { class: 'capi-btns' }, ...(p.stale ? [] : [applyBtn]), ignoreBtn),
               cardErr
             )
           );
@@ -722,34 +720,24 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       }
     } catch (e) { if (!dead) notify(e.message, true); }
   }
-  root.append(
-    h('div', { class: 'knowledge-banner' },
-      h('span', { text: '🧠 自动化与人工裁决机制：① 每日随日报「增量审阅」新来源（无争议直接入库，冲突挂起待裁决）；② 每月随月度周期自动运行「月度记忆体检」（指出过度防御、生硬表达与过时内容，100% 由你手动修改或确认后才生效）。' })),
-    selBanner,
-    h('div', { class: 'knowledge-review-grid' },
-      h('div', { class: 'knowledge-card' },
-        h('h3', { class: 'knowledge-section-title', text: '1. 选择整理方式与指令模板' }),
-        h('div', { class: 'knowledge-toolbar' },
-          button('核对所选原文', align),
-          button('清理重复、矛盾与归属', () => { instructions.value = '检查重复、矛盾和适用范围，给出有证据的去重与归属建议；证据不足时保留待核对。'; }),
-          button('拆成逐条记忆', () => { instructions.value = '将所选长文拆成一事一条、独立可管理的记忆。保留限定条件、日期和来源；新增条目与停用对应已发布原文放在同一分组。'; }),
-          button('月度体检模板（过度防御/表达/过时）', () => { instructions.value = '排查过度防御性限制（defensive）、生硬或奇怪的表达（expression）、已过时需更新的旧任务/旧版本（outdated），给出精炼修改建议供人工确认。'; })),
-        instructions),
-      h('div', { class: 'knowledge-card' },
-        h('h3', { class: 'knowledge-section-title', text: '2. 选择 AI 模型并生成审阅方案（与控制面板同步）' }),
-        h('div', { class: 'knowledge-toolbar' },
-          model,
-          effort,
-          h('label', { class: 'knowledge-check-lbl' }, apiOnly, '仅使用 API（不走 CLI）')),
-        h('div', { class: 'knowledge-toolbar' },
-          run,
-          button('增量自动审阅', runAuto),
-          button('📅 月度记忆体检', runMonthly),
-          button('控制面板 → AI 模型设置', async () => (await import('./control.js')).open('ai'))),
-        route)
-    ),
-    report,
-    history);
+  const advFold = h('details', { class: 'knowledge-card knowledge-history-fold', open: refs().length > 0 },
+    h('summary', { text: '⚙ 高级：自定义整理所选 & 模型设置' }),
+    h('div', { style: 'margin-top:8px;display:flex;flex-direction:column;gap:8px' },
+      selBanner,
+      instructions,
+      h('div', { class: 'knowledge-toolbar' },
+        model,
+        effort,
+        h('label', { class: 'knowledge-check-lbl' }, apiOnly, '仅使用 API')),
+      h('div', { class: 'capi-btns' },
+        run,
+        button('核对所选原文', align),
+        button('增量审阅新来源', runAuto),
+        button('AI 模型设置', async () => (await import('./control.js')).open('ai'))),
+      route
+    )
+  );
+  root.append(report, advFold, history);
   run.disabled = true; renderSelBanner(); loadModels(); loadHistory(true);
   return { root, show, destroy() { dead = true; clearTimeout(timer); } };
 }
