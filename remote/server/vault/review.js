@@ -592,7 +592,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       // Keep observed sources from original snapshot if still present (bounded)
       for(const it of oldItems){
         if(it.kind==='observed'&&it.ref&&freshRefs.length<20){
-          const obs=db.prepare('SELECT machine,path,sha256 FROM observed_memory WHERE machine=? AND path=?').get(it.ref.machine,it.ref.path);
+          const obs=db.prepare('SELECT machine,path,sha256 FROM memory_observed WHERE machine=? AND path=?').get(it.ref.machine,it.ref.path);
           if(obs)freshRefs.push({kind:'observed',machine:obs.machine,path:obs.path,sha256:obs.sha256});
         }
       }

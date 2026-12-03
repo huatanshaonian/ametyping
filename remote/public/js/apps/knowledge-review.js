@@ -1,5 +1,6 @@
 import { h } from '../util.js';
 import * as net from '../net.js';
+import * as sound from '../sound.js';
 import { renderGitDiff } from './diff-view.js';
 const scopes = { global: '共享全局', machine: '机器', project: '项目' };
 const categories = {
@@ -17,7 +18,7 @@ const EFFORT = { low: '低', medium: '中', high: '高', xhigh: '很高', max: '
 const GROUP = { claude: 'Claude', codex: 'OpenAI（Codex）', magpie: 'Magpie' };
 const button = (text, onclick, cls = '') => h('button', { class: 'btn' + (cls ? ' ' + cls : ''), type: 'button', text, onclick });
 export function createReviewPanel({ refs, clearSelection = null, get, notify, applied, initialReviewId = null }) {
-  let dead = false, timer = null, ai = null, currentReviewId = null;
+  let dead = false, timer = null, ai = null, currentReviewId = null, wasQueueBusy = false;
   const root = h('div', { class: 'knowledge-review' }), report = h('div', { class: 'knowledge-report-area' }), history = h('div', { class: 'knowledge-history-card knowledge-card' });
   const selBanner = h('div', { class: 'knowledge-banner knowledge-sel-banner' });
   const instructions = h('textarea', { class: 'field knowledge-instruction', placeholder: '例如：把长文拆成一事一条；找出不同电脑上的重复与矛盾；保留日期和证据。' });
@@ -527,11 +528,13 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
             try {
               const r = await send('review/rebase', { id: p.reviewId, group: p.groupIndex, apiOnly: apiOnly.checked });
               if (!dead) {
+                sound.play('ding');
                 notify(r.msg || '已完成重新对齐');
                 await applied();
                 await loadQueue();
               }
             } catch (e) {
+              sound.play('error');
               cardErr.textContent = '⚠️ ' + e.message;
               notify(e.message, true);
               rebaseBtn.disabled = false;
@@ -664,7 +667,13 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
 
       report.replaceChildren(box);
       clearTimeout(timer);
-      if (q.running || q.rebasing || q.sweeping) {
+      const isBusy = Boolean(q.running || q.rebasing || q.sweeping);
+      if (wasQueueBusy && !isBusy) {
+        sound.play('tada');
+        notify('记忆体检 / 自动对齐过筛已完成，队列已刷新');
+      }
+      wasQueueBusy = isBusy;
+      if (isBusy) {
         timer = setTimeout(() => { if (!dead) loadQueue(); }, 2500);
       }
       await loadHistory(false);
