@@ -215,15 +215,32 @@ export function panel(initialArg='memory'){
         h('button',{class:'btn go',type:'submit',text:source?'导入并发布':(isSuspect?'应用修订并解除告警':'保存并发布')}),
         ...(isSuspect?[button('保留原文（忽略告警）',async()=>{await post('unflag',{id:item.id});})]:[]),
         button('取消',draw)));
-    form.addEventListener('submit',async e=>{e.preventDefault();const ownerVal=scope.value==='global'?'':owner.value.trim();
-      const d={...item,scope:scope.value,owner:ownerVal,tier:tierSel.value,name:name.value.trim(),body:body.value,enabled:enabled.checked};
-      if(source){delete d.id;delete d.revision;Object.assign(d,{machine:source.machine,path:source.path,sha256:source.sha256,adopt:adopt.checked});}
-      if(d.scope==='project'&&ownerVal){
-        const mp=mesh.list().find(p=>p.id===ownerVal);
-        const already=(data&&data.projects||[]).some(p=>p.id===ownerVal);
-        if(mp&&!already){try{await net.post('/api/knowledge/project',{id:mp.id,name:mp.name,mesh:mp.id,paths:[]});}catch{}}
+    const formErr=h('p',{class:'gnote bad',style:'margin-top:6px'});
+    form.append(formErr);
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();
+      formErr.textContent='';
+      const submitBtn=form.querySelector('button[type="submit"]');
+      const origTxt=submitBtn?submitBtn.textContent:'';
+      if(submitBtn){submitBtn.disabled=true;submitBtn.textContent='保存中…';}
+      try{
+        const ownerVal=scope.value==='global'?'':owner.value.trim();
+        const d={...item,scope:scope.value,owner:ownerVal,tier:tierSel.value,name:name.value.trim(),body:body.value,enabled:enabled.checked};
+        if(isSuspect)d.suspect=false;
+        if(source){delete d.id;delete d.revision;Object.assign(d,{machine:source.machine,path:source.path,sha256:source.sha256,adopt:adopt.checked});}
+        if(d.scope==='project'&&ownerVal){
+          const mp=mesh.list().find(p=>p.id===ownerVal);
+          const already=(data&&data.projects||[]).some(p=>p.id===ownerVal);
+          if(mp&&!already){try{await net.post('/api/knowledge/project',{id:mp.id,name:mp.name,mesh:mp.id,paths:[]});}catch{}}
+        }
+        const ok=await post(source?'promote':'save',d);
+        if(!ok&&!dead)formErr.textContent=note.textContent||'保存失败，请检查权限或刷新重试';
+      }catch(err){
+        if(!dead)formErr.textContent=err.message||'保存失败';
+      }finally{
+        if(submitBtn&&!dead){submitBtn.disabled=false;submitBtn.textContent=origTxt;}
       }
-      await post(source?'promote':'save',d);});
+    });
     content.replaceChildren(form);
   }
 
