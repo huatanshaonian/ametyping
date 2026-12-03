@@ -382,4 +382,72 @@ describe('Memory Review V2: suspect_fix, unified queue, auto-rebase, and auto-br
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('locks style rewrites per memory revision after polish or ignore, unlocks when memory changes, while still allowing conflict checks', async () => {
+    const dir = makeDir();
+    const vault = openVault(dir);
+    let lastPrompt = '';
+    try {
+      const mem = createMemory(vault);
+      const m1 = mem.save({ scope: 'global', owner: '', name: '协作风格', body: '简洁沟通，先查证据再下结论。' });
+      const rev = createReview({
+        vault,
+        memory: mem,
+        machines: () => ['huatanshaonian'],
+        ask: async (prompt) => {
+          lastPrompt = prompt;
+          return {
+            summary: '体检完成',
+            groups: [
+              {
+                title: '再次微调协作风格表述（应被锁拦截）',
+                category: 'expression',
+                reason: '换个说法',
+                operations: [{ action: 'update', target: 'item1', scope: 'global', owner: '', name: '协作风格', body: '先查证据再结论，沟通简明。' }],
+              },
+              {
+                title: '发现实质性冲突（即使润色锁定也应放行）',
+                category: 'conflict',
+                reason: '与新规则存在冲突',
+                operations: [{ action: 'update', target: 'item1', scope: 'global', owner: '', name: '协作风格', body: '冲突裁决版本。' }],
+              },
+            ],
+          };
+        },
+      });
+
+      // Apply an expression polish -> locks current revision (v2)
+      const manual = rev.manual({
+        refs: [{ kind: 'memory', id: m1.id, revision: m1.revision }],
+        groups: [{
+          title: '初次润色',
+          category: 'expression',
+          reason: '精简',
+          operations: [{ action: 'update', target: 'item1', scope: 'global', owner: '', name: '协作风格', body: '沟通简明，先查证据再下结论。' }],
+        }],
+      });
+      rev.apply({ id: manual.id, groups: [0] });
+
+      const afterPolish = mem.list().find((x) => x.id === m1.id);
+      assert.equal(afterPolish.revision, 2);
+      assert.equal(afterPolish.polished_revision, 2);
+
+      // Monthly review: prompt marks styleLocked:true, expression group is hard-filtered out, conflict group is kept
+      const mr1 = await rev.monthlyReview({ force: true });
+      assert.ok(lastPrompt.includes('"styleLocked":true'));
+      assert.equal(mr1.pendingManual, 1);
+      const q1 = rev.listPendingProposals();
+      assert.equal(q1.proposals.length, 1);
+      assert.equal(q1.proposals[0].category, 'conflict');
+
+      // Once the memory is edited (revision -> 3 !== polished_revision 2), style lock automatically unlocks
+      mem.save({ id: m1.id, revision: afterPolish.revision, scope: 'global', owner: '', name: '协作风格', body: '沟通简明，先查证据再下结论，补充一条新规则。' });
+      const mr2 = await rev.monthlyReview({ force: true });
+      assert.ok(!lastPrompt.includes('"styleLocked":true'));
+      assert.equal(mr2.pendingManual, 2);
+    } finally {
+      vault.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -43,6 +43,7 @@ function createMemory(vault,{linked=()=>[]}={}){
   if(!memCols.includes('suspect_reason'))db.exec("ALTER TABLE memory ADD COLUMN suspect_reason TEXT NOT NULL DEFAULT ''");
   if(!memCols.includes('suspect_fix'))db.exec("ALTER TABLE memory ADD COLUMN suspect_fix TEXT NOT NULL DEFAULT ''");
   if(!memCols.includes('suspect_at'))db.exec("ALTER TABLE memory ADD COLUMN suspect_at INTEGER NOT NULL DEFAULT 0");
+  if(!memCols.includes('polished_revision'))db.exec("ALTER TABLE memory ADD COLUMN polished_revision INTEGER NOT NULL DEFAULT 0");
   const bump=()=>db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('memory_version',?)").run(crypto.randomUUID());
   function linkedDirs(meshId){
     if(!meshId)return [];
@@ -246,6 +247,16 @@ function createMemory(vault,{linked=()=>[]}={}){
       });
     });
   }
+  function markPolished(ids){
+    const list=(Array.isArray(ids)?ids:[ids]).filter(Boolean);
+    if(!list.length)return 0;
+    return transaction(()=>{
+      let n=0;
+      const stmt=db.prepare('UPDATE memory SET polished_revision=revision WHERE id=?');
+      for(const id of list)n+=stmt.run(String(id)).changes;
+      return n;
+    });
+  }
   function promoted(d){
     const source=db.prepare('SELECT * FROM memory_observed WHERE machine=? AND path=?').get(d.machine,d.path);
     if(!source||source.sha256!==d.sha256)throw Error('来源已改变，请刷新后重新导入');
@@ -255,7 +266,7 @@ function createMemory(vault,{linked=()=>[]}={}){
   }
   const dirReport=v=>Array.isArray(v)?JSON.stringify(v.slice(0,200).filter(x=>x&&typeof x.path==='string').map(x=>({path:x.path.slice(0,4096),
     source:String(x.source||'').slice(0,20),branch:String(x.branch||'').slice(0,200),ok:x.ok!==false,msg:String(x.msg||'').slice(0,300)}))):'';
-  return {save,observe,project,rename,remove,effective,bundle,promoted,flag,unflag,setTier,upsertBrief,pruneStaleBriefs,rollback,
+  return {save,observe,project,rename,remove,effective,bundle,promoted,flag,unflag,setTier,upsertBrief,pruneStaleBriefs,rollback,markPolished,
     // Changes in linked 项目管理 workspaces must reach the agents even though the memory database did not change.
     linkSignature:()=>sha(JSON.stringify(db.prepare("SELECT id,mesh FROM projects WHERE mesh!=''").all().map(p=>[p.id,linkedDirs(p.mesh)]))),
     list:()=>db.prepare('SELECT * FROM memory ORDER BY scope,owner,name').all(),
