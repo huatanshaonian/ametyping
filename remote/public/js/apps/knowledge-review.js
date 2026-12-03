@@ -444,19 +444,19 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           notify(e.message, true);
         }
       });
-      const sweepBtn = button(q.sweeping || ap.sweeping ? '🤖 正在自动过筛…' : '🤖 自动过筛低风险提案', async () => {
+      const sweepBtn = button(q.sweeping || ap.sweeping ? '🤖 正在对齐与过筛…' : '🤖 自动对齐并过筛队列', async () => {
         sweepBtn.disabled = true;
-        sweepBtn.textContent = '🤖 正在自动过筛…';
+        sweepBtn.textContent = '🤖 正在对齐与过筛…';
         try {
           const r = await send('review/sweep-approve', { apiOnly: apiOnly.checked });
           if (!dead) {
-            notify(r.skipped ? '自动审批助手正在运行中，请稍候…' : '已启动独立审批官过筛低风险提案（冲突/停用/防御性规则仍保留人工裁决）…');
+            notify(r.skipped ? '自动审批助手正在运行中，请稍候…' : '已启动自动对齐过时草案 + 独立审批官过筛（仅冲突与防御规则留给人工）…');
             await loadQueue();
           }
         } catch (e) {
           notify(e.message, true);
           sweepBtn.disabled = false;
-          sweepBtn.textContent = '🤖 自动过筛低风险提案';
+          sweepBtn.textContent = '🤖 自动对齐并过筛队列';
         }
       });
       sweepBtn.disabled = !!(q.sweeping || ap.sweeping || !q.proposals.length);
