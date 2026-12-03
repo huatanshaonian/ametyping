@@ -593,8 +593,17 @@ export function panel(initialArg='memory'){
       const grid=h('div',{class:'knowledge-card-grid'});
       for(const m of data.machines){
         const deps=data.deployments.filter(x=>x.machine===m.name);
-        const depRows=deps.map(x=>h('p',{class:'ghint knowledge-dep-row'+(x.status==='conflict'?' bad':''),
-          text:x.machine+' / '+x.target+'：'+(x.status==='applied'?'已同步':'冲突或未写入')+(x.detail?' · '+x.detail:'')}));
+        const depRows=deps.map(x=>{
+          const isBlockConflict=x.status==='conflict'&&/托管内容被本地修改|发现未登记的托管块/.test(String(x.detail||''));
+          return h('div',{class:'knowledge-dep-row',style:'display:flex;align-items:center;justify-content:space-between;gap:8px'},
+            h('p',{class:'ghint'+(x.status==='conflict'?' bad':''),style:'margin:0',
+              text:x.machine+' / '+x.target+'：'+(x.status==='applied'?'已同步':'冲突或未写入')+(x.detail?' · '+x.detail:'')}),
+            ...(isBlockConflict&&m.online?[button('以 NAS 为准重置托管块',async()=>{
+              if(!confirm(`确认以 NAS 最新记忆重置「${m.name}」上「${x.target}」的托管区块吗？\n原文件会先自动备份，托管区块外的本地内容不会改动。`))return;
+              await post('sync',{machine:m.name,target:x.target,forceReset:true});
+            })]:[])
+          );
+        });
         grid.append(h('div',{class:'knowledge-row knowledge-machine-card '+(m.online?'is-online':'is-offline')},
           h('div',{class:'knowledge-card-head'},
             h('b',{text:m.name+(m.online?' · 在线':' · 离线')}),

@@ -166,7 +166,14 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       else if(p==='/api/knowledge/project')memory.project(d);
       else if(p==='/api/knowledge/sync'){
         if(!machines.get(d.machine)?.online)throw Error('目标电脑离线，已发布的记忆会在重连时同步');
-        publish(d.machine);
+        if(d.forceReset===true&&typeof d.target==='string'&&d.target){
+          const m=machines.get(d.machine);
+          const ws=m&&[...(m.sockets||[])].reverse().find(s=>s.readyState===1&&s.memoryAllowed);
+          if(!ws)throw Error('目标电脑未开放记忆写入');
+          ws.send(JSON.stringify({t:'memory-apply',target:d.target,forceReset:true}));
+        }else{
+          publish(d.machine);
+        }
       }else throw Error('未知的管理操作');
       if(['/api/knowledge/save','/api/knowledge/rollback','/api/knowledge/promote','/api/knowledge/flag','/api/knowledge/unflag','/api/knowledge/tier','/api/knowledge/project','/api/knowledge/review/apply','/api/knowledge/review/auto','/api/knowledge/review/rollback-approval'].includes(p)){
         publishAll();

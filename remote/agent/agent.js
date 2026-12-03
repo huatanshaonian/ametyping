@@ -329,7 +329,7 @@ function handleServerMessage(socket, raw, isBinary) {
   try { d = JSON.parse(raw); } catch { return; }
   if (nativeArchive.handle(d)) return;
   if (d.t === 'memory-bundle') { memorySync.handle(d).catch((e) => console.error('记忆同步失败：' + e.message)); return; }
-  if (d.t === 'memory-apply' && typeof d.target === 'string') { memorySync.applyTarget(d.target).catch((e) => console.error('单项目记忆刷新失败：' + e.message)); return; }
+  if (d.t === 'memory-apply' && typeof d.target === 'string') { memorySync.applyTarget(d.target, { forceReset: d.forceReset === true }).catch((e) => console.error('单项目记忆刷新失败：' + e.message)); return; }
   if (d.t === 'want-conv' && typeof d.id === 'string') return sessionScanner.sendConv(d.id);
   if (FLEET_MSG_TYPES.has(d.t) && typeof d.rid === 'string') return onFleetMessage(d);
   if (d.t === 'sync' && d.offsets && typeof d.offsets === 'object') {

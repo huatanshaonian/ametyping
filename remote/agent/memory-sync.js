@@ -131,14 +131,16 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     '- **windose-hpc**：Mini-Slurm / 曙光 / Colab 算力队列查询、作业提交与日志拉取。',
     '- **ame-mesh**：多机多 Agent 协同派活、黑板同步、跨机大文件直传（`mesh_transfer`）与后台长计算托管。',
   ].join('\n');
-  function update(file,content){
+  function update(file,content,{forceReset=false}={}){
     if(fs.existsSync(file)&&fs.lstatSync(file).isSymbolicLink())throw Error('记忆入口是链接，需保留并手动接入：'+file);
     let old='';try{old=fs.readFileSync(file,'utf8');}catch(e){if(e.code!=='ENOENT')throw e;}
     const a=old.indexOf(START),b=old.indexOf(END),previous=state.files[file];
     if((a<0)!==(b<0)||(a>=0&&(b<a||old.indexOf(START,a+START.length)>=0||old.indexOf(END,b+END.length)>=0)))throw Error('托管块标记不完整：'+file);
     const block=a>=0?old.slice(a,b+END.length):'';
-    if(previous&&(sha(block)!==previous))throw Error('托管内容被本地修改，请先在看板合并：'+file);
-    if(!previous&&block)throw Error('发现未登记的托管块，请先核对：'+file);
+    if(!forceReset){
+      if(previous&&(sha(block)!==previous))throw Error('托管内容被本地修改，请先在看板合并：'+file);
+      if(!previous&&block)throw Error('发现未登记的托管块，请先核对：'+file);
+    }
     const next=content?START+'\n'+content.trim()+'\n'+END:'';
     const body=a>=0?old.slice(0,a)+next+old.slice(b+END.length):old+next;
     if(body!==old){
@@ -148,7 +150,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     state.files[file]=sha(next);atomic(stateFile,JSON.stringify(state));
     return file;
   }
-  async function apply(target){
+  async function apply(target,{forceReset=false}={}){
     if(!enabled||!canWrite())throw Error('本机未开放记忆写入');
     if(!bundle)throw Error('尚未收到 NAS 记忆版本');
     const results=[];
@@ -246,7 +248,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
             if(Buffer.byteLength(original+selected)>58000)selected='# NAS 统一记忆\n\n开始任务时按需读取记忆索引：'+indexFile.replace(/\\/g,'/');
             if(Buffer.byteLength(original+selected)+START.length+END.length+2>64000)throw Error('原有 AGENTS 说明接近工具长度上限，请整理后同步：'+file);
           }
-          update(file,selected);
+          update(file,selected,{forceReset});
         }
         for(const file of targets)written.add(file);
         const failed=[];
@@ -296,7 +298,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     }
   }finally{working=false;}}
   const handle=d=>{queue=queue.catch(()=>{}).then(()=>receive(d));return queue;};
-  const applyTarget=targetId=>{if(!targetId)return Promise.resolve([]);queue=queue.catch(()=>{}).then(()=>apply(targetId));return queue;};
+  const applyTarget=(targetId,opts={})=>{if(!targetId)return Promise.resolve([]);queue=queue.catch(()=>{}).then(()=>apply(targetId,opts));return queue;};
   return {handle,collect,apply,applyTarget,tick,reset(){seen.clear();at=0;}};
 }
 module.exports={createMemorySync,cleanManaged,START,END,atomic};
