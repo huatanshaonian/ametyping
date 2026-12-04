@@ -61,10 +61,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   // net: { machine: { proxy } }; harness: { machine: { id: { action, status, msg, before, after, notes, log, at } } }
   // harnessLog: [{ at, machine, id, action, before, after, ok, msg, by }] (newest first); daily: { date, at, msg }
   let state = { settings: { auto: true, gateway: '', models: {}, proxy: '', daily: { on: true, at: '03:40' }, harnessOff: {} },
-    keys: {}, runs: {}, net: {}, harness: {}, harnessLog: [], daily: null };
+    keys: {}, runs: {}, net: {}, harness: {}, synced: {}, harnessLog: [], daily: null };
   const loaded = readJsonSafe(stateFile);
   if (loaded && typeof loaded === 'object') state = { ...state, ...loaded, settings: { ...state.settings, ...(loaded.settings || {}) } };
-  for (const k of ['net', 'harness']) if (!state[k] || typeof state[k] !== 'object') state[k] = {};
+  for (const k of ['net', 'harness', 'synced']) if (!state[k] || typeof state[k] !== 'object') state[k] = {};
   if (!Array.isArray(state.harnessLog)) state.harnessLog = [];
   if (!state.settings.models || typeof state.settings.models !== 'object') state.settings.models = {};
   if (!state.settings.daily || typeof state.settings.daily !== 'object') state.settings.daily = { on: true, at: '03:40' };
@@ -182,13 +182,86 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     } finally { running.delete(name); }
   }
 
-  // the update by itself: once per machine and commit
-  function maybeAuto(name) {
+  // the update by itself: once per machine and commit; also auto-syncs Hooks/MCP & Skills when behind
+  const syncing = new Set();
+  function skillsSnapshot() {
+    const all = (typeof getSkills === 'function' ? getSkills() : []) || [];
+    const items = all
+      .filter((s) => s && typeof s.name === 'string' && typeof s.raw === 'string')
+      .map((s) => ({ name: s.name, raw: s.raw }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (!items.length) return { items: [], hash: '' };
+    const h = crypto.createHash('sha256');
+    for (const s of items) {
+      h.update(s.name);
+      h.update('\0');
+      h.update(s.raw);
+      h.update('\0');
+    }
+    return { items, hash: h.digest('hex').slice(0, 16) };
+  }
+
+  async function autoSyncMachine(name, { by = 'auto' } = {}) {
+    if (syncing.has(name) || running.has(name)) return { ok: false, skipped: 'busy' };
     const b = bundle(), ws = socketOf(name), v = ws && ws.fleet;
-    if (!control || !state.settings.auto || !b || !v || !v.control || !v.auto || v.commit === b.commit) return;
-    const last = state.runs[name];
-    if (last && last.commit === b.commit) return;
-    update(name, { by: 'auto' }).catch((e) => log('自动更新 ' + name + ' 出错：' + e.message));
+    if (!control || !state.settings.auto || !ws || !v || !v.control) return { ok: false, skipped: 'ineligible' };
+
+    // 1) If agent code itself needs an auto-update, do that first; after restart it will reconnect and sync hooks/skills.
+    if (b && v.auto && v.commit !== b.commit) {
+      const last = state.runs[name];
+      if (!last || last.commit !== b.commit) {
+        update(name, { by: 'auto' }).catch((e) => log('自动更新 ' + name + ' 出错：' + e.message));
+        return { ok: true, action: 'agent-update' };
+      }
+    }
+
+    // 2) Agent is up-to-date (or dev checkout skipping code update): catch up Skills & Hooks/MCP by fingerprint.
+    syncing.add(name);
+    try {
+      const prev = (state.synced[name] && typeof state.synced[name] === 'object') ? state.synced[name] : {};
+      const next = { ...prev };
+      let changed = false;
+      const doneParts = [];
+
+      const snap = skillsSnapshot();
+      if (snap.items.length && next.skillsHash !== snap.hash) {
+        const sr = await syncSkillsOne(name, snap.items);
+        if (sr && sr.ok) {
+          next.skillsHash = snap.hash;
+          changed = true;
+          doneParts.push(`Skills(${snap.items.length})`);
+        }
+      }
+
+      const targetCommit = (b && b.commit) || v.commit || '';
+      const hasMissingHook = Array.isArray(v.hooks) && v.hooks.some((h) => h && h.present && !h.installed);
+      if ((targetCommit && next.hooksCommit !== targetCommit) || hasMissingHook) {
+        const hr = await syncHooksOne(name);
+        if (hr && hr.ok) {
+          if (targetCommit) next.hooksCommit = targetCommit;
+          changed = true;
+          doneParts.push('Hook/MCP');
+        }
+      }
+
+      if (changed) {
+        next.at = new Date().toISOString();
+        state.synced[name] = next;
+        try { save(); } catch {}
+        log(`上线自动同步 ${name}（${by}）：已拉齐 ${doneParts.join(' + ')}`);
+        onChange();
+      }
+      return { ok: true, changed, synced: doneParts };
+    } catch (e) {
+      log(`上线自动同步 ${name} 出错：` + e.message);
+      return { ok: false, msg: e.message };
+    } finally {
+      syncing.delete(name);
+    }
+  }
+
+  function maybeAuto(name) {
+    autoSyncMachine(name, { by: 'auto' }).catch(() => {});
   }
   let lastCommit = (bundle() || {}).commit || '';
   const timer = setInterval(() => {
@@ -228,6 +301,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       }
       onChange();
       setTimeout(() => maybeAuto(m.name), 3000).unref?.();
+      return true;
+    }
+    if (d.t === 'fleet-sync-pull') {
+      setTimeout(() => autoSyncMachine(m.name, { by: 'pull' }).catch(() => {}), 1500).unref?.();
       return true;
     }
     if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result'].includes(d.t) && typeof d.rid === 'string') {
@@ -419,6 +496,14 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       const m = machines.get(name);
       if (m) m.fleet = ws.fleet;
     }
+    if (r.ok === true) {
+      const b = bundle();
+      const targetCommit = (b && b.commit) || (ws.fleet && ws.fleet.commit) || '';
+      if (targetCommit) {
+        state.synced[name] = { ...(state.synced[name] || {}), hooksCommit: targetCommit, at: new Date().toISOString() };
+        try { save(); } catch {}
+      }
+    }
     return { machine: name, ok: r.ok === true, msg: str(r.msg, 300) || (r.ok ? '已同步' : '同步失败'),
       results: Array.isArray(r.results) ? r.results.slice(0, 12).map((x) => ({ name: str(x.name, 40), ok: x.ok === true, msg: str(x.msg, 200) })) : [] };
   }
@@ -452,6 +537,13 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     if (!ws) return { machine: name, ok: false, msg: '这台电脑不在线，或 agent 版本太旧' };
     if (!v.control) return { machine: name, ok: false, msg: '这台电脑没开远程控制（agent.json "control": true）' };
     const r = await ask(ws, { t: 'fleet-sync-skills', skills }, 'fleet-sync-skills-result', 30e3);
+    if (r.ok === true) {
+      const snap = skillsSnapshot();
+      if (snap.hash && skills.length === snap.items.length) {
+        state.synced[name] = { ...(state.synced[name] || {}), skillsHash: snap.hash, at: new Date().toISOString() };
+        try { save(); } catch {}
+      }
+    }
     return { machine: name, ok: r.ok === true, msg: str(r.msg, 300) || (r.ok ? '已同步' : '同步失败'),
       targets: Array.isArray(r.targets) ? r.targets.slice(0, 8).map((t) => str(t, 40)) : [],
       written: +r.written || 0, unchanged: +r.unchanged || 0,
@@ -609,7 +701,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     json(res, 200, await configure(name, { targets: d.targets, reissue: d.reissue === true, proxy: typeof d.proxy === 'string' ? d.proxy : undefined }, ip)); return true;
   }
 
-  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, bundle,
+  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, autoSyncMachine, bundle,
     close: () => { clearInterval(timer); clearInterval(dailyTimer); } };
 }
 

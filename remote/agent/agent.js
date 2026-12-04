@@ -184,18 +184,21 @@ function lookForWayOut() {
   return netBusy;
 }
 
-function sendFleetVersion() {
+function sendFleetVersion({ pull = false } = {}) {
   fleet.version()
-    .then((v) => sendJSON({
-      t: 'fleet-version',
-      ...v,
-      control: CONTROL,
-      magpieKey: agentConfig.keyInfo() || undefined,
-      harnesses: harnessList || undefined,
-      hooks: fleet.hookStatus(),
-      proxy: agentConfig.net().proxy || undefined,
-      net: netView(netFound) || undefined,
-    }))
+    .then((v) => {
+      sendJSON({
+        t: 'fleet-version',
+        ...v,
+        control: CONTROL,
+        magpieKey: agentConfig.keyInfo() || undefined,
+        harnesses: harnessList || undefined,
+        hooks: fleet.hookStatus(),
+        proxy: agentConfig.net().proxy || undefined,
+        net: netView(netFound) || undefined,
+      });
+      if (pull && CONTROL) sendJSON({ t: 'fleet-sync-pull' });
+    })
     .catch((e) => console.error('版本信息读取失败：' + e.message));
   if (!harnessList && !harnessTimer) {
     harnessTimer = setTimeout(() => harness.inventory().then((l) => { harnessList = l; sendFleetVersion(); }, () => {})
@@ -437,7 +440,7 @@ function onSocketOpen(socket) {
     lanIps: listLocalLanIps(),
   }));
   sendCommands(true);
-  sendFleetVersion();
+  sendFleetVersion({ pull: true });
   sessionScanner.resetConnection();
   nativeArchive.ready();
   memorySync.reset();
