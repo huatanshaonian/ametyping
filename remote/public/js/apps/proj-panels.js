@@ -306,15 +306,67 @@ export function renderTransfersTab(mainBody, proj) {
   );
 }
 
-export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatchdogConfigDialog }) {
+export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatchdogConfigDialog, say = () => {} }) {
   const trigs = proj.triggers || [];
   const evts = [...(proj.events || [])].reverse().slice(0, 30);
+  const isCompleted = proj.status === 'completed';
+  const wdPaused = !isCompleted && !!proj.watchdogPaused;
+  const rp = proj.retroProfile || null;
 
   const bar = h('div', { class: 'pm-act-bar' },
+    h('span', {
+      class: `pm-rev-badge ${isCompleted ? 'done' : (wdPaused ? 'paused' : 'run')}`,
+      text: isCompleted ? '项目：已结项' : (wdPaused ? '看门狗：已暂停' : '看门狗：巡检中'),
+    }),
+    isCompleted
+      ? h('button', {
+        class: 'btn go',
+        type: 'button',
+        text: '↺ 重新打开项目',
+        onclick: async () => {
+          const r = await mesh.setProjectStatus(proj.id, 'active');
+          say((r && r.msg) || '已重新打开项目');
+        },
+      })
+      : h('button', {
+        class: 'btn' + (wdPaused ? ' go' : ''),
+        type: 'button',
+        title: wdPaused
+          ? '立即恢复本项目看门狗巡检'
+          : '暂停看门狗巡检并清除当前告警（外部触发器仍运行，触发时自动恢复）',
+        text: wdPaused ? '▶ 恢复看门狗' : '⏸ 暂停看门狗',
+        onclick: async () => {
+          const r = await mesh.setWatchdogPaused(proj.id, !wdPaused);
+          say((r && r.msg) || (!wdPaused ? '已暂停看门狗' : '已恢复看门狗'));
+        },
+      }),
     h('button', { class: 'btn go', type: 'button', text: '＋ 添加目录文件触发器…', onclick: () => openAddTriggerDialog(proj) }),
     h('button', { class: 'btn', type: 'button', text: '看门狗参数配置 (W1~W8)…', onclick: openWatchdogConfigDialog }),
-    h('span', { class: 'pm-hint', text: '说明：看门狗自动巡检各节点状态（W1~W6 基础巡检 + W7 点名未回帖 + W8 全组停滞）；目录触发器与 ame-mesh run 进程结束事件会自动唤醒目标节点。' })
+    h('span', { class: 'pm-hint', text: '说明：看门狗自动巡检各节点状态（W1~W6 基础巡检 + W7 点名未回帖 + W8 全组停滞）；目录触发器与 ame-mesh run 进程结束事件会自动唤醒目标节点，并在看门狗暂停期间自动恢复巡检。' })
   );
+
+  const completedBanner = isCompleted ? h('div', { class: 'pm-wd-done-banner' },
+    h('div', { class: 'pm-wd-done-head' },
+      h('b', { text: '✓ 本项目已结项归档' }),
+      proj.completedAt ? h('span', { text: `（${ago(proj.completedAt)}结项，看门狗已彻底停止）` }) : null
+    ),
+    proj.completedSummary ? h('div', { class: 'pm-wd-done-sum', text: `结项摘要：${proj.completedSummary}` }) : null,
+    rp ? h('div', { class: 'pm-retro-chips' },
+      h('span', { class: 'pm-badge done', text: `模式：${rp.topologyPattern || '—'}` }),
+      h('span', { class: 'pm-badge', text: `节点：${rp.nodeCount || 0}` }),
+      h('span', { class: 'pm-badge', text: `任务：${rp.doneTaskCount || 0}/${rp.taskCount || 0}` }),
+      h('span', { class: 'pm-badge', text: `打回返工：${rp.rejectCount || 0} 轮` }),
+      h('span', { class: 'pm-badge', text: `外部触发：${rp.triggerEventCount || 0} 次` }),
+      rp.durationMin ? h('span', { class: 'pm-badge', text: `历时：${rp.durationMin} 分钟` }) : null
+    ) : null
+  ) : null;
+
+  const pausedBanner = wdPaused ? h('div', { class: 'pm-wd-paused-banner' },
+    h('b', { text: '⏸ 本项目看门狗已暂停' }),
+    h('span', {
+      text: `${proj.watchdogPausedAt ? `（${ago(proj.watchdogPausedAt)}暂停）` : ''}${proj.watchdogPauseReason ? ` 原因：${proj.watchdogPauseReason}。` : ' '}暂停期间不执行 W1~W8 巡检与 L3 自动判官；外部触发器（目录监控、后台计算回调）保持生效，触发时会自动恢复看门狗。`,
+    })
+  ) : null;
 
   const trigCards = trigs.map((t) => {
     const targetNode = (proj.nodes || []).find((n) => n.id === t.targetNodeId);
@@ -349,11 +401,13 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
     );
   });
 
-  mainBody.replaceChildren(
+  mainBody.replaceChildren(...[
     bar,
+    completedBanner,
+    pausedBanner,
     h('div', { class: 'pm-sec-title', text: `目录文件触发器（${trigs.length}）：` }),
     trigCards.length ? h('div', { class: 'pm-ws-list' }, ...trigCards) : h('div', { class: 'pm-empty', text: '尚未配置目录触发器。点击上方「＋ 添加目录文件触发器」监听仿真输出目录。' }),
     h('div', { class: 'pm-sec-title', style: 'margin-top:10px', text: `最近看门狗与触发器事件流水（${evts.length}）：` }),
-    evtRows.length ? h('div', { class: 'pm-unbound-sec' }, ...evtRows) : h('div', { class: 'pm-empty', text: '暂无看门狗告警或外部触发事件记录。' })
-  );
+    evtRows.length ? h('div', { class: 'pm-unbound-sec' }, ...evtRows) : h('div', { class: 'pm-empty', text: '暂无看门狗告警或外部触发事件记录。' }),
+  ].filter(Boolean));
 }

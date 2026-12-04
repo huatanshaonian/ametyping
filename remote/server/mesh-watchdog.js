@@ -154,6 +154,80 @@ function createWatchdog({
     return { ok: true };
   }
 
+  function clearProjectTracking(projectId) {
+    const prefix = `${projectId}|`;
+    for (const key of nodeTrack.keys()) {
+      if (key.startsWith(prefix)) nodeTrack.delete(key);
+    }
+    projTrack.delete(projectId);
+  }
+
+  function setProjectPaused(projectId, paused, opts = {}) {
+    const projects = getProjects();
+    const proj = projects.find((p) => p.id === projectId);
+    if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
+    const curTime = now();
+    const nextPaused = !!paused;
+    const prevPaused = !!proj.watchdogPaused;
+    const reason = typeof opts.reason === 'string' ? opts.reason.trim().slice(0, 200) : '';
+    const autoResumed = !nextPaused && opts.auto === true;
+
+    proj.watchdogPaused = nextPaused;
+    proj.watchdogPausedAt = nextPaused ? curTime : 0;
+    proj.watchdogPauseReason = nextPaused ? reason : '';
+    if (proj.status !== 'completed') {
+      proj.status = nextPaused ? 'paused' : 'active';
+    }
+    proj.updatedAt = curTime;
+
+    clearProjectTracking(proj.id);
+
+    let clearedAlerts = 0;
+    if (nextPaused) {
+      for (const node of proj.nodes || []) {
+        if (node && node.watchdogAlert) {
+          node.watchdogAlert = null;
+          clearedAlerts += 1;
+        }
+      }
+    }
+
+    if (prevPaused !== nextPaused || clearedAlerts > 0) {
+      const summary = nextPaused
+        ? `看门狗已暂停${reason ? `（${reason}）` : ''}${clearedAlerts > 0 ? `，已清除 ${clearedAlerts} 条告警` : ''}`
+        : (autoResumed
+          ? `外部触发事件到达，看门狗已自动恢复${reason ? `（${reason}）` : ''}`
+          : `看门狗已恢复巡检${reason ? `（${reason}）` : ''}`);
+      recordEvent(proj, {
+        source: 'watchdog',
+        kind: nextPaused ? 'WATCHDOG_PAUSED' : 'WATCHDOG_RESUMED',
+        summary,
+        payload: {
+          paused: nextPaused,
+          reason,
+          clearedAlerts,
+          auto: autoResumed,
+          by: opts.by || '',
+        },
+      });
+    } else {
+      save();
+    }
+
+    return {
+      ok: true,
+      projectId: proj.id,
+      watchdogPaused: proj.watchdogPaused,
+      watchdogPausedAt: proj.watchdogPausedAt,
+      watchdogPauseReason: proj.watchdogPauseReason,
+      clearedAlerts,
+      changed: prevPaused !== nextPaused,
+      msg: nextPaused
+        ? `已暂停项目「${proj.name}」的看门狗${clearedAlerts > 0 ? `并清除 ${clearedAlerts} 条告警` : ''}`
+        : `已恢复项目「${proj.name}」的看门狗巡检`,
+    };
+  }
+
   function tick() {
     const cfg = getConfig();
     const curTime = now();
@@ -163,6 +237,7 @@ function createWatchdog({
     // 1. Update machine offline timestamps for all machines running mesh nodes
     const runningMachines = new Set();
     for (const proj of projects) {
+      if (proj.watchdogPaused || proj.status === 'completed') continue;
       for (const node of proj.nodes || []) {
         if (node.reviewStatus === 'running' && node.machine) {
           runningMachines.add(node.machine);
@@ -187,6 +262,10 @@ function createWatchdog({
 
     // 2. Evaluate rules for running nodes
     for (const proj of projects) {
+      if (proj.watchdogPaused || proj.status === 'completed') {
+        clearProjectTracking(proj.id);
+        continue;
+      }
       for (const node of proj.nodes || []) {
         if (node.reviewStatus !== 'running' || !node.sessionId) continue;
 
@@ -601,9 +680,9 @@ function createWatchdog({
         }
       }
 
-      // W8: 全组停滞 (存在未完成任务，但全部非主控节点均处于 idle/waiting/ended)
+      // W8: 全组停滞 (存在未完成任务，但全部未归档的非主控节点均处于 idle/waiting/ended)
       const hasPendingTasks = Array.isArray(proj.tasks) && proj.tasks.some((t) => t && t.status !== 'done');
-      const nonMasterNodes = (proj.nodes || []).filter((n) => n.role !== 'master');
+      const nonMasterNodes = (proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master');
       let pt = projTrack.get(proj.id);
       if (!pt) {
         pt = { stallSince: 0, stallAlerted: false };
@@ -699,6 +778,8 @@ function createWatchdog({
     getConfig,
     updateConfig,
     dismissAlert,
+    clearProjectTracking,
+    setProjectPaused,
     onNodeReport,
     onNodeCommand,
     tick,

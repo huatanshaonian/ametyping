@@ -57,6 +57,16 @@
 .pm-rev-badge.wait, .pm-badge.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-line); font-weight: bold; }
 .pm-rev-badge.done { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-line); }
 .pm-rev-badge.err, .pm-badge.err { background: var(--bad-bg); color: var(--bad-fg); border-color: var(--bad-line); font-weight: bold; }
+.pm-rev-badge.paused, .pm-badge.paused { background: var(--surface-2, #e8edf2); color: var(--muted, #4a5568); border-color: var(--edge); font-weight: bold; }
+.pm-rev-badge.done, .pm-badge.done { background: var(--ok-bg, #e6f4ea); color: var(--ok-fg, #1e6b3a); border-color: var(--ok-line, #8cc8a0); font-weight: bold; }
+.pm-wd-paused-banner { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; padding: 7px 10px; margin-bottom: 10px; background: var(--surface-2, #eef2f6); border: 1px solid var(--edge); border-left: 4px solid var(--muted, #64748b); font-size: var(--fs-body); color: var(--ink); }
+.pm-wd-done-banner { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin-bottom: 10px; background: var(--ok-bg, #edf7f0); border: 1px solid var(--ok-line, #8cc8a0); border-left: 4px solid var(--ok-fg, #1e6b3a); font-size: var(--fs-body); color: var(--ink); }
+.pm-wd-done-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.pm-wd-done-sum { color: var(--ink); }
+.pm-retro-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pm-side-fold { width: 100%; text-align: left; padding: 5px 8px; margin-top: 6px; background: var(--surface-2, #eae6f8); border: 1px solid var(--edge); color: var(--muted, #4a5568); font-size: var(--fs-meta); font-weight: bold; cursor: pointer; }
+.pm-side-fold:hover { background: var(--surface, #f5f3fc); }
+.pm-item.is-completed { opacity: 0.82; }
 
 /* Workspaces & VFS Tree */
 .pm-ws-list { display: flex; flex-direction: column; gap: 8px; }

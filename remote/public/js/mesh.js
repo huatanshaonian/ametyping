@@ -77,6 +77,8 @@ export const requestTransfer = (d) => post('transfer', d);
 export const confirmTransfer = (projectId, transferId, opts = {}) => post('transfer-confirm', { projectId, transferId, ...opts });
 export const trigger = (d) => post(d && (d.op === 'remove' || d.op === 'delete') ? 'trigger-remove' : 'trigger-upsert', d);
 export const dismissWatchdog = (projectId, nodeId) => post('watchdog-dismiss', { projectId, nodeId });
+export const setWatchdogPaused = (projectId, paused, reason = '') => post('watchdog-pause', { projectId, paused: !!paused, ...(reason ? { reason } : {}) });
+export const setProjectStatus = (projectId, status, opts = {}) => post('project-status', { projectId, status, ...opts });
 export async function getConfig() {
   try {
     const r = await fetch('/api/mesh/config');

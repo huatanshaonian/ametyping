@@ -148,17 +148,23 @@ function mount(initialProjectId, initialOpts = {}) {
     return p;
   }
 
+  let completedFoldOpen = false;
   function renderSide() {
     const list = mesh.list();
     if (!list.length) {
       sideList.replaceChildren(h('div', { class: 'pm-empty', text: '还没有协同项目。点上方「＋ 新建项目」开始。' }));
       return;
     }
-    sideList.replaceChildren(...list.map((p) => {
+    const activeList = list.filter((p) => p.status !== 'completed');
+    const completedList = list.filter((p) => p.status === 'completed');
+    if (completedList.some((p) => p.id === selId)) completedFoldOpen = true;
+
+    const renderItem = (p) => {
       const reviewCount = (p.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
       const streamingCount = (p.transfers || []).filter((t) => t.status === 'transferring').length;
+      const isCompleted = p.status === 'completed';
       return h('div', {
-        class: 'pm-item' + (p.id === selId ? ' sel' : ''),
+        class: 'pm-item' + (p.id === selId ? ' sel' : '') + (isCompleted ? ' is-completed' : ''),
         onclick: () => { selId = p.id; render(); },
       },
         h('div', { class: 'pm-item-title' },
@@ -167,11 +173,34 @@ function mount(initialProjectId, initialOpts = {}) {
         ),
         h('div', { class: 'pm-item-meta' },
           h('span', { text: `${(p.nodes || []).length} 个会话 · ${(p.workspaces || []).length} 个工作区` }),
-          reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
-          streamingCount ? h('span', { class: 'pm-badge warn', text: `传输中 ${streamingCount}` }) : null
+          isCompleted ? h('span', { class: 'pm-badge done', text: '已结项' }) : null,
+          !isCompleted && p.watchdogPaused ? h('span', { class: 'pm-badge paused', text: '看门狗已暂停' }) : null,
+          !isCompleted && reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
+          !isCompleted && streamingCount ? h('span', { class: 'pm-badge warn', text: `传输中 ${streamingCount}` }) : null
         )
       );
-    }));
+    };
+
+    const children = [];
+    if (activeList.length) {
+      children.push(...activeList.map(renderItem));
+    } else {
+      children.push(h('div', { class: 'pm-empty', text: '当前没有进行中的项目。' }));
+    }
+    if (completedList.length) {
+      children.push(
+        h('button', {
+          class: 'pm-side-fold',
+          type: 'button',
+          text: `${completedFoldOpen ? '▾' : '▸'} 已结项项目 (${completedList.length})`,
+          onclick: () => { completedFoldOpen = !completedFoldOpen; renderSide(); },
+        })
+      );
+      if (completedFoldOpen) {
+        children.push(...completedList.map(renderItem));
+      }
+    }
+    sideList.replaceChildren(...children);
   }
 
   function renderTabs(proj) {
@@ -257,6 +286,49 @@ function mount(initialProjectId, initialOpts = {}) {
             },
           });
         })(),
+        proj.status === 'completed'
+          ? h('span', { class: 'pm-badge done', text: '✓ 已结项' })
+          : h('button', {
+            class: 'btn' + (proj.watchdogPaused ? ' go' : ''),
+            type: 'button',
+            title: proj.watchdogPaused
+              ? '当前看门狗已暂停（外部触发事件到达时会自动恢复），点击立即恢复巡检'
+              : '暂停本项目看门狗巡检（W1~W8 与 L3 判官）并清除当前告警；外部触发器保持开启，触发时自动恢复',
+            text: proj.watchdogPaused ? '▶ 恢复看门狗' : '⏸ 暂停看门狗',
+            onclick: async () => {
+              const nextPaused = !proj.watchdogPaused;
+              const r = await mesh.setWatchdogPaused(proj.id, nextPaused);
+              say((r && r.msg) || (nextPaused ? '已暂停看门狗' : '已恢复看门狗'));
+            },
+          }),
+        proj.status === 'completed'
+          ? h('button', {
+            class: 'btn go',
+            type: 'button',
+            title: '重新打开已结项项目，恢复正常看门狗巡检与主列表展示',
+            text: '↺ 重新打开',
+            onclick: async () => {
+              const r = await mesh.setProjectStatus(proj.id, 'active');
+              say((r && r.msg) || '已重新打开项目');
+            },
+          })
+          : h('button', {
+            class: 'btn',
+            type: 'button',
+            title: '结项归档：彻底停止看门狗、清除告警、折叠进已结项分组并自动生成复盘与组织画像',
+            text: '✓ 结项',
+            onclick: async () => {
+              const summary = await askText({
+                title: `结项归档 · ${proj.name}`,
+                label: '可选：填写一句结项摘要（留空也可直接结项，系统会自动生成组织画像并触发项目记忆复盘）：',
+                value: proj.completedSummary || '',
+                max: 300,
+              });
+              if (summary === null) return;
+              const r = await mesh.setProjectStatus(proj.id, 'completed', { summary });
+              say((r && r.msg) || '项目已结项归档');
+            },
+          }),
         h('label', { class: 'pm-chk', style: 'margin-left:auto' },
           h('input', {
             type: 'checkbox',
@@ -356,6 +428,7 @@ function mount(initialProjectId, initialOpts = {}) {
       renderEventsTab(mainBody, proj, {
         openAddTriggerDialog: (p) => openAddTriggerDialog(p, dialogDeps),
         openWatchdogConfigDialog: () => openWatchdogConfigDialog(dialogDeps),
+        say,
       });
     }
   }

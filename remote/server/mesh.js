@@ -182,6 +182,7 @@ function createMesh({
     getProject: ctx.getProject,
     scopedViewFor: ctx.scopedViewFor,
     saveProject: ctx.saveProject,
+    setProjectStatus: ctx.setProjectStatus,
     deleteProject: ctx.deleteProject,
     upsertNode: ctx.upsertNode,
     removeNode: ctx.removeNode,

@@ -19,6 +19,7 @@ function createMeshRoutes(ctx) {
     listProjects,
     scopedViewFor,
     saveProject,
+    setProjectStatus,
     deleteProject,
     upsertNode,
     removeNode,
@@ -241,6 +242,18 @@ function createMeshRoutes(ctx) {
     }
     if (p === '/api/mesh/watchdog-dismiss') {
       json(res, 200, watchdog.dismissAlert(d.projectId, d.nodeId));
+      return true;
+    }
+    if (p === '/api/mesh/watchdog-pause') {
+      const r = watchdog.setProjectPaused(d.projectId, !!d.paused, { reason: d.reason || '', by: 'ui' });
+      if (r.ok) audit('mesh-watchdog-pause', ip, String(d.projectId || ''), d.paused ? 'pause' : 'resume');
+      json(res, 200, r);
+      return true;
+    }
+    if (p === '/api/mesh/project-status') {
+      const r = setProjectStatus(d.projectId, d.status, { summary: d.summary || d.reason || '', by: 'ui' });
+      if (r.ok) audit('mesh-project-status', ip, String(d.projectId || ''), String(d.status || ''));
+      json(res, 200, r);
       return true;
     }
     if (p === '/api/mesh/trigger-upsert') {
@@ -640,6 +653,54 @@ function createMeshRoutes(ctx) {
         }
         if (d.action === 'resume') {
           return reply(upsertTrigger(d.projectId, { id: d.triggerId, enabled: true }));
+        }
+        if (d.action === 'watchdog_pause' || d.action === 'watchdog_resume' || d.action === 'watchdog_status' || d.action === 'project_complete' || d.action === 'project_reopen') {
+          const resolved = ctx.resolveCaller({
+            projectId: d.projectId,
+            nodeId: callerNodeId,
+            machine: d.machine || machineName,
+            sessionId: d.sessionId || d.fromSessionId,
+            callerCwd,
+          }) || {};
+          let proj = resolved.project || (d.projectId ? data.projects.find((p) => p.id === d.projectId) : null);
+          if (!proj && data.projects.length === 1) proj = data.projects[0];
+          if (!proj) return reply({ ok: false, msg: '找不到对应的协同项目（请传入 projectId）' });
+          if (d.action === 'watchdog_status') {
+            const alerts = (proj.nodes || [])
+              .filter((n) => n && n.watchdogAlert)
+              .map((n) => ({ nodeId: n.id, alias: n.alias || n.id, alert: n.watchdogAlert }));
+            return reply({
+              ok: true,
+              projectId: proj.id,
+              status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),
+              watchdogPaused: !!proj.watchdogPaused,
+              watchdogPausedAt: proj.watchdogPausedAt || 0,
+              watchdogPauseReason: proj.watchdogPauseReason || '',
+              completedAt: proj.completedAt || 0,
+              retroProfile: proj.retroProfile || null,
+              alerts,
+            });
+          }
+          if (resolved.node && resolved.node.role !== 'master') {
+            return reply({ ok: false, msg: '仅 Master 主控节点有权更改项目状态或暂停/恢复看门狗' });
+          }
+          const by = (resolved.node && (resolved.node.alias || resolved.node.id)) || 'master';
+          if (d.action === 'project_complete') {
+            return reply(setProjectStatus(proj.id, 'completed', {
+              summary: d.summary || d.reason || '',
+              by,
+            }));
+          }
+          if (d.action === 'project_reopen') {
+            return reply(setProjectStatus(proj.id, 'active', {
+              reason: d.reason || d.summary || '',
+              by,
+            }));
+          }
+          return reply(watchdog.setProjectPaused(proj.id, d.action === 'watchdog_pause', {
+            reason: d.reason || '',
+            by,
+          }));
         }
         return reply({ ok: false, msg: '未知的 trigger 操作：' + String(d.action) });
       }

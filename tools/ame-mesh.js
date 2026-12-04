@@ -462,6 +462,8 @@ const MCP_TOOLS = [
         workspaceMode: { type: 'string', enum: ['inherit', 'worktree'], description: '工作区模式：inherit 共用目录（默认），worktree 自动切出独立 git worktree 分支并发隔离' },
         branch: { type: 'string', description: '可选，workspaceMode=worktree 时指定新分支名' },
         memoryMode: { type: 'string', enum: ['minimal', 'project', 'full'], default: 'minimal', description: '可选，Worker 记忆注入模式（minimal 默认洁净 / project 项目级 / full 全量）' },
+        verifierNodeId: { type: 'string', description: '可选，指定验收该节点的只读 verifier 节点 ID 或别名（交卷时优先路由给 verifier 形成闭环，无需每次绕道 Master）' },
+        maxRejects: { type: 'number', description: '可选，最大自动打回返工轮次（默认 3；超限触发迭代熔断并通知 Master 介入）' },
       },
       required: ['machine', 'cwd', 'goal', 'prompt'],
     },
@@ -554,13 +556,15 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_trigger',
-    description: '管理项目的文件夹外部事件触发器（监听指定文件夹内新生成的仿真结果文件，文件写入稳定后自动唤醒节点处理；进程退出监听请使用 mesh_run 或 CLI watch-pid）。',
+    description: '管理项目的文件夹外部事件触发器（监听指定文件夹内新生成的仿真结果文件，文件写入稳定后自动唤醒节点处理；进程退出监听请使用 mesh_run 或 CLI watch-pid），以及由 Master 管理项目生命周期与看门狗（watchdog_pause/resume/status、project_complete 结项归档并自动生成复盘画像、project_reopen 重新打开）。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['add', 'list', 'remove', 'pause', 'resume'], description: '触发器操作' },
-        projectId: { type: 'string', description: '项目 ID' },
+        action: { type: 'string', enum: ['add', 'list', 'remove', 'pause', 'resume', 'watchdog_pause', 'watchdog_resume', 'watchdog_status', 'project_complete', 'project_reopen'], description: '触发器、看门狗或项目生命周期操作（watchdog_pause/resume、project_complete/reopen 仅 Master 可调用）' },
+        projectId: { type: 'string', description: '项目 ID（watchdog_* / project_* 可省略，自动按当前会话/目录解析）' },
         triggerId: { type: 'string', description: '触发器 ID（remove/pause/resume 时必填）' },
+        reason: { type: 'string', description: '可选，暂停、恢复或重开的原因说明' },
+        summary: { type: 'string', description: '可选，项目结项摘要（project_complete 时写入复盘画像与记忆）' },
         type: { type: 'string', enum: ['folder'], description: '触发器类型（仅支持 folder；进程退出监听由 mesh_run / CLI watch-pid 处理）' },
         machine: { type: 'string', description: '监听的目标电脑名称' },
         path: { type: 'string', description: '监听的文件夹绝对路径（需在项目授权工作区内）' },

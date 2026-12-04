@@ -296,6 +296,7 @@ function createMeshTopology(ctx) {
     });
     return {
       ...proj,
+      status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),
       workspaces,
       nodes,
       tracks: normalizeTracks(proj),
@@ -636,7 +637,15 @@ function createMeshTopology(ctx) {
         name,
         desc: cleanStr(d.desc, 500),
         groupId: '',
+        status: d.watchdogPaused ? 'paused' : 'active',
         autoResumeMaster: d.autoResumeMaster !== false,
+        watchdogPaused: !!d.watchdogPaused,
+        watchdogPausedAt: d.watchdogPaused ? Date.now() : 0,
+        watchdogPauseReason: d.watchdogPaused ? cleanStr(d.watchdogPauseReason, 200) : '',
+        completedAt: 0,
+        completedSummary: '',
+        retroProfile: null,
+        totalRejects: 0,
         workspaces: [],
         workspacesLocked: !!d.workspacesLocked,
         nodes: [],
@@ -657,6 +666,18 @@ function createMeshTopology(ctx) {
       if (typeof d.desc === 'string') proj.desc = cleanStr(d.desc, 500);
       if (typeof d.autoResumeMaster === 'boolean') proj.autoResumeMaster = d.autoResumeMaster;
       if (typeof d.workspacesLocked === 'boolean') proj.workspacesLocked = d.workspacesLocked;
+      if (typeof d.watchdogPaused === 'boolean' && d.watchdogPaused !== !!proj.watchdogPaused) {
+        if (ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
+          ctx.watchdog.setProjectPaused(proj.id, d.watchdogPaused, {
+            reason: typeof d.watchdogPauseReason === 'string' ? d.watchdogPauseReason : '',
+            by: 'ui',
+          });
+        } else {
+          proj.watchdogPaused = d.watchdogPaused;
+          proj.watchdogPausedAt = d.watchdogPaused ? Date.now() : 0;
+          proj.watchdogPauseReason = d.watchdogPaused ? cleanStr(d.watchdogPauseReason, 200) : '';
+        }
+      }
       proj.updatedAt = Date.now();
     }
     if (Array.isArray(d.workspaces)) {
@@ -673,6 +694,160 @@ function createMeshTopology(ctx) {
     syncMarksGroup(proj);
     save();
     return { ok: true, project: enrichProject(proj) };
+  }
+
+  function buildRetroProfile(proj, summary = '') {
+    const nodes = proj.nodes || [];
+    const tasks = proj.tasks || [];
+    const events = proj.events || [];
+    const tracks = (proj.tracks || []).filter((t) => t && t.id && t.id !== 'main');
+    const roleCounts = {};
+    for (const n of nodes) {
+      const r = (n && n.role) || 'worker';
+      roleCounts[r] = (roleCounts[r] || 0) + 1;
+    }
+    const nonMasterCount = nodes.filter((n) => n && n.role !== 'master').length;
+    const hasVerifier = (roleCounts.verifier || 0) > 0;
+    const hasBlockedByChain = tasks.some((t) => t && Array.isArray(t.blockedBy) && t.blockedBy.length > 0);
+    const triggerEventCount = events.filter((e) => e && (e.source === 'run' || e.source === 'folder')).length;
+    const rejectCount = Number(proj.totalRejects || 0) || events.filter((e) => e && (e.kind === 'ITERATIVE_REJECT' || e.kind === 'ITERATIVE_CIRCUIT_BREAK')).length;
+    const completedAt = Date.now();
+    const durationMin = proj.createdAt ? Math.max(1, Math.round((completedAt - proj.createdAt) / 60e3)) : 0;
+
+    let topologyPattern = '单兵/轻任务';
+    if (tracks.length > 0) {
+      topologyPattern = '层级子泳道协同';
+    } else if (hasBlockedByChain && triggerEventCount > 0) {
+      topologyPattern = '科研/外部触发流水线';
+    } else if (hasBlockedByChain) {
+      topologyPattern = '顺序流水线接力';
+    } else if (nonMasterCount >= 2 && hasVerifier) {
+      topologyPattern = '主控并行 + 验收闭环';
+    } else if (nonMasterCount >= 2) {
+      topologyPattern = '主控并行协同';
+    } else if (nonMasterCount === 1 && hasVerifier) {
+      topologyPattern = '双人生成-验收闭环';
+    } else if (nonMasterCount === 1) {
+      topologyPattern = '主控 + 单执行节点';
+    }
+
+    return {
+      topologyPattern,
+      nodeCount: nodes.length,
+      roleCounts,
+      taskCount: tasks.length,
+      doneTaskCount: tasks.filter((t) => t && t.status === 'done').length,
+      trackCount: tracks.length,
+      rejectCount,
+      triggerCount: (proj.triggers || []).length,
+      triggerEventCount,
+      durationMin,
+      summary: cleanStr(summary, 1000),
+      completedAt,
+    };
+  }
+
+  function setProjectStatus(projectId, nextStatus, opts = {}) {
+    const proj = data.projects.find((x) => x.id === projectId);
+    if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
+    const status = String(nextStatus || '').trim().toLowerCase();
+    if (!['active', 'paused', 'completed'].includes(status)) {
+      return { ok: false, msg: '无效的项目状态（仅支持 active / paused / completed）' };
+    }
+    const curStatus = proj.status || (proj.watchdogPaused ? 'paused' : 'active');
+    const summary = cleanStr(opts.summary || opts.reason || '', 1000);
+    const by = cleanStr(opts.by || '', 60);
+
+    if (status === 'paused') {
+      if (ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
+        const r = ctx.watchdog.setProjectPaused(proj.id, true, { reason: summary, by });
+        proj.status = 'paused';
+        save();
+        return { ...r, status: 'paused', project: enrichProject(proj) };
+      }
+      proj.status = 'paused';
+      proj.watchdogPaused = true;
+      proj.watchdogPausedAt = Date.now();
+      proj.watchdogPauseReason = summary;
+      proj.updatedAt = Date.now();
+      save();
+      return { ok: true, projectId: proj.id, status: 'paused', project: enrichProject(proj), msg: `已暂停项目「${proj.name}」` };
+    }
+
+    if (status === 'active') {
+      const wasCompleted = curStatus === 'completed';
+      proj.status = 'active';
+      proj.completedAt = 0;
+      if (ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function' && proj.watchdogPaused) {
+        ctx.watchdog.setProjectPaused(proj.id, false, { reason: summary, by });
+      } else {
+        proj.watchdogPaused = false;
+        proj.watchdogPausedAt = 0;
+        proj.watchdogPauseReason = '';
+        if (ctx.watchdog && typeof ctx.watchdog.clearProjectTracking === 'function') {
+          ctx.watchdog.clearProjectTracking(proj.id);
+        }
+        if (wasCompleted) {
+          ctx.recordEvent(proj, {
+            source: 'watchdog',
+            kind: 'PROJECT_REOPENED',
+            summary: `项目已重新打开恢复推进${summary ? `（${summary}）` : ''}`,
+            payload: { by, reason: summary },
+          });
+        } else {
+          save();
+        }
+      }
+      proj.updatedAt = Date.now();
+      save();
+      return { ok: true, projectId: proj.id, status: 'active', project: enrichProject(proj), msg: `项目「${proj.name}」已恢复为进行中` };
+    }
+
+    // status === 'completed'
+    const nowTs = Date.now();
+    proj.status = 'completed';
+    proj.watchdogPaused = false;
+    proj.watchdogPausedAt = 0;
+    proj.watchdogPauseReason = '';
+    proj.completedAt = nowTs;
+    proj.completedSummary = summary;
+    proj.updatedAt = nowTs;
+
+    let clearedAlerts = 0;
+    for (const n of proj.nodes || []) {
+      if (n && n.watchdogAlert) {
+        n.watchdogAlert = null;
+        clearedAlerts += 1;
+      }
+    }
+    if (ctx.watchdog && typeof ctx.watchdog.clearProjectTracking === 'function') {
+      ctx.watchdog.clearProjectTracking(proj.id);
+    }
+
+    proj.retroProfile = buildRetroProfile(proj, summary);
+    ctx.recordEvent(proj, {
+      source: 'watchdog',
+      kind: 'PROJECT_COMPLETED',
+      summary: `项目已结项归档（${proj.retroProfile.topologyPattern}，${proj.retroProfile.nodeCount} 节点，${proj.retroProfile.doneTaskCount}/${proj.retroProfile.taskCount} 任务完成）${summary ? `：${summary}` : ''}`,
+      payload: { by, clearedAlerts, retroProfile: proj.retroProfile },
+    });
+
+    if (typeof ctx.onProjectArchived === 'function' && curStatus !== 'completed') {
+      try {
+        const entries = (board && typeof board.read === 'function' ? board.read(proj.id, { since: 0, limit: 200 }).entries : null) || [];
+        Promise.resolve(ctx.onProjectArchived(proj, entries)).catch(() => {});
+      } catch {}
+    }
+
+    return {
+      ok: true,
+      projectId: proj.id,
+      status: 'completed',
+      clearedAlerts,
+      retroProfile: proj.retroProfile,
+      project: enrichProject(proj),
+      msg: `项目「${proj.name}」已结项归档${clearedAlerts > 0 ? `并清除 ${clearedAlerts} 条告警` : ''}`,
+    };
   }
 
   function deleteProject(id) {
@@ -752,6 +927,9 @@ function createMeshTopology(ctx) {
         boundaries: normalizeStrArray(d.boundaries, 40, 300),
         doneWhen: normalizeStrArray(d.doneWhen, 30, 400),
         checks: normalizeStrArray(d.checks, 20, 300),
+        verifierNodeId: cleanStr(d.verifierNodeId, 60),
+        maxRejects: Number.isFinite(Number(d.maxRejects)) && Number(d.maxRejects) > 0 ? Math.min(20, Math.floor(Number(d.maxRejects))) : 3,
+        rejectCount: 0,
         updatedAt: Date.now(),
       };
       proj.nodes.push(node);
@@ -776,6 +954,8 @@ function createMeshTopology(ctx) {
       if (Array.isArray(d.boundaries)) node.boundaries = normalizeStrArray(d.boundaries, 40, 300);
       if (Array.isArray(d.doneWhen)) node.doneWhen = normalizeStrArray(d.doneWhen, 30, 400);
       if (Array.isArray(d.checks)) node.checks = normalizeStrArray(d.checks, 20, 300);
+      if (typeof d.verifierNodeId === 'string') node.verifierNodeId = cleanStr(d.verifierNodeId, 60);
+      if (Number.isFinite(Number(d.maxRejects)) && Number(d.maxRejects) > 0) node.maxRejects = Math.min(20, Math.floor(Number(d.maxRejects)));
       node.updatedAt = Date.now();
     }
 
@@ -977,6 +1157,7 @@ function createMeshTopology(ctx) {
     collectAvailableFolders,
     scopedViewFor,
     saveProject,
+    setProjectStatus,
     deleteProject,
     configureWorkspaces,
     checkWorkspaceAccess,

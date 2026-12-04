@@ -661,4 +661,275 @@ describe('mesh-watchdog', () => {
       assert.ok(r7.msg.includes('每小时上限'));
     });
   });
+
+  describe('Watchdog Pause, Auto-Resume & Master MCP Control', () => {
+    it('pauses watchdog, clears existing alerts, skips W1/W6/W8/L3 while paused, and resets timers on resume', () => {
+      let curTime = 1_700_000_000_000;
+      let l3Called = 0;
+      const notifs = [];
+      const proj = {
+        id: 'proj-pause',
+        name: '暂停测试项目',
+        deliveryGate: 'L3',
+        autoJudgeDone: false,
+        tasks: [{ id: 't1', title: '待办任务', status: 'in_progress' }],
+        nodes: [
+          { id: 'n-master', alias: 'Master', role: 'master', machine: 'pc-a', sessionId: 's-m', reviewStatus: 'running', archived: false, watchdogAlert: null },
+          { id: 'n-worker', alias: 'Worker', role: 'worker', machine: 'pc-a', sessionId: 's-w', reviewStatus: 'running', archived: false, watchdogAlert: { code: 'W1_IDLE', label: '干完未汇报', at: curTime - 1000 } },
+        ],
+        events: [],
+      };
+
+      const wd = createWatchdog({
+        dataDir: tmpDir,
+        getProjects: () => [proj],
+        getMachines: () => new Map([['pc-a', { name: 'pc-a', online: true }]]),
+        liveSessionOf: () => ({ online: true, state: 'idle', asking: false, lastAct: '', last: curTime }),
+        recordEvent: (p, evt) => { p.events = p.events || []; p.events.push(evt); },
+        notify: async (m) => { notifs.push(m); return { sent: 1 }; },
+        onL3Idle: async () => { l3Called += 1; },
+        now: () => curTime,
+      });
+
+      // Pause clears existing alerts and records WATCHDOG_PAUSED
+      const pauseRes = wd.setProjectPaused('proj-pause', true, { reason: '阶段休整', by: 'Master' });
+      assert.equal(pauseRes.ok, true);
+      assert.equal(pauseRes.watchdogPaused, true);
+      assert.equal(pauseRes.clearedAlerts, 1);
+      assert.equal(proj.nodes[1].watchdogAlert, null);
+      assert.ok(proj.events.some((e) => e.kind === 'WATCHDOG_PAUSED'));
+
+      // Even after 30 minutes of idle, no alerts, no W8, no L3 judge fire while paused
+      wd.tick();
+      curTime += 30 * 60e3;
+      wd.tick();
+      assert.equal(proj.nodes[1].watchdogAlert, null);
+      assert.equal(notifs.length, 0);
+      assert.equal(l3Called, 0);
+
+      // Resume resets timers: immediate tick must not fire stale alerts
+      const resumeRes = wd.setProjectPaused('proj-pause', false, { by: 'Master' });
+      assert.equal(resumeRes.ok, true);
+      assert.equal(resumeRes.watchdogPaused, false);
+      assert.ok(proj.events.some((e) => e.kind === 'WATCHDOG_RESUMED'));
+
+      wd.tick();
+      assert.equal(proj.nodes[1].watchdogAlert, null);
+
+      // After idleNudgeMin (3 min) post-resume, W1_NUDGE fires normally
+      curTime += 3 * 60e3;
+      wd.tick();
+      assert.ok(proj.nodes[1].watchdogAlert);
+      assert.equal(proj.nodes[1].watchdogAlert.code, 'W1_NUDGE');
+    });
+
+    it('W8 ignores archived non-master nodes', () => {
+      let curTime = 1_700_000_000_000;
+      const notifs = [];
+      const proj = {
+        id: 'proj-arch-w8',
+        name: '归档W8项目',
+        tasks: [{ id: 't1', title: '遗留任务', status: 'in_progress' }],
+        nodes: [
+          { id: 'n-master', alias: 'Master', role: 'master', machine: 'pc-a', sessionId: 's-m', reviewStatus: 'running', archived: false, watchdogAlert: null },
+          { id: 'n-worker', alias: 'Worker', role: 'worker', machine: 'pc-a', sessionId: 's-w', reviewStatus: 'done', archived: true, watchdogAlert: null },
+        ],
+        events: [],
+      };
+      const wd = createWatchdog({
+        dataDir: tmpDir,
+        getProjects: () => [proj],
+        getMachines: () => new Map([['pc-a', { name: 'pc-a', online: true }]]),
+        liveSessionOf: () => ({ online: true, state: 'idle', asking: false, lastAct: '', last: curTime }),
+        notify: async (m) => { notifs.push(m); return { sent: 1 }; },
+        now: () => curTime,
+      });
+
+      wd.tick();
+      curTime += 10 * 60e3;
+      wd.tick();
+      assert.equal(notifs.length, 0);
+    });
+
+    it('auto-resumes paused watchdog when external trigger event arrives and supports Master-only MCP control', async () => {
+      const mesh = createMesh({
+        dataDir: tmpDir,
+        machines: new Map(),
+      });
+      try {
+        const pRes = mesh.saveProject({ name: 'MCP暂停与触发恢复项目' });
+        const projId = pRes.project.id;
+        const mRes = mesh.upsertNode(projId, { role: 'master', alias: '主控', machine: 'pc-1', sessionId: 'sess-master' });
+        const wRes = mesh.upsertNode(projId, { role: 'worker', alias: '工人', machine: 'pc-1', sessionId: 'sess-worker' });
+        const masterId = mRes.node.id;
+        const workerId = wRes.node.id;
+
+        const callRpc = async (payload) => {
+          let sent = null;
+          await mesh.fromAgentRpc('pc-1', { t: 'mesh-req', rid: 'r1', ...payload }, {
+            send: (str) => { sent = JSON.parse(str); },
+          });
+          return sent;
+        };
+
+        // Worker is rejected from pausing watchdog
+        const workerDeny = await callRpc({ op: 'trigger', action: 'watchdog_pause', projectId: projId, fromNodeId: workerId });
+        assert.equal(workerDeny.ok, false);
+        assert.match(workerDeny.msg, /Master/);
+
+        // Master pauses watchdog
+        const masterPause = await callRpc({ op: 'trigger', action: 'watchdog_pause', projectId: projId, fromNodeId: masterId, reason: '等待算例' });
+        assert.equal(masterPause.ok, true);
+        assert.equal(masterPause.watchdogPaused, true);
+
+        // Status query reports paused
+        const st = await callRpc({ op: 'trigger', action: 'watchdog_status', projectId: projId, fromNodeId: masterId });
+        assert.equal(st.ok, true);
+        assert.equal(st.watchdogPaused, true);
+        assert.equal(st.watchdogPauseReason, '等待算例');
+
+        // External event arrives -> auto-resumes watchdog
+        const evRes = await mesh.emitEvent({
+          projectId: projId,
+          source: 'run',
+          kind: 'exit_ok',
+          label: 'FEKO求解',
+          exitCode: 0,
+          durationMs: 5000,
+        });
+        assert.equal(evRes.ok, true);
+        const projAfter = mesh.getProject(projId);
+        assert.equal(projAfter.watchdogPaused, false);
+        assert.ok(projAfter.events.some((e) => e.kind === 'WATCHDOG_RESUMED' && e.payload && e.payload.auto === true));
+      } finally {
+        mesh.watchdog.stop();
+      }
+    });
+
+    it('supports project lifecycle (complete -> retroProfile + skip watchdog + reopen) via Master MCP', async () => {
+      let archivedCallbackCount = 0;
+      const mesh = createMesh({
+        dataDir: tmpDir,
+        machines: new Map(),
+        onProjectArchived: () => { archivedCallbackCount += 1; },
+      });
+      try {
+        const pRes = mesh.saveProject({ name: '生命周期结项测试' });
+        const projId = pRes.project.id;
+        const mRes = mesh.upsertNode(projId, { role: 'master', alias: '主控', machine: 'pc-1', sessionId: 'sess-m' });
+        const wRes = mesh.upsertNode(projId, { role: 'worker', alias: '执行者', machine: 'pc-1', sessionId: 'sess-w' });
+        const vRes = mesh.upsertNode(projId, { role: 'verifier', alias: '验收员', machine: 'pc-1', sessionId: 'sess-v' });
+        await mesh.manageTask({ projectId: projId, action: 'add', taskId: 'T1', title: '步骤1', status: 'done' });
+        await mesh.manageTask({ projectId: projId, action: 'add', taskId: 'T2', title: '步骤2', blockedBy: ['T1'] });
+
+        const callRpc = async (payload) => {
+          let sent = null;
+          await mesh.fromAgentRpc('pc-1', { t: 'mesh-req', rid: 'r1', ...payload }, {
+            send: (str) => { sent = JSON.parse(str); },
+          });
+          return sent;
+        };
+
+        // Worker cannot complete project
+        const deny = await callRpc({ op: 'trigger', action: 'project_complete', projectId: projId, fromNodeId: wRes.node.id });
+        assert.equal(deny.ok, false);
+
+        // Master completes project
+        const comp = await callRpc({
+          op: 'trigger',
+          action: 'project_complete',
+          projectId: projId,
+          fromNodeId: mRes.node.id,
+          summary: '完成双频段算例并归档 npz',
+        });
+        assert.equal(comp.ok, true);
+        assert.equal(comp.status, 'completed');
+        assert.ok(comp.retroProfile);
+        assert.equal(comp.retroProfile.nodeCount, 3);
+        assert.equal(comp.retroProfile.taskCount, 2);
+        assert.equal(comp.retroProfile.doneTaskCount, 1);
+        assert.equal(comp.retroProfile.summary, '完成双频段算例并归档 npz');
+        assert.equal(archivedCallbackCount, 1);
+
+        // External event does NOT reopen a completed project
+        await mesh.emitEvent({ projectId: projId, source: 'run', kind: 'exit_ok', label: '残留作业', exitCode: 0 });
+        assert.equal(mesh.getProject(projId).status, 'completed');
+
+        // Master reopens project
+        const reopen = await callRpc({ op: 'trigger', action: 'project_reopen', projectId: projId, fromNodeId: mRes.node.id });
+        assert.equal(reopen.ok, true);
+        assert.equal(reopen.status, 'active');
+        assert.equal(mesh.getProject(projId).status, 'active');
+        assert.ok(vRes.node.id);
+      } finally {
+        mesh.watchdog.stop();
+      }
+    });
+
+    it('supports sequential task auto-handoff and iterative worker-verifier loop with circuit breaker', async () => {
+      const notifs = [];
+      const mesh = createMesh({
+        dataDir: tmpDir,
+        machines: new Map(),
+        notify: async (m) => { notifs.push(m); return { sent: 1 }; },
+      });
+      try {
+        const pRes = mesh.saveProject({ name: '接力与迭代闭环测试' });
+        const projId = pRes.project.id;
+        const mRes = mesh.upsertNode(projId, { role: 'master', alias: 'Master', machine: 'pc-1', sessionId: 's-m' });
+        const vRes = mesh.upsertNode(projId, { role: 'verifier', alias: 'Verifier', machine: 'pc-1', sessionId: 's-v' });
+        const w1 = mesh.upsertNode(projId, { role: 'worker', alias: 'WorkerA', machine: 'pc-1', sessionId: 's-w1', verifierNodeId: vRes.node.id, maxRejects: 2 });
+        const w2 = mesh.upsertNode(projId, { role: 'worker', alias: 'WorkerB', machine: 'pc-1', sessionId: 's-w2' });
+
+        // 1. Sequential handoff: T1 -> T2 (owned by WorkerB)
+        await mesh.manageTask({ projectId: projId, action: 'add', taskId: 'T1', title: '生成网格', ownerNodeId: w1.node.id });
+        await mesh.manageTask({ projectId: projId, action: 'add', taskId: 'T2', title: '跑求解器', ownerNodeId: w2.node.id, blockedBy: ['T1'], doneWhen: ['输出 npz'] });
+        w2.node.reviewStatus = 'done';
+        const upd = await mesh.manageTask({ projectId: projId, action: 'update', taskId: 'T1', status: 'done', artifacts: ['/data/mesh.nas'] });
+        assert.equal(upd.ok, true);
+        assert.equal(upd.unlockedTasks.length, 1);
+        assert.equal(upd.unlockedTasks[0].id, 'T2');
+        const entriesAfterSeq = mesh.readBoard({ projectId: projId, since: 0, limit: 20 }).entries;
+        assert.ok(entriesAfterSeq.some((e) => e.text.includes('流水线自动接力') && e.text.includes('@WorkerB') && e.text.includes('/data/mesh.nas')));
+        const w2Live = mesh.getProject(projId).nodes.find((n) => n.id === w2.node.id);
+        assert.equal(w2Live.reviewStatus, 'running');
+
+        // 2. Iterative loop: WorkerA reports waiting_review -> routed to Verifier (not Master)
+        const rep = await mesh.reportResult({ projectId: projId, fromNodeId: w1.node.id, summary: '初版完成', reviewStatus: 'waiting_review' });
+        assert.equal(rep.ok, true);
+        assert.match(rep.entry.text, /@Verifier/);
+        assert.doesNotMatch(rep.entry.text, /@Master/);
+
+        // Reject 1 & 2 (within maxRejects=2) -> stays running, notifies WorkerA
+        const r1 = await mesh.reviewNode({ projectId: projId, nodeId: w1.node.id, action: 'reject', note: '边界条件缺漏', fromNodeId: vRes.node.id });
+        assert.equal(r1.ok, true);
+        assert.equal(r1.circuitBroken, false);
+        assert.equal(r1.rejectCount, 1);
+        assert.equal(r1.node.reviewStatus, 'running');
+
+        const r2 = await mesh.reviewNode({ projectId: projId, nodeId: w1.node.id, action: 'reject', note: '残差仍超标', fromNodeId: vRes.node.id });
+        assert.equal(r2.ok, true);
+        assert.equal(r2.circuitBroken, false);
+        assert.equal(r2.rejectCount, 2);
+
+        // Reject 3 (> maxRejects=2) -> triggers circuit breaker, sets blocked, alerts Master
+        const r3 = await mesh.reviewNode({ projectId: projId, nodeId: w1.node.id, action: 'reject', note: '仍未收敛', fromNodeId: vRes.node.id });
+        assert.equal(r3.ok, true);
+        assert.equal(r3.circuitBroken, true);
+        assert.equal(r3.node.reviewStatus, 'blocked');
+        assert.ok(notifs.some((n) => n.title.includes('迭代熔断')));
+        const allEntries = mesh.readBoard({ projectId: projId, since: 0, limit: 50 }).entries;
+        assert.ok(allEntries.some((e) => e.text.includes('[迭代熔断]') && e.text.includes('@Master')));
+
+        // Verifier approve notifies Master and resets rejectCount
+        const app = await mesh.reviewNode({ projectId: projId, nodeId: w1.node.id, action: 'approve', note: '残差达标', fromNodeId: vRes.node.id });
+        assert.equal(app.ok, true);
+        assert.equal(app.masterNotified, true);
+        assert.equal(mesh.getProject(projId).nodes.find((n) => n.id === w1.node.id).rejectCount, 0);
+        assert.ok(mRes.node.id);
+      } finally {
+        mesh.watchdog.stop();
+      }
+    });
+  });
 });

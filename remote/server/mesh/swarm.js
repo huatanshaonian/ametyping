@@ -968,18 +968,30 @@ function createMeshSwarm(ctx) {
             const leadNode = dstTrack && dstTrack.leadNodeId
               ? (proj.nodes || []).find((n) => n.id === dstTrack.leadNodeId || n.alias === dstTrack.leadNodeId)
               : null;
-            const ownerNode = (t.ownerNodeId && (proj.nodes || []).find((n) => n.id === t.ownerNodeId || n.alias === t.ownerNodeId)) ||
+            const ownerNode = (t.ownerNodeId && (proj.nodes || []).find((n) => !n.archived && (n.id === t.ownerNodeId || n.alias === t.ownerNodeId))) ||
               (dstTrackId === 'main' ? masterNode : (leadNode || masterNode)) || null;
             const prefix = ownerNode ? `${mentionTokenOf(ownerNode)} ` : '';
+            const upstreamArtifacts = Array.isArray(task.artifacts) && task.artifacts.length
+              ? `\n上游产物：${task.artifacts.slice(0, 6).join('、')}`
+              : '';
+            const downstreamDoneWhen = Array.isArray(t.doneWhen) && t.doneWhen.length
+              ? `\n验收要求：${t.doneWhen.slice(0, 4).join('；')}`
+              : '';
+            const isDirectHandoff = Boolean(t.ownerNodeId && ownerNode && (!masterNode || ownerNode.id !== masterNode.id));
+            if (isDirectHandoff && ownerNode.reviewStatus !== 'running') {
+              ownerNode.reviewStatus = 'running';
+              ownerNode.updatedAt = Date.now();
+            }
             const crossNote = isCrossTrack
-              ? `[跨泳道解锁] 泳道「${(srcTrack && srcTrack.name) || srcTrackId}」的前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。`
-              : `前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。`;
+              ? `[跨泳道解锁] 泳道「${(srcTrack && srcTrack.name) || srcTrackId}」的前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。${upstreamArtifacts}${downstreamDoneWhen}`
+              : `${isDirectHandoff ? '[流水线自动接力] ' : ''}前置任务 [${task.id}] 已完成，任务 [${t.id}]「${t.title}」已自动解锁，可开始执行。${upstreamArtifacts}${downstreamDoneWhen}`;
             await postBoard({
               projectId: proj.id,
               channel: targetChannel,
               agent: '任务调度',
               kind: 'task',
               text: `${prefix}${crossNote}`,
+              artifacts: Array.isArray(task.artifacts) ? task.artifacts : [],
             });
             if (targetChannel === 'main' && masterNode && ownerNode && ownerNode.id === masterNode.id) {
               notifiedMasterOnMain = true;
@@ -1056,6 +1068,8 @@ function createMeshSwarm(ctx) {
       workspaceMode = '',
       branch = '',
       memoryMode = 'minimal',
+      verifierNodeId = '',
+      maxRejects = 3,
     } = rawParams || {};
     const cleanMemoryMode = ['minimal', 'project', 'full'].includes(String(memoryMode || '').trim())
       ? String(memoryMode).trim()
@@ -1269,6 +1283,8 @@ function createMeshSwarm(ctx) {
             boundaries: normBoundaries,
             doneWhen: normDoneWhen,
             checks: normChecks,
+            verifierNodeId: cleanStr(verifierNodeId, 60),
+            maxRejects,
             fromNodeId: masterNode ? masterNode.id : undefined,
             edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
           });
@@ -1373,6 +1389,8 @@ function createMeshSwarm(ctx) {
       boundaries: normBoundaries,
       doneWhen: normDoneWhen,
       checks: normChecks,
+      verifierNodeId: cleanStr(verifierNodeId, 60),
+      maxRejects,
       fromNodeId: masterNode ? masterNode.id : undefined,
       edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
     });
@@ -1456,14 +1474,33 @@ function createMeshSwarm(ctx) {
     if (!target) return { ok: false, msg: '找不到目标节点：' + String(nodeId || '') };
     const cleanNote = cleanStr(note, 2000);
     const act = String(action || 'approve').trim().toLowerCase();
+    const callerNode = (resolved && resolved.node) || null;
+    const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== target.id) || null;
 
     if (act === 'approve') {
       target.reviewStatus = 'done';
+      target.rejectCount = 0;
       target.watchdogAlert = null;
       if (cleanNote) target.lastAct = '已批准结单：' + cleanNote.slice(0, 120);
       target.updatedAt = Date.now();
+      let masterNotified = false;
+      if (callerNode && callerNode.role === 'verifier' && masterNode) {
+        await postBoard({
+          projectId: proj.id,
+          fromNodeId: callerNode.id,
+          text: `${mentionTokenOf(masterNode)} [验收通过] 节点「${target.alias || target.id}」已通过 ${callerNode.alias || callerNode.id} 复核结单${cleanNote ? '：' + cleanNote : ''}。`,
+        });
+        masterNotified = true;
+      }
       save();
-      return { ok: true, projectId: proj.id, action: 'approve', node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: !!target.archived }, msg: `已静默批准节点「${target.alias || target.id}」结单` };
+      return {
+        ok: true,
+        projectId: proj.id,
+        action: 'approve',
+        masterNotified,
+        node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: !!target.archived },
+        msg: `已批准节点「${target.alias || target.id}」结单${masterNotified ? '并通知主控' : ''}`,
+      };
     }
 
     if (act === 'archive') {
@@ -1516,7 +1553,8 @@ function createMeshSwarm(ctx) {
       }
       target.updatedAt = Date.now();
       save();
-      if (typeof ctx.onProjectArchived === 'function') {
+      const allNonMasterArchived = (proj.nodes || []).every((n) => !n || n.role === 'master' || n.archived);
+      if (typeof ctx.onProjectArchived === 'function' && proj.status !== 'completed' && allNonMasterArchived) {
         try {
           const entries = (board && typeof board.read === 'function' ? board.read(proj.id, { since: 0, limit: 200 }).entries : null) || [];
           Promise.resolve(ctx.onProjectArchived(proj, entries)).catch(() => {});
@@ -1539,18 +1577,71 @@ function createMeshSwarm(ctx) {
     }
 
     if (act === 'reject') {
+      target.rejectCount = (target.rejectCount || 0) + 1;
+      proj.totalRejects = (proj.totalRejects || 0) + 1;
+      const maxRejects = Number.isFinite(Number(target.maxRejects)) && Number(target.maxRejects) > 0 ? Number(target.maxRejects) : 3;
+      const fromId = callerNode ? callerNode.id : (masterNode ? masterNode.id : null);
+
+      if (target.rejectCount > maxRejects) {
+        target.reviewStatus = 'blocked';
+        target.watchdogAlert = null;
+        target.lastAct = `迭代打回已达上限 (${target.rejectCount}/${maxRejects})，等待主控介入`;
+        target.updatedAt = Date.now();
+        recordEvent(proj, {
+          source: 'watchdog',
+          kind: 'ITERATIVE_CIRCUIT_BREAK',
+          machine: target.machine,
+          nodeId: target.id,
+          summary: `节点「${target.alias || target.id}」连续返工第 ${target.rejectCount} 次（上限 ${maxRejects} 次），已触发迭代熔断`,
+          payload: { rejectCount: target.rejectCount, maxRejects, note: cleanNote.slice(0, 200) },
+        });
+        const masterMention = masterNode ? `${mentionTokenOf(masterNode)} ` : '@master ';
+        const postRes = await postBoard({
+          projectId: proj.id,
+          fromNodeId: fromId,
+          text: `${masterMention}[迭代熔断] 节点「${target.alias || target.id}」已连续返工 ${target.rejectCount} 次（上限 ${maxRejects} 次），已暂停自动打回并置为 blocked，请主控介入拍板${cleanNote ? '：' + cleanNote : ''}。`,
+        });
+        if (typeof notify === 'function') {
+          Promise.resolve(notify({
+            title: `迭代熔断 · ${proj.name}`,
+            body: `节点 ${target.alias || target.id} 已连续返工 ${target.rejectCount} 次（上限 ${maxRejects}），需要主控介入`,
+            tag: `iter-break-${target.id}`,
+            url: `/#proj=${proj.id}`,
+          })).catch(() => {});
+        }
+        save();
+        return {
+          ok: true,
+          projectId: proj.id,
+          action: 'reject',
+          circuitBroken: true,
+          rejectCount: target.rejectCount,
+          maxRejects,
+          node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: !!target.archived, rejectCount: target.rejectCount },
+          ...(postRes && postRes.entry ? { boardSeq: postRes.entry.seq, deliveries: postRes.deliveries } : {}),
+          msg: `节点「${target.alias || target.id}」返工次数已超上限 (${target.rejectCount}/${maxRejects})，已触发迭代熔断并通知主控`,
+        };
+      }
+
       target.reviewStatus = 'running';
       target.archived = false;
       target.terminalCloseFailed = false;
       target.watchdogAlert = null;
       target.updatedAt = Date.now();
+      recordEvent(proj, {
+        source: 'watchdog',
+        kind: 'ITERATIVE_REJECT',
+        machine: target.machine,
+        nodeId: target.id,
+        summary: `打回节点「${target.alias || target.id}」返工 (${target.rejectCount}/${maxRejects})${cleanNote ? '：' + cleanNote.slice(0, 80) : ''}`,
+        payload: { rejectCount: target.rejectCount, maxRejects },
+      });
       let postRes = null;
       if (cleanNote) {
-        const masterNode = (proj.nodes || []).find((n) => n.role === 'master' && n.id !== target.id) || null;
         postRes = await postBoard({
           projectId: proj.id,
-          fromNodeId: masterNode ? masterNode.id : null,
-          text: `${mentionTokenOf(target)} [打回返工] ${cleanNote}`,
+          fromNodeId: fromId,
+          text: `${mentionTokenOf(target)} [打回返工 ${target.rejectCount}/${maxRejects}] ${cleanNote}`,
         });
       }
       save();
@@ -1558,9 +1649,12 @@ function createMeshSwarm(ctx) {
         ok: true,
         projectId: proj.id,
         action: 'reject',
-        node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: false },
+        circuitBroken: false,
+        rejectCount: target.rejectCount,
+        maxRejects,
+        node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: false, rejectCount: target.rejectCount },
         ...(postRes && postRes.entry ? { boardSeq: postRes.entry.seq, deliveries: postRes.deliveries } : {}),
-        msg: `已打回节点「${target.alias || target.id}」返工`,
+        msg: `已打回节点「${target.alias || target.id}」返工（第 ${target.rejectCount}/${maxRejects} 轮）`,
       };
     }
 
@@ -1703,8 +1797,26 @@ function createMeshSwarm(ctx) {
       : null;
 
     const inEdge = subLeadEdge || proj.edges.find((e) => e.to === workerNode.id && e.type === 'master-worker');
-    const masterNode = (inEdge && proj.nodes.find((n) => n.id === inEdge.from)) ||
+    const fallbackMaster = (inEdge && proj.nodes.find((n) => n.id === inEdge.from)) ||
       proj.nodes.find((n) => n.role === 'master' && n.id !== workerNode.id);
+
+    // Iterative Loop: when a worker submits waiting_review (not blocked) and has an assigned active verifier
+    // (explicit verifierNodeId or outgoing handoff edge to a verifier), route directly to the verifier without disturbing Master.
+    let verifierTarget = null;
+    if (workerNode.reviewStatus === 'waiting_review' && workerNode.role !== 'master' && workerNode.role !== 'verifier') {
+      if (workerNode.verifierNodeId) {
+        verifierTarget = (proj.nodes || []).find((n) => !n.archived && n.id !== workerNode.id && (n.id === workerNode.verifierNodeId || n.alias === workerNode.verifierNodeId)) || null;
+      }
+      if (!verifierTarget) {
+        const handoffEdge = (proj.edges || []).find((e) => e.from === workerNode.id && e.type === 'handoff');
+        if (handoffEdge) {
+          const cand = (proj.nodes || []).find((n) => !n.archived && n.id === handoffEdge.to && n.role === 'verifier');
+          if (cand) verifierTarget = cand;
+        }
+      }
+    }
+
+    const masterNode = verifierTarget || fallbackMaster;
     const reportChannel = subTrackForWorker ? (subTrackForWorker.channel || subTrackForWorker.id) : 'main';
 
     const masterTag = masterNode ? (masterNode.alias || masterNode.id) : '';
@@ -2041,6 +2153,15 @@ function createMeshSwarm(ctx) {
       payload: { ...d },
     };
     recordEvent(proj, evt);
+
+    // 外部事件（目录触发 / 后台计算完成回调）到达时，自动恢复已暂停（非已结项）的看门狗
+    if (proj.status !== 'completed' && proj.watchdogPaused && ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
+      ctx.watchdog.setProjectPaused(proj.id, false, {
+        auto: true,
+        reason: summary,
+        by: d.source || 'event',
+      });
+    }
 
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');
