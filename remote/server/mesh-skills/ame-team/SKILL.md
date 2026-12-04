@@ -48,6 +48,12 @@ description: >
 2. **串行复用原则**：任务 B 强依赖任务 A 的产出且无并行收益 → **不开新节点**，优先用 **`mesh_send`** 复用上下文热乎的现有 Worker 接着干，避免重拉冷启动新会话。
 3. **只为三类硬价值开新节点**：① 真正可并行的无交集文件边界；② 跨机 / 跨硬件（GPU、Linux）；③ 需要独立视角的只读 **`verifier`**。
 
+### 组织模式选择（能确定性流转，就别让 Master 逐轮传话）
+- **确定性流水线（Sequential）**：步骤固定、前后依赖明确（如 `网格 → 求解 → 后处理`），在 `mesh_task` 中配好 `blockedBy` 与下游 `ownerNodeId`；前置任务标 `done` 并附 `artifacts` 后，服务端会自动接力唤醒下游节点，无需绕道 Master。
+- **生成-验收迭代闭环（Iterative）**：派单 `mesh_spawn` 时传入 `verifierNodeId` 与 `maxRejects`（默认 3）；Worker 交卷直接路由给只读 `verifier`，轮次内打回直接唤醒 Worker 返工，仅在**验收通过**或**超限熔断**时才唤醒 Master 拍板。
+- **并行扇出（Parallel）**：互不重叠的子模块用无交集 `boundaries` 并行推进，最后统一汇总验收。
+- **层级子泳道（Hierarchical）**：仅在子模块内部多轮试错噪音大、需隔绝主控上下文时，才开 `track_upsert` 子频道。
+
 > **选机参考**：`mesh_status` 会返回每台机器的在线状态、已安装 `harnesses`（以及 `meshReadyHarnesses`）和用户在 Windose「Skill 与协同」中维护的机器角色/硬件备忘，派单前先核对再选机。
 > **当前 Harness 避坑**：暂不指派 `kiro`（响应极慢且静默不报错），也不在 `opencode` 下选用 Claude Opus 模型（优先由模型池自动调度 `claude` / `agy` 原生 Claude / Gemini 与 `opencode` 的 GPT 系列）。
 
@@ -121,3 +127,6 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 - **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。
 - **上下文压缩 / 重启恢复硬规则**：会话发生上下文压缩（Context Compaction）或重启后，首次调用 `mesh_spawn` / `mesh_review` 前，**必须重新阅读本 `SKILL.md` 及对应 MCP 工具 schema**，严禁凭记忆传参（如误传不存在的 `harness` 字段）；日常派活默认只传 `pool`（如 `fast-coder` / `flagship` / `heavy-reasoner`）由路由自动选型，仅在确需指定特定 CLI 时才显式传 `tool`（若该 CLI 额度耗尽，服务端会直接报错拒绝拉起）。
 - **退役归档（保留拓扑痕迹）**：确认某个 Worker 或 `verifier` 彻底干完活、不再需要参与后续阶段时，调用 **`mesh_review(nodeId=..., action="archive")`** 将其归档退役（默认保留窗口；若确定要结束该会话，**显式传 `closeTerminal=true`** 向其发送 `/exit` 优雅退出，服务端硬限制绝不关闭 `master`）——归档后不再被看门狗巡检、不再参与 `@all` 唤醒、不再占用活跃并发配额，但**永久保留在拓扑图与黑板历史痕迹中**。若 `closeTerminal=true` 返回 `terminalClosed: false`，**Master 必须主动在回复中列出未关闭的节点别名/窗口，提醒用户手动关闭**，避免桌面残留僵尸终端。
+- **暂停看门狗与项目结项归档（仅 Master）**：
+  - 项目阶段性搁置或长时间等待外部算例/目录文件就绪时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；外部触发器保持生效，事件到达时会自动恢复巡检。
+  - 全部阶段验收交付后，主动调用 **`mesh_trigger(action="project_complete", summary="核心结论与最终产物")`** 正式结项——彻底停止看门狗、自动折叠进已结项列表，并生成组织画像与项目记忆复盘（后续需要继续时可调用 `project_reopen` 重开）。
