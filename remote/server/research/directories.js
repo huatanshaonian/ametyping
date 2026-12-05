@@ -571,6 +571,38 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
     return saveOverview(project,res,overviewHash);
   }
 
+  // Incremental batch refresh for all active root projects (used before weekly report generation).
+  // Both directory summaries (recordsHash) and project overviews (overviewHash) short-circuit on cache hit.
+  async function refreshAllOverviews({force=false,log=()=>{}}={}){
+    const allProjs=(typeof listProjects==='function'?listProjects():[])||[];
+    const roots=allProjs.filter(p=>p&&!p.parentId&&p.status!=='completed');
+    const results=[];
+    for(const p of roots){
+      try{
+        const dirs=list(p.id);
+        const hasAny=dirs.some(d=>d.sessions>0||d.body);
+        if(!hasAny)continue;
+        const item=await generateOverview({project:p.id,force});
+        if(item&&item.body){
+          results.push({
+            id:p.id,
+            name:p.name,
+            cached:!!item.cached,
+            role:String(item.body.ecosystem?.role||'').slice(0,200),
+            tracks:(item.body.research_tracks||[]).slice(0,5).map(t=>({
+              title:String(t.title||'').slice(0,80),
+              status:String(t.status||''),
+              summary:String(t.summary||'').slice(0,180),
+            })),
+          });
+        }
+      }catch(e){
+        try{log(`周报前增量刷新项目总览「${p.name}」跳过：${e.message}`);}catch{}
+      }
+    }
+    return results;
+  }
+
   function promoteMemory({project,name,category='',body}){
     const cleanName=String(name||'').trim().slice(0,180);
     const cleanBody=String(body||'').trim();
@@ -630,6 +662,6 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
     });
   }
 
-  return {list,change,summarize,summarizeAll,discover,getOverview,saveOverview,generateOverview,promoteMemory,askAssistant,resolveDefaultModel,DEFAULT_MODEL};
+  return {list,change,summarize,summarizeAll,discover,getOverview,saveOverview,generateOverview,refreshAllOverviews,promoteMemory,askAssistant,resolveDefaultModel,DEFAULT_MODEL};
 }
 module.exports={createDirectories,ASSISTANT_SCHEMA};

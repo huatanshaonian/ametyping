@@ -10,6 +10,7 @@ const { deliverPromptFor } = require('../server/mesh/helpers');
 const codexCli = require('../../app/codex-cli');
 const { reportMeshNodeSession } = require('../agent/hook-common');
 const { createMesh } = require('../server/mesh');
+const { createWeekly } = require('../server/summary/weekly');
 
 describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
   let tmpDir;
@@ -206,5 +207,44 @@ describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
     } finally {
       mesh.watchdog.stop();
     }
+  });
+
+  it('Weekly sync: calls beforeWeekly hook and injects refreshed project overviews into weekly prompt', async () => {
+    let seenPrompt = '';
+    let savedWeek = null;
+    const fakeReports = {
+      get: (d) => (d === '2026-12-01' ? {
+        date: d,
+        headline: '推进 CEM 基座',
+        projects: [{ name: 'CEM_PO', category: 'research', minutes: 90, summary: '完成 HMatrix 伴随乘', done: ['G-B1 通过'] }],
+        stats: { minutes: 90, sessions: 2 },
+      } : null),
+      saveWeek: (w) => { savedWeek = w; },
+      list: () => [],
+      hasWeek: () => false,
+    };
+    const weekly = createWeekly({
+      reports: fakeReports,
+      beforeWeekly: async () => ([{
+        id: 'proj_cem',
+        name: 'CEM_PO',
+        role: '电磁求解器核心基座',
+        tracks: [{ title: 'HMatrix + Block GMRES', status: '已合入主线并验证' }],
+      }]),
+      ask: async (prompt) => {
+        seenPrompt = prompt;
+        return {
+          headline: '完成 CEM 基座第 0 步',
+          projects: [{ name: 'CEM_PO', category: 'research', summary: '完成基座验证', progress: ['HMatrix 伴随乘通过'] }],
+          highlights: ['第 0 步全门通过'],
+        };
+      },
+    });
+    const w = await weekly.generateWeek('2026-11-30');
+    assert.ok(w);
+    assert.ok(savedWeek);
+    assert.match(seenPrompt, /各大课题最新项目总览/);
+    assert.match(seenPrompt, /CEM_PO：电磁求解器核心基座/);
+    assert.match(seenPrompt, /HMatrix \+ Block GMRES\[已合入主线并验证\]/);
   });
 });

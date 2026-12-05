@@ -22,8 +22,9 @@ const datesOf = (start) => Array.from({ length: 7 }, (_, i) => { const d = new D
 function mondayOf(date) { const d = new Date(date + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dayOf(d); }
 
 // todos (server/todos.js, optional): the important items still open when the week is written
-function createWeekly({ reports, ask, todos = null, log = () => {} }) {
-  function weekPrompt(start, dailies) {
+// beforeWeekly (optional async (start) => [{ name, role, tracks }]): incrementally refreshes & returns project overviews as context
+function createWeekly({ reports, ask, todos = null, beforeWeekly = null, log = () => {} }) {
+  function weekPrompt(start, dailies, overviews = []) {
     const parts = [
       `下面是用户 ${start} 这一周每天的工作日报（由 AI 根据他和编程助手的对话写成）。请写一份给他自己看的周报。`,
       '要求：',
@@ -31,7 +32,7 @@ function createWeekly({ reports, ask, todos = null, log = () => {} }) {
       '  summary 一两句说这周这个项目推进到哪了；progress 按时间顺序写 2～5 条关键进展（写结果，不写过程）。',
       '- highlights：这一周最值得记住的 1～3 件事（做成的大事、重要的决定）。',
       '- headline：一句话概括这一周（不超过 40 字）。',
-      '- 用简体中文，简洁，不要客套；不要编造日报里没有的内容。', '',
+      '- 用简体中文，简洁，不要客套；不要编造日报里没有的内容（下方项目总览仅作项目归名与主线背景参考）。', '',
     ];
     for (const r of dailies) {
       const d = new Date(r.date + 'T12:00:00');
@@ -45,6 +46,13 @@ function createWeekly({ reports, ask, todos = null, log = () => {} }) {
       const chores = (r.projects || []).filter((p) => p.category === 'chore');
       if (chores.length) parts.push(`- 杂活 ${chores.length} 件：${chores.map((p) => p.name).join('、')}`);
     }
+    if (Array.isArray(overviews) && overviews.length) {
+      parts.push('', '## 各大课题最新项目总览（背景参考：用于准确归并同名项目与把握长期主线，勿编造本周未做事项）');
+      for (const ov of overviews.slice(0, 12)) {
+        const tracks = (ov.tracks || []).map((t) => `${t.title}[${t.status}]`).join('；');
+        parts.push(`- ${ov.name}：${ov.role || ''}${tracks ? '｜主线：' + tracks : ''}`);
+      }
+    }
     return parts.join('\n');
   }
 
@@ -53,12 +61,21 @@ function createWeekly({ reports, ask, todos = null, log = () => {} }) {
     const dates = datesOf(start);
     const dailies = dates.map((d) => reports.get(d)).filter(Boolean);
     if (!dailies.length) return null;
+    let overviews = [];
+    if (typeof beforeWeekly === 'function') {
+      try {
+        const res = await beforeWeekly(start);
+        if (Array.isArray(res)) overviews = res;
+      } catch (e) {
+        log(`周报前项目总览刷新失败（已忽略，继续写周报）：${e && e.message}`);
+      }
+    }
     const byCat = Object.fromEntries(CATS.map((c) => [c, 0]));
     let chores = 0;
     for (const r of dailies) for (const p of r.projects || []) { if (CATS.includes(p.category)) byCat[p.category] += p.minutes || 0; if (p.category === 'chore') chores++; }
     const artifacts = dailies.flatMap((r) => (r.artifacts || []).map((a) => ({ date: r.date, machine: a.machine, path: a.path, note: a.note, sha: a.backed ? a.sha : '' })));
     const last = [...dailies].reverse().find((r) => !r.brief) || dailies[dailies.length - 1];
-    const ans = await ask(weekPrompt(start, dailies), WEEK_SCHEMA, 'weekly');
+    const ans = await ask(weekPrompt(start, dailies, overviews), WEEK_SCHEMA, 'weekly');
     const w = {
       start, end: dates[6], generatedAt: Date.now(), headline: ans.headline || '',
       projects: (ans.projects || []).filter((p) => p.category !== 'chore'), highlights: ans.highlights || [],

@@ -26,7 +26,7 @@ const { readBody } = require('../lib/http-util');
 // (the pet's morning bubble)
 // calendar(from, to): Google Calendar events for a report's window (google/index.js forReport), or null
 // harness(from, to): the harnesses' new versions and updates in the window (fleet/index.js digest), or null
-function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, log = console.log, audit = () => {} }) {
+function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, beforeWeekly = null, log = console.log, audit = () => {} }) {
   if (cfg.enabled === false) return null;
   const reports = createReports(dir);
   const linux = process.platform === 'linux';
@@ -49,7 +49,7 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
   const ai = createAi({ dataDir: path.dirname(dir), codex, claude, egress, fallbackModel: codex.model, codexHome: cfg.codexHome, claudeHome: cfg.claudeHome, apiBase: cfg.claudeApiBase, claudeApis, magpie, embed, machine: 'nas', log, audit });
   const gen = createGenerator({ store, reports, classify: createClassifier(cfg.categories), ask: ai.ask, resumeCmd, log,
     artifacts, todos, calendar, harness, backupBytes: (cfg.backupMaxMB != null ? +cfg.backupMaxMB : 5) * 1e6 });
-  const weekly = createWeekly({ reports, ask: gen.ask, todos, log });
+  const weekly = createWeekly({ reports, ask: gen.ask, todos, beforeWeekly, log });
   // the short note for the pet: the latest daily report that is not a backfill, and its week when that is written
   function latestNote() {
     const r = reports.latest();
