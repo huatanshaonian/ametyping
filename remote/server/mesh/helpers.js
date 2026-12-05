@@ -102,7 +102,7 @@ function sanitizeForOpenCode(text) {
 }
 
 function deliverPromptFor(tool, text) {
-  return tool === 'opencode' ? sanitizeForOpenCode(text) : text;
+  return (tool === 'opencode' || tool === 'codex') ? sanitizeForOpenCode(text) : text;
 }
 
 function inferToolFromSessionId(sid = '') {
@@ -245,6 +245,9 @@ function compactProjectForRpc(proj) {
   return {
     id: proj.id,
     name: proj.name,
+    parentId: proj.parentId || '',
+    parentName: proj.parentName || '',
+    memoryOwnerId: proj.memoryOwnerId || proj.parentId || proj.id,
     groupId: proj.groupId || '',
     status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),
     workspacesLocked: !!proj.workspacesLocked,

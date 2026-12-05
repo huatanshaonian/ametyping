@@ -81,9 +81,14 @@ function mergeRollingBrief(existingBody, todayBody, date) {
 }
 
 function resolveVaultProjectId(memory, project) {
+  const parentId = (project && typeof project === 'object' && project.parentId) ? String(project.parentId) : '';
   const meshId = typeof project === 'string' ? project : (project && project.id) || '';
   if (!memory || typeof memory.projects !== 'function') return { scope: 'global', owner: '' };
   const rows = memory.projects();
+  if (parentId) {
+    const byParent = rows.find((r) => r.mesh === parentId || r.id === parentId);
+    if (byParent) return { scope: 'project', owner: byParent.id };
+  }
   if (meshId) {
     const byMesh = rows.find((r) => r.mesh === meshId || r.id === meshId);
     if (byMesh) return { scope: 'project', owner: byMesh.id };

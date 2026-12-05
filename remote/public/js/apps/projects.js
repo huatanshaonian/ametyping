@@ -149,30 +149,66 @@ function mount(initialProjectId, initialOpts = {}) {
   }
 
   let completedFoldOpen = false;
+  const missionDoneFolds = new Set();
+
+  async function createMissionFor(parentProj) {
+    const name = await askText({
+      title: `在「${parentProj.name}」下新建子协作局`,
+      label: '协作局名称（自动继承父课题跨机目录围栏，记忆与复盘自动归口到父课题）：',
+      max: 50,
+    });
+    if (!name) return;
+    const r = await mesh.saveProject({ name, parentId: parentProj.id });
+    if (!r.ok) return say(r.msg || '创建子协作局失败');
+    selId = r.project.id;
+    render();
+    say(`已在「${parentProj.name}」下创建子协作局「${name}」（已继承目录围栏）`);
+  }
+
   function renderSide() {
     const list = mesh.list();
     if (!list.length) {
       sideList.replaceChildren(h('div', { class: 'pm-empty', text: '还没有协同项目。点上方「＋ 新建项目」开始。' }));
       return;
     }
-    const activeList = list.filter((p) => p.status !== 'completed');
-    const completedList = list.filter((p) => p.status === 'completed');
-    if (completedList.some((p) => p.id === selId)) completedFoldOpen = true;
 
-    const renderItem = (p) => {
+    const byId = new Map(list.map((p) => [p.id, p]));
+    const roots = [];
+    const missionsByParent = new Map();
+    for (const p of list) {
+      if (p.parentId && byId.has(p.parentId)) {
+        if (!missionsByParent.has(p.parentId)) missionsByParent.set(p.parentId, []);
+        missionsByParent.get(p.parentId).push(p);
+      } else {
+        roots.push(p);
+      }
+    }
+
+    const activeRoots = roots.filter((p) => p.status !== 'completed');
+    const completedRoots = roots.filter((p) => p.status === 'completed');
+    if (completedRoots.some((p) => p.id === selId || (missionsByParent.get(p.id) || []).some((c) => c.id === selId))) {
+      completedFoldOpen = true;
+    }
+
+    const renderItem = (p, isMission = false) => {
       const reviewCount = (p.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
       const streamingCount = (p.transfers || []).filter((t) => t.status === 'transferring').length;
       const isCompleted = p.status === 'completed';
+      const subCount = !isMission ? (missionsByParent.get(p.id) || []).length : 0;
       return h('div', {
-        class: 'pm-item' + (p.id === selId ? ' sel' : '') + (isCompleted ? ' is-completed' : ''),
+        class: 'pm-item' + (p.id === selId ? ' sel' : '') + (isCompleted ? ' is-completed' : '') + (isMission ? ' is-mission' : ''),
         onclick: () => { selId = p.id; render(); },
       },
         h('div', { class: 'pm-item-title' },
-          h('img', { src: icon('projects', true), alt: '' }),
+          isMission ? h('span', { class: 'pm-mission-glyph', text: '↳' }) : h('img', { src: icon('projects', true), alt: '' }),
           h('span', { text: p.name })
         ),
         h('div', { class: 'pm-item-meta' },
-          h('span', { text: `${(p.nodes || []).length} 个会话 · ${(p.workspaces || []).length} 个工作区` }),
+          h('span', {
+            text: isMission
+              ? `${(p.nodes || []).length} 个会话${p.inheritedWorkspaces ? ' · 继承围栏' : ` · ${(p.workspaces || []).length} 个工作区`}`
+              : `${(p.nodes || []).length} 个会话 · ${(p.workspaces || []).length} 个工作区${subCount ? ` · ${subCount} 协作局` : ''}`,
+          }),
           isCompleted ? h('span', { class: 'pm-badge done', text: '已结项' }) : null,
           !isCompleted && p.watchdogPaused ? h('span', { class: 'pm-badge paused', text: '看门狗已暂停' }) : null,
           !isCompleted && reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
@@ -181,23 +217,52 @@ function mount(initialProjectId, initialOpts = {}) {
       );
     };
 
+    const renderRootGroup = (root) => {
+      const subs = missionsByParent.get(root.id) || [];
+      const activeSubs = subs.filter((c) => c.status !== 'completed');
+      const doneSubs = subs.filter((c) => c.status === 'completed');
+      if (doneSubs.some((c) => c.id === selId)) missionDoneFolds.add(root.id);
+      const nodes = [renderItem(root, false)];
+      if (subs.length) {
+        const subNodes = [...activeSubs.map((c) => renderItem(c, true))];
+        if (doneSubs.length) {
+          const isOpen = missionDoneFolds.has(root.id);
+          subNodes.push(
+            h('button', {
+              class: 'pm-side-fold is-sub',
+              type: 'button',
+              text: `${isOpen ? '▾' : '▸'} 已结项协作局 (${doneSubs.length})`,
+              onclick: () => {
+                if (isOpen) missionDoneFolds.delete(root.id);
+                else missionDoneFolds.add(root.id);
+                renderSide();
+              },
+            })
+          );
+          if (isOpen) subNodes.push(...doneSubs.map((c) => renderItem(c, true)));
+        }
+        nodes.push(h('div', { class: 'pm-mission-list' }, ...subNodes));
+      }
+      return nodes;
+    };
+
     const children = [];
-    if (activeList.length) {
-      children.push(...activeList.map(renderItem));
+    if (activeRoots.length) {
+      for (const r of activeRoots) children.push(...renderRootGroup(r));
     } else {
       children.push(h('div', { class: 'pm-empty', text: '当前没有进行中的项目。' }));
     }
-    if (completedList.length) {
+    if (completedRoots.length) {
       children.push(
         h('button', {
           class: 'pm-side-fold',
           type: 'button',
-          text: `${completedFoldOpen ? '▾' : '▸'} 已结项项目 (${completedList.length})`,
+          text: `${completedFoldOpen ? '▾' : '▸'} 已结项项目 (${completedRoots.length})`,
           onclick: () => { completedFoldOpen = !completedFoldOpen; renderSide(); },
         })
       );
       if (completedFoldOpen) {
-        children.push(...completedList.map(renderItem));
+        for (const r of completedRoots) children.push(...renderRootGroup(r));
       }
     }
     sideList.replaceChildren(...children);
@@ -231,7 +296,12 @@ function mount(initialProjectId, initialOpts = {}) {
   function renderMainHeadOnly() {
     const proj = currentProject();
     if (!proj) return;
-    const memN = memCounts.get(proj.id) || memCounts.get(proj.name) || 0;
+    const allList = mesh.list();
+    const hasChildren = allList.some((x) => x.parentId === proj.id);
+    const rootCandidates = allList.filter((x) => !x.parentId && x.id !== proj.id);
+    const memOwner = proj.memoryOwnerId || proj.id;
+    const memOwnerName = proj.memoryOwnerName || proj.name;
+    const memN = memCounts.get(memOwner) || memCounts.get(memOwnerName) || 0;
     const myJobs = queueJobs.filter((j) => j && j.projectId === proj.id);
     const runN = myJobs.filter((j) => /run|exec|active/i.test(String(j.status || j.state || ''))).length;
     const pendN = myJobs.filter((j) => /queue|pend|wait/i.test(String(j.status || j.state || ''))).length;
@@ -240,14 +310,30 @@ function mount(initialProjectId, initialOpts = {}) {
       h('div', { class: 'pm-title-row' },
         h('img', { src: icon('projects', true), alt: '' }),
         h('b', { text: proj.name }),
+        proj.parentId && proj.parentName ? h('button', {
+          class: 'pm-parent-pill',
+          type: 'button',
+          title: `本子协作局归属于大课题「${proj.parentName}」（共享其目录围栏与记忆库），点击切回父课题`,
+          text: `↳ 归属：${proj.parentName}`,
+          onclick: () => { selId = proj.parentId; render(); },
+        }) : null,
+        !proj.parentId ? h('button', {
+          class: 'btn go',
+          type: 'button',
+          title: `在「${proj.name}」下新建独立子协作局（自动继承本课题跨机目录围栏，记忆与复盘自动归口到本课题）`,
+          text: '＋ 新建协作局',
+          onclick: () => createMissionFor(proj),
+        }) : null,
         h('button', {
           class: 'btn',
           type: 'button',
-          title: '查看并管理本项目专属记忆（记忆与存档）',
+          title: proj.parentId
+            ? `查看所属大课题「${memOwnerName}」的共享记忆（子协作局复盘自动归口于此）`
+            : '查看并管理本项目专属记忆（记忆与存档）',
           text: memN ? `🧠 项目记忆 (${memN})` : '🧠 项目记忆',
           onclick: () => {
-            try { location.hash = '#knowledge?tab=memory&scope=project&owner=' + encodeURIComponent(proj.id); } catch {}
-            import('./knowledge.js').then((m) => m.open({ tab: 'memory', scope: 'project', owner: proj.id })).catch(() => {});
+            try { location.hash = '#knowledge?tab=memory&scope=project&owner=' + encodeURIComponent(memOwner); } catch {}
+            import('./knowledge.js').then((m) => m.open({ tab: 'memory', scope: 'project', owner: memOwner })).catch(() => {});
           },
         }),
         h('button', {
@@ -337,6 +423,21 @@ function mount(initialProjectId, initialOpts = {}) {
           }),
           '自动唤醒主会话'
         ),
+        !hasChildren && rootCandidates.length ? h('select', {
+          class: 'field pm-parent-select',
+          title: '可将当前项目挂靠到某个大课题下作为子协作局，或设为独立顶层课题',
+          onchange: async (e) => {
+            const nextParent = e.target.value || '';
+            const r = await mesh.saveProject({ id: proj.id, name: proj.name, parentId: nextParent });
+            if (r && r.ok) {
+              const pn = nextParent ? (rootCandidates.find((x) => x.id === nextParent)?.name || '') : '';
+              say(pn ? `已将「${proj.name}」挂靠到「${pn}」下` : `已将「${proj.name}」设为独立顶层课题`);
+            }
+          },
+        },
+          h('option', { value: '', selected: !proj.parentId, text: '顶层课题（独立）' }),
+          ...rootCandidates.map((rc) => h('option', { value: rc.id, selected: proj.parentId === rc.id, text: `归属：${rc.name}` }))
+        ) : null,
         h('button', { class: 'btn', type: 'button', text: '重命名', onclick: async () => {
           const n = await askText({ title: '重命名项目', value: proj.name, max: 50 });
           if (n && n !== proj.name) await mesh.saveProject({ id: proj.id, name: n });

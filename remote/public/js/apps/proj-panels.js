@@ -198,6 +198,11 @@ export function renderVfsTab(mainBody, proj, { say, expandedTreeKey, onToggleTre
     h('span', { class: 'pm-hint', text: '说明：此处管理本项目跨机目录围栏权限（RW/RO）与缓存目录结构树；目录工作总结也可在「研究与计算」卡片直接展开。' })
   );
 
+  const inheritBanner = proj.inheritedWorkspaces ? h('div', { class: 'pm-inherit-banner' },
+    h('b', { text: `↳ 已自动继承父课题「${proj.parentName || proj.parentId}」的跨机目录围栏` }),
+    h('span', { text: '（无需重复配置；如需为本协作局单独收窄访问范围，可点击上方按钮添加子集目录，服务端会硬约束不可越权超出父课题范围。）' })
+  ) : null;
+
   const rows = wsList.map((w) => {
     const key = `${w.machine}|${w.path}`;
     const isExp = expandedTreeKey === key;
@@ -207,17 +212,20 @@ export function renderVfsTab(mainBody, proj, { say, expandedTreeKey, onToggleTre
       h('div', { class: 'pm-ws-head' },
         h('img', { src: icon('folder_tag', true), alt: '' }),
         h('b', { text: `${w.machine} : ${w.path}` }),
+        w.inherited ? h('span', { class: 'pm-badge paused', text: '继承' }) : null,
         w.tag ? h('span', { class: 'xtag', text: w.tagLabel || w.tag }) : null,
-        h('select', {
-          class: 'field pm-ws-mode',
-          onchange: async (e) => {
-            const next = wsList.map((x) => (x.machine === w.machine && x.path === w.path ? { ...x, mode: e.target.value } : x));
-            await mesh.saveProject({ id: proj.id, name: proj.name, workspaces: next });
+        w.inherited
+          ? h('span', { class: 'pm-badge paused', text: w.mode === 'ro' ? '只读 (继承)' : '读写 (继承)' })
+          : h('select', {
+            class: 'field pm-ws-mode',
+            onchange: async (e) => {
+              const next = wsList.map((x) => (x.machine === w.machine && x.path === w.path ? { ...x, mode: e.target.value } : x));
+              await mesh.saveProject({ id: proj.id, name: proj.name, workspaces: next });
+            },
           },
-        },
-          h('option', { value: 'rw', text: '读写授权 (RW)', selected: w.mode !== 'ro' }),
-          h('option', { value: 'ro', text: '只读参考 (RO)', selected: w.mode === 'ro' })
-        ),
+            h('option', { value: 'rw', text: '读写授权 (RW)', selected: w.mode !== 'ro' }),
+            h('option', { value: 'ro', text: '只读参考 (RO)', selected: w.mode === 'ro' })
+          ),
         snap && snap.freeBytes != null ? h('span', { class: 'pm-ws-free', text: `可用空间: ${size(snap.freeBytes)}` }) : null,
         gitBranch ? h('span', { class: 'pm-ws-git', text: `Git: ${gitBranch}` }) : null,
         h('div', { class: 'pm-ws-actions' },
@@ -233,10 +241,10 @@ export function renderVfsTab(mainBody, proj, { say, expandedTreeKey, onToggleTre
             await mesh.load();
           } }),
           h('button', { class: 'btn', type: 'button', text: '在我的电脑打开', onclick: () => openExplorer(w.machine, w.path) }),
-          h('button', { class: 'btn no', type: 'button', text: '移除', onclick: async () => {
+          !w.inherited ? h('button', { class: 'btn no', type: 'button', text: '移除', onclick: async () => {
             const next = wsList.filter((x) => !(x.machine === w.machine && x.path === w.path));
             await mesh.saveProject({ id: proj.id, name: proj.name, workspaces: next });
-          } })
+          } }) : null
         )
       ),
       h('div', { class: 'pm-ws-notes' },
@@ -270,6 +278,7 @@ export function renderVfsTab(mainBody, proj, { say, expandedTreeKey, onToggleTre
   mainBody.replaceChildren(
     ...[
       addBar,
+      inheritBanner,
       rows.length ? h('div', { class: 'pm-ws-list' }, ...rows) : h('div', { class: 'pm-empty', text: '尚未给该项目分配专属文件夹。' }),
       unboundBox,
       streamSection,

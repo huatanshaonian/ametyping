@@ -15,8 +15,30 @@ function findCodex(chain, ownPid) {
   });
 }
 
-function send(bridge, pid, text) {
-  return sendMultiline(bridge, pid, text);
+async function send(bridge, pid, text, opts = {}) {
+  const str = String(text || '');
+  const settleMs = Number.isFinite(Number(opts.settleMs))
+    ? Number(opts.settleMs)
+    : Math.min(2000, 450 + Math.floor(str.length / 2));
+  const r = await sendMultiline(bridge, pid, str, { settleMs });
+  if (!r || !r.ok) return r;
+
+  // Verify submission on Codex TUI: long pasted contracts or an open popup can swallow the first Enter.
+  // If the terminal screen still shows an unsubmitted input box (and not a running state), send one retry Enter.
+  if (typeof bridge.screen === 'function' && opts.verifySubmit !== false) {
+    const verifyDelayMs = Number.isFinite(Number(opts.verifyDelayMs)) ? Number(opts.verifyDelayMs) : 700;
+    if (verifyDelayMs > 0) await sleep(verifyDelayMs);
+    const scr = await bridge.screen(pid).catch(() => null);
+    if (typeof scr === 'string' && scr.trim()) {
+      const isRunning = /esc to interrupt|Working\b|Thinking\b|Running\b/i.test(scr);
+      const isEmptyIdlePrompt = /›\s+Ask Codex to do anything/i.test(scr);
+      const hasDraftInPrompt = /›\s+\S/.test(scr) && !isEmptyIdlePrompt;
+      if (!isRunning && hasDraftInPrompt) {
+        await bridge.key(pid, 'enter');
+      }
+    }
+  }
+  return r;
 }
 
 function isCodexTrustPrompt(text) {

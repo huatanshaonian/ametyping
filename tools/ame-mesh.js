@@ -662,7 +662,8 @@ const MCP_TOOLS = [
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID（不填且提供 projectName 时自动建项目）' },
-        projectName: { type: 'string', description: '可选，新建项目的名称' },
+        projectName: { type: 'string', description: '可选，新建项目或子协作局的名称' },
+        parentId: { type: 'string', description: '可选，归属大课题 ID（传入后作为该大课题的子协作局，自动继承父课题跨机目录围栏且记忆归口到父课题）' },
         sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；首次建项目或围栏已锁定时补绑 Master 均可传入，服务端自动规范化前缀并精准绑定' },
         workspaces: {
           type: 'array',

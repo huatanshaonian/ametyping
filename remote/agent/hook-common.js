@@ -229,7 +229,7 @@ function readL1BriefIfMain({ home = os.homedir(), cwd = '', projectId = '', env 
 // Fast non-blocking mesh worker session backfill: when launched by mesh_spawn (AME_PROJECT_ID + AME_NODE_ID
 // present in env), notify the local agent's mesh-bridge so the server binds node.sessionId immediately without
 // relying on the pendingSpawns timeout window or MCP env passthrough.
-function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 250, env = process.env, home = os.homedir() } = {}) {
+function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 1200, env = process.env, home = os.homedir(), useCache = true } = {}) {
   const projectId = String(env.AME_PROJECT_ID || env.AME_MESH_PROJECT_ID || '').trim();
   const nodeId = String(env.AME_NODE_ID || env.AME_MESH_NODE_ID || '').trim();
   const sid = String(sessionId || '').trim();
@@ -245,6 +245,16 @@ function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 250, env = pro
     return Promise.resolve(false);
   }
   if (!token) return Promise.resolve(false);
+
+  const safeKey = `${port}_${projectId}_${nodeId}_${sid}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 140);
+  const cacheFile = path.join(os.tmpdir(), `ame-mesh-bound-${safeKey}.ok`);
+  if (useCache) {
+    try {
+      const st = fs.statSync(cacheFile);
+      if (Date.now() - st.mtimeMs < 24 * 3600e3) return Promise.resolve(true);
+    } catch {}
+  }
+
   const payload = JSON.stringify({
     op: 'bind_session',
     projectId,
@@ -258,6 +268,9 @@ function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 250, env = pro
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (ok && useCache) {
+        try { fs.writeFileSync(cacheFile, '1', 'utf8'); } catch {}
+      }
       resolve(ok);
     };
     const timer = setTimeout(() => {

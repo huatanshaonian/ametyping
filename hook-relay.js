@@ -160,7 +160,7 @@ function run() {
         eventAt: ctx.eventAt,
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());
-      const shouldBackfillMesh = !p.agent_id && p.session_id && (p.hook_event_name === 'SessionStart' || p.hook_event_name === 'UserPromptSubmit');
+      const shouldBackfillMesh = !p.agent_id && p.session_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
       await Promise.all([
         ...PORTS.map((port) => postLoopbackJson({
           port,
@@ -170,7 +170,7 @@ function run() {
           parseJson: false,
         })),
         shouldBackfillMesh
-          ? reportMeshNodeSession({ sessionId: p.session_id, cwd: p.cwd || '', timeoutMs: Math.min(250, budget) })
+          ? reportMeshNodeSession({ sessionId: p.session_id, cwd: p.cwd || '', timeoutMs: Math.min(1200, budget) })
           : Promise.resolve(false),
       ]);
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {

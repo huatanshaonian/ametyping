@@ -1,0 +1,210 @@
+'use strict';
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const http = require('http');
+
+const { deliverPromptFor } = require('../server/mesh/helpers');
+const codexCli = require('../../app/codex-cli');
+const { reportMeshNodeSession } = require('../agent/hook-common');
+const { createMesh } = require('../server/mesh');
+
+describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
+  let tmpDir;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-missions-'));
+  });
+
+  afterEach(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+
+  it('Bug 1a: deliverPromptFor sanitizes @mentions to full-width for codex and opencode', () => {
+    const raw = '完成后请 @master 并通知 @worker-base（保留 email a@b.com）';
+    const cx = deliverPromptFor('codex', raw);
+    assert.ok(cx.includes('＠master'));
+    assert.ok(cx.includes('＠worker-base'));
+    assert.ok(cx.includes('a@b.com'));
+    assert.equal(deliverPromptFor('claude', raw), raw);
+  });
+
+  it('Bug 1b: codexCli.send retries Enter once when draft remains unsubmitted, and skips retry when already running', async () => {
+    // Case 1: unsubmitted draft remains on screen -> retries Enter once
+    const keys1 = [];
+    const bridge1 = {
+      send: async () => ({ ok: true }),
+      type: async () => ({ ok: true }),
+      key: async (_pid, k) => { keys1.push(k); return { ok: true }; },
+      screen: async () => '› 请完成任务 A\n  ? for shortcuts',
+    };
+    await codexCli.send(bridge1, 100, 'line1\nline2', { settleMs: 0, verifyDelayMs: 0 });
+    assert.deepEqual(keys1, ['ctrlj', 'enter', 'enter']);
+
+    // Case 2: already running -> no duplicate Enter
+    const keys2 = [];
+    const bridge2 = {
+      send: async () => ({ ok: true }),
+      type: async () => ({ ok: true }),
+      key: async (_pid, k) => { keys2.push(k); return { ok: true }; },
+      screen: async () => '• Working (2s • esc to interrupt)\n› Ask Codex to do anything',
+    };
+    await codexCli.send(bridge2, 100, 'line1\nline2', { settleMs: 0, verifyDelayMs: 0 });
+    assert.deepEqual(keys2, ['ctrlj', 'enter']);
+  });
+
+  it('Bug 2: reportMeshNodeSession caches successful binding to avoid repeated RPC overhead', async () => {
+    let hits = 0;
+    const srv = http.createServer((req, res) => {
+      hits += 1;
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const fakeHome = path.join(tmpDir, 'home');
+    fs.mkdirSync(path.join(fakeHome, '.ametyping'), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, '.ametyping', `mesh-token-${port}`), JSON.stringify({ token: 'tok-1', port }));
+    try {
+      const opts = {
+        sessionId: 'codex:11111111-1111-1111-1111-111111111111',
+        cwd: 'G:\\CEM',
+        timeoutMs: 1200,
+        env: { AME_MESH_PORT: String(port), AME_PROJECT_ID: 'proj_cache_t', AME_NODE_ID: 'node_cache_t' },
+        home: fakeHome,
+      };
+      const ok1 = await reportMeshNodeSession(opts);
+      const ok2 = await reportMeshNodeSession(opts);
+      assert.equal(ok1, true);
+      assert.equal(ok2, true);
+      assert.equal(hits, 1, 'second call should hit local cache without extra HTTP RPC');
+    } finally {
+      srv.close();
+    }
+  });
+
+  it('Architecture: Root Project -> Child Mission inherits workspace fence, enforces non-escalation, routes memoryOwnerId and detaches safely on delete', () => {
+    let archivedProj = null;
+    const mesh = createMesh({
+      dataDir: tmpDir,
+      machines: new Map(),
+      onProjectArchived: (p) => { archivedProj = p; },
+    });
+    try {
+      const rootRes = mesh.saveProject({
+        name: 'CEM_PO',
+        workspaces: [
+          { machine: 'huatanshaonian', path: 'G:/CEM', mode: 'rw', tag: 'code' },
+          { machine: 'dell97', path: '/data/CEM_1', mode: 'ro', tag: 'solver' },
+        ],
+      });
+      assert.equal(rootRes.ok, true);
+      const rootId = rootRes.project.id;
+
+      // Create child mission without own workspaces -> inherits root workspaces & memoryOwnerId
+      const mRes = mesh.saveProject({ name: 'step0_cem_base_spec', parentId: rootId });
+      assert.equal(mRes.ok, true);
+      const mission = mRes.project;
+      assert.equal(mission.parentId, rootId);
+      assert.equal(mission.parentName, 'CEM_PO');
+      assert.equal(mission.memoryOwnerId, rootId);
+      assert.equal(mission.inheritedWorkspaces, true);
+      assert.equal(mission.workspaces.length, 2);
+      assert.equal(mission.workspaces[0].inherited, true);
+
+      // Inherited fence check: inside G:/CEM allowed, outside denied, ro write denied
+      const rawMission = mesh.getProject(mission.id);
+      assert.equal(mesh.checkWorkspaceAccess(rawMission, 'huatanshaonian', 'G:/CEM/cem_base', true).ok, true);
+      assert.equal(mesh.checkWorkspaceAccess(rawMission, 'huatanshaonian', 'D:/secret', true).ok, false);
+      assert.equal(mesh.checkWorkspaceAccess(rawMission, 'dell97', '/data/CEM_1/out', true).ok, false);
+      assert.equal(mesh.checkWorkspaceAccess(rawMission, 'dell97', '/data/CEM_1/out', false).ok, true);
+
+      // Narrowing own workspaces works, but trying to escalate outside parent fence is blocked
+      mesh.saveProject({
+        id: mission.id,
+        name: mission.name,
+        workspaces: [
+          { machine: 'huatanshaonian', path: 'G:/CEM/cem_base', mode: 'rw' },
+          { machine: 'huatanshaonian', path: 'D:/escape', mode: 'rw' },
+        ],
+      });
+      const narrowed = mesh.getProject(mission.id);
+      assert.equal(mesh.checkWorkspaceAccess(narrowed, 'huatanshaonian', 'G:/CEM/cem_base', true).ok, true);
+      assert.equal(mesh.checkWorkspaceAccess(narrowed, 'huatanshaonian', 'G:/CEM/other', true).ok, false);
+      assert.equal(mesh.checkWorkspaceAccess(narrowed, 'huatanshaonian', 'D:/escape', true).ok, false);
+
+      // 2-level enforcement: creating child under a child normalizes to root
+      const sub2 = mesh.saveProject({ name: 'nested-attempt', parentId: mission.id });
+      assert.equal(sub2.project.parentId, rootId);
+
+      // Completing child mission passes enriched project with parentId to onProjectArchived
+      const comp = mesh.setProjectStatus(mission.id, 'completed', { summary: '第0步完成' });
+      assert.equal(comp.ok, true);
+      assert.ok(archivedProj);
+      assert.equal(archivedProj.parentId, rootId);
+      assert.equal(archivedProj.memoryOwnerId, rootId);
+
+      // Deleting root project detaches child missions instead of leaving dangling parentId
+      mesh.deleteProject(rootId);
+      const detached = mesh.getProject(mission.id);
+      assert.equal(detached.parentId, '');
+    } finally {
+      mesh.watchdog.stop();
+    }
+  });
+
+  it('Workflow closure: mesh_status suggests parent by cwd, configureWorkspaces auto-attaches parentId, and completed missions are skipped in cwd fallback', () => {
+    const mesh = createMesh({
+      dataDir: tmpDir,
+      machines: new Map(),
+    });
+    try {
+      const rootRes = mesh.saveProject({
+        name: 'CEM_PO',
+        workspaces: [{ machine: 'huatanshaonian', path: 'G:/CEM', mode: 'rw', tag: 'code' }],
+      });
+      const rootId = rootRes.project.id;
+
+      // 1. mesh_status from G:/CEM/cem_base suggests CEM_PO as parent
+      const st = mesh.scopedViewFor({ machine: 'huatanshaonian', callerCwd: 'G:/CEM/cem_base' });
+      assert.equal(st.ok, true);
+      assert.ok(st.suggestedParent);
+      assert.equal(st.suggestedParent.id, rootId);
+      assert.equal(st.suggestedParent.name, 'CEM_PO');
+
+      // 2. configureWorkspaces creating a new mission without explicit parentId auto-attaches to CEM_PO
+      const cfgRes = mesh.configureWorkspaces({
+        projectName: 'step1_gmres_precond',
+        fromMachine: 'huatanshaonian',
+        fromSessionId: 'agy:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        callerCwd: 'G:/CEM/cem_base',
+      });
+      assert.equal(cfgRes.ok, true);
+      assert.equal(cfgRes.project.parentId, rootId);
+      assert.equal(cfgRes.project.inheritedWorkspaces, true);
+
+      // 3. Explicit parentId: "" creates a standalone root project even inside G:/CEM
+      const soloRes = mesh.configureWorkspaces({
+        projectName: '独立新课题',
+        parentId: '',
+        fromMachine: 'huatanshaonian',
+        fromSessionId: 'agy:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        callerCwd: 'G:/CEM/cem_base',
+      });
+      assert.equal(soloRes.ok, true);
+      assert.equal(soloRes.project.parentId, '');
+
+      // 4. Completing a mission excludes it from unbound callerCwd fallback
+      mesh.setProjectStatus(cfgRes.project.id, 'completed', { summary: 'done' });
+      const stAfter = mesh.scopedViewFor({ machine: 'huatanshaonian', callerCwd: 'G:/CEM/cem_base' });
+      assert.notEqual(stAfter.project && stAfter.project.id, cfgRes.project.id);
+    } finally {
+      mesh.watchdog.stop();
+    }
+  });
+});

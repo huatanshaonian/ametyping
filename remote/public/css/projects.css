@@ -66,7 +66,16 @@
 .pm-retro-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .pm-side-fold { width: 100%; text-align: left; padding: 5px 8px; margin-top: 6px; background: var(--surface-2, #eae6f8); border: 1px solid var(--edge); color: var(--muted, #4a5568); font-size: var(--fs-meta); font-weight: bold; cursor: pointer; }
 .pm-side-fold:hover { background: var(--surface, #f5f3fc); }
+.pm-side-fold.is-sub { margin-top: 2px; padding: 3px 6px; font-weight: normal; }
 .pm-item.is-completed { opacity: 0.82; }
+.pm-mission-list { margin: 2px 0 6px 10px; padding-left: 8px; border-left: 2px solid var(--edge); display: flex; flex-direction: column; gap: 3px; }
+.pm-item.is-mission { padding: 5px 7px; }
+.pm-mission-glyph { color: var(--muted, #64748b); font-weight: bold; margin-right: 2px; }
+.pm-item.sel .pm-mission-glyph { color: #fff; }
+.pm-parent-pill { display: inline-flex; align-items: center; padding: 2px 7px; font-size: var(--fs-meta); background: var(--surface-2, #eae6f8); color: var(--ink); border: 1px solid var(--edge); cursor: pointer; }
+.pm-parent-pill:hover { background: var(--surface, #f5f3fc); }
+.pm-parent-select { height: 24px; padding: 0 4px; font-size: var(--fs-meta); max-width: 150px; }
+.pm-inherit-banner { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; padding: 7px 10px; margin-bottom: 10px; background: var(--surface-2, #eef2f6); border: 1px solid var(--edge); border-left: 4px solid var(--accent, #5b4bb7); font-size: var(--fs-body); color: var(--ink); }
 
 /* Workspaces & VFS Tree */
 .pm-ws-list { display: flex; flex-direction: column; gap: 8px; }

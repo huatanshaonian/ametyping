@@ -40,8 +40,9 @@ function findCliInChain(chain, ownPid, { exeMatch, exactMatch = null, shimRe, ex
 }
 
 // Type a single or multi-line message into an interactive TUI input box (Ctrl+J between lines, Enter after settle).
-async function sendMultiline(bridge, pid, text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+async function sendMultiline(bridge, pid, text, opts = {}) {
+  const str = String(text);
+  const lines = str.replace(/\r\n?/g, '\n').split('\n');
   if (lines.length === 1) return bridge.send(pid, lines[0]);
   for (let i = 0; i < lines.length; i++) {
     if (i) {
@@ -53,7 +54,10 @@ async function sendMultiline(bridge, pid, text) {
       if (!r.ok) return r;
     }
   }
-  await sleep(Math.min(900, 250 + text.length / 4));
+  const settleMs = Number.isFinite(Number(opts.settleMs))
+    ? Math.max(0, Number(opts.settleMs))
+    : Math.min(900, 250 + str.length / 4);
+  if (settleMs > 0) await sleep(settleMs);
   return bridge.key(pid, 'enter');
 }
 

@@ -1083,7 +1083,12 @@ function createMeshSwarm(ctx) {
     });
     let proj = resolved.project;
     if (!proj) {
-      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}` });
+      let inferredParentId = typeof rawParams.parentId === 'string' ? rawParams.parentId : '';
+      if (rawParams.parentId === undefined && typeof ctx.inferParentProject === 'function') {
+        const inferred = ctx.inferParentProject(fromMachine || machine, callerCwd || cwd);
+        if (inferred && inferred.parent) inferredParentId = inferred.parent.id;
+      }
+      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`, parentId: inferredParentId });
       if (!r.ok) return r;
       proj = data.projects.find((x) => x.id === r.project.id);
     }

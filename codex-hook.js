@@ -85,7 +85,7 @@ function run() {
       const budget = permission ? ctx.permissionTimeoutMs : ctx.notifyBudgetMs();
       if (!permission && budget <= 0) return ctx.finish({});
       ctx.setGuardTimeout(budget, {});
-      const shouldBackfillMesh = !permission && !p.agent_id && (p.hook_event_name === 'SessionStart' || p.hook_event_name === 'UserPromptSubmit');
+      const shouldBackfillMesh = !permission && !p.agent_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
       const [res] = await Promise.all([
         postLoopbackJson({
           route: mapped.route,
@@ -97,7 +97,7 @@ function run() {
           ? reportMeshNodeSession({
             sessionId: p.session_id.startsWith('codex:') ? p.session_id : `codex:${p.session_id}`,
             cwd: p.cwd || '',
-            timeoutMs: Math.min(250, budget),
+            timeoutMs: Math.min(1200, budget),
           })
           : Promise.resolve(false),
       ]);

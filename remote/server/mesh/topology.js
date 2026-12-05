@@ -269,11 +269,54 @@ function createMeshTopology(ctx) {
     });
   }
 
-  function enrichProject(proj) {
-    const workspaces = (proj.workspaces || []).map((w) => {
+  function parentOf(proj) {
+    if (!proj || !proj.parentId) return null;
+    const p = data.projects.find((x) => x.id === proj.parentId && x.id !== proj.id) || null;
+    if (!p) return null;
+    // Always resolve to top-level root project to enforce a clean 2-level hierarchy (Root -> Mission)
+    if (p.parentId) {
+      const root = data.projects.find((x) => x.id === p.parentId && x.id !== proj.id);
+      if (root) return root;
+    }
+    return p;
+  }
+
+  function normalizeParentId(rawParentId, selfId = '') {
+    const pid = cleanStr(rawParentId, 60);
+    if (!pid || pid === selfId) return '';
+    const target = data.projects.find((x) => x.id === pid);
+    if (!target) return '';
+    if (target.parentId && target.parentId !== selfId) {
+      const root = data.projects.find((x) => x.id === target.parentId);
+      if (root) return root.id;
+    }
+    return target.id;
+  }
+
+  function inferParentProject(machineName, folderPath) {
+    if (!machineName || !folderPath) return null;
+    let best = null;
+    for (const p of data.projects) {
+      if (!p || p.parentId || p.status === 'completed') continue;
+      for (const w of p.workspaces || []) {
+        if (!w || w.machine !== machineName || !w.path) continue;
+        if (isSubPath(w.path, folderPath)) {
+          const score = normFolderPath(w.path).length;
+          if (!best || score > best.score) {
+            best = { parent: p, workspace: w, score };
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  function enrichWorkspaceList(list, inherited = false) {
+    return (list || []).map((w) => {
       const cat = fsCatalog ? fsCatalog.get(w.machine, w.path) : null;
       return {
         ...w,
+        ...(inherited ? { inherited: true } : {}),
         tag: (cat && cat.tag) || w.tag || '',
         tagLabel: (cat && fsCatalog.TAG_LABELS && fsCatalog.TAG_LABELS[cat.tag]) || (cat && cat.tag) || w.tag || '',
         userNote: (cat && cat.userNote) || '',
@@ -281,6 +324,16 @@ function createMeshTopology(ctx) {
         snapshot: (cat && cat.snapshot) || null,
       };
     });
+  }
+
+  function enrichProject(proj) {
+    const parent = parentOf(proj);
+    const ownWorkspaces = enrichWorkspaceList(proj.workspaces || [], false);
+    const inheritedWorkspaces = Boolean(parent && !ownWorkspaces.length && Array.isArray(parent.workspaces) && parent.workspaces.length);
+    const effectiveWorkspaces = ownWorkspaces.length
+      ? ownWorkspaces
+      : (parent ? enrichWorkspaceList(parent.workspaces || [], true) : []);
+    const workspaces = effectiveWorkspaces;
     const nodes = (proj.nodes || []).map((n) => {
       const live = liveSessionOf(n.machine, n.sessionId);
       return {
@@ -296,6 +349,12 @@ function createMeshTopology(ctx) {
     });
     return {
       ...proj,
+      parentId: parent ? parent.id : '',
+      parentName: parent ? parent.name : '',
+      memoryOwnerId: parent ? parent.id : proj.id,
+      memoryOwnerName: parent ? parent.name : proj.name,
+      inheritedWorkspaces,
+      ownWorkspacesCount: ownWorkspaces.length,
       status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),
       workspaces,
       nodes,
@@ -474,7 +533,7 @@ function createMeshTopology(ctx) {
     // otherwise an unbound Master calling from the same cwd as a Worker would be misidentified as that Worker.
     if (machine && callerCwd && !normSid) {
       const normCaller = normFolderPath(callerCwd);
-      const searchProjs = proj ? [proj] : data.projects;
+      const searchProjs = proj ? [proj] : data.projects.filter((p) => p && p.status !== 'completed');
       const candidates = [];
       for (const p of searchProjs) {
         for (const n of p.nodes || []) {
@@ -590,19 +649,34 @@ function createMeshTopology(ctx) {
     const pools = modelRouter.getPoolsSummary();
     const machList = ctx.machinesSummary();
     if (!proj) {
+      const inferred = inferParentProject(machine, callerCwd);
       return {
         ok: true,
         project: null,
         self: null,
         callerCwd: callerCwd || '',
-        projects: data.projects.map((p) => ({
-          id: p.id,
-          name: p.name,
-          workspacesCount: (p.workspaces || []).length,
-          nodesCount: (p.nodes || []).length,
-          workspacesLocked: !!p.workspacesLocked,
-          workspaces: (p.workspaces || []).map((w) => ({ machine: w.machine, path: w.path, mode: w.mode })),
-        })),
+        ...(inferred ? {
+          suggestedParent: {
+            id: inferred.parent.id,
+            name: inferred.parent.name,
+            matchedPath: inferred.workspace.path,
+            mode: inferred.workspace.mode,
+          },
+        } : {}),
+        projects: data.projects.map((p) => {
+          const par = parentOf(p);
+          return {
+            id: p.id,
+            name: p.name,
+            status: p.status || (p.watchdogPaused ? 'paused' : 'active'),
+            parentId: par ? par.id : '',
+            parentName: par ? par.name : '',
+            workspacesCount: (p.workspaces || []).length,
+            nodesCount: (p.nodes || []).length,
+            workspacesLocked: !!p.workspacesLocked,
+            workspaces: (p.workspaces || []).map((w) => ({ machine: w.machine, path: w.path, mode: w.mode })),
+          };
+        }),
         roleCatalog,
         pools,
         availableFolders: collectAvailableFolders(!!includeTree),
@@ -632,10 +706,12 @@ function createMeshTopology(ctx) {
     if (!proj) {
       if (!name) return { ok: false, msg: '项目名称不能为空' };
       if (data.projects.length >= MAX_PROJECTS) return { ok: false, msg: '项目数量已达上限' };
+      const normParentId = normalizeParentId(d.parentId, '');
       proj = {
         id: idGen('proj'),
         name,
         desc: cleanStr(d.desc, 500),
+        parentId: normParentId,
         groupId: '',
         status: d.watchdogPaused ? 'paused' : 'active',
         autoResumeMaster: d.autoResumeMaster !== false,
@@ -664,6 +740,14 @@ function createMeshTopology(ctx) {
       if (!Array.isArray(proj.tasks)) proj.tasks = [];
       if (name) proj.name = name;
       if (typeof d.desc === 'string') proj.desc = cleanStr(d.desc, 500);
+      if (typeof d.parentId === 'string') {
+        const nextParent = normalizeParentId(d.parentId, proj.id);
+        // Prevent making a project with existing child missions into a child itself
+        const hasChildren = data.projects.some((x) => x.id !== proj.id && x.parentId === proj.id);
+        if (!nextParent || !hasChildren) {
+          proj.parentId = nextParent;
+        }
+      }
       if (typeof d.autoResumeMaster === 'boolean') proj.autoResumeMaster = d.autoResumeMaster;
       if (typeof d.workspacesLocked === 'boolean') proj.workspacesLocked = d.workspacesLocked;
       if (typeof d.watchdogPaused === 'boolean' && d.watchdogPaused !== !!proj.watchdogPaused) {
@@ -835,7 +919,7 @@ function createMeshTopology(ctx) {
     if (typeof ctx.onProjectArchived === 'function' && curStatus !== 'completed') {
       try {
         const entries = (board && typeof board.read === 'function' ? board.read(proj.id, { since: 0, limit: 200 }).entries : null) || [];
-        Promise.resolve(ctx.onProjectArchived(proj, entries)).catch(() => {});
+        Promise.resolve(ctx.onProjectArchived(enrichProject(proj), entries)).catch(() => {});
       } catch {}
     }
 
@@ -854,22 +938,39 @@ function createMeshTopology(ctx) {
     const idx = data.projects.findIndex((x) => x.id === id);
     if (idx < 0) return { ok: false, msg: '找不到该项目' };
     data.projects.splice(idx, 1);
+    // Detach any child missions so they become standalone rather than dangling
+    for (const p of data.projects) {
+      if (p.parentId === id) p.parentId = '';
+    }
     board.removeProject(id);
     save();
     return { ok: true };
   }
 
-  function checkWorkspaceAccess(proj, machineName, folderPath, needWrite = false) {
-    if (!proj.workspaces || !proj.workspaces.length) return { ok: true };
-    const matched = proj.workspaces.filter((w) => w.machine === machineName && isSubPath(w.path, folderPath));
+  function checkWorkspaceList(wsList, projName, machineName, folderPath, needWrite = false) {
+    if (!wsList || !wsList.length) return { ok: true };
+    const matched = wsList.filter((w) => w.machine === machineName && isSubPath(w.path, folderPath));
     if (!matched.length) {
-      return { ok: false, msg: `路径「${machineName}:${folderPath}」不在项目「${proj.name}」分配的允许访问文件夹范围内` };
+      return { ok: false, msg: `路径「${machineName}:${folderPath}」不在项目「${projName}」分配的允许访问文件夹范围内` };
     }
     matched.sort((a, b) => b.path.length - a.path.length);
     if (needWrite && matched[0].mode === 'ro') {
-      return { ok: false, msg: `路径「${machineName}:${folderPath}」在项目「${proj.name}」中被设为只读（ro）` };
+      return { ok: false, msg: `路径「${machineName}:${folderPath}」在项目「${projName}」中被设为只读（ro）` };
     }
     return { ok: true, workspace: matched[0] };
+  }
+
+  function checkWorkspaceAccess(proj, machineName, folderPath, needWrite = false) {
+    const parent = parentOf(proj);
+    // Child missions can only narrow, never exceed, their parent root project's workspace fence
+    if (parent && parent.workspaces && parent.workspaces.length) {
+      const parentCheck = checkWorkspaceList(parent.workspaces, parent.name, machineName, folderPath, needWrite);
+      if (!parentCheck.ok) return parentCheck;
+    }
+    if (proj.workspaces && proj.workspaces.length) {
+      return checkWorkspaceList(proj.workspaces, proj.name, machineName, folderPath, needWrite);
+    }
+    return { ok: true };
   }
 
   function upsertNode(projectId, d) {
@@ -979,6 +1080,7 @@ function createMeshTopology(ctx) {
   function configureWorkspaces({
     projectId,
     projectName,
+    parentId,
     workspaces,
     deliveryGate,
     maxAutoJudge,
@@ -1002,9 +1104,18 @@ function createMeshTopology(ctx) {
     }
     let proj = resolved.project || (projectId ? data.projects.find((x) => x.id === projectId) : null);
     if (!proj) {
-      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}` });
+      let resolvedParentId = typeof parentId === 'string' ? parentId : '';
+      if (parentId === undefined) {
+        const probeMachine = fromMachine || (Array.isArray(workspaces) && workspaces[0] && workspaces[0].machine) || '';
+        const probePath = callerCwd || (Array.isArray(workspaces) && workspaces[0] && workspaces[0].path) || '';
+        const inferred = inferParentProject(probeMachine, probePath);
+        if (inferred) resolvedParentId = inferred.parent.id;
+      }
+      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`, parentId: resolvedParentId });
       if (!r.ok) return r;
       proj = data.projects.find((x) => x.id === r.project.id);
+    } else if (typeof parentId === 'string') {
+      saveProject({ id: proj.id, parentId });
     }
     if (!proj) return { ok: false, msg: '找不到所属项目' };
 
@@ -1158,6 +1269,7 @@ function createMeshTopology(ctx) {
     scopedViewFor,
     saveProject,
     setProjectStatus,
+    inferParentProject,
     deleteProject,
     configureWorkspaces,
     checkWorkspaceAccess,
