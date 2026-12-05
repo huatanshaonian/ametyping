@@ -507,9 +507,26 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
       memories=db.prepare("SELECT scope,owner,name,body FROM memory WHERE enabled=1 AND (scope='global' OR (scope='project' AND owner=?))").all(owner);
     }catch{}
 
+    const childMissions=(typeof listProjects==='function'?listProjects():[])
+      .filter(p=>p&&p.parentId===project)
+      .map(p=>{
+        const tasks=Array.isArray(p.tasks)?p.tasks:[];
+        const doneCount=tasks.filter(t=>t&&t.status==='done').length;
+        return {
+          id:p.id,
+          name:p.name,
+          status:p.status||'active',
+          completedSummary:p.completedSummary||'',
+          tasks:`${doneCount}/${tasks.length}`,
+          pattern:(p.retroProfile&&p.retroProfile.topologyPattern)||'',
+          updatedAt:p.updatedAt||0,
+        };
+      });
+
     const overviewHash=crypto.createHash('sha256').update(JSON.stringify({
       dirs:dirWithBody.map(d=>({id:d.id,rev:d.revision,hash:d.recordsHash||d.savedHash||'',overview:d.body?.overview||''})),
       mems:memories.map(m=>({name:m.name,body:m.body})),
+      missions:childMissions,
     })).digest('hex');
     const existing=getOverview(project);
     if(!force&&existing&&existing.body&&existing.inputHash===overviewHash){
@@ -543,6 +560,11 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
       '',
       '输入 3：现有相关记忆：',
       JSON.stringify(memories.map(m=>({scope:m.scope,name:m.name,body:String(m.body||'').slice(0,280)}))),
+      ...(childMissions.length?[
+        '',
+        `输入 4：项目「${curProj.name}」旗下子协作局进展与结项摘要（${childMissions.length} 个）：`,
+        JSON.stringify(childMissions),
+      ]:[]),
     ].join('\n');
 
     const res=await callModel({model:model||DEFAULT_MODEL,prompt,schema:OVERVIEW_SCHEMA,timeoutMs:180000});

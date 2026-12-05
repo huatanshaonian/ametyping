@@ -1649,6 +1649,8 @@ body.night .clippy-mini-pill:hover {
 .pm-feed-audit.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-fg); }
 .pm-feed-time { margin-left: auto; font-size: var(--fs-xs); color: var(--muted); }
 .pm-feed-body { font-size: var(--fs-meta); color: var(--ink); white-space: pre-wrap; word-break: break-word; line-height: 1.38; }
+.pm-feed-more { margin-top: 3px; font-size: var(--fs-xs); color: var(--line-strong, #5b4bb7); font-weight: bold; }
+.pm-feed-arts { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 
 /* Left board feed (narrow, collapsible) + Right column (overview, pill relation graph + replay, node detail lanes) */
 .pm-topo-split { display: grid; grid-template-columns: minmax(240px, 0.7fr) minmax(0, 1.6fr); gap: 10px; align-items: start; }

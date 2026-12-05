@@ -671,26 +671,36 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
       const kLabel = BOARD_KIND_LABELS[e.kind] || e.kind || '帖子';
       const { tokens, mentionAll } = extractMentionTokens(e);
       const body = String(e.text || '').trim();
-      const shortBody = body.length > 240 ? body.slice(0, 240) + '…' : body;
+      const isTruncated = body.length > 240;
+      const displayBody = (isSel || !isTruncated) ? body : (body.slice(0, 240) + '…');
+      const artifacts = isSel && Array.isArray(e.artifacts) ? e.artifacts.filter(Boolean) : [];
       const timeStr = e.ts ? ago(e.ts) : '';
       const auditBadge = e.audit && e.audit.checked
         ? h('span', { class: `pm-feed-audit ${e.audit.ok ? 'ok' : 'bad'}`, text: e.audit.ok ? 'gitAudit OK' : 'gitAudit 告警' })
         : null;
 
+      const toggleSelect = () => {
+        selectedNodeId = '';
+        if (replayIdx != null) {
+          stopPlay();
+          const i = entries.findIndex((x) => Number(x.seq) === seq);
+          if (i >= 0) { setReplay(i); renderStatic(); return; }
+        }
+        selectedSeq = selectedSeq === seq ? 0 : seq;
+        renderAll();
+      };
+
       const el = h('div', {
-        class: `pm-feed-item${isSel ? ' sel' : ''}${seq > cutoff ? ' future' : ''}`,
+        class: `pm-feed-item${isSel ? ' sel expanded' : ''}${seq > cutoff ? ' future' : ''}`,
         role: 'button',
         tabindex: '0',
         dataset: { seq: String(seq) },
-        onclick: () => {
-          selectedNodeId = '';
-          if (replayIdx != null) {
-            stopPlay();
-            const i = entries.findIndex((x) => Number(x.seq) === seq);
-            if (i >= 0) { setReplay(i); renderStatic(); return; }
+        onclick: toggleSelect,
+        onkeydown: (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            toggleSelect();
           }
-          selectedSeq = selectedSeq === seq ? 0 : seq;
-          renderAll();
         },
       },
         h('div', { class: 'pm-feed-meta' },
@@ -703,7 +713,15 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
           auditBadge,
           h('span', { class: 'pm-feed-time', text: timeStr })
         ),
-        h('div', { class: 'pm-feed-body', text: shortBody })
+        h('div', { class: 'pm-feed-body', text: displayBody }),
+        artifacts.length ? h('div', { class: 'pm-feed-arts' },
+          h('span', { class: 'pm-art-lbl', text: '产物:' }),
+          ...artifacts.map((a) => h('code', { class: 'pm-art-pill', text: typeof a === 'string' ? a : (a.path || a.name || JSON.stringify(a)) }))
+        ) : null,
+        isTruncated ? h('div', {
+          class: 'pm-feed-more',
+          text: isSel ? '▴ 点击收起' : `▾ 点击展开全文（共 ${body.length} 字）`,
+        }) : null
       );
       if (isSel) selEl = el;
       return el;

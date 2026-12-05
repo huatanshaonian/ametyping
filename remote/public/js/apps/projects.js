@@ -152,6 +152,23 @@ function mount(initialProjectId, initialOpts = {}) {
   const missionDoneFolds = new Set();
   const collapsedRoots = new Set();
 
+  function selectProject(p) {
+    if (!p) return;
+    const prevId = selId;
+    selId = p.id;
+    if (prevId !== p.id) {
+      if (p.parentId) {
+        if (activeTab === 'research') activeTab = 'roadmap';
+      } else {
+        const hasOwnWork = (p.nodes || []).length > 0 || (p.tasks || []).length > 0;
+        if (!hasOwnWork && ['roadmap', 'board', 'topo'].includes(activeTab)) {
+          activeTab = 'research';
+        }
+      }
+    }
+    render();
+  }
+
   async function createMissionFor(parentProj) {
     const name = await askText({
       title: `在「${parentProj.name}」下新建子协作局`,
@@ -199,7 +216,7 @@ function mount(initialProjectId, initialOpts = {}) {
       const isRootCollapsed = !isMission && collapsedRoots.has(p.id);
       return h('div', {
         class: 'pm-item' + (p.id === selId ? ' sel' : '') + (isCompleted ? ' is-completed' : '') + (isMission ? ' is-mission' : ''),
-        onclick: () => { selId = p.id; render(); },
+        onclick: () => selectProject(p),
       },
         h('div', { class: 'pm-item-title' },
           isMission ? h('span', { class: 'pm-mission-glyph', text: '↳' }) : h('img', { src: icon('projects', true), alt: '' }),
@@ -329,7 +346,11 @@ function mount(initialProjectId, initialOpts = {}) {
           type: 'button',
           title: `本子协作局归属于大课题「${proj.parentName}」（共享其目录围栏与记忆库），点击切回父课题`,
           text: `↳ 归属：${proj.parentName}`,
-          onclick: () => { selId = proj.parentId; render(); },
+          onclick: () => {
+            const par = mesh.get(proj.parentId);
+            if (par) selectProject(par);
+            else { selId = proj.parentId; render(); }
+          },
         }) : null,
         !proj.parentId ? h('button', {
           class: 'btn go',
