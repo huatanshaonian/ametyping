@@ -36,11 +36,12 @@ const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS '
   await call('Page.navigate',{url:'http://127.0.0.1:'+PORT+'/#magpie'});await sleep(1800);
   await js("[...document.querySelectorAll('.ai-hub > .skp-tabs .skp-tab')].find(b=>b.dataset.tab==='models').click()");await sleep(900);
   await js("document.querySelector('.skp-caps').scrollIntoView({block:'start'})");await sleep(150);
-  check('caps card lists the two default rules',await js("document.querySelectorAll('.skp-caps tbody tr').length===2 && document.querySelector('.skp-caps tbody tr input').value==='claude'"));
+  check('caps card lists the two default rules',await js("document.querySelectorAll('.skp-caps tbody tr').length===2 && document.querySelector('.skp-caps tbody tr select').value==='claude' && document.querySelector('.skp-caps tbody tr select:not(:first-child), .skp-caps tbody tr td:nth-child(2) select').value===''"));
   check('old single Claude-cap input is gone',await js("![...document.querySelectorAll('.skp-toolbar small')].some(e=>e.textContent.includes('Claude 上限'))"));
   await shot('caps-default.png');
   await js("[...document.querySelectorAll('.skp-caps button')].find(b=>b.textContent.includes('添加规则')).click()");await sleep(100);
-  await js("{const tr=[...document.querySelectorAll('.skp-caps tbody tr')].pop();const ins=tr.querySelectorAll('input');const set=(el,v)=>{el.value=v;el.dispatchEvent(new Event('input'))};set(ins[0],'codex');set(ins[1],'gpt-6.2-terra');set(ins[2],'1');set(ins[3],'3')}");
+  await js("{const tr=[...document.querySelectorAll('.skp-caps tbody tr')].pop();const sm=tr.querySelector('td:nth-child(2) select');window.capModelOpts=[...sm.options].map(o=>o.textContent);sm.value='gpt-6.2-terra';sm.dispatchEvent(new Event('change'));const ins=tr.querySelectorAll('input');const set=(el,v)=>{el.value=v;el.dispatchEvent(new Event('input'))};set(ins[0],'1');set(ins[1],'3')}");
+  check('codex model dropdown offers 全部模型, pool models and 自定义',await js("window.capModelOpts[0]==='全部模型' && window.capModelOpts.includes('gpt-6.2-terra') && window.capModelOpts.includes('gpt-6.2-sol') && window.capModelOpts.at(-1)==='自定义…' && !window.capModelOpts.includes('opus')"));
   await shot('caps-edited.png');
   await js("[...document.querySelectorAll('.skp-caps button')].find(b=>b.textContent.includes('保存并发上限')).click()");await sleep(600);
   const cfg1=JSON.parse((await request('/api/mesh/config',{headers})).body);
@@ -48,7 +49,7 @@ const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS '
   check('save button no longer dirty and message shown',await js("[...document.querySelectorAll('.skp-caps button')].some(b=>b.textContent==='保存并发上限') && document.querySelector('.skp-pools .skp-msg').textContent.includes('3 条')"));
   await shot('caps-saved.png');
   await js("[...document.querySelectorAll('.skp-caps button')].find(b=>b.textContent.includes('添加规则')).click()");
-  await js("{const tr=[...document.querySelectorAll('.skp-caps tbody tr')].pop();const i=tr.querySelector('input');i.value='claude';i.dispatchEvent(new Event('input'))}");
+  await js("{const tr=[...document.querySelectorAll('.skp-caps tbody tr')].pop();const i=tr.querySelector('select');i.value='claude';i.dispatchEvent(new Event('change'))}");
   await js("[...document.querySelectorAll('.skp-caps button')].find(b=>b.textContent.includes('保存并发上限')).click()");await sleep(300);
   check('duplicate rule is rejected before saving',await js("document.querySelector('.skp-pools .skp-msg').classList.contains('bad')"));
   await shot('caps-duplicate.png');

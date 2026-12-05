@@ -170,10 +170,6 @@ function createGlobalPoolsSection() {
 
   // Concurrency caps (mesh-config.json concurrencyCaps): one rule per harness or harness+model
   function renderCaps() {
-    const models = new Set();
-    for (const list of Object.values(poolsMap)) for (const c of list || []) if (c.model) models.add(c.model);
-    const modelDatalist = h('datalist', { id: 'aihub-cap-model-list' }, ...[...models].sort().map((m) => h('option', { value: m })));
-
     const saveBtn = h('button', {
       class: 'btn go fleet-sm',
       type: 'button',
@@ -215,25 +211,61 @@ function createGlobalPoolsSection() {
       oninput: (e) => { r[key] = e.target.value; markDirty(); },
     });
 
-    const rows = capsList.map((r, idx) => h('tr', {},
-      h('td', {}, h('input', {
-        class: 'field', type: 'text', list: 'aihub-harness-list', value: r.harness || '', placeholder: 'harness', style: 'width:92px',
-        oninput: (e) => { r.harness = e.target.value; markDirty(); },
-      })),
-      h('td', {}, h('input', {
-        class: 'field', type: 'text', list: 'aihub-cap-model-list', value: r.model || '', placeholder: '空 = 该 harness 全部模型', style: 'min-width:180px;width:100%',
-        oninput: (e) => { r.model = e.target.value; markDirty(); },
-      })),
+    const harnessSet = new Set(['claude', 'agy', 'codex', 'opencode', 'kiro']);
+    for (const list of Object.values(poolsMap)) for (const c of list || []) if (c.harness) harnessSet.add(String(c.harness).toLowerCase());
+    const modelsOf = (hn) => {
+      const set = new Set();
+      for (const list of Object.values(poolsMap)) for (const c of list || []) {
+        if (c.model && String(c.harness || '').toLowerCase() === hn) set.add(c.model);
+      }
+      return [...set].sort();
+    };
+    const CUSTOM = '\u0000custom';
+
+    const rows = capsList.map((r, idx) => {
+      const hn = String(r.harness || '').toLowerCase();
+      const harnesses = [...harnessSet];
+      if (hn && !harnesses.includes(hn)) harnesses.push(hn);
+      const harnessSel = h('select', {
+        class: 'field',
+        style: 'width:100px',
+        onchange: (e) => { r.harness = e.target.value; r.model = ''; capsDirty = true; renderCaps(); },
+      }, ...harnesses.map((x) => h('option', { value: x, text: x, selected: x === hn })));
+
+      const models = modelsOf(hn);
+      if (r.model && !models.includes(r.model)) models.push(r.model);
+      const modelSel = h('select', {
+        class: 'field',
+        style: 'min-width:200px;width:100%',
+        onchange: async (e) => {
+          if (e.target.value === CUSTOM) {
+            const v = await askText({ title: '自定义模型', label: `${hn || 'harness'} 的模型名（与模型池候选里填写的一致）：`, max: 120 });
+            if (destroyed) return;
+            if (v && v.trim()) { r.model = v.trim(); capsDirty = true; }
+            renderCaps();
+            return;
+          }
+          r.model = e.target.value;
+          markDirty();
+        },
+      },
+      h('option', { value: '', text: '全部模型', selected: !r.model }),
+      ...models.map((m) => h('option', { value: m, text: m, selected: m === r.model })),
+      h('option', { value: CUSTOM, text: '自定义…' }));
+
+      return h('tr', {},
+      h('td', {}, harnessSel),
+      h('td', {}, modelSel),
       h('td', {}, numIn(r, 'projectMax', '单个项目里未完成的节点数达到此值后，不再派给它（0 = 不限）')),
       h('td', {}, numIn(r, 'globalSoft', '所有项目里运行中的节点数达到此值后，排到其他候选后面，其他都不可用时仍会用（0 = 不限）')),
       h('td', {}, h('button', {
         class: 'btn no fleet-sm', type: 'button', text: '删', title: '删除此规则',
         onclick: () => { capsList.splice(idx, 1); capsDirty = true; renderCaps(); },
       }))
-    ));
+      );
+    });
 
     capsBox.replaceChildren(h('div', { class: 'mcp-card skp-card' },
-      modelDatalist,
       h('div', { class: 'mcp-h' },
         h('b', { text: '并发上限' }),
         h('span', { class: 'skp-tag', text: `${capsList.length} 条规则` }),
