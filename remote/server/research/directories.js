@@ -224,7 +224,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
       const recordsHash=expectedInputs.length?crypto.createHash('sha256').update(expectedInputs.join('|')).digest('hex'):'';
       const savedHash=savedInputs.length?crypto.createHash('sha256').update(savedInputs.join('|')).digest('hex'):'';
       const sessionCount=new Set(archived.map(x=>x.session)).size;
-      return {id,project,machine:d.machine,path:d.path,source:d.source||'',branch:d.branch||'',...(saved||{}),status:saved?.status||'pending',revision:saved?.revision||0,
+      return {id,project,machine:d.machine,path:d.path,source:d.source||'',branch:d.branch||'',archived:Boolean(d.archived),...(saved||{}),status:saved?.status||'pending',revision:saved?.revision||0,
         body:saved?.body||null,documents:documents.length,sessions:sessionCount,
         recordsHash,savedHash,
         updated:saved?.updated||null,changed:!!saved&&recordsHash!==savedHash,
@@ -555,8 +555,8 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
       '输入 1：全部项目列表：',
       JSON.stringify(cat.map(p=>({id:p.id,name:p.name,dirCount:(p.directories||[]).length}))),
       '',
-      `输入 2：项目「${curProj.name}」的目录总结：`,
-      JSON.stringify(dirWithBody.map(d=>({machine:d.machine,path:d.path,branch:d.branch,overview:d.body.overview,work:(d.body.work||[]).map(w=>({title:w.title,results:w.results,outputs:w.outputs,questions:w.questions}))}))),
+      `输入 2：项目「${curProj.name}」的目录总结（含已归档历史 Worktree 摘要，不丢历史脉络）：`,
+      JSON.stringify(dirWithBody.map(d=>({machine:d.machine,path:d.path,branch:d.branch,...(d.archived?{archived:true}:{}),overview:d.body.overview,work:(d.body.work||[]).map(w=>({title:w.title,results:w.results,outputs:w.outputs,questions:w.questions}))}))),
       '',
       '输入 3：现有相关记忆：',
       JSON.stringify(memories.map(m=>({scope:m.scope,name:m.name,body:String(m.body||'').slice(0,280)}))),

@@ -27,6 +27,8 @@ function createReview({vault,pilots,listProjects=()=>[],saveProject=null}){
     CREATE TABLE IF NOT EXISTS research_dismissed_directories(id TEXT PRIMARY KEY,project TEXT NOT NULL,machine TEXT NOT NULL,path TEXT NOT NULL,created INTEGER NOT NULL);`);
   if(!db.prepare('PRAGMA table_info(research_project_directories)').all().some(c=>c.name==='branch'))
     db.exec("ALTER TABLE research_project_directories ADD COLUMN branch TEXT NOT NULL DEFAULT ''");
+  if(!db.prepare('PRAGMA table_info(research_project_directories)').all().some(c=>c.name==='archived'))
+    db.exec("ALTER TABLE research_project_directories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
   const hasTable=name=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
   const raw=id=>db.prepare('SELECT * FROM research_review_items WHERE id=?').get(id);
   const decode=r=>({...r,body:JSON.parse(r.body),origins:JSON.parse(r.origins),canUndo:!!db.prepare('SELECT 1 FROM research_review_history WHERE item=? AND undone=0 LIMIT 1').get(r.id)});
@@ -89,6 +91,38 @@ function createReview({vault,pilots,listProjects=()=>[],saveProject=null}){
       }
     }
     return {id:targetId,project,machine:target.machine,path:target.path,removed:true};
+  }
+  function archiveDirectory({project,id,machine,path:dirPath,archived=true}){
+    const cat=catalog().find(p=>p.id===project);
+    if(!cat)throw Error('找不到项目');
+    const target=(cat.directories||[]).find(d=>{
+      const dId=hash(project+'\0'+d.machine+'\0'+canonical(d.path));
+      return (id&&dId===id)||(machine&&dirPath&&d.machine===machine&&canonical(d.path)===canonical(dirPath));
+    });
+    if(!target)throw Error('找不到目标项目目录');
+    const targetId=hash(project+'\0'+target.machine+'\0'+canonical(target.path));
+    const flag=archived?1:0;
+    db.prepare(`INSERT INTO research_project_directories(id,project,machine,path,source,branch,archived) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET archived=excluded.archived`)
+      .run(targetId,project,target.machine,norm(target.path),target.source||'历史工作目录',target.branch||'',flag);
+    if(saveProject){
+      const p=listProjects().find(x=>x.id===project);
+      if(p&&Array.isArray(p.workspaces)){
+        if(flag===1){
+          const nextWs=p.workspaces.filter(w=>!(w.machine===target.machine&&canonical(w.path)===canonical(target.path)));
+          if(nextWs.length!==p.workspaces.length){
+            try{saveProject({id:p.id,name:p.name,workspaces:nextWs});}catch{}
+          }
+        }else{
+          const ex=p.workspaces.find(w=>w.machine===target.machine&&canonical(w.path)===canonical(target.path));
+          if(!ex){
+            const nextWs=[...p.workspaces,{machine:target.machine,path:target.path,mode:'rw',tag:target.source==='Git Worktree'?'code':'',branch:target.branch||''}];
+            try{saveProject({id:p.id,name:p.name,workspaces:nextWs});}catch{}
+          }
+        }
+      }
+    }
+    return {id:targetId,project,machine:target.machine,path:target.path,archived:flag===1};
   }
   function seed(){
     if(!saveProject)return;
@@ -170,7 +204,7 @@ function createReview({vault,pilots,listProjects=()=>[],saveProject=null}){
     for(const p of [...listProjects()]){
       if(!String(p.id||'').startsWith('proj_'))continue;
       if(p.workspacesLocked===true)continue;
-      const dirs=db.prepare('SELECT machine,path,source,branch FROM research_project_directories WHERE project=? ORDER BY machine,path').all(p.id);
+      const dirs=db.prepare('SELECT machine,path,source,branch,archived FROM research_project_directories WHERE project=? AND COALESCE(archived,0)=0 ORDER BY machine,path').all(p.id);
       if(!dirs.length)continue;
       const curWs=Array.isArray(p.workspaces)?[...p.workspaces]:[];
       let changed=false;
@@ -187,11 +221,12 @@ function createReview({vault,pilots,listProjects=()=>[],saveProject=null}){
     }
   }
   function catalog(){return listProjects().map(p=>{
-    const dirs=db.prepare('SELECT machine,path,source,branch FROM research_project_directories WHERE project=? ORDER BY machine,path').all(p.id)
-      .filter(d=>!isDismissed(p.id,d.machine,d.path));
-    for(const w of p.workspaces||[])if(!isDismissed(p.id,w.machine,w.path)&&!dirs.some(d=>d.machine===w.machine&&canonical(d.path)===canonical(w.path)))dirs.push({machine:w.machine,path:w.path,source:'项目工作区',branch:w.branch||''});
+    const dirs=db.prepare('SELECT machine,path,source,branch,archived FROM research_project_directories WHERE project=? ORDER BY machine,path').all(p.id)
+      .filter(d=>!isDismissed(p.id,d.machine,d.path))
+      .map(d=>({...d,archived:Boolean(d.archived)}));
+    for(const w of p.workspaces||[])if(!isDismissed(p.id,w.machine,w.path)&&!dirs.some(d=>d.machine===w.machine&&canonical(d.path)===canonical(w.path)))dirs.push({machine:w.machine,path:w.path,source:'项目工作区',branch:w.branch||'',archived:false});
     for(const row of db.prepare('SELECT origins FROM research_review_items WHERE project=?').all(p.id))for(const o of JSON.parse(row.origins))
-      if(o.machine&&o.path&&!isDismissed(p.id,o.machine,o.path)&&!dirs.some(d=>d.machine===o.machine&&canonical(d.path)===canonical(o.path)))dirs.push({machine:o.machine,path:o.path,source:'工作事项目录',branch:''});
+      if(o.machine&&o.path&&!isDismissed(p.id,o.machine,o.path)&&!dirs.some(d=>d.machine===o.machine&&canonical(d.path)===canonical(o.path)))dirs.push({machine:o.machine,path:o.path,source:'工作事项目录',branch:'',archived:false});
     const counts={pending:0,confirmed:0,ignored:0,merged:0};
     for(const r of db.prepare('SELECT status,count(*) n FROM research_review_items WHERE project=? GROUP BY status').all(p.id))counts[r.status]=r.n;
     return{id:p.id,name:p.name,directories:dirs,counts};
@@ -250,6 +285,6 @@ function createReview({vault,pilots,listProjects=()=>[],saveProject=null}){
       write(r,next);return[get(r.id)];
     });
   }
-  return{seed,catalog,items,get,change,directory,addDirectory,removeDirectory,isDismissed};
+  return{seed,catalog,items,get,change,directory,addDirectory,removeDirectory,archiveDirectory,isDismissed};
 }
 module.exports={createReview};

@@ -156,6 +156,12 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
         const body=JSON.parse(await readBody(req,300*1024));checkProject(body.project);const item=directories.change(body);
         audit('research-directory',body.action,body.id);json(res,200,{ok:true,item});return true;
       }
+      if(url.pathname==='/api/research/directory/archive'){
+        const body=JSON.parse(await readBody(req,16*1024));checkProject(body.project);
+        const item=review.archiveDirectory({project:body.project,id:body.id,machine:body.machine,path:body.path,archived:body.archived!==false});
+        audit('research-dir-archive',body.project,item.path,item.archived?'archive':'unarchive');
+        json(res,200,{ok:true,item});return true;
+      }
       if(url.pathname==='/api/research/directory/summarize'){
         const body=JSON.parse(await readBody(req,64*1024));checkProject(body.project);
         const item=await directories.summarize(body);

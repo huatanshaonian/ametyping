@@ -298,6 +298,19 @@ export function directoryPanel(onChanged=()=>{}){
   }
 
   // Render a compact graph node card (used in Graph Mode for both Hub roots and Child worktree nodes)
+  async function toggleArchive(item, archived){
+    say.textContent=archived?`正在归档历史目录 ${item.path}…`:`正在取消归档 ${item.path}…`;
+    const r=await post('/api/research/directory/archive',{project,id:item.id,machine:item.machine,path:item.path,archived});
+    if(r&&r.ok){
+      say.textContent=archived?`已归档历史目录：${item.path}（已移出活跃围栏，历史总结已保留）`:`已恢复目录到活跃列表：${item.path}`;
+      await mesh.load();
+      await load(project);
+      onChanged();
+    }else{
+      say.textContent=(r&&r.msg)||'操作失败';
+    }
+  }
+
   function renderGraphNode(item,allItems,{parentItem=null,childItems=[]}={}){
     const b=item.body;
     const isHub=childItems.length>0;
@@ -370,6 +383,7 @@ export function directoryPanel(onChanged=()=>{}){
         h('button',{class:'btn',type:'button',text:'编辑备注',onclick:async()=>{await openNoteDialog(item.machine,item.path);await mesh.load();render();}}),
         h('button',{class:'btn',text:'查看目录',onclick:()=>openExplorer(item.machine,item.path)}),
         aiBtn,
+        h('button',{class:'btn',title:'移出活跃围栏并折叠进历史归档（保留目录总结继续参与项目总览）',text:'归档历史',onclick:(e)=>{e.stopPropagation();toggleArchive(item,true);}}),
         h('button',{class:'btn',title:'从当前项目中移除此目录',text:'删除目录',onclick:(e)=>{e.stopPropagation();openDeleteDialog(item);}})
       ),
       isExp?renderCachedTree(snap):null
@@ -452,6 +466,7 @@ export function directoryPanel(onChanged=()=>{}){
         h('code',{text:item.path}),
         h('button',{class:'btn',text:'查看目录',onclick:()=>openExplorer(item.machine,item.path)}),
         aiBtn,
+        h('button',{class:'btn',text:item.archived?'取消归档':'归档历史',onclick:()=>toggleArchive(item,!item.archived)}),
         h('button',{class:'btn',text:'删除目录',onclick:()=>openDeleteDialog(item)})
       ),
       h('small',{text:item.sessions+' 份会话 · '+item.documents+' 份已归集资料'+(item.changed?' · 有新资料待更新':'')}),
@@ -464,12 +479,49 @@ export function directoryPanel(onChanged=()=>{}){
         h('p',{text:'目录工作总结待整理（可点击上方「生成总结」自动抽取）。'}));
   }
 
+  let archivedFoldOpen=false;
+
+  function renderArchivedSection(archivedItems,allItems){
+    if(!archivedItems.length)return null;
+    const toggleBtn=h('button',{
+      class:'rd-arch-toggle',
+      type:'button',
+      text:`${archivedFoldOpen?'▾':'▸'} 历史已归档目录 / Worktree（${archivedItems.length} 个，已移出活跃围栏，历史总结仍参与项目总览）`,
+      onclick:()=>{archivedFoldOpen=!archivedFoldOpen;render();},
+    });
+    if(!archivedFoldOpen)return h('section',{class:'rd-arch-sec'},toggleBtn);
+    const cards=archivedItems.map(item=>{
+      const b=item.body;
+      const aiBtn=h('button',{class:'btn',text:b?'重总结':'生成总结',onclick:()=>aiSummarize(item,aiBtn)});
+      return h('div',{class:'rd-arch-card'},
+        h('div',{class:'rd-arch-head'},
+          h('span',{class:'pm-badge paused',text:'已归档'}),
+          h('b',{text:item.machine}),
+          h('code',{text:item.path}),
+          item.branch?h('span',{class:'xtag',text:'分支: '+item.branch}):null,
+          h('small',{class:'ghint',text:`${item.sessions||0} 份对话`})
+        ),
+        b&&b.overview?h('p',{class:'rd-overview-clamp',text:b.overview,onclick:()=>openDetail(item,allItems,null,[])}):h('p',{class:'rd-overview rd-empty-hint',text:'尚未生成历史总结（可点「生成总结」从 NAS 归档对话中抽取）。'}),
+        h('div',{class:'pr-toolbar rd-node-actions'},
+          b?h('button',{class:'btn go',text:`查看详情 (${b.work.length}条主线)`,onclick:()=>openDetail(item,allItems,null,[])}):null,
+          aiBtn,
+          h('button',{class:'btn',text:'取消归档',onclick:()=>toggleArchive(item,false)}),
+          h('button',{class:'btn no',text:'删除目录',onclick:()=>openDeleteDialog(item)})
+        )
+      );
+    });
+    return h('section',{class:'rd-arch-sec'},toggleBtn,h('div',{class:'rd-arch-list'},...cards));
+  }
+
   function render(){
     const items=lastItems;
-    const machCount=new Set(items.map(x=>x.machine)).size;
-    const totalSess=items.reduce((s,x)=>s+(x.sessions||0),0);
+    const activeItems=items.filter(x=>!x.archived);
+    const archivedItems=items.filter(x=>x.archived);
+    const machCount=new Set(activeItems.map(x=>x.machine)).size;
+    const totalSess=activeItems.reduce((s,x)=>s+(x.sessions||0),0);
+    const archSuffix=archivedItems.length?` · ${archivedItems.length} 个历史已归档`:'';
     const bar=h('div',{class:'rd-view-bar'},
-      h('span',{class:'rd-view-summary',text:`跨机拓扑总览：${machCount} 台电脑 · ${items.length} 个目录/分支 · 累计 ${totalSess} 份对话（点击节点「查看详情」或摘要文字可展开完整结果与原文依据）`}),
+      h('span',{class:'rd-view-summary',text:`跨机拓扑总览：${machCount} 台电脑 · ${activeItems.length} 个活跃目录/分支 · 累计 ${totalSess} 份对话${archSuffix}（点击节点「查看详情」或摘要文字可展开完整结果与原文依据）`}),
       h('div',{class:'rd-view-btns'},
         h('button',{class:'btn go',type:'button',text:'＋ 添加目录',onclick:openAddDialog}),
         h('button',{class:'btn '+(viewMode==='graph'?'go':''),type:'button',text:'结构拓扑图',onclick:()=>{viewMode='graph';render();}}),
@@ -479,7 +531,10 @@ export function directoryPanel(onChanged=()=>{}){
     root.replaceChildren(...[
       say,
       project?bar:null,
-      viewMode==='graph'?renderGraphView(items):h('div',{},...items.map(renderListCard)),
+      activeItems.length
+        ?(viewMode==='graph'?renderGraphView(activeItems):h('div',{},...activeItems.map(renderListCard)))
+        :(project?h('div',{class:'pm-empty',text:'当前没有活跃目录（可在下方展开历史已归档目录，或点上方「＋ 添加目录」）。'}):null),
+      renderArchivedSection(archivedItems,items),
     ].filter(Boolean));
   }
 
