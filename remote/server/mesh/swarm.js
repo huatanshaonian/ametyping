@@ -5,6 +5,7 @@ const path = require('path');
 const { formatWakePrompt } = require('../mesh-board');
 const { normalizeRoleAlias } = require('../mesh-repair');
 const { judgeL3Stall } = require('../mesh-auto-judge');
+const { resolveConcurrencyCaps, projectCapHit, capLabel } = require('../mesh-model-router');
 const {
   MAX_INBOX,
   TOOLS,
@@ -153,25 +154,24 @@ function createMeshSwarm(ctx) {
     return { ok: true, delivered: true, msg: isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : '已直接注入目标会话终端' };
   }
 
-  function projectHarnessCounts(proj) {
-    const counts = {};
-    if (!proj || !Array.isArray(proj.nodes)) return counts;
+  // Unfinished (not done, not archived) nodes of one project, by harness and by harness|model
+  function projectModelCounts(proj) {
+    const byHarness = {};
+    const byCandidate = {};
+    if (!proj || !Array.isArray(proj.nodes)) return { byHarness, byCandidate };
     for (const n of proj.nodes) {
       if (!n || n.archived || n.reviewStatus === 'done') continue;
       const h = String(n.tool || '').trim();
       if (!h) continue;
-      counts[h] = (counts[h] || 0) + 1;
+      byHarness[h] = (byHarness[h] || 0) + 1;
+      const ck = `${h}|${String(n.model || '').trim()}`;
+      byCandidate[ck] = (byCandidate[ck] || 0) + 1;
     }
-    return counts;
+    return { byHarness, byCandidate };
   }
 
-  function getMaxPerHarness() {
-    const cfg = ctx.watchdog ? ctx.watchdog.getConfig() : {};
-    const claudeCap = Number(cfg.maxClaudePerProject);
-    const out = {};
-    if (Number.isFinite(claudeCap) && claudeCap > 0) out.claude = claudeCap;
-    else if (cfg.maxClaudePerProject === undefined) out.claude = 2;
-    return out;
+  function getConcurrencyCaps() {
+    return resolveConcurrencyCaps(ctx.watchdog ? ctx.watchdog.getConfig() : {});
   }
 
   function activeModelCounts() {
@@ -223,8 +223,8 @@ function createMeshSwarm(ctx) {
           exclude,
           activeCounts: activeModelCounts(),
           availableHarnesses: availHarnesses.length ? availHarnesses : null,
-          projectHarnessCounts: projectHarnessCounts(proj),
-          maxPerHarness: getMaxPerHarness(),
+          projectCounts: projectModelCounts(proj),
+          concurrencyCaps: getConcurrencyCaps(),
         });
         if (!pick.ok || !pick.candidate) break;
         const fb = pick.candidate;
@@ -1258,8 +1258,8 @@ function createMeshSwarm(ctx) {
           exclude,
           activeCounts: activeModelCounts(),
           availableHarnesses: availHarnesses.length ? availHarnesses : null,
-          projectHarnessCounts: projectHarnessCounts(proj),
-          maxPerHarness: getMaxPerHarness(),
+          projectCounts: projectModelCounts(proj),
+          concurrencyCaps: getConcurrencyCaps(),
         });
         if (!pick.ok || !pick.candidate) {
           lastErr = pick.msg || lastErr || `模型池「${effectivePool}」无可用候选`;
@@ -1364,16 +1364,12 @@ function createMeshSwarm(ctx) {
         };
       }
     }
-    const maxCaps = getMaxPerHarness();
-    const toolCap = Number(maxCaps[explicitTool]);
-    if (Number.isFinite(toolCap) && toolCap > 0) {
-      const curProjCounts = projectHarnessCounts(proj);
-      if ((curProjCounts[explicitTool] || 0) >= toolCap) {
-        return {
-          ok: false,
-          msg: `当前项目活跃 ${explicitTool} 成员已达上限（${toolCap} 个），请改用 pool 自动分流到其他 Harness（如 agy），或在「Skill 与协同 › 全局模型池」中调高上限`,
-        };
-      }
+    const capHit = projectCapHit(getConcurrencyCaps(), explicitTool, cleanModel, projectModelCounts(proj));
+    if (capHit) {
+      return {
+        ok: false,
+        msg: `当前项目未完成的 ${capLabel(capHit.rule)} 成员已达上限（${capHit.rule.projectMax} 个），请改用 pool 自动分流到其他 Harness（如 agy），或在「AI 与额度 › 全局模型池 › 并发上限」中调高上限`,
+      };
     }
     const fullPrompt = buildFullPrompt('');
 

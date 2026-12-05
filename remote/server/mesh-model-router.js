@@ -71,6 +71,78 @@ function candidateKey(harness, model = '') {
   return `${String(harness || '').trim()}|${String(model || '').trim()}`;
 }
 
+// Concurrency caps (mesh-config.json `concurrencyCaps`), one rule per harness or harness+model:
+//   { harness, model: '' (= every model of the harness), projectMax, globalSoft }
+//   projectMax: hard cap on unfinished nodes of one project (0 = no cap) -- candidates over it are skipped
+//   globalSoft: soft cap on running nodes across all projects (0 = no cap) -- under it the candidate keeps its
+//               configured order (no load spreading); over it, it falls behind the others but stays usable
+const CAP_LIMIT = 100;
+const DEFAULT_CONCURRENCY_CAPS = [
+  { harness: 'claude', model: '', projectMax: 2, globalSoft: 0 },
+  { harness: 'agy', model: '', projectMax: 0, globalSoft: 10 },
+];
+
+function capInt(v) {
+  const n = Math.trunc(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.min(CAP_LIMIT, n) : 0;
+}
+
+function normalizeConcurrencyCaps(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const r of raw) {
+    if (!r || typeof r !== 'object') continue;
+    const harness = String(r.harness || '').trim().toLowerCase().slice(0, 40);
+    if (!harness) continue;
+    const model = String(r.model || '').trim().slice(0, 120);
+    const key = `${harness}|${model.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ harness, model, projectMax: capInt(r.projectMax), globalSoft: capInt(r.globalSoft) });
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+// Rules in effect for a mesh config: `concurrencyCaps` when set; otherwise the defaults, with the older
+// `maxClaudePerProject` setting (0 = no cap) carried into the claude rule.
+function resolveConcurrencyCaps(cfg = {}) {
+  const explicit = normalizeConcurrencyCaps(cfg && cfg.concurrencyCaps);
+  if (explicit) return explicit;
+  const caps = DEFAULT_CONCURRENCY_CAPS.map((c) => ({ ...c }));
+  if (cfg && cfg.maxClaudePerProject !== undefined) caps[0].projectMax = capInt(cfg.maxClaudePerProject);
+  return caps;
+}
+
+function capsFor(caps, harness, model = '') {
+  const h = String(harness || '').trim().toLowerCase();
+  const m = String(model || '').trim().toLowerCase();
+  return (Array.isArray(caps) ? caps : []).filter((r) => r.harness === h && (!r.model || r.model.toLowerCase() === m));
+}
+
+// counts: { byHarness: { claude: 2 }, byCandidate: { 'claude|opus': 1 } } (keys compared case-insensitively)
+function capCount(rule, counts) {
+  const src = rule.model ? (counts && counts.byCandidate) : (counts && counts.byHarness);
+  if (!src || typeof src !== 'object') return 0;
+  const want = rule.model ? `${rule.harness}|${rule.model.toLowerCase()}` : rule.harness;
+  let n = 0;
+  for (const [k, v] of Object.entries(src)) if (String(k).toLowerCase() === want) n += Number(v) || 0;
+  return n;
+}
+
+// First hard (per-project) rule the candidate would exceed, or null.
+function projectCapHit(caps, harness, model, projectCounts) {
+  for (const r of capsFor(caps, harness, model)) {
+    if (r.projectMax > 0 && capCount(r, projectCounts) >= r.projectMax) return { rule: r, count: capCount(r, projectCounts) };
+  }
+  return null;
+}
+
+function capLabel(rule) {
+  return rule.model ? `${rule.harness}:${rule.model}` : rule.harness;
+}
+
 function createModelRouter({
   dataDir,
   getMagpie = () => null,
@@ -657,7 +729,7 @@ function createModelRouter({
     return { ok: true, cleared: harness };
   }
 
-  function selectCandidate(poolName, { exclude = [], activeCounts = null, availableHarnesses = null, projectHarnessCounts = null, maxPerHarness = null } = {}) {
+  function selectCandidate(poolName, { exclude = [], activeCounts = null, availableHarnesses = null, projectCounts = null, concurrencyCaps = null } = {}) {
     const pools = loadPools();
     const list = pools[poolName];
     if (!Array.isArray(list) || !list.length) {
@@ -670,17 +742,15 @@ function createModelRouter({
     const mpStatus = mergedQuotaStatus(null);
     const byHarness = (activeCounts && activeCounts.byHarness) || {};
     const byCandidate = (activeCounts && activeCounts.byCandidate) || {};
-    const projHarness = (projectHarnessCounts && typeof projectHarnessCounts === 'object') ? projectHarnessCounts : {};
-    const caps = (maxPerHarness && typeof maxPerHarness === 'object') ? maxPerHarness : {};
+    const caps = normalizeConcurrencyCaps(concurrencyCaps) || DEFAULT_CONCURRENCY_CAPS.filter((c) => c.globalSoft > 0);
+    const globalCounts = { byHarness, byCandidate };
 
-    const AGY_HIGH_CONCURRENCY = 10;
     const viable = [];
     list.forEach((cand, idx) => {
       const key = candidateKey(cand.harness, cand.model);
       if (excludeSet.has(key) || excludeSet.has(cand.harness)) return;
       if (availSet && !availSet.has(String(cand.harness || '').toLowerCase())) return;
-      const cap = Number(caps[cand.harness]);
-      if (Number.isFinite(cap) && cap > 0 && (projHarness[cand.harness] || 0) >= cap) return;
+      if (projectCounts && projectCapHit(caps, cand.harness, cand.model, projectCounts)) return;
       const evalRes = evaluateCandidate(cand, mpStatus);
       if (!evalRes.healthy) {
         if (evalRes.status === 'exhausted') maybeNotifyResetCardNeeded(cand.harness, 'exhausted');
@@ -689,10 +759,12 @@ function createModelRouter({
       if (evalRes.lowQuota) maybeNotifyResetCardNeeded(cand.harness, 'low_quota');
       const boostInfo = evalRes.lowQuota ? null : getActiveBoostFor(cand.harness, poolName, now());
       const hLoad = byHarness[cand.harness] || 0;
-      const isAgy = cand.harness === 'agy';
-      // AGY supports high concurrency (up to 10 total) before spilling over to Codex/Claude Code
-      const overflowTier = isAgy ? (hLoad >= AGY_HIGH_CONCURRENCY ? 1 : 0) : 0;
-      const spreadLoad = isAgy ? 0 : hLoad;
+      // A candidate with a global soft cap keeps its configured order until the cap is reached, then spills
+      // behind the others; one without is spread by current load
+      const softRules = capsFor(caps, cand.harness, cand.model).filter((r) => r.globalSoft > 0);
+      const softManaged = softRules.length > 0;
+      const overflowTier = softRules.some((r) => capCount(r, globalCounts) >= r.globalSoft) ? 1 : 0;
+      const spreadLoad = softManaged ? 0 : hLoad;
       viable.push({
         cand,
         evalRes: boostInfo ? { ...evalRes, boosted: true, boostInfo: boostInfo.reason } : evalRes,
@@ -703,7 +775,7 @@ function createModelRouter({
         expiringScore: evalRes.expiringScore || 0,
         overflowTier,
         harnessLoad: spreadLoad,
-        candLoad: isAgy ? 0 : (byCandidate[key] || 0),
+        candLoad: softManaged ? 0 : (byCandidate[key] || 0),
       });
     });
 
@@ -711,8 +783,8 @@ function createModelRouter({
       // Tier 1: non-low-quota (>=10%) before low-quota (<10%)
       // Tier 1.5: active reset-card lead window or explicit time-limited boost
       // Tier 2: expiring-first whitelisted candidates (e.g. Codex nearing reset with >=25% left)
-      // Tier 3: non-overflowing candidates (AGY < 10 stays in priority order before spilling to Codex/Claude)
-      // Tier 4: spread load across non-AGY harnesses, then configured priority order
+      // Tier 3: candidates under their global soft cap before those over it (e.g. AGY < 10 stays in order)
+      // Tier 4: spread load across harnesses without a soft cap, then configured priority order
       viable.sort((a, b) =>
         (a.lowTier - b.lowTier) ||
         (a.boostTier - b.boostTier) ||
@@ -794,4 +866,9 @@ function createModelRouter({
 
 module.exports = {
   createModelRouter,
+  DEFAULT_CONCURRENCY_CAPS,
+  normalizeConcurrencyCaps,
+  resolveConcurrencyCaps,
+  projectCapHit,
+  capLabel,
 };

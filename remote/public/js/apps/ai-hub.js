@@ -72,16 +72,9 @@ function createGlobalPoolsSection() {
   let loadSeq = 0;
   let probeHarness = 'agy';
 
-  const claudeCapInput = h('input', {
-    class: 'field',
-    type: 'number',
-    min: '0',
-    max: '20',
-    step: '1',
-    value: '2',
-    style: 'width:54px;margin:0 4px',
-    'aria-label': '单项目 Claude Code 上限',
-  });
+  const capsBox = h('div', { class: 'skp-caps' });
+  let capsList = [];
+  let capsDirty = false;
 
   const say = (t, isBad = false) => {
     msg.textContent = t || '';
@@ -175,6 +168,97 @@ function createGlobalPoolsSection() {
     return keys;
   }
 
+  // Concurrency caps (mesh-config.json concurrencyCaps): one rule per harness or harness+model
+  function renderCaps() {
+    const models = new Set();
+    for (const list of Object.values(poolsMap)) for (const c of list || []) if (c.model) models.add(c.model);
+    const modelDatalist = h('datalist', { id: 'aihub-cap-model-list' }, ...[...models].sort().map((m) => h('option', { value: m })));
+
+    const saveBtn = h('button', {
+      class: 'btn go fleet-sm',
+      type: 'button',
+      text: capsDirty ? '保存并发上限 *' : '保存并发上限',
+      onclick: async () => {
+        const clean = capsList
+          .map((r) => ({
+            harness: String(r.harness || '').trim().toLowerCase(),
+            model: String(r.model || '').trim(),
+            projectMax: Math.max(0, Math.min(100, Math.trunc(Number(r.projectMax) || 0))),
+            globalSoft: Math.max(0, Math.min(100, Math.trunc(Number(r.globalSoft) || 0))),
+          }))
+          .filter((r) => r.harness);
+        const keys = clean.map((r) => `${r.harness}|${r.model.toLowerCase()}`);
+        const dup = keys.find((k, i) => keys.indexOf(k) !== i);
+        if (dup) { say(`并发上限里有重复规则：${dup.replace('|', ':').replace(/:$/, '（全部模型）')}`, true); return; }
+        say('正在保存并发上限…');
+        const r = await mesh.saveConfig({ concurrencyCaps: clean });
+        if (destroyed) return;
+        if (!r || !r.ok) { say((r && r.msg) || '保存并发上限失败', true); return; }
+        capsList = (r.concurrencyCaps || clean).map((x) => ({ ...x }));
+        capsDirty = false;
+        say(`已保存 ${capsList.length} 条并发上限规则`);
+        renderCaps();
+      },
+    });
+    const markDirty = () => {
+      if (!capsDirty) { capsDirty = true; saveBtn.textContent = '保存并发上限 *'; }
+    };
+    const numIn = (r, key, title) => h('input', {
+      class: 'field',
+      type: 'number',
+      min: '0',
+      max: '100',
+      step: '1',
+      value: String(r[key] || 0),
+      title,
+      style: 'width:64px',
+      oninput: (e) => { r[key] = e.target.value; markDirty(); },
+    });
+
+    const rows = capsList.map((r, idx) => h('tr', {},
+      h('td', {}, h('input', {
+        class: 'field', type: 'text', list: 'aihub-harness-list', value: r.harness || '', placeholder: 'harness', style: 'width:92px',
+        oninput: (e) => { r.harness = e.target.value; markDirty(); },
+      })),
+      h('td', {}, h('input', {
+        class: 'field', type: 'text', list: 'aihub-cap-model-list', value: r.model || '', placeholder: '空 = 该 harness 全部模型', style: 'min-width:180px;width:100%',
+        oninput: (e) => { r.model = e.target.value; markDirty(); },
+      })),
+      h('td', {}, numIn(r, 'projectMax', '单个项目里未完成的节点数达到此值后，不再派给它（0 = 不限）')),
+      h('td', {}, numIn(r, 'globalSoft', '所有项目里运行中的节点数达到此值后，排到其他候选后面，其他都不可用时仍会用（0 = 不限）')),
+      h('td', {}, h('button', {
+        class: 'btn no fleet-sm', type: 'button', text: '删', title: '删除此规则',
+        onclick: () => { capsList.splice(idx, 1); capsDirty = true; renderCaps(); },
+      }))
+    ));
+
+    capsBox.replaceChildren(h('div', { class: 'mcp-card skp-card' },
+      modelDatalist,
+      h('div', { class: 'mcp-h' },
+        h('b', { text: '并发上限' }),
+        h('span', { class: 'skp-tag', text: `${capsList.length} 条规则` }),
+        h('span', { style: 'margin-left:auto;display:inline-flex;gap:4px' },
+          h('button', {
+            class: 'btn fleet-sm', type: 'button', text: '＋ 添加规则',
+            onclick: () => { capsList.push({ harness: 'codex', model: '', projectMax: 0, globalSoft: 0 }); capsDirty = true; renderCaps(); },
+          }),
+          saveBtn)
+      ),
+      h('p', { class: 'ghint', text: '单项目硬上限：一个项目里未完成（含空闲、阻塞）的节点数到上限后不再派给它，显式指定 tool 也会被拒。全局软上限：所有项目里运行中的节点数到上限前按模型池顺位优先、不参与负载分摊；到上限后排到其他候选后面，其他都不可用时仍会用。没有软上限的候选按当前负载分摊。模型留空表示该 harness 的全部模型；同一候选命中多条规则时每条都要满足。0 = 不限。' }),
+      rows.length
+        ? h('table', { class: 'mcp-t skp-pool-t' },
+            h('thead', {}, h('tr', {},
+              h('th', { text: 'Harness' }),
+              h('th', { text: '模型 (Model)' }),
+              h('th', { style: 'white-space:nowrap', text: '单项目硬上限' }),
+              h('th', { style: 'white-space:nowrap', text: '全局软上限' }),
+              h('th', { text: '操作' })
+            )),
+            h('tbody', {}, ...rows))
+        : h('p', { class: 'ghint', text: '暂无并发上限规则：所有候选都按当前负载分摊，不限数量。' })
+    ));
+  }
+
   function renderPools() {
     const poolNames = sortedPoolNames();
     const harnessesInPools = new Set(['claude', 'agy', 'codex', 'opencode', 'kiro']);
@@ -252,25 +336,9 @@ function createGlobalPoolsSection() {
           syncJsonArea();
         },
       }),
-      h('span', { style: 'display:inline-flex;align-items:center;gap:4px;margin-left:4px' },
-        h('small', { text: '单项目 Claude 上限(0=不限):' }),
-        claudeCapInput,
-        h('button', {
-          class: 'btn',
-          type: 'button',
-          text: '保存上限',
-          onclick: async () => {
-            const val = Math.max(0, Math.min(20, Math.trunc(Number(claudeCapInput.value) || 0)));
-            claudeCapInput.value = String(val);
-            const r = await mesh.saveConfig({ maxClaudePerProject: val });
-            if (destroyed) return;
-            if (r && r.ok) say(val === 0 ? '已关闭单项目 Claude Code 数量上限' : `已保存：单项目最多 ${val} 个活跃 Claude Code 成员`);
-            else say((r && r.msg) || '保存上限失败', true);
-          },
-        })
-      ),
       h('button', { class: 'btn', type: 'button', text: '刷新', disabled: loading, onclick: load })
     );
+    renderCaps();
 
     if (loading && !poolNames.length) {
       cardsBox.replaceChildren(h('p', { class: 'ghint', text: '正在加载全局模型能力池…' }));
@@ -503,6 +571,7 @@ function createGlobalPoolsSection() {
     harnessDatalist,
     toolbarBox,
     msg,
+    capsBox,
     cardsBox,
     jsonDetails
   );
@@ -518,8 +587,8 @@ function createGlobalPoolsSection() {
     ]);
     if (destroyed || seq !== loadSeq) return;
     loading = false;
-    if (cfgRes && cfgRes.ok && cfgRes.config && cfgRes.config.maxClaudePerProject !== undefined) {
-      claudeCapInput.value = String(cfgRes.config.maxClaudePerProject);
+    if (cfgRes && cfgRes.ok && Array.isArray(cfgRes.concurrencyCaps) && !capsDirty) {
+      capsList = cfgRes.concurrencyCaps.map((x) => ({ ...x }));
     }
     if (!r || !r.ok || !r.pools) {
       say((r && r.msg) || '读取全局模型池失败', true);

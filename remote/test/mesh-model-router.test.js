@@ -471,3 +471,73 @@ describe('mesh Swarm Phase 2 integration (roles + model pool fallback + HTTP API
     }
   });
 });
+
+describe('mesh concurrency caps (harness / harness+model, project hard + global soft)', () => {
+  const { resolveConcurrencyCaps, normalizeConcurrencyCaps, projectCapHit } = require('../server/mesh-model-router');
+
+  it('resolves defaults, carries the old maxClaudePerProject, and normalizes rules', () => {
+    assert.deepEqual(resolveConcurrencyCaps({}).map((r) => [r.harness, r.projectMax, r.globalSoft]), [['claude', 2, 0], ['agy', 0, 10]]);
+    assert.equal(resolveConcurrencyCaps({ maxClaudePerProject: 0 })[0].projectMax, 0);
+    assert.equal(resolveConcurrencyCaps({ maxClaudePerProject: 4 })[0].projectMax, 4);
+    assert.deepEqual(resolveConcurrencyCaps({ concurrencyCaps: [] }), []);
+    const norm = normalizeConcurrencyCaps([
+      { harness: ' Codex ', model: 'gpt-6.2-terra', projectMax: '3', globalSoft: -1 },
+      { harness: 'codex', model: 'GPT-6.2-TERRA', projectMax: 9 },
+      { harness: '', model: 'x' },
+    ]);
+    assert.deepEqual(norm, [{ harness: 'codex', model: 'gpt-6.2-terra', projectMax: 3, globalSoft: 0 }]);
+    assert.equal(normalizeConcurrencyCaps('nope'), null);
+  });
+
+  it('project hard caps match harness-wide and per-model rules', () => {
+    const caps = [
+      { harness: 'claude', model: '', projectMax: 2, globalSoft: 0 },
+      { harness: 'codex', model: 'gpt-6.2-terra', projectMax: 1, globalSoft: 0 },
+    ];
+    const counts = { byHarness: { claude: 2, codex: 1 }, byCandidate: { 'claude|opus': 2, 'codex|gpt-6.2-terra': 1 } };
+    assert.ok(projectCapHit(caps, 'claude', 'sonnet', counts));
+    assert.ok(projectCapHit(caps, 'codex', 'gpt-6.2-terra', counts));
+    assert.equal(projectCapHit(caps, 'codex', 'gpt-6.2-sol', counts), null);
+  });
+
+  it('selectCandidate skips hard-capped candidates and applies soft caps to any harness+model', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-router-caps-'));
+    try {
+      const router = createModelRouter({ dataDir: tmp, getMagpie: () => null });
+      router.savePools({
+        p: [
+          { harness: 'codex', model: 'gpt-6.2-terra' },
+          { harness: 'claude', model: 'sonnet' },
+          { harness: 'opencode', model: 'gpt-6.2-sol' },
+        ],
+      });
+      const caps = [
+        { harness: 'codex', model: 'gpt-6.2-terra', projectMax: 0, globalSoft: 3 },
+        { harness: 'claude', model: '', projectMax: 1, globalSoft: 0 },
+      ];
+      // codex under its soft cap keeps first place even though it carries more load than the others
+      const p1 = router.selectCandidate('p', { concurrencyCaps: caps, activeCounts: { byHarness: { codex: 2 }, byCandidate: { 'codex|gpt-6.2-terra': 2 } } });
+      assert.equal(p1.candidate.harness, 'codex');
+      // over the soft cap it falls behind; claude is hard-capped in this project, so opencode wins
+      const p2 = router.selectCandidate('p', {
+        concurrencyCaps: caps,
+        activeCounts: { byHarness: { codex: 3 }, byCandidate: { 'codex|gpt-6.2-terra': 3 } },
+        projectCounts: { byHarness: { claude: 1 }, byCandidate: { 'claude|sonnet': 1 } },
+      });
+      assert.equal(p2.candidate.harness, 'opencode');
+      // only soft-capped codex left: still usable
+      const p3 = router.selectCandidate('p', {
+        concurrencyCaps: caps,
+        exclude: ['opencode'],
+        activeCounts: { byHarness: { codex: 5 }, byCandidate: { 'codex|gpt-6.2-terra': 5 } },
+        projectCounts: { byHarness: { claude: 1 }, byCandidate: {} },
+      });
+      assert.equal(p3.candidate.harness, 'codex');
+      // no caps at all: agy no longer special, plain load spreading
+      const p4 = router.selectCandidate('p', { concurrencyCaps: [], activeCounts: { byHarness: { codex: 1 }, byCandidate: {} } });
+      assert.equal(p4.candidate.harness, 'claude');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

@@ -2,6 +2,7 @@
 'use strict';
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
 const { cleanStr, compactProjectForRpc } = require('./helpers');
+const { normalizeConcurrencyCaps, resolveConcurrencyCaps } = require('../mesh-model-router');
 
 function createMeshRoutes(ctx) {
   const {
@@ -75,7 +76,8 @@ function createMeshRoutes(ctx) {
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/config') {
-      json(res, 200, { ok: true, config: watchdog.getConfig() });
+      const config = watchdog.getConfig();
+      json(res, 200, { ok: true, config, concurrencyCaps: resolveConcurrencyCaps(config) });
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/roles') {
@@ -237,7 +239,14 @@ function createMeshRoutes(ctx) {
       return true;
     }
     if (p === '/api/mesh/config') {
-      json(res, 200, { ok: true, config: watchdog.updateConfig(d) });
+      const patch = { ...(d && typeof d === 'object' ? d : {}) };
+      if (patch.concurrencyCaps !== undefined) {
+        const caps = normalizeConcurrencyCaps(patch.concurrencyCaps);
+        if (!caps) { json(res, 200, { ok: false, msg: 'concurrencyCaps 必须是数组' }); return true; }
+        patch.concurrencyCaps = caps;
+      }
+      const config = watchdog.updateConfig(patch);
+      json(res, 200, { ok: true, config, concurrencyCaps: resolveConcurrencyCaps(config) });
       return true;
     }
     if (p === '/api/mesh/watchdog-dismiss') {
