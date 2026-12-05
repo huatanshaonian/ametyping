@@ -76,6 +76,9 @@ function buildAssignedEnv(job, baseEnv = process.env) {
   const env = { ...baseEnv };
   if (!job || typeof job !== 'object') return env;
 
+  // Always this job's id (a nested job must not inherit its parent's), unlike the user-overridable slot vars below.
+  if (typeof job.id === 'string' && job.id) env.AME_QJOB_ID = job.id;
+
   if (Array.isArray(job.assignedGpus) && job.assignedGpus.length > 0) {
     const gpuStr = job.assignedGpus.join(',');
     if (env.AME_ASSIGNED_GPUS === undefined) env.AME_ASSIGNED_GPUS = gpuStr;

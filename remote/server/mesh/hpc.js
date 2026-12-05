@@ -5,6 +5,27 @@ const { createComputeQueue } = require('../mesh-compute-queue');
 const { diagnoseSugonFailure } = require('../mesh-sugon-advisor');
 const { cleanStr } = require('./helpers');
 
+// Environment for a local-agent remote job (sent with 'compute-exec'; the agent merges it over its own env).
+// AME_QJOB_ID lets the job's own scripts record which queue job produced their outputs (e.g. data-catalog sidecars).
+function buildRemoteComputeEnv(job) {
+  const env = {};
+  if (!job || typeof job !== 'object') return env;
+  if (typeof job.id === 'string' && job.id) env.AME_QJOB_ID = job.id;
+  if (Array.isArray(job.assignedGpus) && job.assignedGpus.length) {
+    const gpuStr = job.assignedGpus.join(',');
+    env.CUDA_VISIBLE_DEVICES = gpuStr;
+    env.AME_ASSIGNED_GPUS = gpuStr;
+  }
+  if (Array.isArray(job.assignedNuma) && job.assignedNuma.length) {
+    env.AME_ASSIGNED_NUMA = job.assignedNuma.join(',');
+  }
+  if (job.assignedCpus) env.AME_ASSIGNED_CPUS = job.assignedCpus;
+  if (job.resource === 'cpu' && job.assignedCpuCount > 0 && Array.isArray(job.assignedNuma) && job.assignedNuma.length === 1) {
+    env.OMP_NUM_THREADS = String(Math.max(1, Math.min(32, Math.floor(job.assignedCpuCount / 2) || job.assignedCpuCount)));
+  }
+  return env;
+}
+
 function createMeshHpc(ctx) {
   const { dataDir, data, machines, getMagpie, getEgress, onChange, notify } = ctx;
 
@@ -189,19 +210,7 @@ function createMeshHpc(ctx) {
       computeQueue.complete(job.id, { ok: false, reason: `机器 ${job.machine} 不在线或未开启远程控制，无法执行远程算例` });
       return;
     }
-    const env = {};
-    if (Array.isArray(job.assignedGpus) && job.assignedGpus.length) {
-      const gpuStr = job.assignedGpus.join(',');
-      env.CUDA_VISIBLE_DEVICES = gpuStr;
-      env.AME_ASSIGNED_GPUS = gpuStr;
-    }
-    if (Array.isArray(job.assignedNuma) && job.assignedNuma.length) {
-      env.AME_ASSIGNED_NUMA = job.assignedNuma.join(',');
-    }
-    if (job.assignedCpus) env.AME_ASSIGNED_CPUS = job.assignedCpus;
-    if (job.resource === 'cpu' && job.assignedCpuCount > 0 && Array.isArray(job.assignedNuma) && job.assignedNuma.length === 1) {
-      env.OMP_NUM_THREADS = String(Math.max(1, Math.min(32, Math.floor(job.assignedCpuCount / 2) || job.assignedCpuCount)));
-    }
+    const env = buildRemoteComputeEnv(job);
     try {
       sock.send(JSON.stringify({
         t: 'compute-exec',
@@ -385,4 +394,4 @@ function createMeshHpc(ctx) {
   };
 }
 
-module.exports = { createMeshHpc };
+module.exports = { createMeshHpc, buildRemoteComputeEnv };

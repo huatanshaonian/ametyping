@@ -456,6 +456,37 @@ describe('mesh-compute-queue (Mini-Slurm multi-GPU & dual-socket NUMA scheduler)
     assert.equal(envExplicit.AME_ASSIGNED_GPUS, '1');
   });
 
+  it('AME_QJOB_ID carries the queue job id on both the mesh_run and the remote compute-exec paths', () => {
+    const { buildRemoteComputeEnv } = require('../server/mesh/hpc');
+
+    // mesh_run path: always this job's id, even when the parent env carries another job's id (nested job)
+    const nested = buildAssignedEnv({ id: 'qjob_child01', resource: 'gpu', assignedGpus: [0] }, { AME_QJOB_ID: 'qjob_parent0' });
+    assert.equal(nested.AME_QJOB_ID, 'qjob_child01');
+    assert.equal(buildAssignedEnv({ resource: 'none' }, {}).AME_QJOB_ID, undefined);
+
+    // remote path (hpc_submit providerType=local-agent): id plus the same slot vars as before
+    const remote = buildRemoteComputeEnv({
+      id: 'qjob_abc123',
+      resource: 'gpu',
+      assignedGpus: [1],
+      assignedNuma: [1],
+      assignedCpus: '26-51,78-103',
+      assignedCpuCount: 52,
+    });
+    assert.deepEqual(remote, {
+      AME_QJOB_ID: 'qjob_abc123',
+      CUDA_VISIBLE_DEVICES: '1',
+      AME_ASSIGNED_GPUS: '1',
+      AME_ASSIGNED_NUMA: '1',
+      AME_ASSIGNED_CPUS: '26-51,78-103',
+    });
+    const remoteCpu = buildRemoteComputeEnv({ id: 'qjob_cpu001', resource: 'cpu', assignedNuma: [0], assignedCpus: '0-25,52-77', assignedCpuCount: 52 });
+    assert.equal(remoteCpu.AME_QJOB_ID, 'qjob_cpu001');
+    assert.equal(remoteCpu.OMP_NUM_THREADS, '26');
+    assert.equal(remoteCpu.CUDA_VISIBLE_DEVICES, undefined);
+    assert.deepEqual(buildRemoteComputeEnv(null), {});
+  });
+
   it('sugon remote CPU jobs do not lock gateway machine local NUMA slot 0', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-sugon-numa-'));
     try {
