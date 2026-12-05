@@ -72,6 +72,10 @@
 .pm-item.is-mission { padding: 5px 7px; }
 .pm-mission-glyph { color: var(--muted, #64748b); font-weight: bold; margin-right: 2px; }
 .pm-item.sel .pm-mission-glyph { color: #fff; }
+.pm-root-toggle { margin-left: auto; width: 20px; height: 18px; padding: 0; line-height: 16px; text-align: center; font-size: 12px; background: transparent; border: 1px solid transparent; color: var(--muted, #64748b); cursor: pointer; flex-shrink: 0; }
+.pm-root-toggle:hover { border-color: var(--edge); background: var(--surface-2, #eae6f8); color: var(--ink); }
+.pm-item.sel .pm-root-toggle { color: #fff; }
+.pm-item.sel .pm-root-toggle:hover { border-color: rgba(255,255,255,0.45); background: rgba(255,255,255,0.16); color: #fff; }
 .pm-parent-pill { display: inline-flex; align-items: center; padding: 2px 7px; font-size: var(--fs-meta); background: var(--surface-2, #eae6f8); color: var(--ink); border: 1px solid var(--edge); cursor: pointer; }
 .pm-parent-pill:hover { background: var(--surface, #f5f3fc); }
 .pm-parent-select { height: 24px; padding: 0 4px; font-size: var(--fs-meta); max-width: 150px; }

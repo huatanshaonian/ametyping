@@ -150,6 +150,7 @@ function mount(initialProjectId, initialOpts = {}) {
 
   let completedFoldOpen = false;
   const missionDoneFolds = new Set();
+  const collapsedRoots = new Set();
 
   async function createMissionFor(parentProj) {
     const name = await askText({
@@ -195,13 +196,26 @@ function mount(initialProjectId, initialOpts = {}) {
       const streamingCount = (p.transfers || []).filter((t) => t.status === 'transferring').length;
       const isCompleted = p.status === 'completed';
       const subCount = !isMission ? (missionsByParent.get(p.id) || []).length : 0;
+      const isRootCollapsed = !isMission && collapsedRoots.has(p.id);
       return h('div', {
         class: 'pm-item' + (p.id === selId ? ' sel' : '') + (isCompleted ? ' is-completed' : '') + (isMission ? ' is-mission' : ''),
         onclick: () => { selId = p.id; render(); },
       },
         h('div', { class: 'pm-item-title' },
           isMission ? h('span', { class: 'pm-mission-glyph', text: '↳' }) : h('img', { src: icon('projects', true), alt: '' }),
-          h('span', { text: p.name })
+          h('span', { text: p.name }),
+          subCount > 0 ? h('button', {
+            class: 'pm-root-toggle',
+            type: 'button',
+            title: isRootCollapsed ? `展开 ${subCount} 个协作局` : `收起 ${subCount} 个协作局`,
+            text: isRootCollapsed ? '▸' : '▾',
+            onclick: (e) => {
+              e.stopPropagation();
+              if (collapsedRoots.has(p.id)) collapsedRoots.delete(p.id);
+              else collapsedRoots.add(p.id);
+              renderSide();
+            },
+          }) : null
         ),
         h('div', { class: 'pm-item-meta' },
           h('span', {
@@ -223,7 +237,7 @@ function mount(initialProjectId, initialOpts = {}) {
       const doneSubs = subs.filter((c) => c.status === 'completed');
       if (doneSubs.some((c) => c.id === selId)) missionDoneFolds.add(root.id);
       const nodes = [renderItem(root, false)];
-      if (subs.length) {
+      if (subs.length && !collapsedRoots.has(root.id)) {
         const subNodes = [...activeSubs.map((c) => renderItem(c, true))];
         if (doneSubs.length) {
           const isOpen = missionDoneFolds.has(root.id);
