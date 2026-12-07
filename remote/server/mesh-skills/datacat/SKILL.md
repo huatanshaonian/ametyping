@@ -10,8 +10,8 @@ description: >
 # datacat：算例数据账本操作规程
 
 仓库：本机 `G:/neural_em/datacat`（主写入机，唯一能改计划/划分/验收/代码的地方）；
-dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`（只能推 `data_catalog/batches/**`，服务端分支保护强制）。
-网页：https://git.huatan.org/huatanshaonian/datacat 。汇总：仓库内 `docs/inventory.md`。
+dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`、NAS `~/datacat`（只能推 `data_catalog/batches/**`，服务端分支保护强制）。
+网页：https://git.huatan.org/huatanshaonian/datacat 。汇总：仓库内 `docs/inventory.md`（使用说明见 `docs/datacat_guide.md`）。
 
 本机命令统一写作 `DC = G:/anaconda/python.exe -X utf8 -m datacat`，在仓库根目录执行；先 `git pull --rebase`。
 
@@ -27,9 +27,9 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`（只能推 `data_catalog/b
 |---|---|---|
 | 1 | 起草 `data_catalog/plans/<批>.toml`（格式见 `plans/README.md`），`$DC check` 通过 | **停下请示（见下节），计划获批后再提交** |
 | 2 | 查缺口 | `$DC status <批> --missing` |
-| 3 | 生成作业单 | `$DC jobs <批> --machine dell97 --chunk 4`（重算不通过的加 `--include missing,rejected`） |
+| 3 | 生成作业单 | `$DC jobs <批> --machine dell97 --chunk 4`（重算不通过的加 `--include missing,rejected`，会自动带 `--force`；旧条目被判 `rejected`/`void` 或计划更新后允许换机重算） |
 | 4 | 查重 | `hpc_jobs`：标签以 `datacat:<批>:` 开头、仍 queued/running 的不要重复提交 |
-| 5 | 排队 | 把作业单里每个对象**原样**作为 `hpc_submit` 参数提交，不改 command/label |
+| 5 | 排队 | 把作业单里每个对象**原样**作为 `hpc_submit` 参数提交，不改 command/label（`drive` 会带锁 `pull`、先写本地盘再自动完整镜像到 NAS `hpc_storage/cem_runs/`、按本次 `case_ids` 定向登记；NAS 离线时稍后在算力机补跑 `$DC mirror <批> --verify`） |
 | 6 | 盯进度 | `hpc_jobs` / `hpc_logs`；`git pull` 后 `$DC status <批>` |
 | 7 | 验收 | `git pull --rebase` → `$DC accept <批>` |
 | 8 | 报告 | `$DC report` → 提交 `docs/`（钩子会先跑 check） |
@@ -55,7 +55,7 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`（只能推 `data_catalog/b
 - 手改 `data_catalog/batches/`、`acceptance/`、`splits.*`；`git commit --no-verify`；`git push -f`。
   （钩子、`jobs/accept/drive` 前置检查和服务端保护会拦下，但不要去试。）
 - 在计划外算算例。临时补算也先写一个小计划。
-- 用别的求解器版本代算：计划 `source.ref` 指定的检出不符时 `drive` 会拒绝，正确做法是在算力机上准备对应检出并登记到 `site.toml solvers`。
+- 用别的求解器版本或未提交改动代算：计划 `source.ref` 指定的检出不符或求解器工作树脏（有未提交修改）时 `drive` 会拒绝，正确做法是在算力机上准备干净的对应检出并登记到 `site.toml solvers`。
 - 遍历 `G:/feko_data`、`C:/Users/TOP/Desktop/SynologyDrive`（按需同步盘）。
 - 移动、重命名、覆盖历史 FEKO 与 CAD 原始文件。
 
@@ -65,13 +65,15 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`（只能推 `data_catalog/b
 import sys; sys.path.insert(0, "G:/neural_em/datacat")     # 或 pip install -e
 from datacat import Catalog
 cat = Catalog.load()
-rows = cat.query(source_kind="CEM_PO", pol_all={"HH", "VV"}, split="train")   # 默认只取 accepted
-feko = cat.query(source_kind="FEKO", family="waverider", quantity="rcs_mono", state=None)  # 历史库是 registered
-p = cat.path(rows[0])                       # 数据文件本机路径
+rows = cat.query(source_kind="CEM_PO", pol_all={"HH", "VV"}, split="train")               # 默认只取 accepted
+feko = cat.query(batch="NPZ-LEG-FEKO-CW3G", quantity="rcs_mono", state="usable")          # 新批 accepted + 历史批 registered，自动排除 void/rejected/stale
+p = cat.path(rows[0])                       # 优先本机本地副本，其次 NAS 共享副本（可用 prefer="shared"）；均不可达时明确报错
 g = cat.geometry("waverider:001")           # CAD + 生成参数（geom.params：kw, phi, yita, lam, Lf, Ht, Nc, Theta, R, Beta）
 step = cat.cad("waverider:001", "cad_step") # 也可 cad_igs / cad_sldprt / preview / cad_step_watertight
 rev = cat.revision                          # 产出结果时把账本提交号写进 npz/报告
 ```
+
+> 训练与评测脚本请用 `state="accepted"` 或 `state="usable"`（也支持集合如 `state={"accepted", "registered"}`）；避免直接传 `state=None`/`"all"` 以免混入 `void`/`rejected`/`stale` 样本。补同步 NAS 镜像（`$DC mirror <批>`）不改变 `record_digest`，不会让已验收条目变 `stale`。
 
 FEKO 历史数据读统一 npz：批次 `NPZ-<源批次>`（如 `NPZ-LEG-FEKO-CW3G`），文件在 NAS `hpc_storage/feko_npz/`（逻辑根 `hpcstore`）；
 极化 XY = X 入射、Y 接收，复数为 FEKO 原值（e^{+jωt}），`I_*` 标定前不要直接与 CEM 复散射量比相位。
