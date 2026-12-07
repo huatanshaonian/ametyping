@@ -73,6 +73,9 @@ step = cat.cad("waverider:001", "cad_step") # 也可 cad_igs / cad_sldprt / prev
 rev = cat.revision                          # 产出结果时把账本提交号写进 npz/报告
 ```
 
+FEKO 历史数据读统一 npz：批次 `NPZ-<源批次>`（如 `NPZ-LEG-FEKO-CW3G`），文件在 NAS `hpc_storage/feko_npz/`（逻辑根 `hpcstore`）；
+极化 XY = X 入射、Y 接收，复数为 FEKO 原值（e^{+jωt}），`I_*` 标定前不要直接与 CEM 复散射量比相位。
+
 几何以 CAD 文件为准（网络输入是实际几何）；`geom.params` 是设计参数，只作参考。
 `Ht` 是生成器输入（inp 第 6 列），名字里的 Ht 另记为 `Ht_name`。157、162 号的 inp 录错，已按生成器复现的结果更正，见 `data_catalog/inventory/geom_param_check.json`。
 
