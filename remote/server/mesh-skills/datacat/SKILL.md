@@ -25,7 +25,7 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`（只能推 `data_catalog/b
 
 | 步 | 做什么 | 命令 / 工具 |
 |---|---|---|
-| 1 | 起草 `data_catalog/plans/<批>.toml`（格式见 `plans/README.md`），`$DC check` 通过 | **停下，给用户看计划，得到确认后再提交** |
+| 1 | 起草 `data_catalog/plans/<批>.toml`（格式见 `plans/README.md`），`$DC check` 通过 | **停下请示（见下节），计划获批后再提交** |
 | 2 | 查缺口 | `$DC status <批> --missing` |
 | 3 | 生成作业单 | `$DC jobs <批> --machine dell97 --chunk 4`（重算不通过的加 `--include missing,rejected`） |
 | 4 | 查重 | `hpc_jobs`：标签以 `datacat:<批>:` 开头、仍 queued/running 的不要重复提交 |
@@ -34,10 +34,18 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`（只能推 `data_catalog/b
 | 7 | 验收 | `git pull --rebase` → `$DC accept <批>` |
 | 8 | 报告 | `$DC report` → 提交 `docs/`（钩子会先跑 check） |
 
-## 必须停下来问用户的情况
+## 必须停下来请示的情况
+
+**请示对象是 Master，不是用户。** 由 Master 拍板，或由 Master 去和用户沟通。
+
+- 你在 AmeMesh 项目里当 Worker：`mesh_board_post` 发帖 `@master`，写清问题、证据（`#seq` 引用楼层、日志路径、数值）、你提议的做法；然后停下等回帖，不自行决定，也不直接去问用户。
+- 你就是 Master：能依据计划、总纲和已有裁定判断的自己定，并在黑板留痕；超出这些范围的（改科研判据、改划分、作废已验收结果）由你去问用户。
+- 没有 AmeMesh 项目、直接和用户对话的单会话：你就是 Master，按上一条办。
+
+需要请示的事：
 
 - 计划定稿或改动（含加算例、改网格密度、改验收阈值）。改阈值去迁就结果是禁止的。
-- 验收不通过：先查原因（`hpc_logs`、输出目录 `<case>.log`、`<case>.failed.json`），**汇报原因和你提议的改法**，等确认再改计划重算。
+- 验收不通过：先查原因（`hpc_logs`、输出目录 `<case>.log`、`<case>.failed.json`），**报告原因和你提议的改法**，等批复再改计划重算。
 - 改 `splits.toml`（划分与防泄漏规则）或执行 `$DC splits lock`。
 - 作废已验收的算例：`$DC accept <批> --case <ID> --verdict void --note "<理由>"`，理由必须具体。
 - 作业失败且原因不在计划层面（求解器报错、显存不足、机器离线）：不盲目重投，收集证据汇报。
@@ -64,6 +72,9 @@ g = cat.geometry("waverider:001")           # CAD + 生成参数（geom.params�
 step = cat.cad("waverider:001", "cad_step") # 也可 cad_igs / cad_sldprt / preview / cad_step_watertight
 rev = cat.revision                          # 产出结果时把账本提交号写进 npz/报告
 ```
+
+几何以 CAD 文件为准（网络输入是实际几何）；`geom.params` 是设计参数，只作参考。
+`Ht` 是生成器输入（inp 第 6 列），名字里的 Ht 另记为 `Ht_name`。157、162 号的 inp 录错，已按生成器复现的结果更正，见 `data_catalog/inventory/geom_param_check.json`。
 
 条目状态：missing / registered / accepted / rejected / void / stale（验收后又重登记，需重验）。
 外形键 `family:shape_id`：`waverider:001`–`200`（FEKO 历史库外形）与 `waverider_lf:0001`–`1000`（纯 CAD 库）是两套编号，互不相干。
