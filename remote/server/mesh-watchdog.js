@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { activeFederationNodes } = require('./mesh/federation');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -88,7 +89,7 @@ function createWatchdog({
   liveSessionOf = () => null,
   deliverToNode = async () => ({ ok: true }),
   sendToAgent = async () => ({ ok: true }),
-  recordEvent = () => {},
+  recordEvent: recordLocalEvent = () => {},
   notify = async () => ({ sent: 0 }),
   save = () => {},
   now = () => Date.now(),
@@ -106,6 +107,16 @@ function createWatchdog({
   const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
   const startedAt = now();
   let timer = null;
+
+  function recordEvent(proj, event) {
+    recordLocalEvent(proj, event);
+    const node = (proj.nodes || []).find((n) => n.id === event.nodeId);
+    const parent = proj.parentId && getProjects().find((p) => p.id === proj.parentId);
+    if (node && node.role === 'master' && parent && /^(W2_ASKING|W4_LOOP|W5_EXIT|W6_OFFLINE|W7_UNANSWERED_MENTION)$/.test(event.kind || '')
+      && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId) && typeof postBoard === 'function') {
+      Promise.resolve(postBoard({ projectId: parent.id, kind: 'watchdog', text: `@master 子局「${proj.name}」${event.kind}：${event.summary}` })).catch(() => {});
+    }
+  }
 
   function onNodeReport(projectId, nodeId, reviewStatus = 'running') {
     const key = `${projectId}|${nodeId}`;
@@ -682,13 +693,16 @@ function createWatchdog({
 
       // W8: 全组停滞 (存在未完成任务，但全部未归档的非主控节点均处于 idle/waiting/ended)
       const hasPendingTasks = Array.isArray(proj.tasks) && proj.tasks.some((t) => t && t.status !== 'done');
-      const nonMasterNodes = (proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master');
+      const nonMasterNodes = [...(proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master'),
+        ...activeFederationNodes(projects, proj)];
       let pt = projTrack.get(proj.id);
       if (!pt) {
         pt = { stallSince: 0, stallAlerted: false };
         projTrack.set(proj.id, pt);
       }
-      const anyWorking = nonMasterNodes.some((n) => {
+      const hasMissions = projects.some((p) => p.parentId === proj.id && p.status !== 'completed');
+      const workingCandidates = hasMissions ? [...nonMasterNodes, ...(proj.nodes || []).filter((n) => n && !n.archived && n.role === 'master')] : nonMasterNodes;
+      const anyWorking = workingCandidates.some((n) => {
         if (!n.sessionId) return false;
         const live = liveSessionOf(n.machine, n.sessionId);
         return !!(live && live.online && ['working', 'thinking', 'reading', 'message'].includes(live.state));

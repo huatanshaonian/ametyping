@@ -58,7 +58,9 @@ function mergeCodexToml(existingText = '', opts = {}) {
   }
   const cleaned = outLines.join('\n').trimEnd();
   if (opts.remove) return cleaned ? cleaned + '\n' : '';
-  const blocks = list.map((e) => `[mcp_servers.${e.name}]\ncommand = ${JSON.stringify(node)}\nargs = [${e.args.map((a) => JSON.stringify(a)).join(', ')}]`).join('\n\n');
+  // Our own local MCP servers (ame-mesh, windose-*) are trusted: skip Codex's per-call auto_review approval.
+  const approve = (name) => (name === 'ame-mesh' || name.startsWith('windose-') ? '\ndefault_tools_approval_mode = "approve"' : '');
+  const blocks = list.map((e) => `[mcp_servers.${e.name}]\ncommand = ${JSON.stringify(node)}\nargs = [${e.args.map((a) => JSON.stringify(a)).join(', ')}]${approve(e.name)}`).join('\n\n');
   return cleaned ? `${cleaned}\n\n${blocks}\n` : `${blocks}\n`;
 }
 

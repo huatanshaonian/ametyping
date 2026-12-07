@@ -6,6 +6,7 @@ const path = require('path');
 const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 const { createWatchdog, loadMeshConfig } = require('./mesh-watchdog');
 const { createBoard } = require('./mesh-board');
+const { createFederation } = require('./mesh/federation');
 const { repairProject } = require('./mesh-repair');
 const { createRoleStore } = require('./mesh-roles');
 const { createModelRouter } = require('./mesh-model-router');
@@ -124,10 +125,27 @@ function createMesh({
     getNodes: (projectId) => {
       const proj = ctx.data.projects.find((x) => x.id === projectId);
       if (!proj) return [];
-      return (proj.nodes || []).map((n) => {
+      const nodes = (proj.nodes || []).map((n) => {
         const live = ctx.liveSessionOf(n.machine, n.sessionId);
         return { id: n.id, alias: n.alias || '', role: n.role || '', label: (live && live.label) || '' };
       });
+      const used = new Set(nodes.flatMap((n) => [n.id, n.alias, n.label, n.role]).filter(Boolean).map((s) => s.toLowerCase()));
+      const proxies = ctx.getMissionProxies ? ctx.getMissionProxies(proj) : [];
+      const proxyIds = new Set(proxies.map((p) => p.id.toLowerCase()));
+      for (const node of nodes) {
+        for (const key of ['alias', 'label', 'role']) {
+          if (node[key] && proxyIds.has(node[key].toLowerCase())) node[key] = '';
+        }
+      }
+      used.add('master');
+      for (const p of proxies) used.add(p.id.toLowerCase());
+      for (const p of proxies) {
+        const alias = p.alias && !used.has(p.alias.toLowerCase()) ? p.alias : '';
+        nodes.push({ id: p.id, alias, role: p.role });
+        used.add(p.id.toLowerCase());
+        if (alias) used.add(alias.toLowerCase());
+      }
+      return nodes;
     },
   });
 
@@ -156,6 +174,7 @@ function createMesh({
 
   Object.assign(ctx, createMeshHpc(ctx));
   Object.assign(ctx, createMeshTopology(ctx));
+  ctx.federation = createFederation(ctx);
   Object.assign(ctx, createMeshTransfer(ctx));
   Object.assign(ctx, createMeshSwarm(ctx));
 

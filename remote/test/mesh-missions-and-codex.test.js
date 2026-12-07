@@ -46,14 +46,19 @@ describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
 
     // Case 2: already running -> no duplicate Enter
     const keys2 = [];
+    let reads2 = 0;
     const bridge2 = {
       send: async () => ({ ok: true }),
       type: async () => ({ ok: true }),
       key: async (_pid, k) => { keys2.push(k); return { ok: true }; },
-      screen: async () => '• Working (2s • esc to interrupt)\n› Ask Codex to do anything',
+      screen: async () => (++reads2 === 1 ? '› Ask Codex to do anything' : '• Working (2s • esc to interrupt)\n› Ask Codex to do anything'),
     };
     await codexCli.send(bridge2, 100, 'line1\nline2', { settleMs: 0, verifyDelayMs: 0 });
     assert.deepEqual(keys2, ['ctrlj', 'enter']);
+    keys2.length = 0;
+    const busy = await codexCli.send(bridge2, 100, 'line1\nline2', { settleMs: 0, verifyDelayMs: 0 });
+    assert.equal(busy.busy, true);
+    assert.deepEqual(keys2, []);
   });
 
   it('Bug 2: reportMeshNodeSession caches successful binding to avoid repeated RPC overhead', async () => {

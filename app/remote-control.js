@@ -147,16 +147,18 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     const t = await terminalOf(s);
     if (t.msg) return { ok: false, msg: t.msg };
     if (t.pid) {
-      if (asking(s)) return { ok: false, msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
+      if (asking(s)) return { ok: false, ...(s.provider === 'codex' ? { busy: true } : {}), msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
       const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
       if (claude) await btw.beforeSend(s, consoleIo(t.pid));       // (an open /btw overlay would swallow the message)
       // whatever was typed in the terminal's own input box first: out of the way (Ctrl+Y there brings it back), so the
       // reply goes as it is and not glued to half a sentence
-      await bridge.key(t.pid, 'clear');
-      await new Promise((res) => setTimeout(res, 150));
-      const r = claude ? await bridge.send(t.pid, text) : s.provider === 'agy' ? await agyCli.send(bridge, t.pid, text) : s.provider === 'kiro' ? await kiroCli.send(bridge, t.pid, text) : await codexCli.send(bridge, t.pid, text);
+      if (s.provider !== 'codex') {
+        await bridge.key(t.pid, 'clear');
+        await new Promise((res) => setTimeout(res, 150));
+      }
+      const r = claude ? await bridge.send(t.pid, text) : s.provider === 'agy' ? await agyCli.send(bridge, t.pid, text) : s.provider === 'kiro' ? await kiroCli.send(bridge, t.pid, text) : await codexCli.send(bridge, t.pid, text, { clearBeforeSend: true });
       if (r.ok && claude && btwPanel.isBtw(text)) btw.sent(s, consoleIo(t.pid), btwPanel.questionOf(text));
-      return r.ok ? { ok: true } : { ok: false, msg: '发送失败：' + r.err };
+      return r.ok ? { ok: true } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
     }
     if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
     return resumeHeadless(s, text);

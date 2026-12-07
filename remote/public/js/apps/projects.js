@@ -12,6 +12,7 @@ import * as net from '../net.js';
 import * as mesh from '../mesh.js';
 import * as catalog from '../fs-catalog.js';
 import { confirmBox, askText } from '../dialog.js';
+import * as dashboard from './dashboard.js';
 import { researchTab } from './project-research.js';
 import { createRoadmapView } from './proj-roadmap.js';
 import { createBoardTab } from './proj-board.js';
@@ -168,6 +169,49 @@ function mount(initialProjectId, initialOpts = {}) {
       }
     }
     render();
+  }
+
+  // Jump into another project (e.g. a child mission) from topology / roadmap / board, keeping the current tab.
+  function openProjectById(pid) {
+    const target = pid && mesh.get(pid);
+    if (!target) { say('找不到该子协作局（可能已被删除）'); return; }
+    selectProject(target);
+    say(`已切换到「${target.name}」`);
+  }
+
+  // Federation settings on a top-level project that owns child missions.
+  function renderFederationConfig(proj) {
+    const rounds = Number.isInteger(proj.maxSiblingRounds) && proj.maxSiblingRounds > 0 ? proj.maxSiblingRounds : 6;
+    const roundsIn = h('input', {
+      class: 'field pm-fed-rounds',
+      type: 'number',
+      min: '1',
+      max: '40',
+      step: '1',
+      value: String(rounds),
+      title: '兄弟子局 Sub-Master 在父课题总黑板交替发言、互相唤醒的次数上限；默认 6 次约 3 个来回，达到后暂停互相唤醒并 @master',
+      onchange: async (e) => {
+        const v = Math.round(Number(e.target.value));
+        if (!Number.isFinite(v) || v < 1 || v > 40) { e.target.value = String(rounds); say('交替发言上限需在 1～40 之间'); return; }
+        const r = await mesh.saveProject({ id: proj.id, name: proj.name, maxSiblingRounds: v });
+        say(r && r.ok ? `已将兄弟子局乒乓熔断上限设为 ${v} 次` : ((r && r.msg) || '保存失败'));
+      },
+    });
+    return h('div', { class: 'pm-fed-cfg', title: '两级联邦：子协作局结项验收与兄弟子局乒乓熔断设置' },
+      h('span', { class: 'pm-fed-cfg-lbl', text: '联邦' }),
+      h('label', { class: 'pm-chk', title: '关闭（默认）时，子局结项后绑定的父任务进入「待审」，等总 Master 验收后才解锁下游；开启后结项直接置为完成并解锁下游' },
+        h('input', {
+          type: 'checkbox',
+          checked: proj.autoAcceptMission === true,
+          onchange: async (e) => {
+            const r = await mesh.saveProject({ id: proj.id, name: proj.name, autoAcceptMission: e.target.checked });
+            say(r && r.ok ? (e.target.checked ? '已开启：子局结项自动验收' : '已关闭：子局结项需总 Master 验收') : ((r && r.msg) || '保存失败'));
+          },
+        }),
+        '子局结项自动验收'
+      ),
+      h('label', { class: 'pm-chk' }, '交替发言上限', roundsIn, h('span', { class: 'pm-fed-cfg-hint', text: `次（约 ${Math.floor(rounds / 2)} 个来回）` }))
+    );
   }
 
   async function createMissionFor(parentProj) {
@@ -497,6 +541,7 @@ function mount(initialProjectId, initialOpts = {}) {
           }),
           '自动唤醒主会话'
         ),
+        !proj.parentId && hasChildren ? renderFederationConfig(proj) : null,
         !hasChildren && rootCandidates.length ? h('select', {
           class: 'field pm-parent-select',
           title: '可将当前项目挂靠到某个大课题下作为子协作局，或设为独立顶层课题',
@@ -547,6 +592,7 @@ function mount(initialProjectId, initialOpts = {}) {
       if (!roadmapView) {
         roadmapView = createRoadmapView(proj, {
           say,
+          onSelectProject: openProjectById,
           onOpenChannel: (ch) => {
             pendingChannel = ch;
             activeTab = 'board';
@@ -559,7 +605,7 @@ function mount(initialProjectId, initialOpts = {}) {
       }
     } else if (activeTab === 'board') {
       if (!boardView) {
-        boardView = createBoardTab(proj, { say, boardDrafts });
+        boardView = createBoardTab(proj, { say, boardDrafts, onSelectProject: openProjectById });
         mainBody.replaceChildren(boardView.root);
       } else {
         boardView.update(proj);
@@ -586,6 +632,7 @@ function mount(initialProjectId, initialOpts = {}) {
           openSpawnDialog: (p) => openSpawnDialog(p, dialogDeps),
           openBindSessionDialog: (p) => openBindSessionDialog(p, dialogDeps),
           openLinkDialog: (p) => openLinkDialog(p, dialogDeps),
+          onSelectProject: openProjectById,
         });
         mainBody.replaceChildren(topoView.root);
       } else {

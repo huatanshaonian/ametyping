@@ -61,7 +61,7 @@ function resolveTargets(text, nodes, { mentions = [], skipText = false, excludeI
     addName(n.alias, n.id);
     addName(n.label, n.id);
     addName(n.id, n.id);
-    addName(n.role, n.id);
+    if (n.role !== 'mission_proxy') addName(n.role, n.id);
   }
   if (!byName.has('all')) addName('all', null);
   names.sort((a, b) => b.low.length - a.low.length);
@@ -320,7 +320,7 @@ function createBoard({ dataDir, getNodes = null }) {
     const resolved = resolveTargets(text, nodesOf(projectId), {
       mentions: explicitMentions,
       skipText: skipTextMentionParse,
-      excludeId: nodeId,
+      excludeId: entry.excludeId || nodeId,
       mentionAll,
     });
     const fullEntry = {
@@ -340,6 +340,7 @@ function createBoard({ dataDir, getNodes = null }) {
       artifacts: Array.isArray(entry.artifacts) ? entry.artifacts : [],
       done: Boolean(entry.done),
       audit: entry.audit || null,
+      ...(entry.crossProject ? { crossProject: entry.crossProject } : {}),
       ...(entry.decisionId ? { decisionId: String(entry.decisionId) } : {}),
       ...(kind === 'control' && entry.control ? { control: entry.control } : {}),
     };

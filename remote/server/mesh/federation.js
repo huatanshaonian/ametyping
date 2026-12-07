@@ -1,0 +1,89 @@
+'use strict';
+
+const { cleanStr } = require('./helpers');
+
+function activeFederationNodes(projects, parent) {
+  return projects.filter((p) => p.parentId === parent.id && p.status !== 'completed')
+    .flatMap((p) => (p.nodes || []).filter((n) => n && !n.archived));
+}
+
+function archiveGate(node, live, forceClose) {
+  if (forceClose !== true && live && live.online && ['thinking', 'working', 'reading', 'message'].includes(live.state)) {
+    return { ok: false, activeSession: true, liveState: live.state, lastAct: live.lastAct || '', msg: '节点仍在运行，未关闭终端' };
+  }
+  return null;
+}
+
+function createFederation(ctx) {
+  async function spawnMission(raw, resolved) {
+    const parent = resolved.project;
+    if (!parent || parent.parentId || resolved.isCrossProject || !resolved.node || resolved.node.role !== 'master') {
+      return { ok: false, msg: '仅顶层父课题 Master 可创建子局' };
+    }
+    const task = raw.parentTaskId ? (parent.tasks || []).find((t) => t.id === raw.parentTaskId) : null;
+    if (raw.parentTaskId && !task) return { ok: false, msg: '找不到父课题任务' };
+    if (!cleanStr(raw.missionName, 60)) return { ok: false, msg: '子局名称不能为空' };
+    const workspaces = Array.isArray(raw.missionWorkspaces) ? raw.missionWorkspaces : [];
+    for (const w of workspaces) {
+      if (!w || !w.machine || !w.path) return { ok: false, msg: '子局工作区不完整' };
+      const access = ctx.checkWorkspaceAccess(parent, w.machine, w.path, w.mode !== 'ro');
+      if (!access.ok) return access;
+    }
+    const access = ctx.checkWorkspaceAccess(parent, raw.machine, raw.cwd, true);
+    if (!access.ok) return access;
+    const created = ctx.saveProject({ name: raw.missionName, parentId: parent.id, mentionAlias: raw.mentionAlias,
+      ...(workspaces.length ? { workspaces } : {}) });
+    if (!created.ok) return created;
+    const child = ctx.data.projects.find((p) => p.id === created.project.id);
+    const { asMission, missionName, mentionAlias, missionWorkspaces, parentTaskId, fromNodeId, fromMachine, fromSessionId,
+      sessionId, nodeId, callerCwd, projectName, ...rest } = raw;
+    const prompt = `${raw.prompt || ''}\n默认归属本子局；访问父黑板须显式 projectId="parent"，阶段上报用 mesh_report(toParent=true)。共享仓库使用分支或 worktree，父层串行合入。`;
+    let launched;
+    try {
+      launched = await ctx.spawnWorker({ ...rest, projectId: child.id, role: 'master', prompt });
+    } catch (e) {
+      launched = { ok: false, msg: `拉起 Sub-Master 失败：${(e && e.message) || e}` };
+    }
+    if (!launched || !launched.ok) {
+      // Roll back the empty mission shell. The parent task is bound only after a successful launch, so it keeps its state.
+      ctx.deleteProject(child.id);
+      return { ...(launched || {}), ok: false, missionId: '', rolledBack: true };
+    }
+    if (task) {
+      task.missionId = child.id;
+      task.status = 'in_progress';
+      task.updatedAt = Date.now();
+      ctx.save();
+    }
+    return { ...launched, missionId: child.id, parentTaskId: task ? task.id : '' };
+  }
+
+  function onCompleted(child, summary) {
+    const parent = child.parentId && ctx.data.projects.find((p) => p.id === child.parentId);
+    if (!parent) return;
+    const artifacts = (child.nodes || []).flatMap((n) => n.artifacts || []).slice(0, 20);
+    for (const task of parent.tasks || []) {
+      if (task.missionId !== child.id) continue;
+      task.completedSummary = summary;
+      task.artifacts = artifacts;
+      const status = parent.autoAcceptMission === true ? 'done' : 'review';
+      Promise.resolve(ctx.manageTask({ projectId: parent.id, action: 'update', taskId: task.id, status, artifacts })).catch(() => {});
+    }
+  }
+
+  function onTaskUpdate(parent, task, prevStatus, d) {
+    if (typeof d.missionId === 'string') task.missionId = cleanStr(d.missionId, 60);
+    if (typeof d.rejectNote === 'string') task.rejectNote = cleanStr(d.rejectNote, 2000);
+    if (prevStatus !== 'review' || task.status !== 'in_progress' || !task.missionId) return;
+    const child = ctx.data.projects.find((p) => p.id === task.missionId && p.parentId === parent.id);
+    if (!child) return;
+    const reason = cleanStr(d.rejectNote || d.desc || '', 1000);
+    task.rejectNote = reason;
+    if (child.status === 'completed') ctx.setProjectStatus(child.id, 'active', { reason, by: 'master' });
+    Promise.resolve(ctx.postBoard({ projectId: parent.id, kind: 'task', text: `@${child.id} 任务 [${task.id}] 已打回返工：${reason}` })).catch(() => {});
+  }
+
+  return { spawnMission, onCompleted, onTaskUpdate };
+}
+
+module.exports = { createFederation, activeFederationNodes, archiveGate };

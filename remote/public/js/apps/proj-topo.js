@@ -114,8 +114,108 @@ function topoEdgeGeom(a, b, bend = 16, center = null) {
   };
 }
 
-export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSessionDialog, openLinkDialog }) {
+// ---- 两级联邦：父课题下的子协作局聚合盒 ----
+const MBOX_W = 220;
+const MBOX_H = 66;
+const MBOX_GAP_X = 18;
+const MBOX_GAP_Y = 44; // 行间留给跨局依赖弧线
+const MBOX_TOP = 48; // 节点区与子局行之间，留给「总 Master → 子局」连线
+const LIVE_LABEL = { working: '执行中', thinking: '思考中', reading: '读取中', message: '回复中', idle: '空闲',waiting: '等待确认', error: '异常', done: '已完成', spawning: '拉起中' };
+
+function missionLiveLabel(state) {
+  if (!state || ['offline', 'history', 'ended'].includes(state)) return '离线';
+  return LIVE_LABEL[state] || state;
+}
+
+// 统一两种数据来源：mesh.list() 的完整子局项目，或 mesh_status 精简的 proj.missions 行
+function missionInfo(parent, m) {
+  const full = Array.isArray(m.nodes);
+  const sm = full ? ((m.nodes || []).find((n) => n.role === 'master' && !n.archived) || null) : (m.subMaster || null);
+  const live = sm ? String(sm.liveState || (sm.sessionId ? 'offline' : 'spawning')) : '';
+  const tasks = full ? (m.tasks || []) : [];
+  const done = full ? tasks.filter((t) => t && t.status === 'done').length : (Number(m.taskDone) || 0);
+  const total = full ? tasks.length : (Number(m.taskTotal) || 0);
+  const openDec = Number(m.openDecisionCount) || (full ? (m.decisions || []).filter((d) => d && d.status === 'open').length : 0);
+  const bound = (parent.tasks || []).filter((t) => t && t.missionId === m.id);
+  const review = bound.some((t) => t.status === 'review');
+  let status = '进行中', cls = 'run';
+  if (m.status === 'completed') { status = review ? '待验收' : '已结项'; cls = review ? 'review' : 'done'; }
+  else if (openDec) { status = `待决策 ${openDec}`; cls = 'dec'; }
+  else if (m.status === 'paused' || m.watchdogPaused) { status = '已暂停'; cls = 'paused'; }
+  return {
+    id: m.id,
+    name: m.name || m.id,
+    alias: m.mentionAlias || '',
+    sm,
+    smName: sm ? (sm.alias || sm.label || sm.id) : '',
+    smDot: sm ? (full ? nodeStatus(sm).cls : (['working', 'thinking', 'reading', 'message'].includes(live) ? 'on' : '')) : '',
+    live,
+    done,
+    total,
+    nodeCount: full ? (m.nodes || []).filter((n) => !n.archived).length : 0,
+    openDec,
+    status,
+    cls,
+    bound,
+    review,
+    summary: String(m.completedSummary || ''),
+  };
+}
+
+function missionsOf(parent) {
+  if (!parent || parent.parentId) return [];
+  const kids = mesh.list().filter((p) => p && p.parentId === parent.id);
+  const src = kids.length ? kids : (Array.isArray(parent.missions) ? parent.missions : []);
+  // 进行中在前，已结项在后；同类按名称
+  return src.map((m) => missionInfo(parent, m))
+    .sort((a, b) => Number(a.cls === 'done' || a.cls === 'review') - Number(b.cls === 'done' || b.cls === 'review')
+      || a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+}
+
+// 由父课题任务的 missionId + blockedBy 推导子局间依赖：上游子局 → 下游子局
+function missionDeps(parent, ids) {
+  const tasks = parent.tasks || [];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const out = new Map();
+  for (const t of tasks) {
+    if (!t || !t.missionId || !ids.has(t.missionId)) continue;
+    for (const depId of t.blockedBy || []) {
+      const s = byId.get(depId);
+      if (!s || !s.missionId || s.missionId === t.missionId || !ids.has(s.missionId)) continue;
+      const key = `${s.missionId}>${t.missionId}`;
+      const e = out.get(key) || { from: s.missionId, to: t.missionId, labels: [], done: true };
+      e.labels.push(`${s.id}→${t.id}`);
+      if (s.status !== 'done') e.done = false;
+      out.set(key, e);
+    }
+  }
+  return [...out.values()];
+}
+
+function layoutMissions(list, width, top) {
+  const pos = new Map();
+  if (!list.length) return { pos, height: top };
+  let perLine = Math.max(1, Math.floor((width + MBOX_GAP_X) / (MBOX_W + MBOX_GAP_X)));
+  // 多行时左侧留出「总 Master → 下层子局」的总线通道
+  const gutter = list.length > perLine ? 30 : 0;
+  const inner = width - gutter;
+  if (gutter) perLine = Math.max(1, Math.floor((inner + MBOX_GAP_X) / (MBOX_W + MBOX_GAP_X)));
+  const rows = Math.ceil(list.length / perLine);
+  list.forEach((m, i) => {
+    const row = Math.floor(i / perLine);
+    const col = i % perLine;
+    const inRow = Math.min(perLine, list.length - row * perLine);
+    const w = Math.min(MBOX_W, (inner - MBOX_GAP_X * (inRow - 1)) / inRow);
+    const x0 = gutter + (inner - (inRow * w + (inRow - 1) * MBOX_GAP_X)) / 2;
+    pos.set(m.id, { x: x0 + col * (w + MBOX_GAP_X) + w / 2, y: top + row * (MBOX_H + MBOX_GAP_Y) + MBOX_H / 2, w, h: MBOX_H, row });
+  });
+  return { pos, height: top + rows * (MBOX_H + MBOX_GAP_Y) - MBOX_GAP_Y + 40 };
+}
+
+export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSessionDialog, openLinkDialog, onSelectProject }) {
   let curProj = proj;
+  let selectedMissionId = '';
+  let lastMissions = [];
   let entries = [];
   let selectedSeq = 0; // 0 = show all flows; >0 = highlight that post's flow
   let selectedNodeId = ''; // optional node filter/highlight
@@ -152,9 +252,12 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
       h('span', { class: 'pm-leg-item' }, h('i', { class: 'pm-leg-line static' }), '委派'),
       h('span', { class: 'pm-leg-item' }, h('i', { class: 'pm-leg-line handoff' }), '交接'),
       h('span', { class: 'pm-leg-item' }, h('i', { class: 'pm-leg-line cowork' }), '平级协同'),
-      h('span', { class: 'pm-leg-item' }, h('i', { class: 'pm-leg-line hot' }), '当前流向')
+      h('span', { class: 'pm-leg-item' }, h('i', { class: 'pm-leg-line hot' }), '当前流向'),
+      h('span', { class: 'pm-leg-item pm-leg-fed', hidden: true }, h('i', { class: 'pm-leg-line fed' }), '总 Master → 子局'),
+      h('span', { class: 'pm-leg-item pm-leg-fed', hidden: true }, h('i', { class: 'pm-leg-line xdep' }), '跨局依赖')
     )
   );
+  const fedLegend = [...topoHead.querySelectorAll('.pm-leg-fed')];
   const svgLayer = svgEl('svg', { class: 'pm-stage-svg' });
   const nodesEl = h('div', { class: 'pm-stage-nodes' });
   const hintEl = h('div', { class: 'pm-stage-hint', hidden: true });
@@ -394,7 +497,11 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
     archLbl.hidden = !archivedTotal;
     btnCollapsePhases.hidden = !(showArchived && expandedPhases.size);
     renderReplayBar();
-    if (!(curProj.nodes || []).length) {
+    const missions = missionsOf(curProj);
+    lastMissions = missions;
+    if (selectedMissionId && !missions.some((m) => m.id === selectedMissionId)) selectedMissionId = '';
+    for (const el of fedLegend) el.hidden = !missions.length;
+    if (!(curProj.nodes || []).length && !missions.length) {
       nodesEl.replaceChildren(h('div', { class: 'pm-empty', text: '暂无拓扑节点，请先派生或挂载会话节点。' }));
       svgLayer.replaceChildren();
       stageEl.style.height = '';
@@ -408,18 +515,22 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
 
     const width = Math.max(240, stageWrap.clientWidth - 24);
     lastLayoutW = stageWrap.clientWidth;
+    measureFont = '';
     const items = vis.list.map((it) => {
       const label = it.name;
       const w = it.group
-        ? Math.min(240, Math.max(110, 40 + topoTextW(label, 12.5)))
-        : Math.min(it.role === 'master' ? 280 : 190, Math.max(84, 58 + topoTextW(label, 12.5)));
+        ? Math.min(240, Math.max(110, 40 + measureLabel(label)))
+        : Math.min(it.role === 'master' ? 280 : 190, Math.max(84, 70 + measureLabel(label)));
       return { ...it, w, rank: topoRank(it) };
     });
-    const { pos, height } = topoLayout(items, width);
+    const { pos, height: nodesH } = topoLayout(items, width);
+    const mLayout = layoutMissions(missions, width, nodesH + MBOX_TOP);
+    const height = missions.length ? mLayout.height : nodesH;
     stageEl.style.width = `${width}px`;
     stageEl.style.height = `${Math.ceil(height)}px`;
 
-    nodesEl.replaceChildren(...items.map((it) => {
+    const missionEls = missions.map((m) => renderMissionBox(m, mLayout.pos.get(m.id), hasFocus));
+    nodesEl.replaceChildren(...missionEls, ...items.map((it) => {
       const p = pos.get(it.id);
       const style = `left:${(p.x - p.w / 2).toFixed(1)}px;top:${(p.y - p.h / 2).toFixed(1)}px;width:${p.w.toFixed(1)}px`;
       const isHot = activeNodes.has(it.id);
@@ -462,6 +573,7 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
         title: tip,
         onclick: () => {
           selectedSeq = 0;
+          selectedMissionId = '';
           selectedNodeId = selectedNodeId === n.id ? '' : n.id;
           renderAll();
         },
@@ -484,6 +596,186 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
     }
 
     drawEdges(pos, edges, hasFocus, vis);
+    if (missions.length) drawFederationEdges(pos, vis, missions, mLayout.pos);
+  }
+
+  // 按药丸名称的实际字体测宽（像素字体下 CJK 明显宽于 12.5px 估算，按估算会把「总控架构师」截成省略号）
+  let measureCtx = null;
+  let measureFont = '';
+  function measureLabel(s) {
+    try {
+      if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+      if (!measureFont) {
+        const probe = h('span', { class: 'pm-gnode-name', text: '总' });
+        const ghost = h('div', { class: 'pm-gnode', style: 'visibility:hidden;left:-9999px;top:0' }, probe);
+        nodesEl.append(ghost);
+        const cs = getComputedStyle(probe);
+        measureFont = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        ghost.remove();
+      }
+      measureCtx.font = measureFont;
+      return Math.max(measureCtx.measureText(String(s)).width, topoTextW(s, 12.5));
+    } catch {
+      return topoTextW(s, 12.5);
+    }
+  }
+
+  function enterMission(id) {
+    if (typeof onSelectProject === 'function') onSelectProject(id);
+  }
+
+  function renderMissionBox(m, p, hasFocus) {
+    const style = `left:${(p.x - p.w / 2).toFixed(1)}px;top:${(p.y - p.h / 2).toFixed(1)}px;width:${p.w.toFixed(1)}px;height:${p.h}px`;
+    const pct = m.total ? Math.round((m.done / m.total) * 100) : 0;
+    const sel = selectedMissionId === m.id;
+    const tip = [
+      `子协作局「${m.name}」 · ${m.status}`,
+      `父黑板点名：@${m.id}${m.alias ? ` / @${m.alias}` : ''}`,
+      m.sm ? `Sub-Master：${m.smName}（${missionLiveLabel(m.live)}）` : 'Sub-Master：尚未绑定',
+      `子局任务 ${m.done}/${m.total}${m.nodeCount ? ` · ${m.nodeCount} 个节点` : ''}`,
+      m.bound.length ? `绑定父任务：${m.bound.map((t) => `${t.id}（${t.status}）`).join('、')}` : '',
+      '单击查看摘要，双击进入子局',
+    ].filter(Boolean).join('\n');
+    return h('div', {
+      class: `pm-mbox st-${m.cls}${sel ? ' sel' : ''}${hasFocus && !sel ? ' dim' : ''}`,
+      style,
+      dataset: { missionId: m.id },
+      title: tip,
+      onclick: () => {
+        selectedMissionId = sel ? '' : m.id;
+        selectedNodeId = '';
+        selectedSeq = 0;
+        renderAll();
+      },
+      ondblclick: () => enterMission(m.id),
+    },
+      h('div', { class: 'pm-mbox-hd' },
+        h('span', { class: 'pm-mbox-glyph', text: '▣' }),
+        h('b', { class: 'pm-mbox-name', text: m.name }),
+        h('span', { class: `pm-mbox-st st-${m.cls}`, text: m.status })
+      ),
+      h('div', { class: 'pm-mbox-sm' },
+        h('span', { class: `pm-tdot ${m.smDot}` }),
+        h('span', { class: 'pm-mbox-sm-name', text: m.sm ? `Sub-Master · ${m.smName}` : 'Sub-Master 未绑定' }),
+        m.sm ? h('span', { class: `pm-mbox-live${m.smDot === 'on' ? ' on' : ''}`, text: missionLiveLabel(m.live) }) : null
+      ),
+      h('div', { class: 'pm-mbox-ft' },
+        h('div', { class: 'pm-mbox-meter' }, h('i', { style: `width:${pct}%` })),
+        h('span', { class: 'pm-mbox-cnt', text: `${m.done}/${m.total}` }),
+        h('button', {
+          class: 'pm-mbox-enter',
+          type: 'button',
+          title: `进入子协作局「${m.name}」`,
+          text: '进入 ›',
+          onclick: (e) => { e.stopPropagation(); enterMission(m.id); },
+        })
+      )
+    );
+  }
+
+  // 「总 Master → 子局」竖向连线 + 子局间跨局依赖（同一行走盒子下方的弧线，不穿过中间的盒子）
+  function drawFederationEdges(pos, vis, missions, mpos) {
+    const fedG = svgEl('g', { class: 'pm-fed-layer' });
+    const W = stageEl.clientWidth || 1;
+    const defs = svgLayer.querySelector('defs');
+    if (defs) defs.append(
+      svgEl('marker', { id: 'pm-arr-fed', viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' },
+        svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', class: 'pm-fed-arrow' })),
+      svgEl('marker', { id: 'pm-arr-xdep', viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' },
+        svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', class: 'pm-xdep-arrow' })),
+      svgEl('marker', { id: 'pm-arr-xdep-ok', viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' },
+        svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', class: 'pm-xdep-arrow ok' }))
+    );
+    const masterIt = vis.list.find((it) => !it.group && it.role === 'master');
+    const mp = masterIt ? pos.get(masterIt.id) : null;
+    if (mp) {
+      const boxes = [...mpos.values()];
+      const firstTop = Math.min(...boxes.map((b) => b.y - b.h / 2));
+      const busX = Math.max(6, Math.min(...boxes.map((b) => b.x - b.w / 2)) - 12);
+      for (const m of missions) {
+        const b = mpos.get(m.id);
+        if (!b) continue;
+        const x1 = mp.x, y1 = mp.y + mp.h / 2 + 2;
+        let d;
+        if (b.row === 0) {
+          const x2 = b.x, y2 = b.y - b.h / 2 - 3;
+          const dy = Math.max(20, y2 - y1);
+          d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${(y1 + dy * 0.55).toFixed(1)}, ${x2.toFixed(1)} ${(y2 - dy * 0.55).toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        } else {
+          // 下层盒子：沿左侧总线绕行，从左边进入，不穿过上层盒子
+          const yBus = firstTop - 16;
+          const xIn = b.x - b.w / 2 - 3;
+          d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} V ${yBus.toFixed(1)} H ${busX.toFixed(1)} V ${b.y.toFixed(1)} H ${xIn.toFixed(1)}`;
+        }
+        fedG.append(svgEl('path', {
+          d,
+          class: `pm-fedge${m.cls === 'done' || m.cls === 'review' ? ' closed' : ''}${selectedMissionId === m.id ? ' sel' : ''}`,
+          fill: 'none',
+          'marker-end': 'url(#pm-arr-fed)',
+        }, svgEl('title', { text: `${topoName(masterIt.node)} → 子局「${m.name}」` })));
+      }
+    }
+    const deps = missionDeps(curProj, new Set(missions.map((m) => m.id)));
+    const nameOf = (id) => (missions.find((m) => m.id === id) || {}).name || id;
+    for (const e of deps) {
+      const a = mpos.get(e.from), b = mpos.get(e.to);
+      if (!a || !b) continue;
+      let d, lx, ly;
+      if (a.row === b.row) {
+        const y = a.y + a.h / 2 + 2;
+        const sag = 26;
+        const ax = a.x + (b.x > a.x ? a.w * 0.18 : -a.w * 0.18);
+        const bx = b.x + (a.x > b.x ? b.w * 0.18 : -b.w * 0.18);
+        d = `M ${ax.toFixed(1)} ${y.toFixed(1)} C ${ax.toFixed(1)} ${(y + sag).toFixed(1)}, ${bx.toFixed(1)} ${(y + sag).toFixed(1)}, ${bx.toFixed(1)} ${(y + 3).toFixed(1)}`;
+        lx = (ax + bx) / 2;
+        ly = y + sag * 0.75;
+      } else {
+        const up = b.row < a.row;
+        const y1 = up ? a.y - a.h / 2 - 2 : a.y + a.h / 2 + 2;
+        const y2 = up ? b.y + b.h / 2 + 3 : b.y - b.h / 2 - 3;
+        const my = (y1 + y2) / 2;
+        d = `M ${a.x.toFixed(1)} ${y1.toFixed(1)} C ${a.x.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${y2.toFixed(1)}`;
+        lx = (a.x + b.x) / 2;
+        ly = my;
+      }
+      const lbl = e.labels.length > 2 ? `${e.labels.slice(0, 2).join(' ')} +${e.labels.length - 2}` : e.labels.join(' ');
+      const lw = topoTextW(lbl, 10) + 12;
+      lx = Math.max(lw / 2 + 2, Math.min(W - lw / 2 - 2, lx));
+      fedG.append(svgEl('g', { class: `pm-xdep${e.done ? ' ok' : ''}` },
+        svgEl('title', { text: `跨局依赖：子局「${nameOf(e.from)}」→「${nameOf(e.to)}」\n${e.labels.join('\n')}${e.done ? '\n（上游任务已验收，已解锁）' : '\n（上游任务未验收，下游保持锁定）'}` }),
+        svgEl('path', { d, class: 'pm-xdep-line', fill: 'none', 'marker-end': e.done ? 'url(#pm-arr-xdep-ok)' : 'url(#pm-arr-xdep)' }),
+        svgEl('rect', { x: (lx - lw / 2).toFixed(1), y: (ly - 8).toFixed(1), width: lw.toFixed(1), height: '16', rx: '3', class: 'pm-xdep-lbl' }),
+        svgEl('text', { x: lx.toFixed(1), y: (ly + 0.5).toFixed(1), 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'pm-xdep-txt', text: lbl })
+      ));
+    }
+    svgLayer.append(fedG);
+  }
+
+  function renderMissionSummary(m) {
+    const parentTasks = m.bound;
+    return h('div', { class: 'pm-lane pm-lane-sel pm-mission-sum' },
+      h('div', { class: 'pm-lane-hd' },
+        h('span', { text: `子协作局摘要：${m.name}` }),
+        h('button', { class: 'pm-edge-del', type: 'button', title: '关闭摘要', text: '×', onclick: () => { selectedMissionId = ''; renderAll(); } })
+      ),
+      h('div', { class: 'pm-msum-body' },
+        h('div', { class: 'pm-msum-row' },
+          h('span', { class: `pm-mbox-st st-${m.cls}`, text: m.status }),
+          h('span', { text: m.sm ? `Sub-Master：${m.smName}（${missionLiveLabel(m.live)}）` : 'Sub-Master：尚未绑定' }),
+          h('span', { text: `子局任务 ${m.done}/${m.total}` }),
+          m.nodeCount ? h('span', { text: `${m.nodeCount} 个节点` }) : null,
+          h('code', { class: 'pm-msum-token', title: '在父课题总黑板点名该子局 Sub-Master 用的标记', text: `@${m.alias || m.id}` })
+        ),
+        parentTasks.length ? h('div', { class: 'pm-msum-row' },
+          h('span', { class: 'pm-msum-lbl', text: '绑定父任务：' }),
+          ...parentTasks.map((t) => h('span', { class: `pm-rm-st-badge st-${t.status || 'pending'}`, text: `${t.id} · ${t.title || ''}`.slice(0, 40) }))
+        ) : null,
+        m.summary ? h('div', { class: 'pm-msum-text', text: `结项摘要：${m.summary}` }) : null,
+        h('div', { class: 'pm-msum-acts' },
+          h('button', { class: 'btn go', type: 'button', text: `进入子局「${m.name}」 ›`, onclick: () => enterMission(m.id) })
+        )
+      )
+    );
   }
 
   function drawEdges(pos, edges, hasFocus, vis) {
@@ -705,7 +997,7 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
       },
         h('div', { class: 'pm-feed-meta' },
           h('span', { class: 'pm-feed-seq', text: `#${seq}` }),
-          h('b', { class: 'pm-feed-author', text: e.agent || '系统' }),
+          h('b', { class: 'pm-feed-author', text: (e.kind === 'system' && (!e.nodeId || e.agent === '管理员')) ? '系统' : (e.agent || '系统') }),
           h('span', { class: `pm-feed-kind k-${e.kind || 'post'}`, text: kLabel }),
           e.channel && e.channel !== 'main' ? h('span', { class: 'pm-feed-ch', text: `#${e.channel}` }) : null,
           mentionAll ? h('span', { class: 'pm-feed-mention', text: '-> @all' }) : null,
@@ -741,8 +1033,10 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
 
   function renderStatic() {
     const nodes = curProj.nodes || [];
+    const selMission = selectedMissionId ? lastMissions.find((m) => m.id === selectedMissionId) : null;
+    const missionSum = selMission ? renderMissionSummary(selMission) : null;
     if (!nodes.length) {
-      staticBox.replaceChildren(h('div', { class: 'pm-empty', text: '该项目还没有会话节点。你可以从上方「挂载已有会话到拓扑」或「在远程电脑派生新节点」。' }));
+      staticBox.replaceChildren(...[missionSum, h('div', { class: 'pm-empty', text: '该项目还没有会话节点。你可以从上方「挂载已有会话到拓扑」或「在远程电脑派生新节点」。' })].filter(Boolean));
       return;
     }
     const sel = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) : null;
@@ -767,6 +1061,7 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
     ) : null;
 
     staticBox.replaceChildren(...[
+      missionSum,
       sel ? h('div', { class: 'pm-lane pm-lane-sel' },
         h('div', { class: 'pm-lane-hd' },
           h('span', { text: `节点详情：${topoName(sel)}` }),

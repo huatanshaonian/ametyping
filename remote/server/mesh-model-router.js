@@ -8,17 +8,17 @@ const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 const DEFAULT_POOLS = {
   'fast-coder': [
     { harness: 'agy', model: 'gemini-4-hydrogen-medium', magpieProvider: 'antigravity', quirks: '' },
-    { harness: 'codex', model: 'gpt-6.2-terra', magpieProvider: 'openai', quirks: '' },
+    { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai', quirks: '' },
     { harness: 'agy', model: 'claude-sonnet-5-5-medium', magpieProvider: 'antigravity', quirks: '' },
     { harness: 'claude', model: 'sonnet', magpieProvider: 'claude', quirks: '' },
-    { harness: 'opencode', model: 'gpt-6.2-sol', magpieProvider: 'openai', quirks: '' },
+    { harness: 'opencode', model: 'magpie/group/opus-main', magpieProvider: 'kiro', quirks: '' },
   ],
   flagship: [
     { harness: 'agy', model: 'gemini-4-neon-medium', magpieProvider: 'antigravity', quirks: '' },
     { harness: 'codex', model: 'gpt-6.2-sol', magpieProvider: 'openai', quirks: '' },
     { harness: 'agy', model: 'claude-opus-5-5-medium', magpieProvider: 'antigravity', quirks: '' },
     { harness: 'claude', model: 'opus', magpieProvider: 'claude', quirks: '' },
-    { harness: 'opencode', model: 'gpt-6.2-astra', magpieProvider: 'openai', quirks: '' },
+    { harness: 'opencode', model: 'magpie/devin/gpt-6-astra', magpieProvider: 'devin', quirks: '' },
   ],
   'heavy-reasoner': [
     { harness: 'agy', model: 'gemini-4-carbon-high', magpieProvider: 'antigravity', quirks: '' },
@@ -866,6 +866,7 @@ function createModelRouter({
 
 module.exports = {
   createModelRouter,
+  DEFAULT_POOLS,
   DEFAULT_CONCURRENCY_CAPS,
   normalizeConcurrencyCaps,
   resolveConcurrencyCaps,

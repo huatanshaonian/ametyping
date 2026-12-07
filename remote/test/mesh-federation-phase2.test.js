@@ -1,0 +1,216 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createMesh } = require('../server/mesh');
+const { createWatchdog } = require('../server/mesh-watchdog');
+const codex = require('../../app/codex-cli');
+
+function setup(options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-p2-'));
+  const events = [];
+  const sessions = new Map();
+  const machines = new Map([['pc', { online: true, sessions }]]);
+  const mesh = createMesh({ dataDir: dir, machines, dispatchControl: async (_m, d) => {
+    events.push(d);
+    return options.busy && d.t === 'send' ? { ok: false, busy: true, msg: 'busy' } : { ok: true };
+  } });
+  const parent = mesh.saveProject({ name: 'parent', autoAcceptMission: options.autoAcceptMission === true }).project;
+  const master = mesh.upsertNode(parent.id, { machine: 'pc', sessionId: 'codex:parent', role: 'master', alias: 'master' }).node;
+  sessions.set(master.sessionId, { state: 'idle' });
+  return { dir, mesh, parent, master, events, sessions, close: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('create child mission, review, reject, reopen, and unlock only after acceptance', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, master, events } = f;
+    await mesh.manageTask({ projectId: parent.id, action: 'add', taskId: 'T1', title: 'one' });
+    await mesh.manageTask({ projectId: parent.id, action: 'add', taskId: 'T2', title: 'two', blockedBy: ['T1'] });
+    const spawn = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, asMission: true, missionName: 'child', parentTaskId: 'T1',
+      machine: 'pc', cwd: 'D:/repo', tool: 'claude', prompt: 'work', goal: 'goal' });
+    assert.equal(spawn.ok, true);
+    assert.equal(spawn.node.role, 'master');
+    assert.equal(mesh.getProject(spawn.missionId).parentId, parent.id);
+    assert.equal(mesh.getProject(parent.id).tasks.find((t) => t.id === 'T1').missionId, spawn.missionId);
+    assert.ok(events.find((e) => e.t === 'launch').prompt.includes('projectId="parent"'));
+    const node = mesh.upsertNode(spawn.missionId, { id: spawn.node.id, machine: 'pc', sessionId: 'codex:child' }).node;
+    const forbidden = await mesh.spawnWorker({ projectId: spawn.missionId, fromNodeId: node.id, fromMachine: 'pc',
+      fromSessionId: node.sessionId, asMission: true, missionName: 'nested', machine: 'pc', cwd: 'D:/repo', tool: 'claude' });
+    assert.equal(forbidden.ok, false);
+    mesh.setProjectStatus(spawn.missionId, 'completed', { summary: 'finished' });
+    assert.equal(mesh.getProject(parent.id).tasks.find((t) => t.id === 'T1').status, 'review');
+    assert.equal((await mesh.manageTask({ projectId: parent.id, action: 'claim', taskId: 'T2' })).ok, false);
+    await mesh.manageTask({ projectId: parent.id, action: 'update', taskId: 'T1', status: 'in_progress', rejectNote: 'retry' });
+    assert.equal(mesh.getProject(spawn.missionId).status, 'active');
+    assert.equal(mesh.getProject(parent.id).tasks.find((t) => t.id === 'T1').rejectNote, 'retry');
+    mesh.setProjectStatus(spawn.missionId, 'completed', { summary: 'finished again' });
+    await mesh.manageTask({ projectId: parent.id, action: 'update', taskId: 'T1', status: 'done' });
+    assert.equal((await mesh.manageTask({ projectId: parent.id, action: 'claim', taskId: 'T2' })).ok, true);
+  } finally { f.close(); }
+});
+
+test('auto accept marks linked parent task done', async () => {
+  const f = setup({ autoAcceptMission: true });
+  try {
+    const { mesh, parent } = f;
+    const child = mesh.saveProject({ name: 'child', parentId: parent.id }).project;
+    await mesh.manageTask({ projectId: parent.id, action: 'add', taskId: 'T1', title: 'task', missionId: child.id });
+    mesh.setProjectStatus(child.id, 'completed', { summary: 'done' });
+    assert.equal(mesh.getProject(parent.id).tasks.find((t) => t.id === 'T1').status, 'done');
+  } finally { f.close(); }
+});
+
+test('archive gate blocks active session before mutation unless forceClose', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, sessions } = f;
+    const n = mesh.upsertNode(parent.id, { machine: 'pc', sessionId: 'codex:worker', role: 'worker', alias: 'worker' }).node;
+    sessions.set(n.sessionId, { state: 'working', lines: [{ text: 'working' }] });
+    const blocked = await mesh.reviewNode({ projectId: parent.id, nodeId: n.id, action: 'archive', closeTerminal: true });
+    assert.equal(blocked.activeSession, true);
+    assert.equal(mesh.getProject(parent.id).nodes.find((x) => x.id === n.id).archived, false);
+    const forced = await mesh.reviewNode({ projectId: parent.id, nodeId: n.id, action: 'archive', closeTerminal: true, forceClose: true });
+    assert.equal(forced.ok, true);
+  } finally { f.close(); }
+});
+
+test('Codex busy screen does not type, and busy delivery queues for automatic flush', async () => {
+  const calls = [];
+  const bridge = { screen: async () => 'Working · esc to interrupt', send: async () => calls.push('send'),
+    type: async () => calls.push('type'), key: async () => calls.push('key') };
+  const result = await codex.send(bridge, 1, 'message');
+  assert.equal(result.busy, true);
+  assert.deepEqual(calls, []);
+  bridge.screen = async () => 'Do you trust this directory? Allow / Approve';
+  assert.equal((await codex.send(bridge, 1, 'message')).busy, true);
+  assert.deepEqual(calls, []);
+  const f = setup({ busy: true });
+  try {
+    const { mesh, parent, sessions, events } = f;
+    const n = mesh.upsertNode(parent.id, { machine: 'pc', sessionId: 'codex:worker', role: 'worker', alias: 'worker' }).node;
+    sessions.set(n.sessionId, { state: 'idle' });
+    const sent = await mesh.sendMessage({ projectId: parent.id, toNodeId: n.id, text: 'message' });
+    assert.equal(sent.queued, true);
+    const inbox = mesh.getProject(parent.id).nodes.find((x) => x.id === n.id).inbox;
+    assert.equal(inbox.length, 1);
+    assert.ok(!inbox[0].needsManualWake);
+    mesh.onMachineState('pc', [{ id: n.sessionId, state: 'idle' }]);
+    assert.ok(events.filter((e) => e.t === 'send' && e.id === n.sessionId).length >= 2);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(mesh.getProject(parent.id).nodes.find((x) => x.id === n.id).inbox.every((m) => !m.needsManualWake));
+  } finally { f.close(); }
+});
+
+test('spawn accepts verifierNodeId and routes report to verifier', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, master, sessions, events } = f;
+    const verifier = mesh.upsertNode(parent.id, { machine: 'pc', sessionId: 'codex:verifier', role: 'verifier', alias: 'verifier' }).node;
+    sessions.set(verifier.sessionId, { state: 'idle' });
+    const spawn = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, machine: 'pc', cwd: 'D:/repo', tool: 'claude',
+      verifierNodeId: verifier.id, maxRejects: 4, prompt: 'work' });
+    assert.equal(spawn.ok, true);
+    assert.equal(spawn.node.verifierNodeId, verifier.id);
+    const worker = mesh.upsertNode(parent.id, { id: spawn.node.id, machine: 'pc', sessionId: 'codex:worker' }).node;
+    const report = await mesh.reportResult({ projectId: parent.id, fromNodeId: worker.id, fromMachine: 'pc',
+      fromSessionId: worker.sessionId, summary: 'done' });
+    assert.equal(report.ok, true);
+    assert.ok(events.some((e) => e.t === 'send' && e.id === verifier.sessionId));
+  } finally { f.close(); }
+});
+
+test('long direct send uses a board doorbell and short send retains content', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, sessions, events } = f;
+    const n = mesh.upsertNode(parent.id, { machine: 'pc', sessionId: 'codex:worker', role: 'worker', alias: 'worker' }).node;
+    sessions.set(n.sessionId, { state: 'idle' });
+    await mesh.sendMessage({ projectId: parent.id, toNodeId: n.id, text: 'short hello' });
+    assert.ok(events.at(-1).text.includes('short hello'));
+    const text = 'long-content-'.repeat(100);
+    await mesh.sendMessage({ projectId: parent.id, toNodeId: n.id, text });
+    assert.ok(!events.at(-1).text.includes(text));
+    assert.match(events.at(-1).text, /#\d+/);
+    assert.ok(mesh.readBoard({ projectId: parent.id }).entries.some((e) => e.text.includes(text)));
+  } finally { f.close(); }
+});
+
+test('parent W8 includes child nodes and does not report when child is working', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-p2-w8-'));
+  try {
+    let now = 100000;
+    let state = 'working';
+    const events = [];
+    const parent = { id: 'P', nodes: [{ id: 'pm', role: 'master', machine: 'pc', sessionId: 'pm' }], tasks: [{ status: 'pending' }] };
+    const child = { id: 'C', parentId: 'P', nodes: [{ id: 'sm', role: 'master', machine: 'pc', sessionId: 'sm' },
+      { id: 'w', role: 'worker', machine: 'pc', sessionId: 'w' }], tasks: [] };
+    const wd = createWatchdog({ dataDir: dir, now: () => now, getProjects: () => [parent, child],
+      getMachines: () => new Map([['pc', { online: true }]]), liveSessionOf: (_m, id) => ({ online: true, state: id === 'w' ? state : 'idle' }),
+      recordEvent: (p, e) => events.push({ projectId: p.id, ...e }), startupGraceMs: 0 });
+    wd.updateConfig({ swarmStallMin: 1 });
+    wd.tick(); now += 120000; wd.tick();
+    assert.ok(!events.some((e) => e.projectId === 'P' && e.kind === 'W8_SWARM_STALL'));
+    state = 'idle'; wd.tick(); now += 61000; wd.tick();
+    assert.equal(events.filter((e) => e.projectId === 'P' && e.kind === 'W8_SWARM_STALL').length, 1);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('mission workspaces cannot widen the parent fence', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, master } = f;
+    mesh.saveProject({ id: parent.id, workspaces: [{ machine: 'pc', path: 'D:/allowed', mode: 'rw' }] });
+    const result = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, asMission: true, missionName: 'escape', machine: 'pc', cwd: 'D:/allowed',
+      missionWorkspaces: [{ machine: 'pc', path: 'D:/other', mode: 'rw' }], tool: 'claude' });
+    assert.equal(result.ok, false);
+    assert.ok(!mesh.listProjects().some((p) => p.name === 'escape'));
+  } finally { f.close(); }
+});
+
+test('N1: Codex busy check only reads the last 8 non-empty screen lines', async () => {
+  const calls = [];
+  const history = ['• Running tests in old turn', 'Allow command? (approved earlier)', ...Array.from({ length: 10 }, (_, i) => `history line ${i}`)];
+  const idle = [...history, '', '›  Ask Codex to do anything', '', '  gpt-6.1-terra · 80% left'].join('\n');
+  const bridge = { screen: async () => idle, send: async () => { calls.push('send'); return { ok: true }; },
+    type: async () => { calls.push('type'); return { ok: true }; }, key: async () => { calls.push('key'); return { ok: true }; } };
+  assert.equal(codex.screenTail(idle).split('\n').length, 8);
+  assert.ok(!/Running|Allow/.test(codex.screenTail(idle)));
+  const r = await codex.send(bridge, 1, 'hello', { settleMs: 0, verifySubmit: false });
+  assert.ok(!r || r.busy !== true);
+  assert.ok(calls.length > 0);
+  calls.length = 0;
+  bridge.screen = async () => [...history, '• Working (3s · esc to interrupt)', '›'].join('\n');
+  assert.equal((await codex.send(bridge, 1, 'hello', { settleMs: 0, verifySubmit: false })).busy, true);
+  assert.deepEqual(calls, []);
+});
+
+test('N2: failed Sub-Master launch rolls back the empty mission and keeps the parent task', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-p2-n2-'));
+  try {
+    const sessions = new Map();
+    const machines = new Map([['pc', { online: true, sessions }]]);
+    const mesh = createMesh({ dataDir: dir, machines, dispatchControl: async (_m, d) =>
+      (d.t === 'launch' ? { ok: false, msg: 'launch failed' } : { ok: true }) });
+    const parent = mesh.saveProject({ name: 'parent' }).project;
+    const master = mesh.upsertNode(parent.id, { machine: 'pc', sessionId: 'codex:parent', role: 'master', alias: 'master' }).node;
+    sessions.set(master.sessionId, { state: 'idle' });
+    await mesh.manageTask({ projectId: parent.id, action: 'add', taskId: 'T1', title: 'one' });
+    const before = mesh.listProjects().length;
+    const r = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, asMission: true, missionName: 'ghost', parentTaskId: 'T1',
+      machine: 'pc', cwd: 'D:/repo', tool: 'claude', prompt: 'work' });
+    assert.equal(r.ok, false);
+    assert.equal(r.rolledBack, true);
+    assert.equal(mesh.listProjects().length, before);
+    assert.ok(!mesh.listProjects().some((p) => p.name === 'ghost'));
+    const t1 = mesh.getProject(parent.id).tasks.find((t) => t.id === 'T1');
+    assert.equal(t1.status, 'pending');
+    assert.ok(!t1.missionId);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -6,6 +6,7 @@ const { formatWakePrompt } = require('../mesh-board');
 const { normalizeRoleAlias } = require('../mesh-repair');
 const { judgeL3Stall } = require('../mesh-auto-judge');
 const { resolveConcurrencyCaps, projectCapHit, capLabel } = require('../mesh-model-router');
+const { archiveGate } = require('./federation');
 const {
   MAX_INBOX,
   TOOLS,
@@ -23,7 +24,7 @@ const {
   evaluateGitAudit,
   formatAuditWarnings,
 } = require('./helpers');
-const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode']);
+const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode', '_origin']);
 
 function createMeshSwarm(ctx) {
   const {
@@ -59,12 +60,42 @@ function createMeshSwarm(ctx) {
 
   const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
 
+  function boardProxies(proj) {
+    const used = new Set((proj.nodes || []).flatMap((n) => [n.id, n.alias, n.role, liveSessionOf(n.machine, n.sessionId)?.label]).filter(Boolean).map((s) => s.toLowerCase()));
+    const proxies = ctx.getMissionProxies(proj);
+    used.add('master');
+    for (const p of proxies) used.add(p.id.toLowerCase());
+    return proxies.map((p) => {
+      const alias = p.alias && !used.has(p.alias.toLowerCase()) ? p.alias : '';
+      used.add(p.id.toLowerCase());
+      if (alias) used.add(alias.toLowerCase());
+      return { ...p, alias };
+    });
+  }
+
+  function parentAccess(resolved) {
+    return Boolean(resolved.isCrossProject && resolved.sourceProject && resolved.sourceNode
+      && resolved.sourceNode.role === 'master' && !resolved.sourceNode.archived
+      && resolved.sourceProject.parentId === resolved.project.id);
+  }
+
+  // Readable short session label for sender attribution / messages (keep in sync with topology).
+  function shortSidLabel(rawSid) {
+    const s = String(rawSid || '').trim();
+    if (!s) return '';
+    const cut = s.indexOf(':');
+    const core = cut >= 0 ? s.slice(cut + 1) : s;
+    const cleaned = core.replace(/[^A-Za-z0-9_-]/g, '') || s;
+    return cleaned.slice(0, 8);
+  }
+
   // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working
-  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0 } = {}) {
+  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '' } = {}) {
     const inboxItem = (extra = {}) => ({
       id: idGen('msg'),
       text: envelopeText,
       at: Date.now(),
+      projectId: boardProjectId || proj.id,
       ...(seq ? { seq } : {}),
       ...extra,
     });
@@ -142,13 +173,16 @@ function createMeshSwarm(ctx) {
     if (!r.ok) {
       targetNode.inbox = targetNode.inbox || [];
       if (targetNode.inbox.length < MAX_INBOX) {
-        targetNode.inbox.push(inboxItem({ needsManualWake: true }));
+        targetNode.inbox.push(inboxItem(r.busy === true ? {} : { needsManualWake: true }));
       }
       save();
-      return { ok: false, queued: true, msg: r.msg || '投递失败，已暂存至节点收件箱' };
+      return { ok: r.busy === true, queued: true, ...(r.busy === true ? { busy: true } : {}), msg: r.msg || '投递失败，已暂存至节点收件箱' };
     }
     if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
-    if (seq) targetNode.lastNudgedSeq = Math.max(targetNode.lastNudgedSeq || 0, seq);
+    if (seq) {
+      const key = boardProjectId && boardProjectId !== proj.id ? 'parentLastNudgedSeq' : 'lastNudgedSeq';
+      targetNode[key] = Math.max(targetNode[key] || 0, seq);
+    }
     targetNode.updatedAt = Date.now();
     save();
     return { ok: true, delivered: true, msg: isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : '已直接注入目标会话终端' };
@@ -468,7 +502,7 @@ function createMeshSwarm(ctx) {
     return out;
   }
 
-  async function postBoard(d = {}) {
+  async function postBoard(d = {}, internal = {}) {
     const resolved = resolveCaller({
       projectId: d.projectId,
       nodeId: d.fromNodeId || d.nodeId,
@@ -478,15 +512,35 @@ function createMeshSwarm(ctx) {
     });
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
-    let fromNode = resolved.node || null;
-    if (!fromNode && (d.fromMachine || d.machine) && (d.fromSessionId || d.sessionId)) {
+    const isUiOrigin = d._origin === 'ui';
+    // Phase 1a: cross-project writes are rejected. (Phase 1b will allow Sub-Master -> parent board.)
+    const proxySource = parentAccess(resolved);
+    if (resolved.isCrossProject && !proxySource && !isUiOrigin) {
+      const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+      return {
+        ok: false,
+        crossProject: true,
+        msg: `跨项目写入暂未开放（Phase 1a）：当前会话归属「${fromName}」，不能直接写入项目 ${proj.id} 的黑板；请传本项目的 projectId，或改用 UI 发帖。`,
+      };
+    }
+
+    const rawMachine = d.fromMachine || d.machine;
+    const rawSession = d.fromSessionId || d.sessionId;
+    let fromNode = proxySource ? resolved.sourceNode : (resolved.node || null);
+    let unregisteredSession = '';
+    if (!fromNode && rawMachine && rawSession) {
       const bindRes = ensureMasterSessionBind(proj, {
-        machine: d.fromMachine || d.machine,
-        sessionId: d.fromSessionId || d.sessionId,
+        machine: rawMachine,
+        sessionId: rawSession,
         callerCwd: d.callerCwd || d.cwd,
         callerNodeId: d.fromNodeId || d.nodeId,
       });
-      if (bindRes.node) fromNode = bindRes.node;
+      if (bindRes.node) {
+        fromNode = bindRes.node;
+      } else if (!isUiOrigin && (bindRes.conflict || bindRes.existingMaster || bindRes.slotMismatch)) {
+        // Allowed to post (keeps existing agent flows working) but never impersonates Master/管理员.
+        unregisteredSession = rawSession;
+      }
     }
 
     let text = cleanStr(d.text, 12000);
@@ -495,20 +549,39 @@ function createMeshSwarm(ctx) {
     const kind = cleanStr(d.kind, 20) || 'post';
     const shouldAudit = Boolean(d.done || kind === 'report' || d.gitAudit);
     const auditRes = shouldAudit
-      ? evaluateGitAudit(fromNode, d.gitAudit, d.boundaries, collectPeerBoundaries(proj, fromNode))
+      ? evaluateGitAudit(fromNode, d.gitAudit, d.boundaries, collectPeerBoundaries(proxySource ? resolved.sourceProject : proj, fromNode))
       : null;
     const warnings = formatAuditWarnings(auditRes);
     if (warnings.length) {
       text = `${text}\n${warnings.join('\n')}`;
     }
 
-    const agentName = cleanStr(d.agent, 60) || (fromNode ? (fromNode.alias || fromNode.id) : '管理员');
+    const unregisteredLabel = unregisteredSession ? `未登记会话 ${shortSidLabel(unregisteredSession)}` : '';
+    // 「管理员」 is reserved for the trusted Web UI entry (`_origin === 'ui'`) or a truly internal call
+    // that carries neither session nor machine. An agent RPC caller that knows its machine must never
+    // be labelled as the human 管理员.
+    const allowAdminLabel = isUiOrigin || (!rawMachine && !rawSession);
+    let agentName;
+    if (unregisteredSession) {
+      agentName = unregisteredLabel;
+    } else if (proxySource) {
+      agentName = `${resolved.sourceProject.name} / ${fromNode.alias || fromNode.id}`;
+    } else if (fromNode) {
+      agentName = fromNode.alias || fromNode.id;
+    } else if (allowAdminLabel) {
+      agentName = cleanStr(d.agent, 60) || '管理员';
+    } else {
+      const claimed = cleanStr(d.agent, 60);
+      agentName = (claimed && claimed !== '管理员') ? claimed : '未登记会话';
+    }
     const artifacts = normalizeStrArray(d.artifacts, 20, 400);
     const entry = board.append(proj.id, {
       channel: cleanStr(d.channel, 40) || 'main',
       kind,
       agent: agentName,
-      nodeId: fromNode ? fromNode.id : null,
+      nodeId: proxySource ? resolved.sourceProject.id : (fromNode ? fromNode.id : null),
+      ...(proxySource ? { excludeId: resolved.sourceProject.id, crossProject: { fromProjectId: resolved.sourceProject.id,
+        fromProjectName: resolved.sourceProject.name, fromNodeId: fromNode.id, fromAlias: fromNode.alias || '' } } : {}),
       text,
       ...(Array.isArray(d.mentions) ? { mentions: d.mentions } : {}),
       ...(typeof d.mentionAll === 'boolean' ? { mentionAll: d.mentionAll } : {}),
@@ -520,8 +593,10 @@ function createMeshSwarm(ctx) {
     });
 
     if (fromNode) {
-      fromNode.lastPostSeq = entry.seq;
-      fromNode.lastReadSeq = Math.max(fromNode.lastReadSeq || 0, entry.seq);
+      const postKey = proxySource ? 'parentLastPostSeq' : 'lastPostSeq';
+      const readKey = proxySource ? 'parentLastReadSeq' : 'lastReadSeq';
+      fromNode[postKey] = entry.seq;
+      fromNode[readKey] = Math.max(fromNode[readKey] || 0, entry.seq);
       fromNode.updatedAt = Date.now();
     }
 
@@ -543,21 +618,49 @@ function createMeshSwarm(ctx) {
     }
 
     const resolvedIds = new Set(Array.isArray(entry.targets) ? entry.targets : []);
-    const targets = (proj.nodes || []).filter((n) => {
+    let targets = [...(proj.nodes || []), ...boardProxies(proj)].filter((n) => {
       if (n.archived) return false;
       if (fromNode && n.id === fromNode.id) return false;
+      if (proxySource && n.id === resolved.sourceProject.id) return false;
+      if (internal.targetOnlyId) return n.id === internal.targetOnlyId;
       if (entry.mentionAll || entry.targetsAll || n.wakeMode === 'all') return true;
       if (channelSubscribedIds.has(n.id)) return true;
       return resolvedIds.has(n.id);
     });
 
+    proj.siblingRoundState = proj.siblingRoundState || {};
+    const round = proj.siblingRoundState[entryChannel] || { count: 0, lastMissionId: '', paused: false, pausedAt: 0 };
+    if (isUiOrigin || (!proxySource && fromNode && fromNode.role === 'master')) {
+      Object.assign(round, { count: 0, lastMissionId: '', paused: false, pausedAt: 0 });
+    } else if (proxySource && d.skipWake !== true && !round.paused && targets.some((n) => n.role === 'mission_proxy') && round.lastMissionId !== resolved.sourceProject.id) {
+      round.count += 1;
+      round.lastMissionId = resolved.sourceProject.id;
+      if (round.count >= (proj.maxSiblingRounds || 6)) {
+        round.paused = true;
+        round.pausedAt = Date.now();
+        Promise.resolve(postBoard({ projectId: proj.id, agent: '系统', kind: 'system', text: '@master 兄弟子局协同已达轮次上限，请介入。' })).catch(() => {});
+      }
+    }
+    proj.siblingRoundState[entryChannel] = round;
+    if (proxySource && round.paused) targets = targets.filter((n) => n.role === 'master');
+
     const deliveries = [];
     for (const targetNode of targets) {
-      targetNode.lastMentionedSeq = entry.seq;
-      targetNode.lastMentionedAt = entry.ts;
+      const proxy = targetNode.role === 'mission_proxy';
+      const actualNode = proxy ? targetNode.targetNode : targetNode;
+      const actualProject = proxy ? targetNode.targetProject : proj;
+      if (internal.targetContract && targetNode.id === internal.targetOnlyId && d.skipWake !== true) {
+        const contract = internal.targetContract;
+        if (typeof contract.goal === 'string' && contract.goal.trim()) actualNode.goal = cleanStr(contract.goal, 1000);
+        if (typeof contract.stopCondition === 'string' && contract.stopCondition.trim()) actualNode.stopCondition = cleanStr(contract.stopCondition, 1000);
+        actualNode.reviewStatus = 'running';
+      }
+      actualNode[proxy ? 'parentLastMentionedSeq' : 'lastMentionedSeq'] = entry.seq;
+      actualNode[proxy ? 'parentLastMentionedAt' : 'lastMentionedAt'] = entry.ts;
       if (d.skipWake !== true) {
-        const wakePrompt = formatWakePrompt({ project: proj, entry, targetNode });
-        const deliv = await deliverToNode(proj, targetNode, wakePrompt, { seq: entry.seq });
+        let wakePrompt = formatWakePrompt({ project: proj, entry, targetNode });
+        if (proxy) wakePrompt += `\n不传 projectId 默认作用于本子局；回复或读取父黑板请显式传 projectId="${proj.id}" 或 "parent"。`;
+        const deliv = await deliverToNode(actualProject, actualNode, wakePrompt, { seq: entry.seq, boardProjectId: proj.id, forceWake: internal.forceWake === true });
         deliveries.push({ nodeId: targetNode.id, alias: targetNode.alias, ...deliv });
       }
     }
@@ -580,7 +683,7 @@ function createMeshSwarm(ctx) {
     }
 
     save();
-    return { ok: true, entry, deliveries, ...(masterUnbound ? { masterUnbound: true } : {}), project: enrichProject(proj) };
+    return { ok: true, entry, deliveries, ...(proxySource && round.paused ? { siblingPaused: true } : {}), ...(masterUnbound ? { masterUnbound: true } : {}), project: enrichProject(proj), projectId: proj.id };
   }
 
   function readBoard(d = {}) {
@@ -593,7 +696,9 @@ function createMeshSwarm(ctx) {
     });
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
-    const node = resolved.node || null;
+    if (resolved.isCrossProject && !parentAccess(resolved) && d._origin !== 'ui') return { ok: false, crossProject: true, msg: '无权读取其他项目黑板' };
+    const isParent = parentAccess(resolved);
+    const node = isParent ? resolved.sourceNode : (resolved.node || null);
 
     let seqList = null;
     if (Array.isArray(d.seqList)) {
@@ -611,9 +716,18 @@ function createMeshSwarm(ctx) {
 
     if (node && entries.length) {
       const maxSeq = entries.reduce((mx, e) => (e.seq > mx ? e.seq : mx), 0);
-      node.lastReadSeq = Math.max(node.lastReadSeq || 0, maxSeq);
+      const readKey = isParent ? 'parentLastReadSeq' : 'lastReadSeq';
+      node[readKey] = Math.max(node[readKey] || 0, maxSeq);
       if (Array.isArray(node.inbox) && node.inbox.length) {
-        node.inbox = node.inbox.filter((m) => m && m.seq && m.seq > node.lastReadSeq);
+        // Only clear inbox items belonging to this project; items from other boards (e.g. parent)
+        // are kept. Items without a projectId belong to this project (legacy) and keep the old
+        // "no seq -> cleared" semantics.
+        node.inbox = node.inbox.filter((m) => {
+          if (!m) return false;
+          const itemProjId = m.projectId || (isParent ? resolved.sourceProject.id : proj.id);
+          if (itemProjId !== proj.id) return true;
+          return Boolean(m.seq) && m.seq > node[readKey];
+        });
       }
       save();
     }
@@ -623,7 +737,7 @@ function createMeshSwarm(ctx) {
       projectId: proj.id,
       entries,
       latestSeq,
-      lastReadSeq: node ? node.lastReadSeq || 0 : 0,
+      lastReadSeq: node ? node[isParent ? 'parentLastReadSeq' : 'lastReadSeq'] || 0 : 0,
     };
   }
 
@@ -657,7 +771,7 @@ function createMeshSwarm(ctx) {
     const resolveTargetNodeId = (raw) => {
       const val = cleanStr(raw, 60);
       if (!val) return '';
-      const matched = (proj.nodes || []).find((n) => n.id === val || n.alias === val);
+      const matched = [...(proj.nodes || []), ...boardProxies(proj)].find((n) => n.id === val || n.alias === val);
       return matched ? matched.id : val;
     };
     const targetNodeId = resolveTargetNodeId(d.nodeId) || (fromNode ? fromNode.id : '');
@@ -855,6 +969,15 @@ function createMeshSwarm(ctx) {
     if (!proj) return { ok: false, msg: '找不到所属项目' };
     proj.tasks = proj.tasks || [];
     const action = cleanStr(d.action, 20) || 'list';
+    // Phase 1a: cross-project task writes are rejected; read-only actions stay available.
+    if (resolved.isCrossProject && action !== 'list' && action !== 'track_list') {
+      const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+      return {
+        ok: false,
+        crossProject: true,
+        msg: `跨项目任务写入暂未开放（Phase 1a）：当前会话归属「${fromName}」，不能修改项目 ${proj.id} 的任务；请核对 projectId。`,
+      };
+    }
 
     const resolveOwnerId = (rawOwner) => {
       const val = cleanStr(rawOwner, 60);
@@ -897,6 +1020,8 @@ function createMeshSwarm(ctx) {
           ? d.boardRefs.map((x) => parseInt(x, 10)).filter((n) => Number.isSafeInteger(n) && n > 0)
           : [],
         artifacts: normalizeStrArray(d.artifacts, 20, 400),
+        missionId: cleanStr(d.missionId, 60),
+        rejectNote: cleanStr(d.rejectNote, 2000),
         createdAt: now,
         updatedAt: now,
       };
@@ -962,6 +1087,7 @@ function createMeshSwarm(ctx) {
         task.boardRefs = d.boardRefs.map((x) => parseInt(x, 10)).filter((n) => Number.isSafeInteger(n) && n > 0);
       }
       if (Array.isArray(d.artifacts)) task.artifacts = normalizeStrArray(d.artifacts, 20, 400);
+      if (ctx.federation) ctx.federation.onTaskUpdate(proj, task, prevStatus, d);
       task.updatedAt = Date.now();
       save();
 
@@ -990,7 +1116,8 @@ function createMeshSwarm(ctx) {
               : null;
             const ownerNode = (t.ownerNodeId && (proj.nodes || []).find((n) => !n.archived && (n.id === t.ownerNodeId || n.alias === t.ownerNodeId))) ||
               (dstTrackId === 'main' ? masterNode : (leadNode || masterNode)) || null;
-            const prefix = ownerNode ? `${mentionTokenOf(ownerNode)} ` : '';
+            const missionTarget = t.missionId && boardProxies(proj).find((p) => p.id === t.missionId);
+            const prefix = missionTarget ? `@${missionTarget.id} ` : (ownerNode ? `${mentionTokenOf(ownerNode)} ` : '');
             const upstreamArtifacts = Array.isArray(task.artifacts) && task.artifacts.length
               ? `\n上游产物：${task.artifacts.slice(0, 6).join('、')}`
               : '';
@@ -1225,12 +1352,20 @@ function createMeshSwarm(ctx) {
   }
 
   async function manageDecision(d = {}) {
+    const rawAct = cleanStr(d.action, 20).toLowerCase() || 'list';
+    const action = rawAct === 'create' || rawAct === 'add' ? 'ask'
+      : rawAct === 'reply' || rawAct === 'answer' ? 'resolve'
+      : rawAct === 'cancel' ? 'dismiss'
+      : rawAct;
+    // `list` is read-only: resolving the caller must not late-bind a session (resolveCaller's
+    // maybeBindNodeSession path), otherwise a plain listing would mutate the empty Master slot.
     const resolved = resolveCaller({
       projectId: d.projectId,
       nodeId: d.fromNodeId || d.nodeId,
       machine: d.fromMachine || d.machine,
       sessionId: d.fromSessionId || d.sessionId,
       callerCwd: d.callerCwd || d.cwd,
+      readOnly: action === 'list',
     });
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到所属项目' };
@@ -1238,7 +1373,9 @@ function createMeshSwarm(ctx) {
     proj.tasks = Array.isArray(proj.tasks) ? proj.tasks : [];
 
     let fromNode = resolved.node || null;
-    if (!fromNode && (d.fromMachine || d.machine) && (d.fromSessionId || d.sessionId)) {
+
+    // Bind only for write actions.
+    if (action !== 'list' && !fromNode && (d.fromMachine || d.machine) && (d.fromSessionId || d.sessionId)) {
       const bindRes = ensureMasterSessionBind(proj, {
         machine: d.fromMachine || d.machine,
         sessionId: d.fromSessionId || d.sessionId,
@@ -1248,11 +1385,26 @@ function createMeshSwarm(ctx) {
       if (bindRes.node) fromNode = bindRes.node;
     }
 
-    const rawAct = cleanStr(d.action, 20).toLowerCase() || 'list';
-    const action = rawAct === 'create' || rawAct === 'add' ? 'ask'
-      : rawAct === 'reply' || rawAct === 'answer' ? 'resolve'
-      : rawAct === 'cancel' ? 'dismiss'
-      : rawAct;
+    // Phase 1a: cross-project and unregistered session writes are rejected; list stays readable.
+    if (action !== 'list') {
+      if (resolved.isCrossProject) {
+        const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+        return {
+          ok: false,
+          crossProject: true,
+          msg: `跨项目决策写入暂未开放（Phase 1a）：当前会话归属「${fromName}」，不能修改项目 ${proj.id} 的决策；请核对 projectId。`,
+        };
+      }
+      const isUiOrigin = d._origin === 'ui';
+      const rawSession = d.fromSessionId || d.sessionId;
+      if (!isUiOrigin && rawSession && !fromNode) {
+        return {
+          ok: false,
+          unregistered: true,
+          msg: `未登记会话（${shortSidLabel(rawSession)}）无权在项目 ${proj.id} 上发起或处理决策；请先补绑 Master 会话，或仅使用 action='list' 只读查看。`,
+        };
+      }
+    }
 
     if (action === 'list') {
       const st = cleanStr(d.status, 20).toLowerCase();
@@ -1592,6 +1744,7 @@ function createMeshSwarm(ctx) {
       sessionId: fromSessionId,
       callerCwd,
     });
+    if (rawParams.asMission === true) return ctx.federation.spawnMission(rawParams, resolved);
     let proj = resolved.project;
     if (!proj) {
       let inferredParentId = typeof rawParams.parentId === 'string' ? rawParams.parentId : '';
@@ -1604,8 +1757,19 @@ function createMeshSwarm(ctx) {
       proj = data.projects.find((x) => x.id === r.project.id);
     }
 
+    const isUiOrigin = Boolean(rawParams && rawParams._origin === 'ui');
+    // Phase 1a: a caller owning another active project's node must not spawn into this project.
+    if (resolved.isCrossProject) {
+      const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+      return {
+        ok: false,
+        crossProject: true,
+        msg: `跨项目派活暂未开放（Phase 1a）：当前会话归属「${fromName}」，不能向项目 ${proj.id} 派发节点；请核对 projectId。`,
+      };
+    }
+
     let masterNode = resolved.node;
-    if (!masterNode && fromNodeId) {
+    if (!masterNode && fromNodeId && !fromSessionId) {
       masterNode = proj.nodes.find((n) => n.id === fromNodeId || n.alias === fromNodeId) || null;
     }
     if (masterNode && masterNode.role !== 'master' && !fromNodeId && !fromSessionId) {
@@ -1618,7 +1782,22 @@ function createMeshSwarm(ctx) {
         callerCwd,
         callerNodeId: fromNodeId,
       });
-      if (bindRes.node) masterNode = bindRes.node;
+      if (bindRes.node) {
+        masterNode = bindRes.node;
+      } else if (!isUiOrigin && fromSessionId && (bindRes.conflict || bindRes.existingMaster || bindRes.slotMismatch)) {
+        const sid = shortSidLabel(fromSessionId);
+        const reason = bindRes.conflict
+          ? `该会话已绑定在其他活跃项目（${bindRes.conflictProjectId}）`
+          : bindRes.slotMismatch
+            ? '该项目 Master 空槽位已有工作目录/正在启动且与当前机器或目录不匹配'
+            : `该项目已有绑定的 Master（${bindRes.existingMaster.alias || bindRes.existingMaster.id}）`;
+        return {
+          ok: false,
+          unregistered: true,
+          ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}),
+          msg: `未登记会话（${sid}）无法向项目 ${proj.id} 派活：${reason}；请先用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID>") 补绑，或改用项目自身 Master / UI 派活。`,
+        };
+      }
     }
 
     const access = checkWorkspaceAccess(proj, machine, cwd, true);
@@ -1642,6 +1821,18 @@ function createMeshSwarm(ctx) {
         ok: false,
         msg: `不支持的 tool 值「${cleanTool}」（仅支持 ${TOOLS.join(' / ')}）；常规派活推荐不传 tool，直接传 pool（如 fast-coder / flagship / heavy-reasoner）。`,
       };
+    }
+    // Record the calling Master's own directory the first time it dispatches a job. This must (a) happen
+    // only after parameter validation so a rejected call leaves state untouched, (b) rely solely on an
+    // explicitly supplied callerCwd — never the worker's target `cwd`, which belongs to a different
+    // directory — and (c) apply only when the caller really is this Master.
+    const callerIsMaster = masterNode && masterNode.role === 'master'
+      && ((resolved.node && resolved.node.id === masterNode.id)
+        || (fromNodeId && fromNodeId === masterNode.id));
+    if (callerIsMaster && !masterNode.cwd && callerCwd && machine
+      && (!masterNode.machine || masterNode.machine === machine)) {
+      masterNode.cwd = cleanStr(callerCwd, 500);
+      masterNode.updatedAt = Date.now();
     }
     const hasExplicitTool = Boolean(cleanTool && TOOLS.includes(cleanTool));
     const cleanPool = cleanStr(pool, 60);
@@ -1972,7 +2163,7 @@ function createMeshSwarm(ctx) {
     });
   }
 
-  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', closeTerminal = false, fromNodeId, fromMachine, fromSessionId, callerCwd } = {}) {
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', closeTerminal = false, forceClose = false, fromNodeId, fromMachine, fromSessionId, callerCwd } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
     let proj = resolved.project;
@@ -2016,6 +2207,10 @@ function createMeshSwarm(ctx) {
     }
 
     if (act === 'archive') {
+      if (closeTerminal === true) {
+        const blocked = archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose);
+        if (blocked) return blocked;
+      }
       target.reviewStatus = 'done';
       target.archived = true;
       target.autoResumeClosed = false;
@@ -2187,6 +2382,7 @@ function createMeshSwarm(ctx) {
     stopCondition,
     type,
     forceWake = false,
+    _origin,
   }) {
     const cleanText = cleanStr(text, 6000);
     if (!cleanText) return { ok: false, msg: '消息内容不能为空' };
@@ -2209,6 +2405,32 @@ function createMeshSwarm(ctx) {
       if (f.project) proj = f.project;
     }
     if (!proj) return { ok: false, msg: '找不到对应的协同项目拓扑' };
+
+    const proxyTarget = boardProxies(proj).find((n) => n.id === toNodeId || (n.alias && n.alias === toNodeId));
+    if (proxyTarget) {
+      if (callerResolved.isCrossProject && !parentAccess(callerResolved)) return { ok: false, crossProject: true, msg: '无权向该项目发送消息' };
+      if (!callerResolved.node && !parentAccess(callerResolved) && _origin !== 'ui') {
+        return { ok: false, unregistered: true, msg: '未登记会话无权向子局派活' };
+      }
+      return postBoard({ projectId: proj.id, fromNodeId, fromMachine, fromSessionId, callerCwd,
+        text: `@${proxyTarget.id} ${cleanText}`, mentions: [proxyTarget.id], skipTextMentionParse: true, _origin },
+      { targetOnlyId: proxyTarget.id, forceWake, targetContract: { goal, stopCondition } });
+    }
+    if (callerResolved.isCrossProject) {
+      const src = callerResolved.sourceProject;
+      const sender = callerResolved.sourceNode;
+      if (!src || !sender || sender.role !== 'master' || proj.parentId !== src.id || toNodeId !== 'master') {
+        return { ok: false, crossProject: true, msg: '无权向该项目发送消息' };
+      }
+      const target = (proj.nodes || []).find((n) => !n.archived && n.role === 'master');
+      if (!target) return { ok: false, msg: '目标子局无主控节点' };
+      if (typeof goal === 'string' && goal.trim()) target.goal = cleanStr(goal, 1000);
+      if (typeof stopCondition === 'string' && stopCondition.trim()) target.stopCondition = cleanStr(stopCondition, 1000);
+      target.reviewStatus = 'running';
+      const envelope = formatEnvelope({ project: proj, fromNode: sender, toNode: target, type: 'command',
+        text: `[跨局来源：${src.name} (${src.id}) / ${sender.alias || sender.id}] ${cleanText}` });
+      return deliverToNode(proj, target, envelope, { forceWake });
+    }
 
     if (!fromNode && fromNodeId) fromNode = proj.nodes.find((n) => n.id === fromNodeId || n.alias === fromNodeId) || null;
     let toNode = toNodeId ? proj.nodes.find((n) => n.id === toNodeId || n.alias === toNodeId) : null;
@@ -2243,7 +2465,8 @@ function createMeshSwarm(ctx) {
     toNode.lastMentionedSeq = entry.seq;
     toNode.lastMentionedAt = entry.ts;
 
-    return deliverToNode(proj, toNode, envelope, { forceWake, seq: entry.seq });
+    const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
+    return deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq });
   }
 
   async function reportResult({
@@ -2263,6 +2486,7 @@ function createMeshSwarm(ctx) {
     checksOutput = '',
     gitAudit = null,
     boundaries = null,
+    toParent = false,
   } = {}) {
     const { project: proj, node: workerNode } = resolveCaller({
       projectId,
@@ -2352,6 +2576,15 @@ function createMeshSwarm(ctx) {
     }
 
     save();
+    if (toParent === true && workerNode.role === 'master' && proj.parentId) {
+      const parent = data.projects.find((p) => p.id === proj.parentId);
+      if (parent && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId)) {
+        const parentPost = await postBoard({ projectId: parent.id, fromNodeId: workerNode.id,
+          fromMachine: workerNode.machine, fromSessionId: workerNode.sessionId,
+          text: `@master 阶段汇报：${cleanStr(summary, 1000)}`, artifacts: workerNode.artifacts || [] });
+        if (parentPost.ok) { proj.lastParentReport = { seq: parentPost.entry.seq, at: parentPost.entry.ts }; save(); }
+      }
+    }
     if (!masterNode) {
       return { ok: true, msg: '已记录节点汇报（当前拓扑未配置主控节点）', entry, audit: auditRes, project: enrichProject(proj) };
     }
@@ -2437,8 +2670,10 @@ function createMeshSwarm(ctx) {
             if (autoMsgs.length > 0) {
               node.inbox = node.inbox.filter((m) => m.needsManualWake);
               parts.push(...autoMsgs.map((m) => m.text));
-              const maxFlushedSeq = autoMsgs.reduce((mx, m) => Math.max(mx, m.seq || 0), 0);
+              const maxFlushedSeq = autoMsgs.filter((m) => !m.projectId || m.projectId === found.project.id).reduce((mx, m) => Math.max(mx, m.seq || 0), 0);
               if (maxFlushedSeq) node.lastNudgedSeq = Math.max(node.lastNudgedSeq || 0, maxFlushedSeq);
+              const parentSeq = autoMsgs.filter((m) => m.projectId && m.projectId !== found.project.id).reduce((mx, m) => Math.max(mx, m.seq || 0), 0);
+              if (parentSeq) node.parentLastNudgedSeq = Math.max(node.parentLastNudgedSeq || 0, parentSeq);
               dirty = true;
             }
           }
@@ -2481,9 +2716,9 @@ function createMeshSwarm(ctx) {
             const combined = parts.join('\n\n---\n\n');
             sendToAgent(machineName, { t: 'send', id: s.id, text: combined }).then((r) => {
               if (!r || !r.ok) {
-                const fallbackMsgs = [...autoMsgs.map((m) => ({ ...m, needsManualWake: true }))];
+                const fallbackMsgs = [...autoMsgs.map((m) => ({ ...m, ...(r && r.busy ? {} : { needsManualWake: true }) }))];
                 if (unreadWakeText) {
-                  fallbackMsgs.push({ id: idGen('msg'), text: unreadWakeText, at: Date.now(), needsManualWake: true });
+                  fallbackMsgs.push({ id: idGen('msg'), text: unreadWakeText, at: Date.now(), ...(r && r.busy ? {} : { needsManualWake: true }) });
                 }
                 node.inbox = [...fallbackMsgs, ...(node.inbox || [])].slice(0, MAX_INBOX);
                 save();

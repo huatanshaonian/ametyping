@@ -179,6 +179,7 @@ function createPetClient({
     onAfterControl();
     return {
       ok: !!r.ok,
+      ...(r.busy === true ? { busy: true } : {}),
       msg: typeof r.msg === 'string' ? r.msg.slice(0, 200) : '',
       mode: typeof r.mode === 'string' ? r.mode : undefined,
       screen: typeof r.screen === 'string' ? r.screen.slice(0, 9000) : undefined,

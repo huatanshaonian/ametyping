@@ -15,8 +15,26 @@ function findCodex(chain, ownPid) {
   });
 }
 
+const CODEX_BUSY_RE = /esc to interrupt|\b(?:Working|Thinking|Running)\b|\b(?:Allow|Approve)\b|Do you trust|Press enter to confirm|Esc to cancel/i;
+
+// Only the bottom of the screen shows the current state; older transcript lines may still mention "Running" or "Allow".
+function screenTail(screen, lines = 8) {
+  return String(screen || '').split(/\r?\n/).filter((l) => l.trim()).slice(-lines).join('\n');
+}
+
 async function send(bridge, pid, text, opts = {}) {
   const str = String(text || '');
+  if (typeof bridge.screen === 'function') {
+    const screen = await Promise.resolve(bridge.screen(pid)).catch(() => null);
+    if (typeof screen === 'string' && CODEX_BUSY_RE.test(screenTail(screen))) {
+      return { ok: false, busy: true, msg: 'Codex 正在忙碌或等待确认，延迟至空闲自动投递' };
+    }
+  }
+  if (opts.clearBeforeSend) {
+    const clear = await bridge.key(pid, 'clear');
+    if (!clear || !clear.ok) return clear;
+    await sleep(150);
+  }
   const settleMs = Number.isFinite(Number(opts.settleMs))
     ? Number(opts.settleMs)
     : Math.min(2000, 450 + Math.floor(str.length / 2));
@@ -108,4 +126,4 @@ function resume(id, cwd, text) {
   return p;
 }
 
-module.exports = { CODEX_EXE, findCodex, send, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp };
+module.exports = { CODEX_EXE, findCodex, send, screenTail, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp };

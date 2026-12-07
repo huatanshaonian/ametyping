@@ -130,14 +130,14 @@ describe('mesh-model-router', () => {
     assert.equal(status1['fast-coder'][1].magpieInfo, '82%');
     assert.equal(status1['fast-coder'][3].status, 'exhausted');
 
-    // Cooldown agy models and codex -> falls back to opencode:gpt-6.2-sol
+    // Cooldown agy models and codex -> falls back to opencode:magpie/group/opus-main
     router.markCooldown('agy', 'gemini-4-hydrogen-medium', '429 rate limit', curTime + 60e3);
-    router.markCooldown('codex', 'gpt-6.2-terra', '429 rate limit', curTime + 60e3);
+    router.markCooldown('codex', 'gpt-6.1-terra', '429 rate limit', curTime + 60e3);
     router.markCooldown('agy', 'claude-sonnet-5-5-medium', '429 rate limit', curTime + 60e3);
     const pick2 = router.selectCandidate('fast-coder');
     assert.equal(pick2.ok, true);
     assert.equal(pick2.candidate.harness, 'opencode');
-    assert.equal(pick2.candidate.model, 'gpt-6.2-sol');
+    assert.equal(pick2.candidate.model, 'magpie/group/opus-main');
 
     // Advance past cooldown -> agy Gemini becomes healthy again
     curTime += 61e3;
@@ -540,4 +540,14 @@ describe('mesh concurrency caps (harness / harness+model, project hard + global 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+it('default pools use account-supported Codex models and provider-prefixed OpenCode IDs', () => {
+  const { DEFAULT_POOLS } = require('../server/mesh-model-router');
+  const all = Object.values(DEFAULT_POOLS).flat();
+  assert.ok(!all.some((c) => c.harness === 'codex' && c.model === 'gpt-6.2-terra'));
+  assert.ok(DEFAULT_POOLS['fast-coder'].some((c) => c.harness === 'codex' && c.model === 'gpt-6.1-terra'));
+  for (const c of all.filter((x) => x.harness === 'opencode')) {
+    assert.match(c.model, /^[\w.-]+\/[\w./-]+$/, `opencode model needs provider/ prefix: ${c.model}`);
+  }
 });

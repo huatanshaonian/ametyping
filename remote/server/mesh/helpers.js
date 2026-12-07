@@ -17,6 +17,7 @@ const SPAWN_ALLOWED_KEYS = new Set([
   'projectId', 'projectName', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'api',
   'alias', 'goal', 'stopCondition', 'prompt', 'boundaries', 'doneWhen', 'checks',
   'workspaceMode', 'branch',
+  'verifierNodeId', 'maxRejects', 'asMission', 'missionName', 'mentionAlias', 'missionWorkspaces', 'parentTaskId',
   // Internal RPC / caller identity fields
   't', 'rid', 'op', 'sessionId', 'nodeId', 'fromNodeId', 'fromMachine', 'fromSessionId', 'callerCwd',
 ]);
@@ -256,6 +257,9 @@ function compactProjectForRpc(proj) {
     watchdogPauseReason: proj.watchdogPauseReason || '',
     completedAt: proj.completedAt || 0,
     completedSummary: proj.completedSummary || '',
+    ...(Array.isArray(proj.missions) ? { missions: proj.missions } : {}),
+    ...(proj.parentSummary ? { parentSummary: proj.parentSummary } : {}),
+    ...(Array.isArray(proj.siblings) ? { siblings: proj.siblings } : {}),
     retroProfile: proj.retroProfile || null,
     boardSeq: proj.boardSeq || 0,
     workspaces: (proj.workspaces || []).map((w) => ({

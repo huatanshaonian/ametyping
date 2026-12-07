@@ -713,6 +713,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
         projectId: fx.projId,
         fromNodeId: fx.master.id,
         machine: 'pc-a',
+        callerCwd: 'D:\\repo',
         cwd: 'D:\\repo',
         role: 'worker',
         alias: 'worker-embed',

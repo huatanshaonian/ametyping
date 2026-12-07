@@ -448,6 +448,11 @@ const MCP_TOOLS = [
       properties: {
         projectId: { type: 'string', description: '可选，所属项目 ID' },
         projectName: { type: 'string', description: '若尚未创建项目，自动新建的项目名' },
+        asMission: { type: 'boolean', description: '由父课题 Master 创建子局并启动 Sub-Master' },
+        missionName: { type: 'string', description: '子局名称' },
+        mentionAlias: { type: 'string', description: '子局在父黑板的可选别名' },
+        missionWorkspaces: { type: 'array', items: { type: 'object' }, description: '子局工作区围栏，须收窄父课题围栏' },
+        parentTaskId: { type: 'string', description: '关联父课题任务 ID' },
         sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；手动开启的 Master 首次派活或补绑时传入，服务端精准绑定为 Master（绝不盲猜）' },
         machine: { type: 'string', description: '目标电脑名称' },
         cwd: { type: 'string', description: '目标电脑上的工作目录绝对路径（需在项目允许访问范围内）' },
@@ -496,6 +501,7 @@ const MCP_TOOLS = [
         fromNodeId: { type: 'string', description: '可选，当前节点 ID' },
         summary: { type: 'string', description: '执行结果摘要、关键数值指标或阻塞原因' },
         reviewStatus: { type: 'string', enum: ['waiting_review', 'done', 'blocked'], description: '节点状态（默认 waiting_review）' },
+        toParent: { type: 'boolean', description: 'Sub-Master 显式传 true 才向父课题上报' },
         artifacts: { type: 'array', items: { type: 'string' }, description: '产出的图表或数据文件路径列表' },
         doneWhenStatus: { type: 'array', items: { type: 'string' }, description: '逐条回填 doneWhen 核对结果' },
         checksOutput: { type: 'string', description: '验证命令实际输出摘要' },
@@ -515,6 +521,7 @@ const MCP_TOOLS = [
         action: { type: 'string', enum: ['approve', 'reject', 'archive'], description: 'approve=静默批准结单, reject=打回返工, archive=退役归档保留痕迹' },
         note: { type: 'string', description: '可选，结单备注或打回返工意见' },
         closeTerminal: { type: 'boolean', default: false, description: '仅 action=archive 时生效；显式传 true 才向该 Worker/Verifier 发送优雅退出指令（默认 false；严禁关闭 master）' },
+        forceClose: { type: 'boolean', description: '显式允许关闭仍在运行的终端' },
       },
       required: ['nodeId', 'action'],
     },
@@ -568,6 +575,7 @@ const MCP_TOOLS = [
         triggerId: { type: 'string', description: '触发器 ID（remove/pause/resume 时必填）' },
         reason: { type: 'string', description: '可选，暂停、恢复或重开的原因说明' },
         summary: { type: 'string', description: '可选，项目结项摘要（project_complete 时写入复盘画像与记忆）' },
+        notifyParent: { type: 'boolean', description: '结项时是否通知父课题，默认 true' },
         type: { type: 'string', enum: ['folder'], description: '触发器类型（仅支持 folder；进程退出监听由 mesh_run / CLI watch-pid 处理）' },
         machine: { type: 'string', description: '监听的目标电脑名称' },
         path: { type: 'string', description: '监听的文件夹绝对路径（需在项目授权工作区内）' },
@@ -581,7 +589,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_board_post',
-    description: '向当前项目的统一共享黑板发帖，支持 @节点别名、@all 或 @#频道名 定向唤醒（<500字全文直注，>=500字极简门铃），支持用 #楼层号 引用历史帖子；done=true 时自动触发本机 git 改动边界对账。',
+    description: '向项目黑板发帖。默认本子局；回复父黑板须显式传 projectId="parent" 或父课题 ID。支持 @节点、@all 和 @#频道名。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -600,7 +608,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_board_read',
-    description: '按楼层拉取当前项目黑板的增量帖子（或按 seqList 精准读取指定 #楼层）并推进本节点的已读游标 lastReadSeq。',
+    description: '按楼层读取黑板；默认本子局，读取父黑板须显式传 projectId="parent" 或父课题 ID。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -640,6 +648,8 @@ const MCP_TOOLS = [
         checks: { type: 'array', items: { type: 'string' }, description: '交卷前必跑的验证命令列表' },
         boardRefs: { type: 'array', items: { type: 'number' }, description: '关联的黑板 #楼层号列表' },
         artifacts: { type: 'array', items: { type: 'string' }, description: '关联产出文件路径列表' },
+        missionId: { type: 'string', description: '可选，绑定该父课题任务对应的子协作局 ID（子局结项时自动联动推进）' },
+        rejectNote: { type: 'string', description: '可选，总 Master 将 review 任务退回 in_progress 时填写的驳回原因与返工要求' },
       },
       required: ['action'],
     },

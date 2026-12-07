@@ -12,7 +12,11 @@ export function openNewTaskDialog(proj, { say }) {
   return openTaskEditDialog(proj, null, { say });
 }
 
-export function createBoardTab(proj, { say, boardDrafts }) {
+// 两级联邦：服务端在父课题总黑板发的乒乓熔断系统帖与子局结项简报（文案见 swarm.js postBoard / topology.js setProjectStatus）
+const BREAKER_RE = /兄弟子局协同已达轮次上限/;
+const MISSION_DONE_RE = /子局「([^」]+)」已结项/;
+
+export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
   let curProj = proj;
   let entries = [];
   let activeChannel = 'main';
@@ -58,7 +62,28 @@ export function createBoardTab(proj, { say, boardDrafts }) {
     mentionBarEl,
     h('div', { class: 'pm-composer-row' }, draftTa, sendBtn)
   );
-  const rootEl = h('div', { class: 'pm-board-wrap' }, decisionBarEl, taskStripEl, channelBarEl, filterBarEl, feedEl, composerEl);
+  const breakerBarEl = h('div', { class: 'pm-breaker-bar', hidden: true });
+  const rootEl = h('div', { class: 'pm-board-wrap' }, decisionBarEl, breakerBarEl, taskStripEl, channelBarEl, filterBarEl, feedEl, composerEl);
+
+  const childMissions = (p) => (p && !p.parentId ? mesh.list().filter((x) => x && x.parentId === p.id) : []);
+  const openMission = (id) => { if (id && typeof onSelectProject === 'function') onSelectProject(id); };
+
+  // 父课题某频道的兄弟子局乒乓熔断处于暂停时，在黑板顶部常驻提示
+  function renderBreakerBar(p) {
+    const state = (p && p.siblingRoundState) || {};
+    const max = Number(p && p.maxSiblingRounds) || 6;
+    const paused = Object.entries(state).filter(([, s]) => s && s.paused);
+    breakerBarEl.hidden = !paused.length;
+    if (!paused.length) { breakerBarEl.replaceChildren(); return; }
+    breakerBarEl.replaceChildren(
+      h('span', { class: 'pm-breaker-ico', text: '⛔' }),
+      h('b', { text: '兄弟子局乒乓熔断' }),
+      h('span', {
+        class: 'pm-breaker-txt',
+        text: `${paused.map(([ch, s]) => `#${ch} 已交替 ${s.count || max}/${max} 次`).join('，')}；子局之间暂停互相唤醒（发帖仍留痕）。总 Master 或你在此发帖拍板后自动解除。`,
+      })
+    );
+  }
 
   function flashEl(el) {
     if (!el) return;
@@ -571,17 +596,44 @@ export function createBoardTab(proj, { say, boardDrafts }) {
       return;
     }
 
+    const kids = childMissions(curProj);
     const cards = filtered.map((e) => {
       const kind = e.kind || 'post';
       const kindText = BOARD_KIND_LABELS[kind] || kind;
       const artifacts = Array.isArray(e.artifacts) ? e.artifacts.filter(Boolean) : [];
       const showAuditWarn = !!(e.audit && e.audit.checked && e.audit.isGit && !e.audit.ok);
+      const cross = e.crossProject && typeof e.crossProject === 'object' ? e.crossProject : null;
+      const isBreaker = kind === 'system' && BREAKER_RE.test(String(e.text || ''));
+      const doneMatch = !cross && kind === 'report' ? MISSION_DONE_RE.exec(String(e.text || '')) : null;
+      const doneMission = doneMatch ? kids.find((m) => m.name === doneMatch[1]) : null;
+      const crossName = cross ? (cross.fromProjectName || (mesh.get(cross.fromProjectId) || {}).name || cross.fromProjectId) : '';
+      // 代理帖的 agent 形如「子局名 / Sub-Master 别名」，来源已由徽章标明，作者只留别名
+      // 熔断帖与结项简报由服务端内部发出（无会话，落盘作者为「管理员」），显示为系统以免误认成人工发帖
+      const author = cross ? (cross.fromAlias || String(e.agent || '').split(' / ').pop() || 'Sub-Master')
+        : ((isBreaker || doneMatch) ? '系统' : (e.agent || '系统'));
+      const cls = ['pm-post-card', `kind-${kind}`, cross ? 'is-cross' : '', isBreaker ? 'is-breaker' : '', doneMatch ? 'is-mission-done' : ''].filter(Boolean).join(' ');
 
-      return h('article', { id: `board-seq-${e.seq}`, class: `pm-post-card kind-${kind}` },
+      return h('article', { id: `board-seq-${e.seq}`, class: cls },
         h('div', { class: 'pm-post-head' },
           h('span', { class: 'pm-post-seq', text: `#${e.seq}` }),
-          h('span', { class: `pm-kind-badge kind-${kind}`, text: kindText }),
-          h('b', { class: 'pm-post-author', text: e.agent || '系统' }),
+          isBreaker
+            ? h('span', { class: 'pm-kind-badge kind-breaker', text: '⛔ 乒乓熔断' })
+            : h('span', { class: `pm-kind-badge kind-${kind}`, text: doneMatch ? '结项简报' : kindText }),
+          cross ? h('button', {
+            class: 'pm-src-pill',
+            type: 'button',
+            title: `来自子协作局「${crossName}」的 Sub-Master，点击进入该子局`,
+            text: `子局 · ${crossName}`,
+            onclick: () => openMission(cross.fromProjectId),
+          }) : null,
+          doneMission ? h('button', {
+            class: 'pm-src-pill done',
+            type: 'button',
+            title: `进入已结项的子协作局「${doneMission.name}」`,
+            text: `子局 · ${doneMission.name}`,
+            onclick: () => openMission(doneMission.id),
+          }) : null,
+          h('b', { class: 'pm-post-author', text: author }),
           e.channel && e.channel !== 'main' ? h('span', { class: 'pm-post-chan', text: `[${e.channel}]` }) : null,
           e.decisionId ? h('button', {
             class: 'pm-ref-pill',
@@ -624,12 +676,22 @@ export function createBoardTab(proj, { say, boardDrafts }) {
 
   function renderMentions(p) {
     const nodes = p.nodes || [];
-    if (!nodes.length) {
+    // 父课题总黑板上可直接点名各进行中子局的 Sub-Master（@别名 或保底的 @子局ID）
+    const missions = childMissions(p).filter((m) => m.status !== 'completed'
+      && (m.nodes || []).some((n) => n.role === 'master' && !n.archived));
+    if (!nodes.length && !missions.length) {
       mentionBarEl.replaceChildren(h('span', { class: 'pm-hint', text: '快速 @ 点名：当前项目暂无节点' }));
       return;
     }
     mentionBarEl.replaceChildren(
       h('span', { class: 'pm-mention-lbl', text: '点名:' }),
+      ...missions.map((m) => h('button', {
+        class: 'btn pm-mention-btn is-mission',
+        type: 'button',
+        title: `子协作局「${m.name}」的 Sub-Master（@${m.mentionAlias || m.id}）`,
+        text: `@${m.mentionAlias || m.id}`,
+        onclick: () => insertMention(m.mentionAlias || m.id),
+      })),
       ...nodes.map((n) => {
         const alias = n.alias || n.label || n.id;
         return h('button', {
@@ -697,6 +759,7 @@ export function createBoardTab(proj, { say, boardDrafts }) {
   sendBtn.addEventListener('click', submitPost);
 
   renderDecisions(curProj, true);
+  renderBreakerBar(curProj);
   renderTasks(curProj);
   renderChannels(curProj);
   renderMentions(curProj);
@@ -726,6 +789,7 @@ export function createBoardTab(proj, { say, boardDrafts }) {
     update(nextProj) {
       curProj = nextProj;
       renderDecisions(nextProj);
+      renderBreakerBar(nextProj);
       renderTasks(nextProj);
       renderChannels(nextProj);
       renderMentions(nextProj);

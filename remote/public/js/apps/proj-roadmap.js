@@ -328,7 +328,22 @@ export function openTaskEditDialog(proj, existingTask, { say, defaultTrack = 'ma
   titleIn.focus();
 }
 
-export function createRoadmapView(proj, { say, onOpenChannel }) {
+// 绑定 missionId 的父任务：取子协作局名称与任务进度（子局不在列表里时只显示 ID）
+function missionOfTask(t) {
+  if (!t || !t.missionId) return null;
+  const m = mesh.get(t.missionId);
+  const tasks = (m && m.tasks) || [];
+  return {
+    id: t.missionId,
+    name: m ? m.name : t.missionId,
+    exists: Boolean(m),
+    completed: Boolean(m && m.status === 'completed'),
+    done: tasks.filter((x) => x && x.status === 'done').length,
+    total: tasks.length,
+  };
+}
+
+export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject }) {
   let curProj = proj;
   let filterMode = 'all'; // all | open | milestone
   let hoverTaskId = null;
@@ -542,7 +557,16 @@ export function createRoadmapView(proj, { say, onOpenChannel }) {
         ...TASK_STATUSES.map(([st, lbl]) =>
           h('span', { class: `pm-rm-stat st-${st}`, text: `${lbl} ${counts[st]}` })
         ),
-        h('span', { class: 'pm-rm-stat is-cross', text: `泳道 ${tracks.length} · 跨轨关联 ${crossEdgesCount}` })
+        h('span', { class: 'pm-rm-stat is-cross', text: `泳道 ${tracks.length} · 跨轨关联 ${crossEdgesCount}` }),
+        (() => {
+          const linked = allTasks.filter((t) => t.missionId);
+          if (!linked.length) return null;
+          const accept = linked.filter((t) => t.status === 'review').length;
+          return h('span', {
+            class: `pm-rm-stat is-mission${accept ? ' has-accept' : ''}`,
+            text: `子局任务 ${linked.length}${accept ? ` · 待验收 ${accept}` : ''}`,
+          });
+        })()
       )
     );
 
@@ -637,8 +661,10 @@ export function createRoadmapView(proj, { say, onOpenChannel }) {
             const st = t.status || 'pending';
             const isCross = crossTaskIds.has(t.id);
             const deps = Array.isArray(t.blockedBy) ? t.blockedBy.filter(Boolean) : [];
+            const mission = missionOfTask(t);
+            const awaitingAccept = st === 'review' && Boolean(mission);
             const card = h('div', {
-              class: `pm-rm-card st-${st}${t.milestone ? ' is-ms' : ''}${isCross ? ' is-cross' : ''}`,
+              class: `pm-rm-card st-${st}${t.milestone ? ' is-ms' : ''}${isCross ? ' is-cross' : ''}${mission ? ' has-mission' : ''}${awaitingAccept ? ' is-accept' : ''}`,
               'data-task-id': t.id,
               tabindex: '0',
               title: `${t.title || ''}${t.desc ? '\n' + t.desc : ''}`,
@@ -649,9 +675,25 @@ export function createRoadmapView(proj, { say, onOpenChannel }) {
               h('div', { class: 'pm-rm-card-top' },
                 h('code', { class: 'pm-rm-card-id', text: t.id }),
                 t.milestone ? h('span', { class: 'pm-rm-ms-badge', text: '◆里程碑' }) : null,
-                h('span', { class: `pm-rm-st-badge st-${st}`, text: STATUS_LABEL[st] || st })
+                h('span', { class: `pm-rm-st-badge st-${st}`, text: awaitingAccept ? '待验收' : (STATUS_LABEL[st] || st) })
               ),
               h('div', { class: 'pm-rm-card-title', text: t.title || '(无标题)' }),
+              mission ? h('button', {
+                class: `pm-rm-mission${mission.completed ? ' done' : ''}`,
+                type: 'button',
+                title: mission.exists ? `进入子协作局「${mission.name}」（子局任务 ${mission.done}/${mission.total}）` : `子协作局 ${mission.id} 不在当前列表`,
+                onclick: (e) => {
+                  e.stopPropagation();
+                  if (typeof onSelectProject === 'function') onSelectProject(mission.id);
+                },
+              },
+                h('span', { class: 'pm-rm-mission-name', text: `↳ 子协作局：${mission.name}` }),
+                mission.exists ? h('span', { class: 'pm-rm-mission-cnt', text: `(${mission.done}/${mission.total})` }) : null
+              ) : null,
+              awaitingAccept ? h('div', { class: 'pm-rm-accept', text: '⚑ 子局已结项 · 待总 Master 验收' }) : null,
+              mission && st === 'in_progress' && t.rejectNote
+                ? h('div', { class: 'pm-rm-reject', title: t.rejectNote, text: `↺ 已打回：${t.rejectNote}` })
+                : null,
               h('div', { class: 'pm-rm-card-foot' },
                 h('span', { class: 'pm-rm-card-owner', text: `@${ownerName}` }),
                 deps.length ? h('span', { class: 'pm-rm-card-dep', text: `前置 ${deps.length}` }) : null,

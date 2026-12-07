@@ -124,6 +124,7 @@ function createMeshTopology(ctx) {
       return true;
     }
     const res = { ok: !!d.ok, msg: cleanStr(d.msg, 200) };
+    if (d.busy === true) res.busy = true;
     if (d.worktreePath !== undefined) res.worktreePath = cleanStr(String(d.worktreePath || ''), 500);
     if (d.worktreeBranch !== undefined) res.worktreeBranch = cleanStr(String(d.worktreeBranch || ''), 120);
     if (d.worktreeParentRepo !== undefined) res.worktreeParentRepo = cleanStr(String(d.worktreeParentRepo || ''), 500);
@@ -281,6 +282,74 @@ function createMeshTopology(ctx) {
     return p;
   }
 
+  function getMissionProxies(parentProj) {
+    if (!parentProj) return [];
+    return data.projects.filter((p) => p.parentId === parentProj.id && p.status !== 'completed').flatMap((p) => {
+      const master = (p.nodes || []).find((n) => n.role === 'master' && !n.archived);
+      return master ? [{ id: p.id, alias: p.mentionAlias || '', role: 'mission_proxy', wakeMode: 'mentions',
+        missionId: p.id, missionName: p.name, targetProject: p, targetNode: master }] : [];
+    });
+  }
+
+  function missionSummary(mission) {
+    const master = (mission.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
+    const live = master && liveSessionOf(master.machine, master.sessionId);
+    const tasks = mission.tasks || [];
+    let summary = cleanStr(mission.completedSummary, 200);
+    while (Buffer.byteLength(summary, 'utf8') > 400) summary = summary.slice(0, -1);
+    return {
+      id: mission.id,
+      name: mission.name,
+      mentionAlias: mission.mentionAlias || '',
+      mentionToken: `@${mission.id}`,
+      status: mission.status || (mission.watchdogPaused ? 'paused' : 'active'),
+      subMaster: master ? { id: master.id, alias: master.alias || '', machine: master.machine || '',
+        liveState: live ? live.state : (master.sessionId ? 'offline' : 'spawning') } : null,
+      taskDone: tasks.filter((t) => t && t.status === 'done').length,
+      taskTotal: tasks.length,
+      openDecisionCount: (mission.decisions || []).filter((d) => d && d.status === 'open').length,
+      completedSummary: summary,
+      updatedAt: mission.updatedAt || 0,
+    };
+  }
+
+  function compactMissions(missions) {
+    const rows = missions.map(missionSummary);
+    // Keep identity fields and all rows. Trim summaries first, then display strings only if
+    // unusually long metadata itself would otherwise exceed the 10-mission status budget.
+    if (rows.length > 10) return rows;
+    const size = () => Buffer.byteLength(JSON.stringify(rows), 'utf8');
+    const fields = [
+      (row) => [row, 'completedSummary'],
+      (row) => [row.subMaster, 'alias'],
+      (row) => [row, 'mentionAlias'],
+      (row) => [row.subMaster, 'machine'],
+      (row) => [row, 'name'],
+    ];
+    for (const pick of fields) {
+      while (size() > 8192) {
+        let changed = false;
+        for (const row of rows) {
+          const [obj, key] = pick(row);
+          if (!obj || !obj[key]) continue;
+          const chars = Array.from(obj[key]);
+          if (key === 'name') {
+            if (chars.length <= 8) continue;
+            chars.splice(chars.length - 2, 1);
+          } else {
+            chars.pop();
+          }
+          obj[key] = chars.join('');
+          changed = true;
+          if (size() <= 8192) break;
+        }
+        if (!changed) break;
+      }
+      if (size() <= 8192) break;
+    }
+    return rows;
+  }
+
   function normalizeParentId(rawParentId, selfId = '') {
     const pid = cleanStr(rawParentId, 60);
     if (!pid || pid === selfId) return '';
@@ -389,16 +458,81 @@ function createMeshTopology(ctx) {
     return `当前项目（${proj.id}）尚未绑定 Master 会话，@master 黑板通知与作业回调无法自动回推；请调用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID或agy:<UUID>>") 补绑（不受围栏锁定限制）。`;
   }
 
-  function findBySession(machineName, sessionId) {
-    const normSid = normSidFor(sessionId, machineName);
+  // Only live projects and non-archived nodes can own a session. Completed projects keep their
+  // historical nodes for auditing, but must never block a fresh project bound to the same session.
+  // Within one project a session may appear on several historical nodes; pick the newest match,
+  // not whichever happens to sit first in the array.
+  function pickLatestNode(nodes, predicate, projectUpdatedAt = 0) {
+    let best = null;
+    let bestAt = 0;
+    for (const n of nodes || []) {
+      if (!n || n.archived || !predicate(n)) continue;
+      // Per the plan, a node without its own updatedAt inherits the project's timestamp; the comparison
+      // must therefore be `n.updatedAt || p.updatedAt`, not a bare 0 fallback.
+      const at = n.updatedAt || projectUpdatedAt || 0;
+      if (!best || at > bestAt) {
+        best = n;
+        bestAt = at;
+      }
+    }
+    return best;
+  }
+
+  function findActiveSessionOwner(machineName, normSid, excludeProjectId = '') {
+    if (!normSid) return null;
+    const hits = [];
     for (const p of data.projects) {
-      const node = (p.nodes || []).find((n) =>
-        (n.machine === machineName && ((normSid && sessionIdsMatch(n.sessionId, normSid)) || n.sessionId === sessionId))
-        || n.id === sessionId || n.alias === sessionId
-      );
+      if (!p || p.status === 'completed' || (excludeProjectId && p.id === excludeProjectId)) continue;
+      const node = pickLatestNode(p.nodes, (n) => Boolean(n.sessionId)
+        && (!machineName || !n.machine || n.machine === machineName)
+        && sessionIdsMatch(n.sessionId, normSid), p.updatedAt);
+      if (node) hits.push({ project: p, node });
+    }
+    if (!hits.length) return null;
+    if (hits.length > 1) {
+      hits.sort((a, b) => ((b.node.updatedAt || b.project.updatedAt || 0) - (a.node.updatedAt || a.project.updatedAt || 0)));
+    }
+    return hits[0];
+  }
+
+  function findActiveNodeOwner(nodeId, excludeProjectId = '') {
+    const val = String(nodeId || '').trim();
+    if (!val) return null;
+    for (const p of data.projects) {
+      if (!p || p.status === 'completed' || (excludeProjectId && p.id === excludeProjectId)) continue;
+      const node = (p.nodes || []).find((n) => n && !n.archived && n.id === val);
       if (node) return { project: p, node };
     }
     return null;
+  }
+
+  function hasPendingSpawnForNode(node) {
+    const ps = ctx.pendingSpawns;
+    if (!ps || !node || !node.id || typeof ps.values !== 'function') return false;
+    for (const arr of ps.values()) {
+      if (Array.isArray(arr) && arr.some((w) => w && w.nodeId === node.id)) return true;
+    }
+    return false;
+  }
+
+  function findBySession(machineName, sessionId) {
+    if (!sessionId) return null;
+    const normSid = normSidFor(sessionId, machineName);
+    const hits = [];
+    for (const p of data.projects) {
+      if (!p || p.status === 'completed') continue;
+      // Match only a real bound sessionId or the node id; a generic alias (e.g. 主控会话) must never
+      // resolve a caller across projects. Within a project keep the newest matching node.
+      const node = pickLatestNode(p.nodes, (n) =>
+        (n.machine === machineName && ((normSid && sessionIdsMatch(n.sessionId, normSid)) || n.sessionId === sessionId))
+        || n.id === sessionId, p.updatedAt);
+      if (node) hits.push({ project: p, node });
+    }
+    if (!hits.length) return null;
+    if (hits.length > 1) {
+      hits.sort((a, b) => ((b.node.updatedAt || b.project.updatedAt || 0) - (a.node.updatedAt || a.project.updatedAt || 0)));
+    }
+    return hits[0];
   }
 
   function findProjectNode(projectId, nodeId) {
@@ -425,8 +559,8 @@ function createMeshTopology(ctx) {
     const cleanSid = normSidFor(rawSessionId, targetMachine);
     if (!cleanSid) return;
     if (cleanSid === node.id || cleanSid === node.alias) return;
-    const alreadyUsed = data.projects.some((p) =>
-      (p.nodes || []).some((n) => n !== node && (!targetMachine || n.machine === targetMachine) && sessionIdsMatch(n.sessionId, cleanSid))
+    const alreadyUsed = data.projects.some((p) => p && p.status !== 'completed' &&
+      (p.nodes || []).some((n) => n !== node && !n.archived && (!targetMachine || n.machine === targetMachine) && sessionIdsMatch(n.sessionId, cleanSid))
     );
     if (alreadyUsed) return;
     node.sessionId = cleanSid;
@@ -443,6 +577,31 @@ function createMeshTopology(ctx) {
     }
     syncMarksGroup(matchedProj);
     save();
+  }
+
+  // Readable short session label for messages / unregistered-session attribution.
+  function shortSidLabel(rawSid) {
+    const s = String(rawSid || '').trim();
+    if (!s) return '';
+    const cut = s.indexOf(':');
+    const core = cut >= 0 ? s.slice(cut + 1) : s;
+    const cleaned = core.replace(/[^A-Za-z0-9_-]/g, '') || s;
+    return cleaned.slice(0, 8);
+  }
+
+  function bindConflictMessage(bindRes, proj, rawSid = '') {
+    if (!bindRes) return '';
+    const sid = shortSidLabel(rawSid || bindRes.sessionId || '');
+    if (bindRes.conflict) {
+      return `Master 补绑失败：会话 ${sid} 已绑定在其他活跃项目（${bindRes.conflictProjectId}），不能同时作为本项目（${proj.id}）的 Master；请核对 projectId，或先结束原项目。`;
+    }
+    if (bindRes.existingMaster) {
+      return `Master 补绑失败：项目 ${proj.id} 已有绑定的 Master（${bindRes.existingMaster.alias || bindRes.existingMaster.id}），会话 ${sid} 未登记；请核对 projectId 或改用原 Master 会话。`;
+    }
+    if (bindRes.slotMismatch) {
+      return `Master 补绑失败：项目 ${proj.id} 的 Master 空槽位已带工作目录或正在启动，会话 ${sid} 的机器/目录不匹配，已阻止抢占；请从该槽位目录发起，或显式携带槽位 nodeId。`;
+    }
+    return '';
   }
 
   // Explicitly bind or backfill the Master node's sessionId when the caller provides a valid sessionId.
@@ -466,12 +625,38 @@ function createMeshTopology(ctx) {
     );
     if (existingSame) return { bound: false, node: existingSame, sessionId: existingSame.sessionId };
 
+    // A session already owning a live node in another active project must not be rebound here.
+    // Completed projects are ignored so the same session can start a brand new project afterwards.
+    const crossOwner = findActiveSessionOwner(cleanMach, normSid, proj.id);
+    if (crossOwner) {
+      return { bound: false, node: null, conflict: true, conflictProjectId: crossOwner.project.id, sessionId: normSid };
+    }
+
     const activeMaster = (proj.nodes || []).find((n) => !n.archived && n.role === 'master') || null;
     if (activeMaster && activeMaster.sessionId) {
-      return { bound: false, node: activeMaster, sessionId: activeMaster.sessionId };
+      if (sessionIdsMatch(activeMaster.sessionId, normSid)) {
+        return { bound: false, node: activeMaster, sessionId: activeMaster.sessionId };
+      }
+      // Never hand another session's Master back as if it were the caller.
+      return { bound: false, node: null, existingMaster: activeMaster, sessionId: normSid };
     }
 
     if (activeMaster && !activeMaster.sessionId) {
+      // Empty Master slot: an unrelated session must not grab a slot that already has a cwd or a
+      // pending spawn. Only the slot's own real nodeId may self-bind, or a caller from the same
+      // machine whose directory is *inside* the slot's cwd (a parent directory is not inside it).
+      const explicitSlotOwner = Boolean(callerNodeId && callerNodeId === activeMaster.id);
+      if (!explicitSlotOwner) {
+        const slotHasCwd = Boolean(activeMaster.cwd);
+        const slotPending = hasPendingSpawnForNode(activeMaster);
+        if (slotHasCwd || slotPending) {
+          const machOk = !activeMaster.machine || activeMaster.machine === cleanMach;
+          const cwdOk = Boolean(slotHasCwd && callerCwd && isSubPath(activeMaster.cwd, callerCwd));
+          if (!machOk || !cwdOk) {
+            return { bound: false, node: null, slotMismatch: true, sessionId: normSid };
+          }
+        }
+      }
       activeMaster.sessionId = normSid;
       if (!activeMaster.machine && cleanMach) activeMaster.machine = cleanMach;
       activeMaster.tool = inferToolFromSessionId(normSid);
@@ -494,16 +679,62 @@ function createMeshTopology(ctx) {
     return { bound: true, node: mr.node, sessionId: normSid };
   }
 
-  function resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd } = {}) {
+  function resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd, readOnly } = {}) {
+    if (projectId === 'parent') {
+      const source = sessionId && machine ? findBySession(machine, normSidFor(sessionId, machine))
+        : resolveCaller({ nodeId, machine, sessionId, callerCwd, readOnly: true });
+      if (!source || !source.node || (nodeId && source.node.id !== nodeId && source.node.alias !== nodeId)) {
+        return { project: null, node: null };
+      }
+      const parent = source.project && parentOf(source.project);
+      return parent ? { project: parent, node: null, sourceProject: source.project, sourceNode: source.node, isCrossProject: true }
+        : { project: null, node: null };
+    }
     const proj = projectId ? data.projects.find((x) => x.id === projectId) || null : null;
     if (projectId && !proj) return { project: null, node: null };
     const normSid = normSidFor(sessionId, machine);
 
     if (proj && nodeId) {
-      const node = (proj.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId) || null;
+      const byId = (proj.nodes || []).find((n) => n.id === nodeId) || null;
+      const node = byId || (proj.nodes || []).find((n) => n.alias === nodeId) || null;
       if (node) {
-        maybeBindNodeSession(proj, node, normSid || sessionId, machine);
+        // A generic alias (e.g. two Masters both named `master`) must not re-home a session that
+        // already belongs to another active project. Alias matching therefore yields to the caller's
+        // real ownership; only an exact nodeId may resolve directly.
+        if (normSid) {
+          const owner = findActiveSessionOwner(machine, normSid, proj.id);
+          if (owner) {
+            return {
+              project: proj,
+              node: null,
+              sourceProject: owner.project,
+              sourceNode: owner.node,
+              isCrossProject: true,
+            };
+          }
+          if (node.sessionId && !sessionIdsMatch(node.sessionId, normSid)) {
+            return { project: proj, node: null };
+          }
+          // An alias cannot claim an empty Master slot: callers that support late binding
+          // must go through ensureMasterSessionBind and its machine/cwd checks.
+          if (!byId && node.role === 'master' && !node.sessionId) {
+            return { project: proj, node: null };
+          }
+        }
+        // Read-only callers (e.g. decision `list`) must never late-bind a session or save.
+        if (!readOnly) maybeBindNodeSession(proj, node, normSid || sessionId, machine);
         return { project: proj, node };
+      }
+      // Explicit nodeId that lives in another active project: treat as cross-project, do not re-home it.
+      const nodeOwner = findActiveNodeOwner(nodeId, proj.id);
+      if (nodeOwner) {
+        return {
+          project: proj,
+          node: null,
+          sourceProject: nodeOwner.project,
+          sourceNode: nodeOwner.node,
+          isCrossProject: true,
+        };
       }
     }
 
@@ -511,7 +742,7 @@ function createMeshTopology(ctx) {
       for (const p of data.projects) {
         const node = (p.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId);
         if (node) {
-          maybeBindNodeSession(p, node, normSid || sessionId, machine);
+          if (!readOnly) maybeBindNodeSession(p, node, normSid || sessionId, machine);
           return { project: p, node };
         }
       }
@@ -525,6 +756,19 @@ function createMeshTopology(ctx) {
           || n.id === sessionId || n.alias === sessionId
         ) || null;
         if (node) return { project: proj, node };
+
+        // Caller is not part of the explicitly requested project. Resolve its real (active) ownership
+        // so call sites can tell a cross-project attempt apart from a plain unbound session.
+        const ownership = findActiveSessionOwner(machine, matchSid, proj.id);
+        if (ownership && ownership.project && ownership.project.id !== proj.id) {
+          return {
+            project: proj,
+            node: null,
+            sourceProject: ownership.project,
+            sourceNode: ownership.node,
+            isCrossProject: true,
+          };
+        }
       } else {
         const found = findBySession(machine, matchSid);
         if (found) return found;
@@ -540,9 +784,11 @@ function createMeshTopology(ctx) {
       for (const p of searchProjs) {
         for (const n of p.nodes || []) {
           if (n.machine !== machine) continue;
+          // A Master without a recorded cwd is never a cwd match (anonymous, session-less callers must
+          // not resolve it, even from inside the project fence) — the spec requires nodeId=null here.
           const cwdMatch = n.cwd
             ? (normFolderPath(n.cwd) === normCaller || isSubPath(n.cwd, callerCwd))
-            : Boolean(proj && n.role === 'master');
+            : false;
           if (cwdMatch) {
             candidates.push({ project: p, node: n });
           }
@@ -638,9 +884,10 @@ function createMeshTopology(ctx) {
   }
 
   function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false }) {
-    let { project: proj, node: selfNode } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd });
+    let { project: proj, node: selfNode, isCrossProject } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd });
     let masterBound = false;
-    if (proj && !selfNode && sessionId) {
+    // Never bind a Master from a cross-project caller; it must stay unresolved (self: null).
+    if (proj && !selfNode && sessionId && !isCrossProject) {
       const bindRes = ensureMasterSessionBind(proj, { machine, sessionId, callerCwd, callerNodeId: nodeId });
       if (bindRes.bound && bindRes.node) {
         selfNode = bindRes.node;
@@ -689,6 +936,24 @@ function createMeshTopology(ctx) {
     const projectView = includeTree
       ? enriched
       : { ...enriched, workspaces: (enriched.workspaces || []).map((w) => ({ ...w, snapshot: summarizeSnapshot(w.snapshot, false) })) };
+    const parent = parentOf(proj);
+    if (parent) {
+      const parentMaster = (parent.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
+      const parentLive = parentMaster && liveSessionOf(parentMaster.machine, parentMaster.sessionId);
+      const subMaster = (proj.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
+      projectView.parentSummary = {
+        id: parent.id, name: parent.name,
+        hasBoundMaster: Boolean(parentMaster && parentMaster.sessionId),
+        masterLiveState: parentLive ? parentLive.state : (parentMaster ? (parentMaster.sessionId ? 'offline' : 'spawning') : ''),
+        parentBoardSeq: board.latestSeq(parent.id),
+        parentLastReadSeq: (subMaster && subMaster.parentLastReadSeq) || 0,
+      };
+      projectView.siblings = data.projects.filter((p) => p.parentId === parent.id && p.id !== proj.id)
+        .map((p) => ({ id: p.id, name: p.name, mentionAlias: p.mentionAlias || '',
+          mentionToken: `@${p.id}`, status: p.status || (p.watchdogPaused ? 'paused' : 'active') }));
+    } else {
+      projectView.missions = compactMissions(data.projects.filter((p) => p.parentId === proj.id));
+    }
     const warning = unboundMasterWarning(proj);
     return {
       ok: true,
@@ -714,6 +979,11 @@ function createMeshTopology(ctx) {
         name,
         desc: cleanStr(d.desc, 500),
         parentId: normParentId,
+        mentionAlias: cleanStr(d.mentionAlias, 60).replace(/\s+/g, ''),
+        maxSiblingRounds: Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0 ? Math.min(40, Math.max(1, d.maxSiblingRounds)) : 6,
+        autoAcceptMission: d.autoAcceptMission === true,
+        siblingRoundState: {},
+        lastParentReport: null,
         groupId: '',
         status: d.watchdogPaused ? 'paused' : 'active',
         autoResumeMaster: d.autoResumeMaster !== false,
@@ -744,6 +1014,9 @@ function createMeshTopology(ctx) {
       if (!Array.isArray(proj.decisions)) proj.decisions = [];
       if (name) proj.name = name;
       if (typeof d.desc === 'string') proj.desc = cleanStr(d.desc, 500);
+      if (typeof d.mentionAlias === 'string') proj.mentionAlias = cleanStr(d.mentionAlias, 60).replace(/\s+/g, '');
+      if (Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0) proj.maxSiblingRounds = Math.min(40, Math.max(1, d.maxSiblingRounds));
+      if (typeof d.autoAcceptMission === 'boolean') proj.autoAcceptMission = d.autoAcceptMission;
       if (typeof d.parentId === 'string') {
         const nextParent = normalizeParentId(d.parentId, proj.id);
         // Prevent making a project with existing child missions into a child itself
@@ -913,12 +1186,23 @@ function createMeshTopology(ctx) {
     }
 
     proj.retroProfile = buildRetroProfile(proj, summary);
+    if (curStatus !== 'completed' && ctx.federation) ctx.federation.onCompleted(proj, summary);
     ctx.recordEvent(proj, {
       source: 'watchdog',
       kind: 'PROJECT_COMPLETED',
       summary: `项目已结项归档（${proj.retroProfile.topologyPattern}，${proj.retroProfile.nodeCount} 节点，${proj.retroProfile.doneTaskCount}/${proj.retroProfile.taskCount} 任务完成）${summary ? `：${summary}` : ''}`,
       payload: { by, clearedAlerts, retroProfile: proj.retroProfile },
     });
+
+    const parent = parentOf(proj);
+    if (curStatus !== 'completed' && opts.notifyParent !== false && parent
+      && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId)
+      && typeof ctx.postBoard === 'function') {
+      const artifacts = (proj.nodes || []).flatMap((n) => n.artifacts || []).slice(0, 5);
+      const ref = proj.lastParentReport && proj.lastParentReport.seq ? `（前期阶段汇报见 #${proj.lastParentReport.seq}）` : '';
+      const text = `@master 子局「${proj.name}」已结项：${summary.split(/[。\n]/)[0]}；任务 ${proj.retroProfile.doneTaskCount}/${proj.retroProfile.taskCount}${artifacts.length ? `；产物 ${artifacts.join('、')}` : ''}${ref}`;
+      Promise.resolve(ctx.postBoard({ projectId: parent.id, kind: 'report', text, artifacts })).catch(() => {});
+    }
 
     if (typeof ctx.onProjectArchived === 'function' && curStatus !== 'completed') {
       try {
@@ -1095,7 +1379,9 @@ function createMeshTopology(ctx) {
     fromMachine,
     fromSessionId,
     callerCwd,
+    _origin = '',
   } = {}) {
+    const isUiOrigin = _origin === 'ui';
     const resolved = resolveCaller({
       projectId,
       nodeId: fromNodeId,
@@ -1105,6 +1391,15 @@ function createMeshTopology(ctx) {
     });
     if (resolved.node && resolved.node.role !== 'master') {
       return { ok: false, msg: '仅 Master 主控节点有权配置项目工作区安全围栏' };
+    }
+    // 1a: a caller already owning a node in another active project must not touch this one at all.
+    if (resolved.isCrossProject) {
+      const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+      return {
+        ok: false,
+        crossProject: true,
+        msg: `跨项目身份串台已拦截：当前会话归属「${fromName}」，不能配置目标项目 ${resolved.project.id} 的工作区围栏；请核对 projectId，或改用目标项目自身的 Master 会话。`,
+      };
     }
     let proj = resolved.project || (projectId ? data.projects.find((x) => x.id === projectId) : null);
     if (!proj) {
@@ -1122,6 +1417,16 @@ function createMeshTopology(ctx) {
       saveProject({ id: proj.id, parentId });
     }
     if (!proj) return { ok: false, msg: '找不到所属项目' };
+
+    const activeMasterBound = (proj.nodes || []).some((n) => n && !n.archived && n.role === 'master' && Boolean(n.sessionId));
+    if (!isUiOrigin && fromSessionId && !resolved.node && activeMasterBound
+      && Array.isArray(workspaces) && workspaces.length) {
+      return {
+        ok: false,
+        unregistered: true,
+        msg: `未登记会话（${shortSidLabel(fromSessionId)}）无权改动已绑定 Master 的项目 ${proj.id} 的安全围栏；请先补绑：mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID>")，或改用 UI 操作。`,
+      };
+    }
 
     // Allow pure Master late-binding (projectId + sessionId without modifying workspaces) even when locked.
     if ((!Array.isArray(workspaces) || !workspaces.length) && fromMachine && fromSessionId) {
@@ -1141,6 +1446,10 @@ function createMeshTopology(ctx) {
           project: enrichProject(proj),
           msg: `已补绑 Master 主控会话（${bindRes.sessionId}），未改动安全围栏`,
         };
+      }
+      const bindFailMsg = bindConflictMessage(bindRes, proj, fromSessionId);
+      if (bindFailMsg) {
+        return { ok: false, masterBound: false, ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}), msg: bindFailMsg };
       }
     }
 
@@ -1168,6 +1477,26 @@ function createMeshTopology(ctx) {
       return { ok: false, msg: 'workspaces 中没有有效的 { machine, path } 条目' };
     }
 
+    let masterNode = resolved.node;
+    let masterBound = false;
+    if (!masterNode && fromMachine && fromSessionId) {
+      const bindRes = ensureMasterSessionBind(proj, {
+        machine: fromMachine,
+        sessionId: fromSessionId,
+        callerCwd,
+        callerNodeId: fromNodeId,
+      });
+      if (bindRes.node) {
+        masterNode = bindRes.node;
+        masterBound = bindRes.bound;
+      } else {
+        const bindFailMsg = bindConflictMessage(bindRes, proj, fromSessionId);
+        if (bindFailMsg) {
+          return { ok: false, masterBound: false, ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}), msg: bindFailMsg };
+        }
+      }
+    }
+
     const wasLocked = proj.workspacesLocked === true;
     const normGate = typeof deliveryGate === 'string' ? deliveryGate.trim().toUpperCase() : '';
     if (['L1', 'L2', 'L3'].includes(normGate)) {
@@ -1181,21 +1510,6 @@ function createMeshTopology(ctx) {
     proj.workspaces = cleaned;
     proj.workspacesLocked = lock !== false;
     proj.updatedAt = Date.now();
-
-    let masterNode = resolved.node;
-    let masterBound = false;
-    if (!masterNode && fromMachine && fromSessionId) {
-      const bindRes = ensureMasterSessionBind(proj, {
-        machine: fromMachine,
-        sessionId: fromSessionId,
-        callerCwd,
-        callerNodeId: fromNodeId,
-      });
-      if (bindRes.node) {
-        masterNode = bindRes.node;
-        masterBound = bindRes.bound;
-      }
-    }
 
     const fenceList = cleaned.map((w) => `${w.machine}:${w.path} (${w.mode})`).join('；');
     const cleanReason = cleanStr(reason, 200);
@@ -1269,6 +1583,7 @@ function createMeshTopology(ctx) {
     ensureMasterSessionBind,
     unboundMasterWarning,
     resolveCaller,
+    getMissionProxies,
     collectAvailableFolders,
     scopedViewFor,
     saveProject,

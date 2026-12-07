@@ -122,6 +122,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 
 ### Worker 复用与生命周期管理
 - **热上下文复用（优先于重拉新节点）**：当某个已完工的 Worker 所在子领域有后续串联/修补任务时，**不要重新 `mesh_spawn`**，直接调用 **`mesh_send(toNodeId=..., text=..., goal=..., stopCondition=...)`** 复用这个上下文还热乎的节点接着干。
+- **热复用短指令纪律**：`mesh_send` 复用节点派发长契约时，`text` 只写短指令，长内容改为指针——计划 `.md` 的路径与章节（如 `plan.md「Phase 3」`）或黑板楼层 `#seq`，由对方自行 `Read` / `mesh_board_read`。**不要把上千字长文直接注入对方终端**：长多行文本粘进 Codex 等 CLI 输入框容易吞掉回车，服务端对 ≥500 字的直发也会自动降级为指向 `#seq` 的门铃。
 - **静默批准结单**：节点处于 `waiting_review` 且验收通过时，直接调用 **`mesh_review(nodeId=..., action="approve")`** 静默结单（不用借道 `mesh_report`）。
 - **打回返工**：发现问题时调用 **`mesh_review(nodeId=..., action="reject", note="具体问题与修改要求")`**，自动切回 `running` 并在黑板发帖唤醒该节点。
 - **手动开启的 Master 精准自报家门**：首次调用 `mesh_workspace` 或 `mesh_spawn` 启动协同项目时，若已知自身会话 ID（例如 Antigravity 上下文中的 `Conversation ID`，格式传 `sessionId: "agy:<Conversation ID>"`），**务必一并传入 `sessionId`**，服务端会 100% 精准把当前会话绑定为项目 Master，后续 Worker 交卷即可自动唤醒你且绝不串台。
@@ -129,6 +130,63 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 - **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。
 - **上下文压缩 / 重启恢复硬规则**：会话发生上下文压缩（Context Compaction）或重启后，首次调用 `mesh_spawn` / `mesh_review` 前，**必须重新阅读本 `SKILL.md` 及对应 MCP 工具 schema**，严禁凭记忆传参（如误传不存在的 `harness` 字段）；日常派活默认只传 `pool`（如 `fast-coder` / `flagship` / `heavy-reasoner`）由路由自动选型，仅在确需指定特定 CLI 时才显式传 `tool`（若该 CLI 额度耗尽，服务端会直接报错拒绝拉起）。
 - **退役归档（保留拓扑痕迹）**：确认某个 Worker 或 `verifier` 彻底干完活、不再需要参与后续阶段时，调用 **`mesh_review(nodeId=..., action="archive")`** 将其归档退役（默认保留窗口；若确定要结束该会话，**显式传 `closeTerminal=true`** 向其发送 `/exit` 优雅退出，服务端硬限制绝不关闭 `master`）——归档后不再被看门狗巡检、不再参与 `@all` 唤醒、不再占用活跃并发配额，但**永久保留在拓扑图与黑板历史痕迹中**。若 `closeTerminal=true` 返回 `terminalClosed: false`，**Master 必须主动在回复中列出未关闭的节点别名/窗口，提醒用户手动关闭**，避免桌面残留僵尸终端。
+- **归档关终端硬纪律（禁止盲杀活跃窗口）**：发 `mesh_review(action="archive", closeTerminal=true)` **之前必须先调 `mesh_status`**，确认目标节点的实时状态是 `idle / done / error / offline` 等非运行态。目标处于 `thinking / working / reading / message` 时服务端会拒绝关闭并返回 `activeSession: true`、`liveState`、`lastAct`；这时先等它停下或问清楚，**不要反手加 `forceClose: true` 硬关**。`forceClose` 只在用户明确要求、或已确认该窗口卡死无产出时使用，并在回复中说明理由。
 - **暂停看门狗与项目结项归档（仅 Master）**：
   - 项目阶段性搁置或长时间等待外部算例/目录文件就绪时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；外部触发器保持生效，事件到达时会自动恢复巡检。
   - 全部阶段验收交付后，主动调用 **`mesh_trigger(action="project_complete", summary="核心结论与最终产物")`** 正式结项——彻底停止看门狗、自动折叠进已结项列表，并生成组织画像与项目记忆复盘（后续需要继续时可调用 `project_reopen` 重开）。
+
+---
+
+## 5. 两级联邦：总 Master 统管多个子协作局（双黑板）
+
+### 三种组织方式怎么选（三选一）
+
+| 方式 | 适用场景 | 黑板 | Master | 怎么开 |
+|---|---|---|---|---|
+| **无总 Master 的独立子局**（默认） | 大课题下一件独立的事，没人需要统筹多个子局 | 只有子局黑板 | 子局自己的 Master | `mesh_workspace(projectName=..., parentId="<suggestedParent.id>")` |
+| **同局子泳道** | 同一件事里有一条噪音大、需要隔离的支线，但人员和产出都在本局 | 本局黑板 + 子频道 | 本局 Master（子泳道 `leadNodeId` 带队） | `mesh_task(action="track_upsert", ...)` |
+| **有总 Master 的双黑板两级联邦** | 大课题拆成多个各自要多轮迭代、各带团队的子局，且子局之间有接口要对齐、有先后依赖 | 父课题总黑板（总 Master + 各 Sub-Master）+ 各子局内部黑板（Sub-Master + 本局 Workers） | 总 Master 统筹，各子局 Sub-Master 带队 | 总 Master 调 `mesh_spawn(asMission=true, ...)` |
+
+只在第三种情况开联邦。子局之间没有接口和依赖时用第一种；只是一条支线时用第二种。数据层只有两级：子局内部不再开子局，需要细分就用子泳道。
+
+### 总 Master：开子局与绑定父任务
+- 只有**顶层父课题的 Master** 能开子局（子局内调用会被拒绝）：
+  ```text
+  mesh_spawn(asMission=true, missionName="气动网格", mentionAlias="mesh",
+    missionWorkspaces=[{machine:"dell97", path:"/work/repo/mesh", mode:"rw"}],
+    parentTaskId="T1", machine="dell97", cwd="/work/repo/mesh", pool="flagship",
+    goal="...", stopCondition="...", prompt="契约见 plan.md「Phase 2」")
+  ```
+- `missionWorkspaces` 只能收窄父课题围栏，不能扩大。`mentionAlias` 是父黑板上的短别名；与父课题节点或兄弟子局撞名时该别名当次不生效，此时用保底唯一的 `@<mission.id>`（形如 `@proj_xxxxxxxxxx`）。
+- 传 `parentTaskId` 时，该父任务自动绑定 `missionId` 并置为 `in_progress`。拉起 Sub-Master 失败时，服务端会删掉空壳子局，父任务保持原状态，可直接重试。
+- 父任务的依赖照常用 `blockedBy` 表达，例如 `T2(missionId=求解子局) blockedBy=[T1(missionId=网格子局)]`，拓扑图会画出跨局依赖边。
+
+### 双黑板分工
+- **父课题总黑板**：管理层群，只有总 Master、父课题自身节点和各子局 Sub-Master 能读写。子局 Workers 读写父黑板会被拒绝；兄弟 Sub-Master 也不能读写对方子局的内部黑板。
+- **子局黑板**：部门内部群，Sub-Master + 本局 Workers / Verifier，对外封闭。
+- Sub-Master 的 `mesh_board_post` / `mesh_board_read` **默认作用于本子局**。回复或读取父黑板必须显式传 `projectId="parent"`（或父课题 ID）。
+- 父黑板上 `@master` 只唤醒总 Master，不会唤醒任何 Sub-Master；要找某个子局，用 `@<mission.id>` 或 `@<mentionAlias>`。
+
+### 兄弟 Sub-Master 对齐接口
+- 兄弟子局之间的接口（字段、文件格式、目录约定）在**父课题总黑板**上公开 `@<mission.id>` / `@<mentionAlias>` 对齐，让总 Master 随时能看到和纠偏；不要私下改对方的文件。
+- 乒乓熔断：不同 Sub-Master 在父黑板交替发言、互相唤醒累计达到 `maxSiblingRounds`（默认 6 次，约 3 个来回）后，服务端暂停兄弟间的互相唤醒（帖子仍留痕），并发系统帖 `@master`。总 Master 读完争议楼层后发帖拍板，熔断即解除。被熔断时 Sub-Master 停止追发，等总 Master 结论。
+
+### 上报时机（`toParent: true`）
+- `mesh_report` 默认只在本子局内交卷。只在以下时刻显式传 `toParent: true` 上报父课题，并 `@master`：
+  1. 一个阶段完成，下游子局可以开始依赖你的产出；
+  2. 发现需要总 Master 拍板的接口变更、围栏变更或方案分叉；
+  3. 本局阻塞，靠本局无法解除。
+- 上报只写摘要加指针（`artifacts` 路径、本局 `#seq`），不要贴长日志。本局内部的日常往来不上浮。
+- 子局全部完成后照常 `mesh_trigger(action="project_complete", summary=...)`；服务端会在父黑板发短格式结项简报，并引用最近一次阶段上报的 `#seq`。
+
+### 验收与驳回闭环
+- 默认（父课题 `autoAcceptMission` 关闭）：子局结项后，绑定它的父任务进入 **`review`（待验收）**，下游 `blockedBy` 任务保持锁定，并 `@master` 唤醒总 Master。
+- 总 Master 核实证据（真实测试输出、截图、`npz` 产物）后：
+  - 通过：`mesh_task(action="update", taskId=..., status="done")`，下游任务自动解锁；
+  - 不通过：`mesh_task(action="update", taskId=..., status="in_progress", rejectNote="具体问题与返工要求")`。服务端会自动重开该子局、在父黑板发驳回帖并唤醒 Sub-Master 返工。
+- 父课题开启 `autoAcceptMission` 后，子局结项直接把父任务置为 `done` 并解锁下游。只在流水线的验收标准已经完全由子局内部 verifier 把关时开启。
+
+### 共用仓库串行合入
+- 多个子局改同一个仓库时，每个子局只在自己的分支或 worktree 内开发和验收，**不自行合入主干**。
+- 合入由总 Master 在父层按依赖顺序串行进行：合一个、跑一次全量回归、再合下一个。出现冲突时回到对应子局解决，不在主干上手工拼接。
+- 交付档位（L1/L2/L3）对整个联邦统一生效，子局不得自行升档。

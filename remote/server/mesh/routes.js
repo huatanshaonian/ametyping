@@ -145,6 +145,10 @@ function createMeshRoutes(ctx) {
 
     let d = {};
     try { d = JSON.parse(await readBody(req, 32768)); } catch {}
+    // Every HTTP `/api/mesh/*` call comes from the trusted Web UI; stamp it server-side so agent RPC
+    // payloads can never forge a UI origin.
+    if (d && typeof d === 'object' && !Array.isArray(d)) d._origin = 'ui';
+    else d = { _origin: 'ui' };
     // Operations that act on remote machines require a fresh TOTP session
     const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/resume', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/decision', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p);
     if (needsStepUp && typeof isFresh === 'function' && !isFresh()) {
@@ -241,6 +245,7 @@ function createMeshRoutes(ctx) {
     }
     if (p === '/api/mesh/config') {
       const patch = { ...(d && typeof d === 'object' ? d : {}) };
+      delete patch._origin;
       if (patch.concurrencyCaps !== undefined) {
         const caps = normalizeConcurrencyCaps(patch.concurrencyCaps);
         if (!caps) { json(res, 200, { ok: false, msg: 'concurrencyCaps 必须是数组' }); return true; }
@@ -501,6 +506,8 @@ function createMeshRoutes(ctx) {
   // Agent-originated mesh RPC requests over the `/agent` WebSocket (`{ t: 'mesh-req', rid, op, ... }`)
   async function fromAgentRpc(machineName, d, ws) {
     if (!d || d.t !== 'mesh-req' || typeof d.rid !== 'string') return false;
+    // Agent RPC is never a UI origin: strip any client-supplied `_origin` forgery and stamp `rpc`.
+    d._origin = 'rpc';
     const reply = (resObj) => {
       let out = resObj;
       if (out && typeof out === 'object' && d.op !== 'status' && d.op !== 'scope' && d.includeTree !== true) {
@@ -571,7 +578,9 @@ function createMeshRoutes(ctx) {
         return reply(r);
       }
       if (op === 'spawn') {
-        const r = await spawnWorker({ ...d, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
+        // `d.cwd` is the *target worker* directory, not the caller's directory. Only an explicitly
+        // supplied callerCwd may identify where the calling Master itself lives.
+        const r = await spawnWorker({ ...d, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd: d.callerCwd || '' });
         return reply(r);
       }
       if (op === 'send') {
@@ -709,6 +718,7 @@ function createMeshRoutes(ctx) {
             return reply(setProjectStatus(proj.id, 'completed', {
               summary: d.summary || d.reason || '',
               by,
+              notifyParent: d.notifyParent,
             }));
           }
           if (d.action === 'project_reopen') {
