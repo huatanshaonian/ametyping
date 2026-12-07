@@ -49,6 +49,7 @@ function createMeshRoutes(ctx) {
     manageChannel,
     manageTrack,
     manageTask,
+    manageDecision,
     flushInbox,
     resumeNodeTerminal,
     requestTransfer,
@@ -145,7 +146,7 @@ function createMeshRoutes(ctx) {
     let d = {};
     try { d = JSON.parse(await readBody(req, 32768)); } catch {}
     // Operations that act on remote machines require a fresh TOTP session
-    const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/resume', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p);
+    const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/resume', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/decision', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p);
     if (needsStepUp && typeof isFresh === 'function' && !isFresh()) {
       json(res, 200, { ok: false, need: 'totp', msg: '远程操作前请再输一次验证码' });
       return true;
@@ -286,6 +287,12 @@ function createMeshRoutes(ctx) {
     if (p === '/api/mesh/task') {
       const r = await manageTask(d);
       if (r.ok) audit('mesh-task', ip, String(d.action || ''), String(d.taskId || d.title || '').slice(0, 40));
+      json(res, 200, r);
+      return true;
+    }
+    if (p === '/api/mesh/decision') {
+      const r = await manageDecision(d);
+      if (r.ok) audit('mesh-decision', ip, String(d.action || ''), String(d.decisionId || d.title || '').slice(0, 40));
       json(res, 200, r);
       return true;
     }
@@ -589,6 +596,10 @@ function createMeshRoutes(ctx) {
       }
       if (op === 'task') {
         const r = await manageTask({ ...d, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
+        return reply(r);
+      }
+      if (op === 'decision') {
+        const r = await manageDecision({ ...d, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
         return reply(r);
       }
       if (op === 'channel') {

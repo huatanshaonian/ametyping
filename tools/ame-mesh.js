@@ -633,6 +633,7 @@ const MCP_TOOLS = [
         milestone: { type: 'boolean', description: '可选，是否为关键里程碑节点（子泳道关键里程碑完成时自动向主线汇报）' },
         ownerNodeId: { type: 'string', description: '负责节点 ID 或别名' },
         status: { type: 'string', enum: ['pending', 'in_progress', 'review', 'done', 'blocked'], description: '任务状态' },
+        blockReason: { type: 'string', description: '可选，blocked 原因（如 human_decision / error / external；human_decision 不阻断无依赖旁路任务的 L3 自动推进）' },
         blockedBy: { type: 'array', items: { type: 'string' }, description: '前置依赖任务 ID 列表' },
         boundaries: { type: 'array', items: { type: 'string' }, description: '允许修改的文件或目录白名单' },
         doneWhen: { type: 'array', items: { type: 'string' }, description: '编号的可核对验收条件列表' },
@@ -689,6 +690,57 @@ const MCP_TOOLS = [
       required: ['workspaces'],
     },
   },
+  {
+    name: 'mesh_decision',
+    description: '面向人类管理员的非阻塞异步决策队列：遇到必须由人拍板的架构/方案/风险分叉时，由 Master 汇总发起（action="ask"），自动挂起关联 taskIds 并在看板置顶待决策卡片（自动绑定会话上下文/黑板 #楼层/文件行号锚点），同时允许其余无依赖支路继续并行推进；用户批复后自动解锁任务并唤醒 Master。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'ask', 'resolve', 'dismiss', 'reopen'], description: '操作：list 查看决策队列，ask 发起待人工决策项，resolve 批复结案，dismiss 搁置取消，reopen 重开' },
+        projectId: { type: 'string', description: '可选，项目 ID' },
+        nodeId: { type: 'string', description: '可选，当前调用节点 ID' },
+        decisionId: { type: 'string', description: '决策 ID（resolve/dismiss/reopen 时必填）' },
+        status: { type: 'string', enum: ['all', 'open', 'resolved', 'dismissed'], description: 'list 时的状态筛选' },
+        title: { type: 'string', description: '简短决策标题（ask 时使用）' },
+        question: { type: 'string', description: '决策背景、权衡点与具体需要拍板的问题（支持 #楼层 与 [[citekey]] 引用）' },
+        options: {
+          type: 'array',
+          description: '可选，结构化备选方案列表（字符串数组或 {id, label, detail, recommended} 对象数组）',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  label: { type: 'string' },
+                  detail: { type: 'string' },
+                  recommended: { type: 'boolean' },
+                },
+                required: ['label'],
+              },
+            ],
+          },
+        },
+        defaultOption: { type: 'string', description: '可选，推荐选项的 id 或 label' },
+        taskIds: { type: 'array', items: { type: 'string' }, description: '可选，依赖此决策的任务 ID 列表（发起后自动标为 blocked + human_decision，批复后自动解锁）' },
+        channel: { type: 'string', default: 'main', description: '关联黑板频道（默认 main）' },
+        sourceNodeId: { type: 'string', description: '可选，若 Master 代某个 Worker 提请决策，可传该 Worker 的 nodeId/alias 以便一键定位到其糖糖看板会话' },
+        quote: { type: 'string', description: '可选，源会话中关键原文片段（用于糖糖看板一键滚动高亮定位）' },
+        boardRefs: { type: 'array', items: { type: 'number' }, description: '可选，关联的黑板 #楼层号列表' },
+        files: { type: 'array', items: { type: 'string' }, description: '可选，关联文件路径列表（支持 path:line 或 path:line-endLine 直接跳转高亮）' },
+        contextRefs: {
+          type: 'array',
+          description: '可选，自定义上下文联动锚点数组（{type:"session"|"board"|"file"|"task", ...}）',
+          items: { type: 'object' },
+        },
+        optionId: { type: 'string', description: 'resolve 时选定的选项 id 或 label' },
+        reply: { type: 'string', description: 'resolve 时的文字批复说明' },
+        wakeNodeIds: { type: 'array', items: { type: 'string' }, description: 'resolve 时除 Master 外额外唤醒的节点 ID/别名' },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
 async function handleMcpCall(name, args = {}, opts = {}) {
@@ -706,6 +758,7 @@ async function handleMcpCall(name, args = {}, opts = {}) {
     case 'mesh_board_post': return rpc('board_post', args, opts);
     case 'mesh_board_read': return rpc('board_read', args, opts);
     case 'mesh_task': return rpc('task', args, opts);
+    case 'mesh_decision': return rpc('decision', args, opts);
     case 'mesh_channel': return rpc('channel', args, opts);
     case 'mesh_workspace': return rpc('workspace', args, opts);
     default: return { ok: false, msg: '未知的工具：' + name };

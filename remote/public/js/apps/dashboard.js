@@ -52,8 +52,12 @@ export function open(current) {
     onClose: () => { app.destroy(); app = null; } });
 }
 export function setCurrent(current) { if (app) app.setCurrent(current); }
-// open the window on one session (from the daily report)
-export function openSession(machine, id) { open(machine); app.select(machine + '|' + id); }
+// open the window on one session (from the daily report or a decision context link)
+// locate?: { quote?: string, ts?: number, turnIndex?: number }
+export function openSession(machine, id, locate = null) {
+  open(machine);
+  app.select(machine + '|' + id, locate);
+}
 
 function mount(current) {
   // ---- markup ----
@@ -235,6 +239,7 @@ function mount(current) {
   });
 
   let sel = null;                                   // "machine|id"
+  let pendingLocate = null;                         // { key, quote, ts, turnIndex }
   const permCards = new Map();
   let sending = false, noteTimer = null;
 
@@ -266,10 +271,18 @@ function mount(current) {
   }, 10);
   back.addEventListener('click', () => { root.classList.remove('viewing'); navLevel(); });
 
-  function select(key) {
+  function select(key, locate = null) {
     if (key !== sel) keepDraft();                   // the one we leave keeps its unsent text
     slash.close();
     sel = key;
+    pendingLocate = locate && typeof locate === 'object'
+      ? {
+        key,
+        quote: typeof locate.quote === 'string' ? locate.quote.trim() : '',
+        ts: Number(locate.ts) || 0,
+        turnIndex: Number.isInteger(locate.turnIndex) ? locate.turnIndex : null,
+      }
+      : null;
     renderList();
     root.classList.add('viewing'); navLevel();
     const s = find(key), [machine, id] = key.split('|');
@@ -528,6 +541,53 @@ function mount(current) {
     });
     d.append(b);
   }
+  function locateInConv(msgs) {
+    if (!pendingLocate || pendingLocate.key !== sel || !msgs.length) return false;
+    const { quote, ts, turnIndex } = pendingLocate;
+    let idx = -1;
+    if (quote) {
+      const needles = [quote.toLowerCase()];
+      if (quote.length > 36) needles.push(quote.slice(0, 36).toLowerCase());
+      if (quote.length > 18) needles.push(quote.slice(0, 18).toLowerCase());
+      for (const needle of needles) {
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const txt = String(msgs[i].text || (Array.isArray(msgs[i].items) ? msgs[i].items.join(' ') : '')).toLowerCase();
+          if (txt && txt.includes(needle)) { idx = i; break; }
+        }
+        if (idx >= 0) break;
+      }
+    }
+    if (idx < 0 && Number.isInteger(turnIndex) && turnIndex >= 0 && turnIndex < msgs.length) {
+      idx = turnIndex;
+    }
+    if (idx < 0 && ts > 0) {
+      // Find the message closest in time to ts (preferring <= ts + 15s)
+      let bestDist = Infinity;
+      for (let i = 0; i < msgs.length; i++) {
+        const mt = Number(msgs[i].t) || 0;
+        if (!mt) continue;
+        const dist = Math.abs(mt - ts) + (mt > ts + 15000 ? 60000 : 0);
+        if (dist < bestDist) { bestDist = dist; idx = i; }
+      }
+    }
+    if (idx < 0) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === 'assistant' || msgs[i].role === 'user') { idx = i; break; }
+      }
+    }
+    if (idx < 0) idx = msgs.length - 1;
+    const el = convEl.children[idx];
+    if (!el) return false;
+    pendingLocate = null;
+    requestAnimationFrame(() => {
+      try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
+      el.classList.remove('flash-locate');
+      void el.offsetWidth;
+      el.classList.add('flash-locate');
+      setTimeout(() => el.classList.remove('flash-locate'), 2800);
+    });
+    return true;
+  }
   function renderConv(msgs) {
     const atBottom = convEl.scrollHeight - convEl.scrollTop - convEl.clientHeight < 60;
     if (!msgs.length) { convEl.replaceChildren(h('div', { class: 'pick', text: '这个会话还没有内容。' })); return; }
@@ -535,7 +595,8 @@ function mount(current) {
     // a /btw answer remembers its question (shown with it when clicked)
     let q = '';
     msgs.forEach((m, i) => { if (m.role === 'user' && /^\/btw(\s|$)/.test(m.text || '')) q = m.text; if (m.role === 'btw') { convEl.children[i].dataset.q = q; btwText.set(convEl.children[i], { text: m.text, t: m.t }); } });
-    if (atBottom || convEl.dataset.for !== sel) convEl.scrollTop = convEl.scrollHeight;
+    const located = locateInConv(msgs);
+    if (!located && (atBottom || convEl.dataset.for !== sel)) convEl.scrollTop = convEl.scrollHeight;
     convEl.dataset.for = sel;
   }
 

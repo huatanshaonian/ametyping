@@ -340,6 +340,7 @@ function createBoard({ dataDir, getNodes = null }) {
       artifacts: Array.isArray(entry.artifacts) ? entry.artifacts : [],
       done: Boolean(entry.done),
       audit: entry.audit || null,
+      ...(entry.decisionId ? { decisionId: String(entry.decisionId) } : {}),
       ...(kind === 'control' && entry.control ? { control: entry.control } : {}),
     };
 

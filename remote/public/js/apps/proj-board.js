@@ -4,6 +4,9 @@ import * as mesh from '../mesh.js';
 import { askText } from '../dialog.js';
 import { TASK_STATUSES, BOARD_KINDS, BOARD_KIND_LABELS, renderPostBody, formatAuditMessage } from './proj-const.js';
 import { openTaskEditDialog } from './proj-roadmap.js';
+import * as dashboard from './dashboard.js';
+import { openFile as openViewerFile } from './viewer.js';
+import { openPath as openExplorerPath } from './explorer.js';
 
 export function openNewTaskDialog(proj, { say }) {
   return openTaskEditDialog(proj, null, { say });
@@ -20,7 +23,11 @@ export function createBoardTab(proj, { say, boardDrafts }) {
   let loadToken = 0;
   let destroyed = false;
   let pendingSeq = null;
+  let historyOpen = false;
+  let lastDecisionsSig = '';
+  const decisionDrafts = new Map(); // decId -> { optionId, reply }
 
+  const decisionBarEl = h('div', { class: 'pm-dec-strip', hidden: true });
   const taskStripEl = h('div', { class: 'pm-task-strip' });
   const channelBarEl = h('div', { class: 'pm-channel-bar' });
   const kindSel = h('select', { class: 'field pm-board-kind' },
@@ -51,7 +58,334 @@ export function createBoardTab(proj, { say, boardDrafts }) {
     mentionBarEl,
     h('div', { class: 'pm-composer-row' }, draftTa, sendBtn)
   );
-  const rootEl = h('div', { class: 'pm-board-wrap' }, taskStripEl, channelBarEl, filterBarEl, feedEl, composerEl);
+  const rootEl = h('div', { class: 'pm-board-wrap' }, decisionBarEl, taskStripEl, channelBarEl, filterBarEl, feedEl, composerEl);
+
+  function flashEl(el) {
+    if (!el) return;
+    const run = () => {
+      try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
+      el.classList.remove('flash');
+      void el.offsetWidth;
+      el.classList.add('flash');
+      setTimeout(() => el.classList.remove('flash'), 1800);
+    };
+    if (el.isConnected) run();
+    else requestAnimationFrame(run);
+  }
+
+  function findById(id) {
+    return rootEl.querySelector(`[id="${CSS.escape(id)}"]`) || document.getElementById(id);
+  }
+
+  function jumpToTask(taskId) {
+    const el = findById(`task-card-${taskId}`);
+    if (!el) {
+      say(`未在当前任务板中找到 [${taskId}]`);
+      return;
+    }
+    flashEl(el);
+  }
+
+  function jumpToDecision(decId) {
+    if (!decId) return;
+    const dec = (curProj.decisions || []).find((d) => d && d.id === decId);
+    if (dec && dec.status !== 'open' && !historyOpen) {
+      historyOpen = true;
+      lastDecisionsSig = '';
+      renderDecisions(curProj);
+    }
+    const el = findById(`decision-${decId}`);
+    if (!el) {
+      say(`未找到决策卡片 ${decId}`);
+      return;
+    }
+    flashEl(el);
+  }
+
+  function resolveFilePath(ref, proj) {
+    const raw = String(ref.path || '').trim();
+    if (!raw) return { machine: '', path: '', name: '' };
+    const isAbs = raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw);
+    const nodes = proj.nodes || [];
+    const workspaces = proj.workspaces || [];
+    const machine = ref.machine
+      || (nodes.find((n) => n && n.machine) && nodes.find((n) => n && n.machine).machine)
+      || (workspaces[0] && workspaces[0].machine)
+      || '';
+    let fullPath = raw;
+    if (!isAbs) {
+      const ws = workspaces.find((w) => w && (!machine || w.machine === machine) && w.path)
+        || nodes.find((n) => n && (!machine || n.machine === machine) && n.cwd);
+      const base = (ws && (ws.path || ws.cwd)) || '';
+      if (base) {
+        const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
+        const cleanBase = base.replace(/[\\/]+$/, '');
+        const cleanRel = raw.replace(/^\.?[\\/]+/, '');
+        fullPath = cleanBase + sep + cleanRel;
+      }
+    }
+    const name = fullPath.split(/[\\/]/).filter(Boolean).pop() || raw;
+    return { machine, path: fullPath, name };
+  }
+
+  function openContextRef(ref, dec) {
+    if (!ref || !ref.type) return;
+    if (ref.type === 'session') {
+      if (!ref.machine || !ref.sessionId) {
+        say('该上下文缺少会话机器或 sessionId');
+        return;
+      }
+      dashboard.openSession(ref.machine, ref.sessionId, {
+        quote: ref.quote || '',
+        ts: ref.ts || (dec && dec.createdAt) || 0,
+        ...(Number.isInteger(ref.turnIndex) ? { turnIndex: ref.turnIndex } : {}),
+      });
+      say(`已在糖糖看板打开并定位会话 ${ref.label || ref.sessionId}`);
+      return;
+    }
+    if (ref.type === 'board') {
+      const ch = String(ref.channel || 'main').toLowerCase();
+      if (ch && ch !== activeChannel) {
+        pendingSeq = ref.seq;
+        activeChannel = ch;
+        entries = [];
+        renderChannels(curProj);
+        loadBoard();
+      } else {
+        jumpToSeq(ref.seq);
+      }
+      return;
+    }
+    if (ref.type === 'file') {
+      const { machine, path, name } = resolveFilePath(ref, curProj);
+      if (!machine || !path) {
+        say('无法解析文件路径或所在电脑');
+        return;
+      }
+      const at = ref.line > 0 ? { line: ref.line, to: ref.endLine > ref.line ? ref.endLine : ref.line } : undefined;
+      openViewerFile(machine, path, { name, size: 0 }, openExplorerPath, at);
+      say(`已打开 ${name}${ref.line ? ` 第 ${ref.line} 行` : ''}（${machine}）`);
+      return;
+    }
+    if (ref.type === 'task') {
+      jumpToTask(ref.taskId);
+    }
+  }
+
+  function buildCtxRefsForDecision(dec) {
+    const out = Array.isArray(dec.contextRefs) ? [...dec.contextRefs] : [];
+    const hasBoardSeq = dec.boardSeq > 0 && out.some((r) => r && r.type === 'board' && Number(r.seq) === Number(dec.boardSeq));
+    if (dec.boardSeq > 0 && !hasBoardSeq) {
+      out.unshift({ type: 'board', seq: dec.boardSeq, channel: dec.channel || 'main', label: `黑板 #${dec.boardSeq}` });
+    }
+    return out;
+  }
+
+  function renderCtxStrip(dec) {
+    const refs = buildCtxRefsForDecision(dec);
+    const boundTasks = new Set(Array.isArray(dec.taskIds) ? dec.taskIds : []);
+    if (!refs.length) return null;
+    const iconFor = (r) => {
+      if (r.type === 'session') return '💬';
+      if (r.type === 'board') return '📌';
+      if (r.type === 'file') return '📄';
+      return (dec.status === 'open' && boundTasks.has(r.taskId)) ? '⏳ 挂起' : '☑';
+    };
+    const tipFor = (r) => {
+      if (r.type === 'session') return `在糖糖看板打开 ${r.machine} 的会话并定位到相关上下文${r.quote ? `（「${r.quote.slice(0, 40)}」）` : ''}`;
+      if (r.type === 'board') return `跳转到 #${r.channel || 'main'} 黑板第 #${r.seq} 楼`;
+      if (r.type === 'file') return `在远程查看器打开 ${r.path}${r.line ? ` 第 ${r.line} 行` : ''}（${r.machine || '默认机器'}）`;
+      if (r.type === 'task') return `定位到共享任务卡片 [${r.taskId}]`;
+      return '';
+    };
+    return h('div', { class: 'pm-dec-ctx' },
+      h('span', { class: 'pm-dec-ctx-lbl', text: '上下文定位:' }),
+      ...refs.map((r) => h('button', {
+        class: `pm-ctx-chip type-${r.type}`,
+        type: 'button',
+        title: tipFor(r),
+        text: `${iconFor(r)} ${r.label || r.path || r.taskId || ''}`,
+        onclick: () => openContextRef(r, dec),
+      }))
+    );
+  }
+
+  function renderDecisions(p, force = false) {
+    const all = Array.isArray(p.decisions) ? p.decisions.filter(Boolean) : [];
+    const sig = all.map((d) => `${d.id}:${d.status}:${d.updatedAt || 0}:${(d.resolution && d.resolution.boardSeq) || 0}`).join('|') + `|h=${historyOpen}`;
+    if (!force && sig === lastDecisionsSig) return;
+    lastDecisionsSig = sig;
+
+    if (!all.length) {
+      decisionBarEl.hidden = true;
+      decisionBarEl.replaceChildren();
+      return;
+    }
+    decisionBarEl.hidden = false;
+    const openList = all.filter((d) => d.status === 'open');
+    const closedList = all.filter((d) => d.status !== 'open');
+
+    const head = h('div', { class: 'pm-dec-head' },
+      h('div', { class: 'pm-dec-head-left' },
+        h('span', { class: 'pm-sec-title', text: `🧭 待我决策 (${openList.length})` }),
+        openList.length
+          ? h('span', { class: 'pm-dec-sub', text: '仅挂起关联任务，其余无依赖支路继续推进；批复后自动解锁并唤醒 Master' })
+          : h('span', { class: 'pm-dec-sub', text: '当前无待拍板事项' })
+      ),
+      closedList.length ? h('button', {
+        class: 'btn pm-dec-hist-btn',
+        type: 'button',
+        text: `${historyOpen ? '▾ 收起' : '▸ 查看'}历史决策 (${closedList.length})`,
+        onclick: () => { historyOpen = !historyOpen; renderDecisions(curProj, true); },
+      }) : null
+    );
+
+    const openCards = openList.map((dec) => {
+      const draft = decisionDrafts.get(dec.id) || {
+        optionId: (dec.options || []).find((o) => o.recommended)?.id || '',
+        reply: '',
+      };
+      decisionDrafts.set(dec.id, draft);
+
+      const opts = Array.isArray(dec.options) ? dec.options : [];
+      const optBtns = [];
+      const updateOptSel = () => {
+        for (const [oid, btn] of optBtns) {
+          btn.classList.toggle('selected', draft.optionId === oid);
+        }
+      };
+
+      const optWrap = opts.length ? h('div', { class: 'pm-dec-opts' },
+        ...opts.map((o) => {
+          const b = h('button', {
+            class: 'pm-dec-opt' + (draft.optionId === o.id ? ' selected' : ''),
+            type: 'button',
+            onclick: () => {
+              draft.optionId = draft.optionId === o.id ? '' : o.id;
+              updateOptSel();
+            },
+          },
+            h('span', { class: 'pm-dec-opt-top' },
+              h('span', { class: 'pm-dec-opt-dot' }),
+              h('b', { text: o.label }),
+              o.recommended ? h('span', { class: 'pm-dec-rec', text: '推荐' }) : null
+            ),
+            o.detail ? h('span', { class: 'pm-dec-opt-detail', text: o.detail }) : null
+          );
+          optBtns.push([o.id, b]);
+          return b;
+        })
+      ) : null;
+
+      const replyIn = h('textarea', {
+        class: 'field pm-dec-reply',
+        rows: 1,
+        placeholder: opts.length ? '可选：补充批复说明或直接覆盖上述选项（Ctrl+Enter 提交）…' : '输入你的决策回复（Ctrl+Enter 提交）…',
+      });
+      replyIn.value = draft.reply || '';
+      replyIn.addEventListener('input', () => { draft.reply = replyIn.value; });
+
+      const submitBtn = h('button', { class: 'btn go', type: 'button', text: '✓ 提交决策并唤醒继续' });
+      const dismissBtn = h('button', { class: 'btn', type: 'button', text: '暂搁置' });
+
+      const doSubmit = async () => {
+        const reply = replyIn.value.trim();
+        const optionId = draft.optionId || '';
+        if (!optionId && !reply) {
+          say('请先选择一个方案或输入批复说明');
+          replyIn.focus();
+          return;
+        }
+        submitBtn.disabled = true;
+        dismissBtn.disabled = true;
+        say(`正在提交决策「${dec.title}」并解锁关联任务…`);
+        const r = await mesh.decision({
+          action: 'resolve',
+          projectId: curProj.id,
+          decisionId: dec.id,
+          optionId,
+          reply,
+        });
+        if (destroyed) return;
+        submitBtn.disabled = false;
+        dismissBtn.disabled = false;
+        if (!r || !r.ok) {
+          say((r && r.msg) || '提交决策失败');
+          return;
+        }
+        decisionDrafts.delete(dec.id);
+        const unlocked = Array.isArray(r.unlockedTasks) ? r.unlockedTasks.map((t) => t.id) : [];
+        say(`✓ 已拍板「${dec.title}」${unlocked.length ? `，已解锁任务 ${unlocked.join(', ')}` : ''}，已唤醒 Master 继续推进`);
+        loadBoard();
+      };
+
+      submitBtn.addEventListener('click', doSubmit);
+      replyIn.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); doSubmit(); }
+      });
+      dismissBtn.addEventListener('click', async () => {
+        dismissBtn.disabled = true;
+        submitBtn.disabled = true;
+        const r = await mesh.decision({ action: 'dismiss', projectId: curProj.id, decisionId: dec.id });
+        if (destroyed) return;
+        if (!r || !r.ok) {
+          dismissBtn.disabled = false;
+          submitBtn.disabled = false;
+          say((r && r.msg) || '操作失败');
+          return;
+        }
+        decisionDrafts.delete(dec.id);
+        say(`已搁置决策「${dec.title}」`);
+      });
+
+      return h('article', { id: `decision-${dec.id}`, class: 'pm-dec-card is-open' },
+        h('div', { class: 'pm-dec-top' },
+          h('span', { class: 'pm-dec-badge open', text: '待拍板' }),
+          h('b', { class: 'pm-dec-title', text: dec.title || '(未命名决策)' }),
+          h('code', { class: 'pm-dec-id', text: dec.id }),
+          h('span', { class: 'pm-dec-meta', text: `${dec.createdByAlias || 'Master'} · ${dec.createdAt ? ago(dec.createdAt) : ''}` })
+        ),
+        dec.question && dec.question !== dec.title ? renderPostBody(dec.question, jumpToSeq) : null,
+        renderCtxStrip(dec),
+        optWrap,
+        h('div', { class: 'pm-dec-act-row' }, replyIn, h('div', { class: 'pm-dec-act-btns' }, submitBtn, dismissBtn))
+      );
+    });
+
+    const historyNodes = historyOpen && closedList.length
+      ? [h('div', { class: 'pm-dec-history' },
+        ...closedList.map((dec) => {
+          const res = dec.resolution || {};
+          const isRes = dec.status === 'resolved';
+          return h('article', { id: `decision-${dec.id}`, class: `pm-dec-card is-${dec.status}` },
+            h('div', { class: 'pm-dec-top' },
+              h('span', { class: `pm-dec-badge ${dec.status}`, text: isRes ? '已拍板' : '已搁置' }),
+              h('b', { class: 'pm-dec-title', text: dec.title || '(未命名决策)' }),
+              h('code', { class: 'pm-dec-id', text: dec.id }),
+              res.boardSeq ? h('button', {
+                class: 'pm-ref-pill',
+                type: 'button',
+                text: `批复 #${res.boardSeq}`,
+                onclick: () => jumpToSeq(res.boardSeq),
+              }) : null,
+              h('span', { class: 'pm-dec-meta', text: `${res.by || '管理员'} · ${res.at ? ago(res.at) : ''}` })
+            ),
+            res.optionLabel || res.reply ? h('div', { class: 'pm-dec-res-line' },
+              res.optionLabel ? h('span', { class: 'pm-dec-res-opt', text: `选定：${res.optionLabel}` }) : null,
+              res.reply ? h('span', { class: 'pm-dec-res-txt', text: res.reply }) : null
+            ) : null,
+            renderCtxStrip(dec)
+          );
+        })
+      )]
+      : [];
+
+    decisionBarEl.replaceChildren(...[
+      head,
+      openCards.length ? h('div', { class: 'pm-dec-list' }, ...openCards) : null,
+      ...historyNodes,
+    ].filter(Boolean));
+  }
 
   function getChannels(p) {
     const raw = Array.isArray(p && p.channels) && p.channels.length
@@ -162,10 +496,18 @@ export function createBoardTab(proj, { say, boardDrafts }) {
       const bounds = Array.isArray(t.boundaries) ? t.boundaries.filter(Boolean)
         : (typeof t.boundaries === 'string' && t.boundaries.trim() ? [t.boundaries.trim()] : []);
 
-      return h('div', { class: `pm-task-card st-${t.status || 'pending'}` },
+      const isHumanWait = t.status === 'blocked' && (t.blockReason === 'human_decision' || Boolean(t.waitingDecisionId));
+      return h('div', { id: `task-card-${t.id}`, class: `pm-task-card st-${t.status || 'pending'}${isHumanWait ? ' is-human-wait' : ''}` },
         h('div', { class: 'pm-task-top' },
           h('code', { class: 'pm-task-id', text: `[${t.id}]` }),
           h('b', { class: 'pm-task-title', text: t.title || '(无标题)' }),
+          isHumanWait ? h('button', {
+            class: 'pm-human-wait-pill',
+            type: 'button',
+            title: '该任务正在等待人工拍板，其他无依赖任务可继续推进；点击跳转对应决策卡片',
+            text: '⏳ 等拍板',
+            onclick: () => { if (t.waitingDecisionId) jumpToDecision(t.waitingDecisionId); },
+          }) : null,
           h('span', { class: 'pm-task-owner', text: `@${ownerName}` }),
           statusSel
         ),
@@ -188,14 +530,14 @@ export function createBoardTab(proj, { say, boardDrafts }) {
 
   function jumpToSeq(seqNum) {
     const targetId = `board-seq-${seqNum}`;
-    let card = document.getElementById(targetId);
+    let card = findById(targetId);
     if (!card && (filterKind !== 'all' || filterQuery)) {
       filterKind = 'all';
       filterQuery = '';
       kindSel.value = 'all';
       searchIn.value = '';
       renderFeed();
-      card = document.getElementById(targetId);
+      card = findById(targetId);
     }
     if (!card) {
       say(`未在当前黑板记录中找到 #${seqNum}`);
@@ -241,6 +583,13 @@ export function createBoardTab(proj, { say, boardDrafts }) {
           h('span', { class: `pm-kind-badge kind-${kind}`, text: kindText }),
           h('b', { class: 'pm-post-author', text: e.agent || '系统' }),
           e.channel && e.channel !== 'main' ? h('span', { class: 'pm-post-chan', text: `[${e.channel}]` }) : null,
+          e.decisionId ? h('button', {
+            class: 'pm-ref-pill',
+            type: 'button',
+            text: `↳ 决策 ${e.decisionId}`,
+            title: '定位到上方决策卡片',
+            onclick: () => jumpToDecision(e.decisionId),
+          }) : null,
           e.done ? h('span', { class: 'pm-done-badge', text: '[done]' }) : null,
           h('span', { class: 'pm-post-time', text: e.ts ? ago(e.ts) : '' })
         ),
@@ -347,6 +696,7 @@ export function createBoardTab(proj, { say, boardDrafts }) {
   });
   sendBtn.addEventListener('click', submitPost);
 
+  renderDecisions(curProj, true);
   renderTasks(curProj);
   renderChannels(curProj);
   renderMentions(curProj);
@@ -358,6 +708,9 @@ export function createBoardTab(proj, { say, boardDrafts }) {
     jumpToSeq(seqNum) {
       if (loading && !entries.length) { pendingSeq = seqNum; return; }
       jumpToSeq(seqNum);
+    },
+    jumpToDecision(decId) {
+      jumpToDecision(decId);
     },
     switchChannel(chName) {
       const target = String(chName || '').trim().toLowerCase();
@@ -372,6 +725,7 @@ export function createBoardTab(proj, { say, boardDrafts }) {
     },
     update(nextProj) {
       curProj = nextProj;
+      renderDecisions(nextProj);
       renderTasks(nextProj);
       renderChannels(nextProj);
       renderMentions(nextProj);

@@ -294,11 +294,12 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
         goal: '在独立 worktree 中并发开发',
       });
       assert.equal(sp.ok, true);
-      assert.equal(dispatched.length, 1);
+      assert.equal(dispatched.length, 2);
       assert.equal(dispatched[0].payload.t, 'launch');
       assert.equal(dispatched[0].payload.workspaceMode, 'worktree');
       assert.equal(dispatched[0].payload.worktreeBranch, 'mesh/feat-wt');
       assert.equal(dispatched[0].payload.worktreeAlias, 'worker-wt');
+      assert.deepEqual(dispatched[1].payload, { t: 'memory-apply', target: fx.projId });
 
       // Node metadata updated from launchRes
       assert.equal(sp.node.workspaceMode, 'worktree');
@@ -331,7 +332,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
       assert.equal(chk.unmergedCommits, 2);
       assert.equal(chk.branch, 'mesh/feat-wt');
       assert.equal(chk.worktreePath, 'D:\\repo\\.ame-worktrees\\worker-wt');
-      assert.deepEqual(dispatched[1].payload, {
+      assert.deepEqual(dispatched[2].payload, {
         t: 'worktree-check',
         worktreePath: 'D:\\repo\\.ame-worktrees\\worker-wt',
         parentRepo: 'D:\\repo',
@@ -341,7 +342,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
       // Worktree node forwards worktree-remove
       const rm = await fx.mesh.removeNodeWorktree(fx.projId, sp.node.id, { force: true });
       assert.equal(rm.ok, true);
-      assert.deepEqual(dispatched[2].payload, {
+      assert.deepEqual(dispatched[3].payload, {
         t: 'worktree-remove',
         worktreePath: 'D:\\repo\\.ame-worktrees\\worker-wt',
         parentRepo: 'D:\\repo',
@@ -1011,7 +1012,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
       assert.ok(Array.isArray(rpcReplies[0].deliveries) && rpcReplies[0].deliveries.some((d) => d.nodeId === fx.worker1.id && d.delivered === true));
       assert.equal(fx.dispatched.length, 1);
       assert.equal(fx.dispatched[0].payload.id, 'claude:worker-1');
-      assert.match(fx.dispatched[0].payload.text, /\[打回返工\] 边界单测漏跑/);
+      assert.match(fx.dispatched[0].payload.text, /\[打回返工 1\/3\] 边界单测漏跑/);
 
       const boardAfter1 = fx.mesh.readBoard({ projectId: fx.projId, seqList: [rpcReplies[0].boardSeq] });
       assert.equal(boardAfter1.entries[0].nodeId, fx.master.id, 'Reject post should use master nodeId');

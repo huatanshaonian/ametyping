@@ -27,6 +27,7 @@ export const TASK_STATUSES = [
 
 export const BOARD_KINDS = [
   ['all', '全部'],
+  ['decision', '决策'],
   ['post', '帖子'],
   ['brief', '契约'],
   ['report', '汇报'],
@@ -36,6 +37,7 @@ export const BOARD_KINDS = [
 ];
 
 export const BOARD_KIND_LABELS = {
+  decision: '决策',
   brief: '契约',
   post: '帖子',
   report: '汇报',

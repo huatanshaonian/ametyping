@@ -115,6 +115,7 @@ export function handleHash(rawHash = location.hash) {
       tab: sp.get('tab'),
       node: sp.get('node'),
       seq: sp.get('seq'),
+      decision: sp.get('decision'),
     }) : {};
     clearHash();
     projects.open(id || null, Object.keys(opts).length ? opts : undefined);
@@ -127,6 +128,7 @@ export function handleHash(rawHash = location.hash) {
       tab: sp.get('tab'),
       node: sp.get('node'),
       seq: sp.get('seq'),
+      decision: sp.get('decision'),
     });
     clearHash();
     projects.open(id, Object.keys(opts).length ? opts : undefined);

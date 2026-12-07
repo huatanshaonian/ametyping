@@ -88,7 +88,11 @@ test('ame-mesh tool bridge (MCP & CLI) communicates over local loopback to NAS m
     const port = srv.address().port;
     const opts = { auth: { port, token, machine: 'pc-a' } };
 
-    assert.equal(MCP_TOOLS.length, 15);
+    assert.equal(MCP_TOOLS.length, 16);
+    const decisionTool = MCP_TOOLS.find((t) => t.name === 'mesh_decision');
+    assert.ok(decisionTool);
+    assert.deepEqual(decisionTool.inputSchema.required, ['action']);
+    assert.deepEqual(decisionTool.inputSchema.properties.action.enum, ['list', 'ask', 'resolve', 'dismiss', 'reopen']);
     const workspaceTool = MCP_TOOLS.find((t) => t.name === 'mesh_workspace');
     assert.ok(workspaceTool);
     assert.deepEqual(workspaceTool.inputSchema.required, ['workspaces']);

@@ -106,6 +106,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 - **2~4 配比**：每 2~4 个并行作者配 1 个只读 **`verifier`**（`mesh_spawn(role="verifier", pool="flagship", ...)`），专职复核、严禁修改业务代码。
 - **单一事实源**：所有状态同步、打回与接力统一发 **`mesh_board_post`**；用 **`#seq`**（如 `#5`、`#6`）精确引用楼层证据，**禁用长段复制粘贴转述**；超长上下文只发索引由对方按需 `mesh_board_read`。
 - **`@mention` 只作门铃**：只 `@` 需要立即行动的节点（如 `@verifier`、`@worker-a`），不当抄送；同伴打回与接力直接平级 `@` 对方，仅完工、阻塞或需拍板时 `@master`。
+- **非阻塞人工决策队列（`mesh_decision`）**：遇到必须由人拍板的局部方案分叉、需求歧义或高风险取舍时，由 **Master 汇总去重后** 调用 `mesh_decision(action="ask", title="...", question="...", options=[...], taskIds=[...], files=["path:line"], boardRefs=[...], quote="...")` 发起待决策卡片（自动挂起关联 `taskIds` 并绑定糖糖看板会话/黑板/文件锚点），**严禁因此停住其他不依赖该决策的独立任务**——Master 与 L3 裁判会继续推进所有无依赖旁路；待用户在看板批量批复后，系统自动解锁任务并 `@master` 唤醒接续。
 - **长计算脱离**：凡超过数分钟的求解或批处理，一律要求节点使用 **`mesh_run`** 后台脱离运行，禁止占用会话死等。
 
 ### 交卷双重验收（缺一不可）

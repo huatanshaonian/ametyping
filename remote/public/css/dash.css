@@ -289,6 +289,12 @@
 .dash .m.btw { background: var(--note-bg); border: 1px dashed var(--warn); padding: 5px 10px; cursor: pointer; }
 .dash .m.btw p { margin: 0 0 6px; white-space: pre-wrap; } .dash .m.btw p:last-child { margin: 0; }
 .dash .m.btw .btwh { font-size: var(--fs-meta); color: var(--warn); margin-bottom: 3px; }
+.dash .m.flash-locate {
+  background: var(--hl-bg);
+  border-color: var(--hl-line);
+  box-shadow: 0 0 0 2px var(--hl-line);
+  transition: background-color 0.35s, box-shadow 0.35s;
+}
 /* (its own space under the conversation, which shrinks for it -- nothing is covered) */
 .dash .btwpop { flex: 0 1 auto; min-height: 60px; max-height: 45%; margin: 4px 12px 6px; display: flex; flex-direction: column;
   background: var(--note-bg); border: 2px solid var(--warn); box-shadow: var(--shadow-pop-sm); }

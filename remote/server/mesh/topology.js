@@ -360,6 +360,8 @@ function createMeshTopology(ctx) {
       nodes,
       tracks: normalizeTracks(proj),
       tasks: proj.tasks || [],
+      decisions: proj.decisions || [],
+      openDecisionCount: (proj.decisions || []).filter((d) => d && d.status === 'open').length,
       channels: board.getChannels(proj.id),
       boardSeq: board.latestSeq(proj.id),
       triggers: proj.triggers || [],
@@ -728,6 +730,7 @@ function createMeshTopology(ctx) {
         edges: [],
         tracks: [],
         tasks: [],
+        decisions: [],
         transfers: [],
         triggers: [],
         events: [],
@@ -738,6 +741,7 @@ function createMeshTopology(ctx) {
     } else {
       if (!Array.isArray(proj.tracks)) proj.tracks = [];
       if (!Array.isArray(proj.tasks)) proj.tasks = [];
+      if (!Array.isArray(proj.decisions)) proj.decisions = [];
       if (name) proj.name = name;
       if (typeof d.desc === 'string') proj.desc = cleanStr(d.desc, 500);
       if (typeof d.parentId === 'string') {

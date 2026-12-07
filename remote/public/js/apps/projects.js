@@ -60,9 +60,10 @@ export function open(projectId = null, opts = {}) {
 
 function mount(initialProjectId, initialOpts = {}) {
   let selId = initialProjectId;
-  let activeTab = normalizeTab(initialOpts.tab || (initialOpts.node ? 'topo' : initialOpts.seq ? 'board' : 'research'));
+  let activeTab = normalizeTab(initialOpts.tab || (initialOpts.node ? 'topo' : (initialOpts.seq || initialOpts.decision) ? 'board' : 'research'));
   let pendingNode = initialOpts.node || null;
   let pendingSeq = initialOpts.seq || null;
+  let pendingDecision = initialOpts.decision || null;
   let pendingChannel = initialOpts.channel || null;
   let researchView = null;
   let roadmapView = null;
@@ -210,6 +211,7 @@ function mount(initialProjectId, initialOpts = {}) {
 
     const renderItem = (p, isMission = false) => {
       const reviewCount = (p.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
+      const decisionCount = Number(p.openDecisionCount) || (p.decisions || []).filter((d) => d && d.status === 'open').length;
       const streamingCount = (p.transfers || []).filter((t) => t.status === 'transferring').length;
       const isCompleted = p.status === 'completed';
       const subCount = !isMission ? (missionsByParent.get(p.id) || []).length : 0;
@@ -242,6 +244,7 @@ function mount(initialProjectId, initialOpts = {}) {
           }),
           isCompleted ? h('span', { class: 'pm-badge done', text: '已结项' }) : null,
           !isCompleted && p.watchdogPaused ? h('span', { class: 'pm-badge paused', text: '看门狗已暂停' }) : null,
+          !isCompleted && decisionCount ? h('span', { class: 'pm-badge dec', text: `待决策 ${decisionCount}` }) : null,
           !isCompleted && reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
           !isCompleted && streamingCount ? h('span', { class: 'pm-badge warn', text: `传输中 ${streamingCount}` }) : null
         )
@@ -278,6 +281,39 @@ function mount(initialProjectId, initialOpts = {}) {
     };
 
     const children = [];
+    // Cross-project pending human decisions inbox banner at top of sidebar
+    const globalOpenDecisions = [];
+    for (const p of list) {
+      if (p.status === 'completed') continue;
+      for (const dec of p.decisions || []) {
+        if (dec && dec.status === 'open') {
+          globalOpenDecisions.push({ proj: p, dec });
+        }
+      }
+    }
+    if (globalOpenDecisions.length) {
+      children.push(
+        h('div', { class: 'pm-side-decisions' },
+          h('div', { class: 'pm-side-dec-head' },
+            h('span', { text: `🧭 待我决策 (${globalOpenDecisions.length})` })
+          ),
+          ...globalOpenDecisions.slice(0, 6).map(({ proj: dp, dec }) => h('button', {
+            class: 'pm-side-dec-item',
+            type: 'button',
+            title: `${dp.name} · ${dec.title}`,
+            onclick: () => {
+              selId = dp.id;
+              activeTab = 'board';
+              pendingDecision = dec.id;
+              render();
+            },
+          },
+            h('span', { class: 'pm-side-dec-proj', text: dp.name }),
+            h('span', { class: 'pm-side-dec-title', text: dec.title || dec.question || dec.id })
+          ))
+        )
+      );
+    }
     if (activeRoots.length) {
       for (const r of activeRoots) children.push(...renderRootGroup(r));
     } else {
@@ -301,11 +337,14 @@ function mount(initialProjectId, initialOpts = {}) {
 
   function renderTabs(proj) {
     const reviewCount = (proj.nodes || []).filter((n) => n.reviewStatus === 'waiting_review').length;
+    const openDecCount = Number(proj.openDecisionCount) || (proj.decisions || []).filter((d) => d && d.status === 'open').length;
     const tasks = proj.tasks || [];
     const taskCount = tasks.length;
     const doneCount = tasks.filter((t) => t.status === 'done').length;
     const roadmapSuffix = taskCount ? ` (${doneCount}/${taskCount})` : '';
-    const boardSuffix = proj.boardSeq ? ` (#${proj.boardSeq})` : (taskCount ? ` (${taskCount})` : '');
+    const boardSuffix = openDecCount
+      ? ` (待决策 ${openDecCount})`
+      : (proj.boardSeq ? ` (#${proj.boardSeq})` : (taskCount ? ` (${taskCount})` : ''));
     const vfsSuffix = ` (${(proj.workspaces || []).length})`;
     const tabs = [
       ['research', '研究与计算', icon('magnifying_glass', true), ''],
@@ -535,6 +574,11 @@ function mount(initialProjectId, initialOpts = {}) {
         pendingSeq = null;
         boardView.jumpToSeq(s);
       }
+      if (pendingDecision) {
+        const decId = pendingDecision;
+        pendingDecision = null;
+        if (typeof boardView.jumpToDecision === 'function') boardView.jumpToDecision(decId);
+      }
     } else if (activeTab === 'topo') {
       if (!topoView) {
         topoView = createTopologyView(proj, {
@@ -587,9 +631,10 @@ function mount(initialProjectId, initialOpts = {}) {
       if (id) selId = id;
       if (opts.tab) activeTab = normalizeTab(opts.tab);
       else if (opts.node) activeTab = 'topo';
-      else if (opts.seq) activeTab = 'board';
+      else if (opts.seq || opts.decision) activeTab = 'board';
       if (opts.node) pendingNode = opts.node;
       if (opts.seq) pendingSeq = opts.seq;
+      if (opts.decision) pendingDecision = opts.decision;
       render();
       refreshAuxStats();
     },
