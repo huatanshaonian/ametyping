@@ -31,7 +31,7 @@ test('create child mission, review, reject, reopen, and unlock only after accept
     await mesh.manageTask({ projectId: parent.id, action: 'add', taskId: 'T2', title: 'two', blockedBy: ['T1'] });
     const spawn = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
       fromSessionId: master.sessionId, asMission: true, missionName: 'child', parentTaskId: 'T1',
-      machine: 'pc', cwd: 'D:/repo', tool: 'claude', prompt: 'work', goal: 'goal' });
+      machine: 'pc', cwd: 'D:/repo', tool: 'agy', prompt: 'work', goal: 'goal' });
     assert.equal(spawn.ok, true);
     assert.equal(spawn.node.role, 'master');
     assert.equal(mesh.getProject(spawn.missionId).parentId, parent.id);
@@ -204,7 +204,7 @@ test('N2: failed Sub-Master launch rolls back the empty mission and keeps the pa
     const before = mesh.listProjects().length;
     const r = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
       fromSessionId: master.sessionId, asMission: true, missionName: 'ghost', parentTaskId: 'T1',
-      machine: 'pc', cwd: 'D:/repo', tool: 'claude', prompt: 'work' });
+      machine: 'pc', cwd: 'D:/repo', tool: 'agy', prompt: 'work' });
     assert.equal(r.ok, false);
     assert.equal(r.rolledBack, true);
     assert.equal(mesh.listProjects().length, before);
@@ -213,4 +213,91 @@ test('N2: failed Sub-Master launch rolls back the empty mission and keeps the pa
     assert.equal(t1.status, 'pending');
     assert.ok(!t1.missionId);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('project hard cap aggregates across root project and active child missions, ignoring completed missions', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, master } = f;
+    mesh.watchdog.updateConfig({ concurrencyCaps: [{ harness: 'claude', model: '', projectMax: 1, globalSoft: 0 }] });
+    const m1 = mesh.saveProject({ name: 'm1', parentId: parent.id }).project;
+    const m2 = mesh.saveProject({ name: 'm2', parentId: parent.id }).project;
+    const mDone = mesh.saveProject({ name: 'mDone', parentId: parent.id }).project;
+    // Active claude node in child mission m1 consumes the root project's projectMax=1
+    mesh.upsertNode(m1.id, { machine: 'pc', sessionId: 'claude:m1w', role: 'worker', tool: 'claude', alias: 'w-m1' });
+    // Spawning another claude in sibling mission m2 MUST be rejected by root project's hard cap
+    const blockedInM2 = await mesh.spawnWorker({
+      projectId: m2.id,
+      machine: 'pc',
+      cwd: 'D:/repo',
+      tool: 'claude',
+      prompt: 'test',
+      _origin: 'ui',
+    });
+    assert.equal(blockedInM2.ok, false);
+    assert.match(blockedInM2.msg, /上限/);
+
+    // Completing m1 frees the root project cap; a node in completed mDone does not count either
+    mesh.setProjectStatus(m1.id, 'completed', { summary: 'done' });
+    mesh.upsertNode(mDone.id, { machine: 'pc', sessionId: 'claude:old', role: 'worker', tool: 'claude', alias: 'w-done' });
+    mesh.setProjectStatus(mDone.id, 'completed', { summary: 'done' });
+    const allowedNow = await mesh.spawnWorker({
+      projectId: m2.id,
+      machine: 'pc',
+      cwd: 'D:/repo',
+      tool: 'claude',
+      prompt: 'test',
+      _origin: 'ui',
+    });
+    assert.equal(allowedNow.ok, true);
+    assert.equal(allowedNow.node.tool, 'claude');
+    assert.ok(master);
+  } finally { f.close(); }
+});
+
+test('subMasterHarnesses defaults to ["agy"], restricts explicit tool and pool routing, and can be adjusted in config', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, master } = f;
+    // Default config only allows agy for Sub-Master: explicit tool='claude' is rejected without creating a shell
+    const denied = await mesh.spawnWorker({
+      projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc', fromSessionId: master.sessionId,
+      asMission: true, missionName: 'denied-claude', machine: 'pc', cwd: 'D:/repo', tool: 'claude', prompt: 'work',
+    });
+    assert.equal(denied.ok, false);
+    assert.match(denied.msg, /Sub-Master/);
+    assert.ok(!mesh.listProjects().some((p) => p.name === 'denied-claude'));
+
+    // Pool routing with codex first still restricts Sub-Master to agy
+    mesh.modelRouter.savePools({
+      flagship: [
+        { harness: 'codex', model: 'gpt-6.2-sol' },
+        { harness: 'agy', model: 'gemini-4-neon-medium' },
+      ],
+    });
+    const pooled = await mesh.spawnWorker({
+      projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc', fromSessionId: master.sessionId,
+      asMission: true, missionName: 'pool-agy', machine: 'pc', cwd: 'D:/repo', pool: 'flagship', prompt: 'work',
+    });
+    assert.equal(pooled.ok, true);
+    assert.equal(pooled.node.tool, 'agy');
+
+    // Updating subMasterHarnesses to ['agy', 'claude'] allows claude Sub-Master
+    mesh.watchdog.updateConfig({ subMasterHarnesses: ['agy', 'claude'] });
+    const allowedClaude = await mesh.spawnWorker({
+      projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc', fromSessionId: master.sessionId,
+      asMission: true, missionName: 'allowed-claude', machine: 'pc', cwd: 'D:/repo', tool: 'claude', prompt: 'work',
+    });
+    assert.equal(allowedClaude.ok, true);
+    assert.equal(allowedClaude.node.tool, 'claude');
+
+    // Empty array [] lifts restriction completely
+    mesh.watchdog.updateConfig({ subMasterHarnesses: [] });
+    const unrestricted = await mesh.spawnWorker({
+      projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc', fromSessionId: master.sessionId,
+      asMission: true, missionName: 'any-codex', machine: 'pc', cwd: 'D:/repo', tool: 'codex', prompt: 'work',
+    });
+    assert.equal(unrestricted.ok, true);
+    assert.equal(unrestricted.node.tool, 'codex');
+  } finally { f.close(); }
 });

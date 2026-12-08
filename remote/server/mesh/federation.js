@@ -1,6 +1,7 @@
 'use strict';
 
 const { cleanStr } = require('./helpers');
+const { resolveSubMasterHarnesses } = require('../mesh-model-router');
 
 function activeFederationNodes(projects, parent) {
   return projects.filter((p) => p.parentId === parent.id && p.status !== 'completed')
@@ -31,6 +32,14 @@ function createFederation(ctx) {
     }
     const access = ctx.checkWorkspaceAccess(parent, raw.machine, raw.cwd, true);
     if (!access.ok) return access;
+    const allowedSubMasters = resolveSubMasterHarnesses(ctx.watchdog ? ctx.watchdog.getConfig() : {});
+    const reqTool = cleanStr(raw.tool, 40).toLowerCase();
+    if (allowedSubMasters.length > 0 && reqTool && !allowedSubMasters.includes(reqTool)) {
+      return {
+        ok: false,
+        msg: `当前配置限定 Sub-Master 仅允许使用 ${allowedSubMasters.join(' / ')}（可在「AI 与额度 › 模型路由与能力池」调整），不允许指定 tool="${reqTool}"`,
+      };
+    }
     const created = ctx.saveProject({ name: raw.missionName, parentId: parent.id, mentionAlias: raw.mentionAlias,
       ...(workspaces.length ? { workspaces } : {}) });
     if (!created.ok) return created;
@@ -40,7 +49,13 @@ function createFederation(ctx) {
     const prompt = `${raw.prompt || ''}\n默认归属本子局；访问父黑板须显式 projectId="parent"，阶段上报用 mesh_report(toParent=true)。共享仓库使用分支或 worktree，父层串行合入。`;
     let launched;
     try {
-      launched = await ctx.spawnWorker({ ...rest, projectId: child.id, role: 'master', prompt });
+      launched = await ctx.spawnWorker({
+        ...rest,
+        projectId: child.id,
+        role: 'master',
+        prompt,
+        ...(allowedSubMasters.length ? { _allowedHarnesses: allowedSubMasters } : {}),
+      });
     } catch (e) {
       launched = { ok: false, msg: `拉起 Sub-Master 失败：${(e && e.message) || e}` };
     }

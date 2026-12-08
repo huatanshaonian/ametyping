@@ -167,6 +167,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
     goal="...", stopCondition="...", prompt="契约见 plan.md「Phase 2」")
   ```
 - `missionWorkspaces` 只能收窄父课题围栏，不能扩大。`mentionAlias` 是父黑板上的短别名；与父课题节点或兄弟子局撞名时该别名当次不生效，此时用保底唯一的 `@<mission.id>`（形如 `@proj_xxxxxxxxxx`）。
+- **Sub-Master Harness 约束与大项目并发统计**：`asMission=true` 创建的子局 Sub-Master 默认仅允许使用 `agy`（可在 Windose「AI 与额度 › 模型路由与能力池 › 并发上限与角色约束」随时增减或放开）；单项目硬上限（`projectMax`）按顶层大项目及下属全部未结项子局合并计算。
 - 传 `parentTaskId` 时，该父任务自动绑定 `missionId` 并置为 `in_progress`。拉起 Sub-Master 失败时，服务端会删掉空壳子局，父任务保持原状态，可直接重试。
 - 父任务的依赖照常用 `blockedBy` 表达，例如 `T2(missionId=求解子局) blockedBy=[T1(missionId=网格子局)]`，拓扑图会画出跨局依赖边。
 

@@ -20,7 +20,7 @@ const DEFAULT_CONFIG = {
   mentionTimeoutMin: 10,
   swarmStallMin: 5,
   maxClaudePerProject: 2,
-  expiringFirstHarnesses: ['codex', 'agy', 'claude'],
+  expiringFirstHarnesses: ['codex', 'agy', 'claude'], subMasterHarnesses: ['agy'],
 };
 
 const QUOTA_ERR_RE = /429|RESOURCE_EXHAUSTED|out of credits|credits exhausted|quota|usage limit|rate limit|limit reached|hit your limit|too many requests/i;

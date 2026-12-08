@@ -15,7 +15,7 @@ const {
   deliverPromptFor,
   shortSidLabel,
 } = require('../helpers');
-const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode', '_origin']);
+const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode', '_origin', '_allowedHarnesses']);
 
 function createSwarmSpawn(ctx, { postBoard }) {
   const {
@@ -39,18 +39,26 @@ function createSwarmSpawn(ctx, { postBoard }) {
     upsertNode,
   } = ctx;
 
-  // Unfinished (not done, not archived) nodes of one project, by harness and by harness|model
+  // Unfinished (not done, not archived) nodes of the whole root project tree (root + active child missions),
+  // grouped by harness and by harness|model.
   function projectModelCounts(proj) {
     const byHarness = {};
     const byCandidate = {};
-    if (!proj || !Array.isArray(proj.nodes)) return { byHarness, byCandidate };
-    for (const n of proj.nodes) {
-      if (!n || n.archived || n.reviewStatus === 'done') continue;
-      const h = String(n.tool || '').trim();
-      if (!h) continue;
-      byHarness[h] = (byHarness[h] || 0) + 1;
-      const ck = `${h}|${String(n.model || '').trim()}`;
-      byCandidate[ck] = (byCandidate[ck] || 0) + 1;
+    if (!proj) return { byHarness, byCandidate };
+    const rootId = proj.parentId || proj.id;
+    const scopeProjects = Array.isArray(data && data.projects)
+      ? data.projects.filter((p) => p && (p.id === rootId || (p.parentId === rootId && p.status !== 'completed')))
+      : [proj];
+    const list = scopeProjects.length ? scopeProjects : [proj];
+    for (const p of list) {
+      for (const n of p.nodes || []) {
+        if (!n || n.archived || n.reviewStatus === 'done') continue;
+        const h = String(n.tool || '').trim();
+        if (!h) continue;
+        byHarness[h] = (byHarness[h] || 0) + 1;
+        const ck = `${h}|${String(n.model || '').trim()}`;
+        byCandidate[ck] = (byCandidate[ck] || 0) + 1;
+      }
     }
     return { byHarness, byCandidate };
   }
@@ -339,12 +347,29 @@ function createSwarmSpawn(ctx, { postBoard }) {
       let launchPrompt = '';
       let launched = false;
 
+      const allowedOverride = Array.isArray(rawParams && rawParams._allowedHarnesses) && rawParams._allowedHarnesses.length
+        ? rawParams._allowedHarnesses.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+        : null;
+
       for (let attempt = 0; attempt < 15; attempt++) {
         const availHarnesses = machineHarnesses(machine);
+        let effectiveAvail = availHarnesses.length ? availHarnesses : null;
+        if (allowedOverride) {
+          if (effectiveAvail) {
+            const allowSet = new Set(allowedOverride);
+            effectiveAvail = effectiveAvail.filter((h) => allowSet.has(String(h || '').toLowerCase()));
+            if (!effectiveAvail.length) {
+              lastErr = `目标电脑「${machine}」未安装允许的 Harness（${allowedOverride.join(' / ')}）`;
+              break;
+            }
+          } else {
+            effectiveAvail = allowedOverride;
+          }
+        }
         const pick = modelRouter.selectCandidate(effectivePool, {
           exclude,
           activeCounts: activeModelCounts(),
-          availableHarnesses: availHarnesses.length ? availHarnesses : null,
+          availableHarnesses: effectiveAvail,
           projectCounts: projectModelCounts(proj),
           concurrencyCaps: getConcurrencyCaps(),
         });

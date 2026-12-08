@@ -89,6 +89,26 @@ const DEFAULT_CONCURRENCY_CAPS = [
   { harness: 'claude', model: '', projectMax: 2, globalSoft: 0 },
   { harness: 'agy', model: '', projectMax: 0, globalSoft: 10 },
 ];
+const DEFAULT_SUB_MASTER_HARNESSES = ['agy'];
+
+function normalizeSubMasterHarnesses(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const x of raw) {
+    const h = String(x || '').trim().toLowerCase().slice(0, 40);
+    if (!h || seen.has(h)) continue;
+    seen.add(h);
+    out.push(h);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function resolveSubMasterHarnesses(cfg = {}) {
+  const explicit = normalizeSubMasterHarnesses(cfg && cfg.subMasterHarnesses);
+  return explicit !== null ? explicit : [...DEFAULT_SUB_MASTER_HARNESSES];
+}
 
 function capInt(v) {
   const n = Math.trunc(Number(v));
@@ -705,8 +725,11 @@ module.exports = {
   createModelRouter,
   DEFAULT_POOLS,
   DEFAULT_CONCURRENCY_CAPS,
+  DEFAULT_SUB_MASTER_HARNESSES,
   normalizeConcurrencyCaps,
   resolveConcurrencyCaps,
+  normalizeSubMasterHarnesses,
+  resolveSubMasterHarnesses,
   projectCapHit,
   capLabel,
 };

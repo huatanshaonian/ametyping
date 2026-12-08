@@ -2,7 +2,12 @@
 'use strict';
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
 const { cleanStr, compactProjectForRpc } = require('./helpers');
-const { normalizeConcurrencyCaps, resolveConcurrencyCaps } = require('../mesh-model-router');
+const {
+  normalizeConcurrencyCaps,
+  resolveConcurrencyCaps,
+  normalizeSubMasterHarnesses,
+  resolveSubMasterHarnesses,
+} = require('../mesh-model-router');
 
 function createMeshRoutes(ctx) {
   const {
@@ -78,7 +83,12 @@ function createMeshRoutes(ctx) {
     }
     if (req.method === 'GET' && p === '/api/mesh/config') {
       const config = watchdog.getConfig();
-      json(res, 200, { ok: true, config, concurrencyCaps: resolveConcurrencyCaps(config) });
+      json(res, 200, {
+        ok: true,
+        config,
+        concurrencyCaps: resolveConcurrencyCaps(config),
+        subMasterHarnesses: resolveSubMasterHarnesses(config),
+      });
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/roles') {
@@ -251,8 +261,18 @@ function createMeshRoutes(ctx) {
         if (!caps) { json(res, 200, { ok: false, msg: 'concurrencyCaps 必须是数组' }); return true; }
         patch.concurrencyCaps = caps;
       }
+      if (patch.subMasterHarnesses !== undefined) {
+        const smh = normalizeSubMasterHarnesses(patch.subMasterHarnesses);
+        if (!smh) { json(res, 200, { ok: false, msg: 'subMasterHarnesses 必须是数组' }); return true; }
+        patch.subMasterHarnesses = smh;
+      }
       const config = watchdog.updateConfig(patch);
-      json(res, 200, { ok: true, config, concurrencyCaps: resolveConcurrencyCaps(config) });
+      json(res, 200, {
+        ok: true,
+        config,
+        concurrencyCaps: resolveConcurrencyCaps(config),
+        subMasterHarnesses: resolveSubMasterHarnesses(config),
+      });
       return true;
     }
     if (p === '/api/mesh/watchdog-dismiss') {
@@ -580,7 +600,8 @@ function createMeshRoutes(ctx) {
       if (op === 'spawn') {
         // `d.cwd` is the *target worker* directory, not the caller's directory. Only an explicitly
         // supplied callerCwd may identify where the calling Master itself lives.
-        const r = await spawnWorker({ ...d, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd: d.callerCwd || '' });
+        const { _allowedHarnesses, ...safeSpawn } = d;
+        const r = await spawnWorker({ ...safeSpawn, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd: d.callerCwd || '' });
         return reply(r);
       }
       if (op === 'send') {

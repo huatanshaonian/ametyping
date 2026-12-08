@@ -74,6 +74,7 @@ function createGlobalPoolsSection() {
 
   const capsBox = h('div', { class: 'skp-caps' });
   let capsList = [];
+  let subMasterHarnesses = ['agy'];
   let capsDirty = false;
 
   const say = (t, isBad = false) => {
@@ -182,12 +183,12 @@ function createGlobalPoolsSection() {
     return keys;
   }
 
-  // Concurrency caps (mesh-config.json concurrencyCaps): one rule per harness or harness+model
+  // Concurrency caps (mesh-config.json concurrencyCaps) + Sub-Master harness whitelist (subMasterHarnesses)
   function renderCaps() {
     const saveBtn = h('button', {
       class: 'btn go fleet-sm',
       type: 'button',
-      text: capsDirty ? '保存并发上限 *' : '保存并发上限',
+      text: capsDirty ? '保存约束设置 *' : '保存约束设置',
       onclick: async () => {
         const clean = capsList
           .map((r) => ({
@@ -200,18 +201,20 @@ function createGlobalPoolsSection() {
         const keys = clean.map((r) => `${r.harness}|${r.model.toLowerCase()}`);
         const dup = keys.find((k, i) => keys.indexOf(k) !== i);
         if (dup) { say(`并发上限里有重复规则：${dup.replace('|', ':').replace(/:$/, '（全部模型）')}`, true); return; }
-        say('正在保存并发上限…');
-        const r = await mesh.saveConfig({ concurrencyCaps: clean });
+        const cleanSubMasters = [...new Set(subMasterHarnesses.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))];
+        say('正在保存并发上限与 Sub-Master 约束…');
+        const r = await mesh.saveConfig({ concurrencyCaps: clean, subMasterHarnesses: cleanSubMasters });
         if (destroyed) return;
-        if (!r || !r.ok) { say((r && r.msg) || '保存并发上限失败', true); return; }
+        if (!r || !r.ok) { say((r && r.msg) || '保存约束设置失败', true); return; }
         capsList = (r.concurrencyCaps || clean).map((x) => ({ ...x }));
+        subMasterHarnesses = Array.isArray(r.subMasterHarnesses) ? [...r.subMasterHarnesses] : cleanSubMasters;
         capsDirty = false;
-        say(`已保存 ${capsList.length} 条并发上限规则`);
+        say(`已保存 ${capsList.length} 条并发上限规则（Sub-Master：${subMasterHarnesses.length ? '仅限 ' + subMasterHarnesses.join('/') : '不限'}）`);
         renderCaps();
       },
     });
     const markDirty = () => {
-      if (!capsDirty) { capsDirty = true; saveBtn.textContent = '保存并发上限 *'; }
+      if (!capsDirty) { capsDirty = true; saveBtn.textContent = '保存约束设置 *'; }
     };
     const numIn = (r, key, title) => h('input', {
       class: 'field',
@@ -279,10 +282,39 @@ function createGlobalPoolsSection() {
       );
     });
 
+    const subMasterBar = h('div', {
+      style: 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--edge)',
+    },
+      h('b', { style: 'font-size:var(--fs-ui)', text: 'Sub-Master 允许 Harness：' }),
+      ...[...harnessSet].map((hn) => {
+        const checked = subMasterHarnesses.includes(hn);
+        return h('label', { style: 'display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:var(--fs-ui)' },
+          h('input', {
+            type: 'checkbox',
+            checked,
+            onchange: (e) => {
+              const set = new Set(subMasterHarnesses);
+              if (e.target.checked) set.add(hn);
+              else set.delete(hn);
+              subMasterHarnesses = [...set];
+              capsDirty = true;
+              renderCaps();
+            },
+          }),
+          hn
+        );
+      }),
+      h('span', {
+        class: 'skp-tag ' + (subMasterHarnesses.length ? 'skp-st-ok' : ''),
+        text: subMasterHarnesses.length ? `仅限：${subMasterHarnesses.join(' / ')}` : '全部允许（不限）',
+      }),
+      h('span', { class: 'ghint', style: 'margin:0', text: '（总 Master 派发 asMission 子局时生效；全部取消勾选即不限）' })
+    );
+
     capsBox.replaceChildren(h('div', { class: 'mcp-card skp-card' },
       h('div', { class: 'mcp-h' },
-        h('b', { text: '并发上限' }),
-        h('span', { class: 'skp-tag', text: `${capsList.length} 条规则` }),
+        h('b', { text: '并发上限与角色约束' }),
+        h('span', { class: 'skp-tag', text: `${capsList.length} 条并发规则` }),
         h('span', { style: 'margin-left:auto;display:inline-flex;gap:4px' },
           h('button', {
             class: 'btn fleet-sm', type: 'button', text: '＋ 添加规则',
@@ -290,7 +322,7 @@ function createGlobalPoolsSection() {
           }),
           saveBtn)
       ),
-      h('p', { class: 'ghint', text: '单项目硬上限：一个项目里未完成（含空闲、阻塞）的节点数到上限后不再派给它，显式指定 tool 也会被拒。全局软上限：所有项目里运行中的节点数到上限前按模型池顺位优先、不参与负载分摊；到上限后排到其他候选后面，其他都不可用时仍会用。没有软上限的候选按当前负载分摊。模型留空表示该 harness 的全部模型；同一候选命中多条规则时每条都要满足。0 = 不限。' }),
+      h('p', { class: 'ghint', text: '单项目硬上限：按顶层大项目汇总（含下属未结项子局），未完成（含空闲、阻塞）节点数到上限后不再派给它，显式指定 tool 也会被拒。全局软上限：所有项目里运行中的节点数到上限前按模型池顺位优先；到上限后排到其他候选后面，其他都不可用时仍会用。模型留空表示该 harness 全部模型；0 = 不限。' }),
       rows.length
         ? h('table', { class: 'mcp-t skp-pool-t' },
             h('thead', {}, h('tr', {},
@@ -301,7 +333,8 @@ function createGlobalPoolsSection() {
               h('th', { text: '操作' })
             )),
             h('tbody', {}, ...rows))
-        : h('p', { class: 'ghint', text: '暂无并发上限规则：所有候选都按当前负载分摊，不限数量。' })
+        : h('p', { class: 'ghint', text: '暂无并发上限规则：所有候选都按当前负载分摊，不限数量。' }),
+      subMasterBar
     ));
   }
 
@@ -648,8 +681,9 @@ function createGlobalPoolsSection() {
     ]);
     if (destroyed || seq !== loadSeq) return;
     loading = false;
-    if (cfgRes && cfgRes.ok && Array.isArray(cfgRes.concurrencyCaps) && !capsDirty) {
-      capsList = cfgRes.concurrencyCaps.map((x) => ({ ...x }));
+    if (cfgRes && cfgRes.ok && !capsDirty) {
+      if (Array.isArray(cfgRes.concurrencyCaps)) capsList = cfgRes.concurrencyCaps.map((x) => ({ ...x }));
+      if (Array.isArray(cfgRes.subMasterHarnesses)) subMasterHarnesses = [...cfgRes.subMasterHarnesses];
     }
     if (!r || !r.ok || !r.pools) {
       say((r && r.msg) || '读取全局模型池失败', true);
