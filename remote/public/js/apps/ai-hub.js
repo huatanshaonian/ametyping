@@ -134,6 +134,7 @@ function createGlobalPoolsSection() {
       || healthMap[`${c.harness}/${c.model}`]
       || null;
     const rawStatus = String((hObj && (hObj.status || hObj.state)) || (typeof c.health === 'string' ? c.health : '') || c.status || c.state || (c.healthy === false ? 'cooldown' : 'healthy')).toLowerCase();
+    const quotaLevel = String((hObj && hObj.quotaLevel) || c.quotaLevel || '').toLowerCase();
     const rem = (hObj && (hObj.magpieInfo ?? hObj.remaining ?? hObj.magpieRemaining ?? hObj.quotaRemaining ?? hObj.balance))
       ?? c.magpieInfo ?? c.remaining ?? c.magpieRemaining ?? c.quotaRemaining;
     const resetAt = (hObj && (hObj.resetAt ?? hObj.cooldownUntil)) ?? c.resetAt ?? c.cooldownUntil;
@@ -144,15 +145,28 @@ function createGlobalPoolsSection() {
       return { tagCls: 'skp-st-cool', label: `冷却中${rs ? ' · ' + rs : ''}`, isCooldown: true, title: reason };
     }
     if (rawStatus === 'exhausted' || rawStatus === 'depleted') {
-      const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
-      return { tagCls: 'skp-st-bad', label: `耗尽${remStr}`, isCooldown: true, title: reason };
+      const shortRem = (rem != null && rem !== '' && !/耗尽|depleted|exhausted/i.test(String(rem))) ? ` · ${rem}` : '';
+      return { tagCls: 'skp-st-bad', label: `耗尽${shortRem}`, isCooldown: true, title: reason || String(rem || '') };
     }
-    if (rawStatus === 'low_quota' || rawStatus === 'low' || rawStatus === 'warn') {
+    if (rawStatus === 'low_quota' || rawStatus === 'low' || quotaLevel === 'low') {
       const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
-      return { tagCls: 'skp-st-warn', label: `低额度${remStr}`, isCooldown: false, title: reason };
+      return { tagCls: 'skp-st-bad', label: `告急${remStr}`, isCooldown: false, title: reason };
+    }
+    if (quotaLevel === 'caution' || rawStatus === 'warn') {
+      const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
+      return { tagCls: 'skp-st-warn', label: `偏低${remStr}`, isCooldown: false, title: reason };
+    }
+    if (quotaLevel === 'moderate') {
+      const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
+      return { tagCls: 'skp-st-warn', label: `中等${remStr}`, isCooldown: false, title: reason };
+    }
+    if (rawStatus === 'expiring_priority') {
+      const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
+      return { tagCls: 'skp-st-ok', label: `临近优先${remStr}`, isCooldown: false, title: reason };
     }
     const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
-    return { tagCls: 'skp-st-ok', label: `健康${remStr}`, isCooldown: false, title: reason };
+    const prefix = quotaLevel === 'ample' ? '充足' : '健康';
+    return { tagCls: 'skp-st-ok', label: `${prefix}${remStr}`, isCooldown: false, title: reason };
   }
 
   function sortedPoolNames() {
@@ -392,15 +406,25 @@ function createGlobalPoolsSection() {
 
     const cards = poolNames.map((poolName) => {
       const list = poolsMap[poolName] || [];
+      const primaryCand = list.find((c) => c.effectiveRank === 1) || null;
       const rows = list.map((c, idx) => {
         const hp = candidateHealth(c);
+        const effRank = Number.isFinite(c.effectiveRank) ? c.effectiveRank : null;
+        const rankBadge = effRank !== null
+          ? h('span', {
+              class: 'skp-tag ' + (effRank === 1 ? 'skp-st-ok' : ''),
+              style: 'white-space:nowrap',
+              title: '按实时余量档位（充足≥50% > 中等 > 偏低 > 告急）计算的实际选用次序',
+              text: `实排 #${effRank}`,
+            })
+          : h('span', { class: 'skp-tag skp-st-bad', style: 'white-space:nowrap', title: '冷却或额度耗尽，路由将自动跳过', text: '跳过' });
         const harnessIn = h('input', {
           class: 'field',
           type: 'text',
           list: 'aihub-harness-list',
           value: c.harness || '',
           placeholder: 'harness',
-          style: 'width:92px',
+          style: 'width:82px',
           oninput: (e) => { c.harness = e.target.value; markDirty(); },
         });
         const modelIn = h('input', {
@@ -408,23 +432,23 @@ function createGlobalPoolsSection() {
           type: 'text',
           value: c.model || '',
           placeholder: 'model (如 sonnet / 空=默认)',
-          style: 'min-width:150px;width:100%',
+          style: 'min-width:120px;width:100%',
           oninput: (e) => { c.model = e.target.value; markDirty(); },
         });
         const provIn = h('input', {
           class: 'field',
           type: 'text',
           value: c.magpieProvider || '',
-          placeholder: 'magpieProvider (可选)',
-          style: 'width:120px',
+          placeholder: 'provider',
+          style: 'width:84px',
           oninput: (e) => { c.magpieProvider = e.target.value; markDirty(); },
         });
         const quirksIn = h('input', {
           class: 'field',
           type: 'text',
           value: c.quirks || '',
-          placeholder: 'quirks 微调提示（可选）',
-          style: 'min-width:130px;width:100%',
+          placeholder: 'quirks（可选）',
+          style: 'min-width:76px;width:100%',
           oninput: (e) => { c.quirks = e.target.value; markDirty(); },
         });
 
@@ -487,8 +511,9 @@ function createGlobalPoolsSection() {
           }),
         ].filter(Boolean);
 
-        return h('tr', {},
+        return h('tr', { style: effRank === 1 ? 'background:var(--ok-bg, rgba(30,107,58,0.06))' : '' },
           h('td', { class: 'skp-rank', style: 'white-space:nowrap', text: `#${idx + 1}` }),
+          h('td', { style: 'white-space:nowrap' }, rankBadge),
           h('td', { style: 'white-space:nowrap' }, h('span', { class: `skp-tag ${hp.tagCls}`, style: 'white-space:nowrap', title: hp.title || '', text: hp.label })),
           h('td', {}, harnessIn),
           h('td', {}, modelIn),
@@ -502,6 +527,9 @@ function createGlobalPoolsSection() {
         h('div', { class: 'mcp-h' },
           h('b', { text: poolName }),
           h('span', { class: 'skp-tag', text: `${list.length} 个候选` }),
+          primaryCand
+            ? h('span', { class: 'skp-tag skp-st-ok', text: `当前首选：${primaryCand.harness}:${primaryCand.model}` })
+            : h('span', { class: 'skp-tag skp-st-bad', text: '当前无可用候选' }),
           h('button', {
             class: 'btn fleet-sm',
             type: 'button',
@@ -516,17 +544,18 @@ function createGlobalPoolsSection() {
           })
         ),
         rows.length
-          ? h('table', { class: 'mcp-t skp-pool-t' },
+          ? h('div', { style: 'overflow-x:auto' }, h('table', { class: 'mcp-t skp-pool-t' },
               h('thead', {}, h('tr', {},
                 h('th', { style: 'white-space:nowrap', text: '顺位' }),
-                h('th', { style: 'white-space:nowrap', text: '健康状态' }),
+                h('th', { style: 'white-space:nowrap', text: '实排' }),
+                h('th', { style: 'white-space:nowrap', text: '余量状态' }),
                 h('th', { text: 'Harness' }),
                 h('th', { text: '模型 (Model)' }),
                 h('th', { text: 'Magpie 渠道' }),
                 h('th', { text: 'Quirks 备注' }),
                 h('th', { text: '操作' })
               )),
-              h('tbody', {}, ...rows))
+              h('tbody', {}, ...rows)))
           : h('p', { class: 'ghint', text: '该模型池暂无候选条目，请点击右上角「＋ 添加候选」。' })
       );
     });

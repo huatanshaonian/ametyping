@@ -442,6 +442,7 @@ function onSocketOpen(socket) {
   sendCommands(true);
   sendFleetVersion({ pull: true });
   sessionScanner.resetConnection();
+  computeDispatcher.resetConnection();
   nativeArchive.ready();
   memorySync.reset();
   tick(true);

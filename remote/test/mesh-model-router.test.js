@@ -551,3 +551,77 @@ it('default pools use account-supported Codex models and provider-prefixed OpenC
     assert.match(c.model, /^[\w.-]+\/[\w./-]+$/, `opencode model needs provider/ prefix: ${c.model}`);
   }
 });
+
+describe('quota-sufficiency band routing & effectiveRank & reconnect local-quota', () => {
+  it('prefers ample (>=50%) candidates over moderate (25-49%) and caution (10-24%), and annotates effectiveRank + dynamic primary', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-router-bands-'));
+    try {
+      const accounts = [
+        { provider: 'antigravity', status: 'ok', windows: [{ name: 'Gemini 5h', pool: 'gemini', remaining: 18, limit: 100, display: '18%' }] },
+        { provider: 'openai', status: 'ok', windows: [{ name: '5h', remaining: 40, limit: 100, display: '40%' }] },
+        { provider: 'claude', status: 'ok', windows: [{ name: '5h', remaining: 82, limit: 100, display: '82%' }] },
+      ];
+      const router = createModelRouter({
+        dataDir: tmp,
+        getMagpie: () => ({ status: () => ({ accounts }) }),
+      });
+      router.savePools({
+        demo: [
+          { harness: 'agy', model: 'gemini-4-hydrogen-medium', magpieProvider: 'antigravity' },
+          { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai' },
+          { harness: 'claude', model: 'sonnet', magpieProvider: 'claude' },
+        ],
+      });
+
+      // Band order: claude (82%, ample=0) > codex (40%, moderate=1) > agy (18%, caution=2)
+      const pick = router.selectCandidate('demo');
+      assert.equal(pick.ok, true);
+      assert.equal(pick.candidate.harness, 'claude');
+      assert.equal(pick.candidate.quotaBand, 0);
+      assert.equal(pick.candidate.quotaLevel, 'ample');
+
+      const st = router.getPoolsStatus().demo;
+      assert.equal(st[0].harness, 'agy');
+      assert.equal(st[0].effectiveRank, 3);
+      assert.equal(st[0].quotaLevel, 'caution');
+      assert.equal(st[1].harness, 'codex');
+      assert.equal(st[1].effectiveRank, 2);
+      assert.equal(st[1].quotaLevel, 'moderate');
+      assert.equal(st[2].harness, 'claude');
+      assert.equal(st[2].effectiveRank, 1);
+
+      const summary = router.getPoolsSummary().find((p) => p.name === 'demo');
+      assert.equal(summary.primary, 'claude:sonnet');
+
+      // Within the same non-plenty band (both moderate 25-49%), higher exact bottleneck ratio wins
+      accounts[2].windows[0].remaining = 32;
+      const pickMod = router.selectCandidate('demo');
+      assert.equal(pickMod.candidate.harness, 'codex'); // 40% > 32% > 18%
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('compute-dispatcher resetConnection forces immediate local-quota resend even when signature is unchanged', () => {
+    const { createComputeDispatcher } = require('../agent/compute-dispatcher');
+    const sent = [];
+    const disp = createComputeDispatcher({
+      controlOn: () => true,
+      sendJSON: (obj) => sent.push(obj),
+      isOnline: () => true,
+    });
+    disp.pushLocalQuota(Date.now(), true);
+    const firstCount = sent.filter((m) => m.t === 'local-quota').length;
+    // Second non-forced call within 60s or with identical sig does not resend
+    disp.pushLocalQuota(Date.now() + 120000, false);
+    assert.equal(sent.filter((m) => m.t === 'local-quota').length, firstCount);
+    // Reconnect resets sig & throttle -> if local Codex quota file exists on host, resends immediately
+    disp.resetConnection();
+    const afterReconnect = sent.filter((m) => m.t === 'local-quota').length;
+    if (firstCount > 0) {
+      assert.equal(afterReconnect, firstCount + 1);
+    } else {
+      assert.equal(afterReconnect, 0);
+    }
+  });
+});

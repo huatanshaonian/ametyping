@@ -1518,16 +1518,54 @@ body.night .clippy-mini-pill:hover {
   background: var(--surface);
   border: 1px solid var(--edge);
 }
+.pm-pool-row.is-primary {
+  border-left: 3px solid var(--ok-solid);
+  background: var(--ok-bg, var(--surface));
+}
 .pm-pool-idx {
   font: bold var(--fs-meta) var(--font-mono);
   color: var(--muted);
   min-width: 22px;
 }
+.pm-pool-rank {
+  display: inline-block;
+  padding: 1px 5px;
+  font: bold var(--fs-meta) var(--font-mono);
+  border: 1px solid var(--edge);
+  background: var(--head-bg);
+  color: var(--muted);
+  min-width: 48px;
+  text-align: center;
+}
+.pm-pool-rank.top {
+  background: var(--ok-bg, #e6f4ea);
+  color: var(--ok-fg, #1e6b3a);
+  border-color: var(--ok-line, #8cc8a0);
+}
+.pm-pool-rank.skip {
+  background: var(--bad-bg, #fdecec);
+  color: var(--bad-fg, #a82424);
+  border-color: var(--bad-line, #e8a4a4);
+}
+.pm-pool-primary {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: var(--fs-meta);
+  font-weight: bold;
+  background: var(--ok-bg, #e6f4ea);
+  color: var(--ok-fg, #1e6b3a);
+  border: 1px solid var(--ok-line, #8cc8a0);
+}
+.pm-pool-primary.none {
+  background: var(--bad-bg, #fdecec);
+  color: var(--bad-fg, #a82424);
+  border-color: var(--bad-line, #e8a4a4);
+}
 .pm-pool-health {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 120px;
+  min-width: 148px;
   font-size: var(--fs-meta);
 }
 .pm-health-dot {
@@ -1541,6 +1579,7 @@ body.night .clippy-mini-pill:hover {
 }
 .pm-health-dot.ok { background: var(--ok-solid); }
 .pm-health-dot.warn { background: var(--warn-solid); }
+.pm-health-dot.bad { background: var(--bad-solid, #d64545); }
 .pm-health-dot.cool { background: var(--info-solid); }
 .pm-pool-field {
   font-size: var(--fs-ui);

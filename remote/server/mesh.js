@@ -157,7 +157,7 @@ function createMesh({
     getLocalQuotas: () => ctx.listLocalQuotas(),
     getExpiringHarnesses: () => {
       const cfg = ctx.watchdog ? ctx.watchdog.getConfig() : {};
-      return Array.isArray(cfg.expiringFirstHarnesses) ? cfg.expiringFirstHarnesses : ['codex'];
+      return Array.isArray(cfg.expiringFirstHarnesses) ? cfg.expiringFirstHarnesses : ['codex', 'agy', 'claude'];
     },
     onResetCardNeeded: ({ harness, count, hoursLeft, reason }) => {
       const leftLabel = hoursLeft >= 24 ? `${(hoursLeft / 24).toFixed(1)} 天` : `${Math.max(1, Math.round(hoursLeft))} 小时`;

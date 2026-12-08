@@ -36,18 +36,26 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline }) {
   const activeColabJobs = new Map();    // jobId -> AbortController
   const activeSugonJobs = new Map();    // jobId -> AbortController
 
-  function pushLocalQuota(now = Date.now()) {
-    if (!isOnline() || now - lastLocalQuotaAt < 60000) return;
+  function pushLocalQuota(now = Date.now(), force = false) {
+    if (!isOnline() || (!force && now - lastLocalQuotaAt < 60000)) return;
     lastLocalQuotaAt = now;
     try {
       const q = readCodexRateLimits();
       if (!q) return;
       const sig = JSON.stringify(q.windows);
-      if (sig !== lastLocalQuotaSig) {
+      if (force || sig !== lastLocalQuotaSig) {
         lastLocalQuotaSig = sig;
         sendJSON({ t: 'local-quota', quota: q });
       }
     } catch {}
+  }
+
+  function resetConnection() {
+    lastProbeAt = 0;
+    lastProbeSig = '';
+    lastLocalQuotaAt = 0;
+    lastLocalQuotaSig = '';
+    pushLocalQuota(Date.now(), true);
   }
 
   function maybeReportColabStatus(now = Date.now(), force = false) {
@@ -301,6 +309,8 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline }) {
   }
 
   return {
+    resetConnection,
+    pushLocalQuota,
     maybeReportComputeProbe,
     runRemoteCompute,
     killRemoteCompute,

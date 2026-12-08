@@ -20,10 +20,10 @@ const DEFAULT_CONFIG = {
   mentionTimeoutMin: 10,
   swarmStallMin: 5,
   maxClaudePerProject: 2,
-  expiringFirstHarnesses: ['codex'],
+  expiringFirstHarnesses: ['codex', 'agy', 'claude'],
 };
 
-const QUOTA_ERR_RE = /429|RESOURCE_EXHAUSTED|out of credits|quota|usage limit|rate limit/i;
+const QUOTA_ERR_RE = /429|RESOURCE_EXHAUSTED|out of credits|credits exhausted|quota|usage limit|rate limit|limit reached|hit your limit|too many requests/i;
 
 function normalizeErrorSig(str) {
   if (!str || typeof str !== 'string') return '';
@@ -533,8 +533,8 @@ function createWatchdog({
         const lastMentionedSeq = node.lastMentionedSeq || 0;
         const lastPostSeq = node.lastPostSeq || 0;
 
-        // First-turn or post-mention quota/rate-limit error detection on ANY idle running non-master node
-        const hasQuotaErr = isIdle && QUOTA_ERR_RE.test(live.lastAct || '');
+        // First-turn or post-mention quota/rate-limit error detection on ANY idle/error non-master node
+        const hasQuotaErr = (isIdle || liveState === 'error') && QUOTA_ERR_RE.test(live.lastAct || '');
         if (node.role !== 'master' && hasQuotaErr) {
           const actSig = `${live.lastAct || ''}|${lastMentionedSeq}`;
           if (typeof onQuotaExhausted === 'function' && track.quotaTriggeredAct !== actSig) {

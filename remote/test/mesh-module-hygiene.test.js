@@ -21,7 +21,6 @@ const TARGET_LINES = 600;
 const HARD_LINES = 800;
 // Existing top-level files above the hard line: frozen at their current size (may only shrink).
 const LEGACY_LIMITS = {
-  'mesh-model-router.js': 875,
   'mesh-watchdog.js': 811,
 };
 

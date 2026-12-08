@@ -3,18 +3,18 @@ $ErrorActionPreference = 'Stop'
 $scriptPath = [IO.Path]::GetFullPath((Join-Path $Root 'remote\agent\agent.js'))
 $pattern = '(?i)(?:^|[\s"])' + [regex]::Escape($scriptPath) + '(?:$|[\s"])'
 $task = Get-ScheduledTask -TaskName $TaskName
-if (-not @($task.Actions | Where-Object { $_.Arguments.Replace('/', '\') -match $pattern }).Count) {
+if (-not @($task.Actions | Where-Object { $_.Arguments -and $_.Arguments.Replace('/', '\') -match $pattern }).Count) {
   throw 'The scheduled task does not launch this repository agent; nothing was stopped.'
 }
 function MatchingAgents {
   @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
-    Where-Object { $_.CommandLine.Replace('/', '\') -match $pattern })
+    Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\') -match $pattern })
 }
 $old = @(MatchingAgents)
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 foreach ($item in $old) {
   $current = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $item.ProcessId) -ErrorAction SilentlyContinue
-  if ($current -and $current.CreationDate -eq $item.CreationDate -and $current.CommandLine.Replace('/', '\') -match $pattern) {
+  if ($current -and $current.CreationDate -eq $item.CreationDate -and $current.CommandLine -and $current.CommandLine.Replace('/', '\') -match $pattern) {
     Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
   }
 }

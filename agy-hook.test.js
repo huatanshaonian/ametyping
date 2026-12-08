@@ -496,6 +496,62 @@ describe('Antigravity (agy) Hook & Installer', () => {
       }, 'PreToolUse');
       assert.equal(preToolFallback.code, 0);
       assert.equal(JSON.parse(preToolFallback.stdout).decision, 'allow');
+
+      // 6. Mesh spawned AGY node auto-reports bind_session RPC with agy:<uuid> prefix
+      const meshRpcs = [];
+      const meshSrv = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          meshRpcs.push({ url: req.url, token: req.headers['x-ame-mesh'], body: JSON.parse(raw || '{}') });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        });
+      });
+      await new Promise((r) => meshSrv.listen(0, '127.0.0.1', r));
+      const meshPort = meshSrv.address().port;
+      const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-agy-mesh-home-'));
+      fs.mkdirSync(path.join(fakeHome, '.ametyping'), { recursive: true });
+      fs.writeFileSync(path.join(fakeHome, '.ametyping', `mesh-token-${meshPort}`), JSON.stringify({ port: meshPort, token: 'tok-agy-1' }));
+      try {
+        const meshBindRes = await new Promise((resolve) => {
+          const c = spawn(process.execPath, [path.join(__dirname, 'agy-hook.js')], {
+            env: {
+              ...process.env,
+              USERPROFILE: fakeHome,
+              HOME: fakeHome,
+              AME_PORT: String(port),
+              AME_MESH_PORT: String(meshPort),
+              AME_PROJECT_ID: 'proj_agy_bind',
+              AME_NODE_ID: 'node_agy_bind',
+            },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          let out = '';
+          c.stdout.on('data', (b) => { out += b; });
+          c.on('close', (code) => resolve({ code, stdout: out.trim() }));
+          c.stdin.end(JSON.stringify({
+            conversationId: rootId,
+            hook_event_name: 'PreInvocation',
+            invocationNum: 1,
+            workspacePaths: ['D:\\ametyping\\.ame-worktrees\\test'],
+          }));
+        });
+        assert.equal(meshBindRes.code, 0);
+        assert.equal(meshRpcs.length, 1);
+        assert.equal(meshRpcs[0].url, '/mesh/rpc');
+        assert.equal(meshRpcs[0].token, 'tok-agy-1');
+        assert.deepEqual(meshRpcs[0].body, {
+          op: 'bind_session',
+          projectId: 'proj_agy_bind',
+          nodeId: 'node_agy_bind',
+          sessionId: `agy:${rootId}`,
+          callerCwd: 'D:\\ametyping\\.ame-worktrees\\test',
+        });
+      } finally {
+        await new Promise((r) => meshSrv.close(r));
+        try { fs.rmSync(fakeHome, { recursive: true, force: true }); } catch {}
+      }
     });
   });
 });

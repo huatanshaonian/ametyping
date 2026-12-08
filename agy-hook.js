@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
-const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain } = require('./remote/agent/hook-common');
+const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession } = require('./remote/agent/hook-common');
 
 const short = (s, n = 50) => cut(s, n, true);
 const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
@@ -396,9 +396,23 @@ function run() {
         const budget = ctx.notifyBudgetMs();
         if (budget <= 0) return ctx.finish(mapped.stdout || '{}');
         ctx.setGuardTimeout(budget, mapped.stdout || '{}');
-        await postLoopbackJson({ route: mapped.endpoint, body: mapped.payload, timeoutMs: budget, parseJson: false });
-        if (mapped.payload && mapped.payload.hookEvent === 'SessionStart' && !mapped.payload.agentId && !mapped.payload.subagent) {
-          const brief = readL1BriefIfMain({ cwd: mapped.payload.cwd || '' });
+        const p = mapped.payload || {};
+        const shouldBackfillMesh = Boolean(
+          p.session && !p.agentId && !p.subagent
+          && ['SessionStart', 'PreInvocation', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hookEvent)
+        );
+        await Promise.all([
+          postLoopbackJson({ route: mapped.endpoint, body: mapped.payload, timeoutMs: budget, parseJson: false }),
+          shouldBackfillMesh
+            ? reportMeshNodeSession({
+              sessionId: String(p.session).startsWith('agy:') ? p.session : `agy:${p.session}`,
+              cwd: p.cwd || '',
+              timeoutMs: Math.min(1200, budget),
+            })
+            : Promise.resolve(false),
+        ]);
+        if (p.hookEvent === 'SessionStart' && !p.agentId && !p.subagent) {
+          const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
           if (brief) {
             return ctx.finish({
               additionalContext: `[Windose L1 近期态势简报 — 仅作参考初值，实测与当前源码永远优先]\n\n${brief}`,

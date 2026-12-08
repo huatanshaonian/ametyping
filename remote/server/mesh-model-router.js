@@ -4,6 +4,14 @@
 const fs = require('fs');
 const path = require('path');
 const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
+const {
+  LOW_QUOTA_THRESHOLD,
+  providerMatches,
+  inferMagpieProvider,
+  evaluateQuota,
+  compareViableCandidates,
+  buildViableEntry,
+} = require('./mesh/quota-scorer');
 
 const DEFAULT_POOLS = {
   'fast-coder': [
@@ -426,60 +434,6 @@ function createModelRouter({
     }
   }
 
-  const LOW_QUOTA_THRESHOLD = 0.10; // Remaining < 10% -> deprioritize in favor of healthier candidates
-
-  const PROVIDER_ALIASES = {
-    anthropic: ['anthropic', 'claude'],
-    claude: ['claude', 'anthropic'],
-    openai: ['openai', 'codex'],
-    codex: ['codex', 'openai'],
-    antigravity: ['antigravity', 'agy'],
-    agy: ['agy', 'antigravity'],
-  };
-
-  function providerMatches(acct, mp) {
-    if (!acct || typeof acct !== 'object' || !mp) return false;
-    const prov = String(acct.provider || '').trim().toLowerCase();
-    const name = String(acct.name || '').trim().toLowerCase();
-    // Skip gateway /~keys connection limit cards; those are key caps, not upstream provider quotas
-    if (prov.endsWith('/~keys')) return false;
-    const aliases = PROVIDER_ALIASES[mp] || [mp];
-    for (const a of aliases) {
-      if (prov === a || name === a || prov.endsWith('/' + a)) return true;
-    }
-    return false;
-  }
-
-  function inferMagpieProvider(harness, model = '') {
-    const h = String(harness || '').trim().toLowerCase();
-    const m = String(model || '').trim().toLowerCase();
-    if (m.includes('devin')) return 'devin';
-    if (h === 'claude') return 'claude';
-    if (h === 'codex') return 'openai';
-    if (h === 'agy') return 'antigravity';
-    if (h === 'kiro') return 'kiro';
-    if (h === 'opencode') {
-      if (m.includes('gpt') || m.includes('openai')) return 'openai';
-      if (m.includes('claude')) return 'claude';
-      if (m.includes('deepseek')) return 'deepseek';
-    }
-    return '';
-  }
-
-  function windowRatio(w) {
-    if (!w || w.unlimited === true || typeof w.remaining !== 'number' || !Number.isFinite(w.remaining)) return null;
-    if (typeof w.limit === 'number' && Number.isFinite(w.limit) && w.limit > 0) {
-      return Math.max(0, Math.min(1, w.remaining / w.limit));
-    }
-    // Percentage-based windows (e.g. Magpie remote cc-ubuntu/claude: { remaining: 56, limit: null, used: 44 })
-    if (w.limit == null && w.remaining >= 0 && w.remaining <= 100) {
-      if (w.used == null || (typeof w.used === 'number' && Math.abs((w.remaining + w.used) - 100) <= 2)) {
-        return Math.max(0, Math.min(1, w.remaining / 100));
-      }
-    }
-    return null;
-  }
-
   function mergedQuotaStatus(explicitStatus = null) {
     const base = explicitStatus !== null ? explicitStatus : (typeof getMagpie === 'function' ? getMagpie()?.status?.() : null);
     const baseAccounts = Array.isArray(base && base.accounts) ? base.accounts : [];
@@ -496,140 +450,12 @@ function createModelRouter({
   }
 
   function evaluateMagpie(candidate, magpieStatus, lowThreshold = LOW_QUOTA_THRESHOLD) {
-    const curTime = now();
-    const explicitMp = String((candidate && candidate.magpieProvider) || '').trim().toLowerCase();
-    const mp = explicitMp || inferMagpieProvider(candidate && candidate.harness, candidate && candidate.model);
-    if (!mp || !magpieStatus || !Array.isArray(magpieStatus.accounts)) {
-      return { matched: false, exhausted: false, lowQuota: false, expiring: false, expiringScore: 0, expiringInfo: '', minRatio: null, magpieInfo: '', resetAt: null };
-    }
-    const matched = magpieStatus.accounts.filter((a) => providerMatches(a, mp));
-    if (!matched.length) {
-      return { matched: false, exhausted: false, lowQuota: false, expiring: false, expiringScore: 0, expiringInfo: '', minRatio: null, magpieInfo: '', resetAt: null };
-    }
-
-    const candModel = String((candidate && candidate.model) || '').toLowerCase();
-    const wantFamily = (mp === 'antigravity' || mp === 'agy')
-      ? (/claude|sonnet|opus|haiku/.test(candModel) ? 'claude' : /gemini|hydrogen|neon|carbon/.test(candModel) ? 'gemini' : '')
-      : '';
-
-    let resetAt = null;
-    const finiteWindowsOf = (acct) => {
-      const all = (Array.isArray(acct.windows) ? acct.windows : []).filter((w) => {
-        if (!w || w.unlimited === true || typeof w.remaining !== 'number' || !Number.isFinite(w.remaining)) return false;
-        // If a local/cached window's resetsAt has already passed, treat it as reset rather than stale exhaustion
-        if (w.resetsAt) {
-          const rMs = typeof w.resetsAt === 'number' ? w.resetsAt : Date.parse(w.resetsAt);
-          if (Number.isFinite(rMs) && rMs <= curTime) return false;
-        }
-        return true;
-      });
-      if (wantFamily) {
-        const re = wantFamily === 'claude' ? /claude/i : /gemini/i;
-        const scoped = all.filter((w) => re.test(String(w.name || '')) || re.test(String(w.pool || '')));
-        if (scoped.length > 0) return scoped;
-      }
-      return all;
-    };
-    const isAcctExhausted = (acct) => {
-      if (acct.status === 'error') return true;
-      const finiteWindows = finiteWindowsOf(acct);
-      // Bottleneck semantics: if ANY active window (e.g. 5h window) is exhausted (remaining <= 0), requests will fail now
-      const exhaustedWins = finiteWindows.filter((w) => w.remaining <= 0);
-      if (exhaustedWins.length > 0) {
-        for (const w of exhaustedWins) {
-          if (w.resetsAt) {
-            const parsed = typeof w.resetsAt === 'number' ? w.resetsAt : Date.parse(w.resetsAt);
-            if (Number.isFinite(parsed) && (!resetAt || parsed < resetAt)) resetAt = parsed;
-            if (!resetAt && typeof w.resetsAt === 'string') resetAt = w.resetsAt;
-          }
-        }
-        return true;
-      }
-      return false;
-    };
-
-    const healthyAccounts = matched.filter((a) => !isAcctExhausted(a));
-    if (healthyAccounts.length === 0) {
-      return {
-        matched: true,
-        exhausted: true,
-        lowQuota: false,
-        expiring: false,
-        expiringScore: 0,
-        expiringInfo: '',
-        minRatio: 0,
-        magpieInfo: matched.every((a) => a.status === 'error') ? 'Magpie 账号状态异常' : 'Magpie 额度已耗尽',
-        resetAt,
-      };
-    }
-
-    // Compute remaining ratio across finite windows (supports both limit-based and percentage-based windows)
-    let bestAcctMinRatio = null;
-    for (const a of healthyAccounts) {
-      const ratios = finiteWindowsOf(a).map(windowRatio).filter((r) => r !== null);
-      if (ratios.length) {
-        const acctMin = Math.min(...ratios);
-        if (bestAcctMinRatio === null || acctMin > bestAcctMinRatio) bestAcctMinRatio = acctMin;
-      }
-    }
-    const lowQuota = bestAcctMinRatio !== null && bestAcctMinRatio < lowThreshold;
-
-    // Expiring-first detection (only for whitelisted harnesses, e.g. codex — explicitly excluding manual claude)
     const expList = typeof getExpiringHarnesses === 'function' ? (getExpiringHarnesses() || []) : [];
-    const expSet = new Set(expList.map((x) => String(x || '').trim().toLowerCase()));
-    const candHarness = String((candidate && candidate.harness) || '').trim().toLowerCase();
-    let expiring = false;
-    let expiringScore = 0;
-    let expiringInfo = '';
-    if (!lowQuota && expSet.has(candHarness)) {
-      for (const a of healthyAccounts) {
-        for (const w of finiteWindowsOf(a)) {
-          if (!w.resetsAt) continue;
-          const rMs = typeof w.resetsAt === 'number' ? w.resetsAt : Date.parse(w.resetsAt);
-          if (!Number.isFinite(rMs) || rMs <= curTime) continue;
-          const ratio = windowRatio(w);
-          if (ratio === null) continue;
-          const hoursLeft = (rMs - curTime) / 3600e3;
-          const mins = Number(w.windowMinutes) || 0;
-          const isLong = mins >= 1440 || /7\s*day|7天|week|day|天/i.test(String(w.name || ''));
-          const isExpiringWin = isLong
-            ? (hoursLeft <= 24 && ratio >= 0.25)
-            : (hoursLeft <= 0.75 && ratio >= 0.30);
-          if (isExpiringWin) {
-            const score = ratio / Math.max(0.1, hoursLeft);
-            if (score > expiringScore) {
-              expiring = true;
-              expiringScore = Math.round(score * 100) / 100;
-              const pct = Math.round(ratio * 100);
-              const leftLabel = hoursLeft >= 1 ? `${Math.round(hoursLeft * 10) / 10}h` : `${Math.max(1, Math.round(hoursLeft * 60))}m`;
-              expiringInfo = `临近重置优先（${w.name || '额度'}剩 ${pct}%，${leftLabel} 后重置）`;
-            }
-          }
-        }
-      }
-    }
-
-    // Build concise remaining summary from the first healthy account
-    let info = '';
-    for (const a of healthyAccounts) {
-      const wins = finiteWindowsOf(a);
-      const firstWin = wins.find((w) => w && w.display) || wins.find((w) => w && typeof w.remaining === 'number');
-      if (firstWin) {
-        info = firstWin.display || `${firstWin.remaining}${firstWin.unit ? ' ' + firstWin.unit : (firstWin.limit == null ? '%' : '')}`;
-        break;
-      }
-      if (a.balance && typeof a.balance.amount === 'number') {
-        info = `${a.balance.currency ? a.balance.currency + ' ' : ''}${a.balance.amount}`;
-        break;
-      }
-    }
-    if (lowQuota) {
-      const pct = Math.round(bestAcctMinRatio * 100);
-      info = info ? `${info}（低余额 ${pct}%）` : `低余额 ${pct}%`;
-    } else if (expiring && expiringInfo) {
-      info = info ? `${info} · ${expiringInfo}` : expiringInfo;
-    }
-    return { matched: true, exhausted: false, lowQuota, expiring, expiringScore, expiringInfo, minRatio: bestAcctMinRatio, magpieInfo: info, resetAt: null };
+    return evaluateQuota(candidate, magpieStatus, {
+      curTime: now(),
+      lowThreshold,
+      expiringHarnesses: expList,
+    });
   }
 
   function evaluateCandidate(candidate, magpieStatus = null) {
@@ -652,6 +478,8 @@ function createModelRouter({
         expiring: false,
         expiringScore: 0,
         minRatio: mpEval.minRatio,
+        quotaBand: 4,
+        quotaLevel: 'cooldown',
         reason: cd.reason,
         resetAt: cd.resetAt,
         remainingMs: Math.max(0, cd.resetAt - curTime),
@@ -666,6 +494,8 @@ function createModelRouter({
         expiring: false,
         expiringScore: 0,
         minRatio: 0,
+        quotaBand: 4,
+        quotaLevel: 'exhausted',
         reason: mpEval.magpieInfo,
         resetAt: mpEval.resetAt,
         magpieInfo: mpEval.magpieInfo,
@@ -679,6 +509,8 @@ function createModelRouter({
         expiring: false,
         expiringScore: 0,
         minRatio: mpEval.minRatio,
+        quotaBand: mpEval.quotaBand,
+        quotaLevel: mpEval.quotaLevel,
         reason: '剩余额度不足 10%，优先避让',
         resetAt: null,
         magpieInfo: mpEval.magpieInfo,
@@ -691,7 +523,9 @@ function createModelRouter({
       expiring: !!mpEval.expiring,
       expiringScore: mpEval.expiringScore || 0,
       minRatio: mpEval.minRatio,
-      reason: mpEval.expiringInfo || '',
+      quotaBand: mpEval.quotaBand,
+      quotaLevel: mpEval.quotaLevel,
+      reason: mpEval.expiringInfo || (mpEval.quotaLevel === 'caution' ? '余量偏低（10%–25%），优先选用余量更充足的候选' : ''),
       resetAt: null,
       magpieInfo: mpEval.magpieInfo,
     };
@@ -765,36 +599,19 @@ function createModelRouter({
       const softManaged = softRules.length > 0;
       const overflowTier = softRules.some((r) => capCount(r, globalCounts) >= r.globalSoft) ? 1 : 0;
       const spreadLoad = softManaged ? 0 : hLoad;
-      viable.push({
+      viable.push(buildViableEntry({
         cand,
-        evalRes: boostInfo ? { ...evalRes, boosted: true, boostInfo: boostInfo.reason } : evalRes,
+        evalRes,
         idx,
-        lowTier: evalRes.lowQuota ? 1 : 0,
-        boostTier: boostInfo ? 0 : 1,
-        expiringTier: evalRes.expiring ? 0 : 1,
-        expiringScore: evalRes.expiringScore || 0,
+        boostInfo,
         overflowTier,
         harnessLoad: spreadLoad,
         candLoad: softManaged ? 0 : (byCandidate[key] || 0),
-      });
+      }));
     });
 
     if (viable.length) {
-      // Tier 1: non-low-quota (>=10%) before low-quota (<10%)
-      // Tier 1.5: active reset-card lead window or explicit time-limited boost
-      // Tier 2: expiring-first whitelisted candidates (e.g. Codex nearing reset with >=25% left)
-      // Tier 3: candidates under their global soft cap before those over it (e.g. AGY < 10 stays in order)
-      // Tier 4: spread load across harnesses without a soft cap, then configured priority order
-      viable.sort((a, b) =>
-        (a.lowTier - b.lowTier) ||
-        (a.boostTier - b.boostTier) ||
-        (a.expiringTier - b.expiringTier) ||
-        (b.expiringScore - a.expiringScore) ||
-        (a.overflowTier - b.overflowTier) ||
-        (a.harnessLoad - b.harnessLoad) ||
-        (a.candLoad - b.candLoad) ||
-        (a.idx - b.idx)
-      );
+      viable.sort(compareViableCandidates);
       const best = viable[0];
       return {
         ok: true,
@@ -817,24 +634,44 @@ function createModelRouter({
   function getPoolsStatus() {
     const pools = loadPools();
     const mpStatus = mergedQuotaStatus(null);
+    const curTime = now();
     const out = {};
     for (const [name, list] of Object.entries(pools)) {
-      out[name] = list.map((cand) => ({
+      const items = list.map((cand) => ({
         ...cand,
         ...evaluateCandidate(cand, mpStatus),
+        effectiveRank: null,
       }));
+      const viable = [];
+      items.forEach((item, idx) => {
+        if (!item.healthy) return;
+        const boostInfo = item.lowQuota ? null : getActiveBoostFor(item.harness, name, curTime);
+        if (boostInfo) {
+          item.boosted = true;
+          item.boostInfo = boostInfo.reason;
+        }
+        viable.push(buildViableEntry({ cand: item, evalRes: item, idx, boostInfo }));
+      });
+      viable.sort(compareViableCandidates);
+      viable.forEach((entry, rankIdx) => {
+        items[entry.idx].effectiveRank = rankIdx + 1;
+      });
+      out[name] = items;
     }
     return out;
   }
 
   function getPoolsSummary() {
     const statusMap = getPoolsStatus();
-    return Object.entries(statusMap).map(([name, candidates]) => ({
-      name,
-      total: candidates.length,
-      healthy: candidates.filter((c) => c.healthy).length,
-      primary: candidates[0] ? `${candidates[0].harness}:${candidates[0].model}` : '',
-    }));
+    return Object.entries(statusMap).map(([name, candidates]) => {
+      const primaryCand = candidates.find((c) => c.effectiveRank === 1) || candidates[0];
+      return {
+        name,
+        total: candidates.length,
+        healthy: candidates.filter((c) => c.healthy).length,
+        primary: primaryCand ? `${primaryCand.harness}:${primaryCand.model}` : '',
+      };
+    });
   }
 
   function evaluateToolQuota(harness, model = '') {

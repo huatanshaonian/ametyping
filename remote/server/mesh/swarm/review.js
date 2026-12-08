@@ -10,7 +10,7 @@ const {
   formatAuditWarnings,
 } = require('../helpers');
 
-function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard }) {
+function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode }) {
   const {
     data,
     notify,
@@ -25,7 +25,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     resolveCaller,
   } = ctx;
 
-  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', closeTerminal = false, forceClose = false, fromNodeId, fromMachine, fromSessionId, callerCwd } = {}) {
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, closeTerminal, forceClose = false, fromNodeId, fromMachine, fromSessionId, callerCwd } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
     let proj = resolved.project;
@@ -227,7 +227,27 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       };
     }
 
-    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive）' };
+    if (act === 'handoff') {
+      if (typeof handoffNode !== 'function') return { ok: false, msg: '当前环境未启用标准化交接引擎' };
+      return handoffNode({
+        proj,
+        target,
+        pool,
+        tool,
+        model,
+        machine,
+        alias,
+        boardRefs,
+        note: cleanNote,
+        reason: cleanNote || 'master_handoff',
+        closeTerminal: closeTerminal !== false,
+        forceClose: forceClose === true,
+        auto: false,
+        callerNode,
+      });
+    }
+
+    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive / handoff）' };
   }
 
   async function sendMessage({

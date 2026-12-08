@@ -131,6 +131,9 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 - **热复用短指令纪律**：`mesh_send` 复用节点派发长契约时，`text` 只写短指令，长内容改为指针——计划 `.md` 的路径与章节（如 `plan.md「Phase 3」`）或黑板楼层 `#seq`，由对方自行 `Read` / `mesh_board_read`。**不要把上千字长文直接注入对方终端**：长多行文本粘进 Codex 等 CLI 输入框容易吞掉回车，服务端对 ≥500 字的直发也会自动降级为指向 `#seq` 的门铃。
 - **静默批准结单**：节点处于 `waiting_review` 且验收通过时，直接调用 **`mesh_review(nodeId=..., action="approve")`** 静默结单（不用借道 `mesh_report`）。
 - **打回返工**：发现问题时调用 **`mesh_review(nodeId=..., action="reject", note="具体问题与修改要求")`**，自动切回 `running` 并在黑板发帖唤醒该节点。
+- **额度耗尽 / 换人接力的标准化交接（`handoff`）**：
+  - 绑定了 `pool` 的子节点撞上 5h 限额/429/报错态额度耗尽时，看门狗会自动冷却原模型、按实时余量档位挑充足候选拉起继任节点（`<原别名>-r2`），自动画 `handoff` 边、过户未完成任务与 `verifierNodeId`、并归档关闭旧终端；
+  - 若节点未绑 `pool`、池子已空需换池，或 Master 主动想让新 AI 接盘某个卡住/耗尽的节点并指定必读黑板楼层，**一律调用标准动作**：`mesh_review(action="handoff", nodeId="<旧节点>", pool="fast-coder", boardRefs=[12, 38], note="从 #38 驳回项继续修复")`。服务端会自动继承原契约/工作树/边界、合并 `boardRefs` 并指令继任者先 `mesh_board_read(seqList=[...])` + `git status` 盘点现场后再续做，严禁手工抄契约重派。
 - **手动开启的 Master 精准自报家门**：首次调用 `mesh_workspace` 或 `mesh_spawn` 启动协同项目时，若已知自身会话 ID（例如 Antigravity 上下文中的 `Conversation ID`，格式传 `sessionId: "agy:<Conversation ID>"`），**务必一并传入 `sessionId`**，服务端会 100% 精准把当前会话绑定为项目 Master，后续 Worker 交卷即可自动唤醒你且绝不串台。
 - **算力作业与远端计算规范（Mini-Slurm）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、NUMA、排队数）、`software`（软件基建）与 `computeDirs`（计算分支目录），直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", priority="normal"|"urgent")` 投递到 NAS 中心队列无头执行，跑完自动把结果/报错回传项目看板；**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
 - **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。

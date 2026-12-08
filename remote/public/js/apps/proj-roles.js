@@ -241,6 +241,7 @@ export function createRolesTab({ say }) {
       || healthMap[`${c.harness}/${c.model}`]
       || null;
     const rawStatus = String((hObj && (hObj.status || hObj.state)) || (typeof c.health === 'string' ? c.health : '') || c.status || c.state || 'healthy').toLowerCase();
+    const quotaLevel = String((hObj && hObj.quotaLevel) || c.quotaLevel || '').toLowerCase();
     const rem = (hObj && (hObj.magpieInfo ?? hObj.remaining ?? hObj.magpieRemaining ?? hObj.quotaRemaining ?? hObj.balance))
       ?? c.magpieInfo ?? c.remaining ?? c.magpieRemaining ?? c.quotaRemaining;
     const resetAt = (hObj && (hObj.resetAt ?? hObj.cooldownUntil)) ?? c.resetAt ?? c.cooldownUntil;
@@ -252,14 +253,27 @@ export function createRolesTab({ say }) {
     }
     if (rawStatus === 'exhausted' || rawStatus === 'depleted') {
       const remStr = rem != null && rem !== '' ? ` · ${rem}` : '';
-      return { cls: 'warn', label: `耗尽${remStr}`, isCooldown: true, title: reason };
+      return { cls: 'bad', label: `耗尽${remStr}`, isCooldown: true, title: reason };
     }
-    if (rawStatus === 'low_quota' || rawStatus === 'low' || rawStatus === 'warn') {
+    if (rawStatus === 'low_quota' || rawStatus === 'low' || quotaLevel === 'low') {
       const remStr = rem != null && rem !== '' ? ` (${rem})` : '';
-      return { cls: 'warn', label: `低额度${remStr}`, isCooldown: false, title: reason };
+      return { cls: 'bad', label: `告急${remStr}`, isCooldown: false, title: reason };
+    }
+    if (quotaLevel === 'caution' || rawStatus === 'warn') {
+      const remStr = rem != null && rem !== '' ? ` (${rem})` : '';
+      return { cls: 'warn', label: `偏低${remStr}`, isCooldown: false, title: reason };
+    }
+    if (quotaLevel === 'moderate') {
+      const remStr = rem != null && rem !== '' ? ` (${rem})` : '';
+      return { cls: 'warn', label: `中等${remStr}`, isCooldown: false, title: reason };
+    }
+    if (rawStatus === 'expiring_priority') {
+      const remStr = rem != null && rem !== '' ? ` (${rem})` : '';
+      return { cls: 'ok', label: `临近优先${remStr}`, isCooldown: false, title: reason };
     }
     const remStr = rem != null && rem !== '' ? ` (${rem})` : '';
-    return { cls: 'ok', label: `健康${remStr}`, isCooldown: false, title: reason };
+    const prefix = quotaLevel === 'ample' ? '充足' : '健康';
+    return { cls: 'ok', label: `${prefix}${remStr}`, isCooldown: false, title: reason };
   }
 
   function serializePools() {
@@ -372,8 +386,17 @@ export function createRolesTab({ say }) {
 
     const cards = poolNames.map((poolName) => {
       const list = poolsMap[poolName] || [];
+      const primaryCand = list.find((c) => c.effectiveRank === 1) || null;
       const rows = list.map((c, idx) => {
         const hp = candidateHealth(c);
+        const effRank = Number.isFinite(c.effectiveRank) ? c.effectiveRank : null;
+        const rankBadge = effRank !== null
+          ? h('span', {
+              class: 'pm-pool-rank' + (effRank === 1 ? ' top' : ''),
+              title: '按实时余量档位计算后的实际选用次序（充足 ≥50% 优先于中等/偏低/告急）',
+              text: `实排 #${effRank}`,
+            })
+          : h('span', { class: 'pm-pool-rank skip', title: '当前冷却或额度耗尽，路由将自动跳过', text: '跳过' });
         const harnessIn = h('input', {
           class: 'field pm-pool-field pm-pool-harness',
           type: 'text',
@@ -405,8 +428,9 @@ export function createRolesTab({ say }) {
           oninput: (e) => { c.quirks = e.target.value; poolsDirty = true; },
         });
 
-        return h('div', { class: 'pm-pool-row' },
-          h('span', { class: 'pm-pool-idx', text: `#${idx + 1}` }),
+        return h('div', { class: 'pm-pool-row' + (effRank === 1 ? ' is-primary' : '') },
+          h('span', { class: 'pm-pool-idx', title: '静态配置顺序', text: `#${idx + 1}` }),
+          rankBadge,
           h('span', { class: 'pm-pool-health', title: hp.title || '' },
             h('span', { class: `pm-health-dot ${hp.cls}` }),
             h('span', { text: hp.label })
@@ -474,6 +498,9 @@ export function createRolesTab({ say }) {
         h('div', { class: 'pm-pool-head' },
           h('b', { text: poolName }),
           h('span', { class: 'pm-role-badge pool', text: `${list.length} 个候选` }),
+          primaryCand
+            ? h('span', { class: 'pm-pool-primary', text: `当前首选：${primaryCand.harness}:${primaryCand.model}` })
+            : h('span', { class: 'pm-pool-primary none', text: '当前无可用候选' }),
           h('button', {
             class: 'btn',
             type: 'button',
