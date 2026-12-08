@@ -1,0 +1,197 @@
+// AmeMesh topology T0 relay: per-instance pending agent actions, agent control relay,
+// marks-group sync and live session lookup.
+'use strict';
+const crypto = require('crypto');
+const { cleanStr } = require('../helpers');
+
+function createTopologyRelay(ctx) {
+  const {
+    machines,
+    store,
+    marks,
+    dispatchControl,
+  } = ctx;
+
+  const pendingActions = new Map(); // rid -> { machine, resolve, timer }
+
+  const NODE_ID_RE = /^node_[a-zA-Z0-9_-]{4,40}$/;
+
+  function closeNodeForMachine(machineName, nodeId, role = '') {
+    if (role === 'master') {
+      return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全保护：禁止关闭主控会话终端' });
+    }
+    if (typeof nodeId !== 'string' || !NODE_ID_RE.test(nodeId)) {
+      return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' });
+    }
+    if (machines && typeof machines.closeNodeForMachine === 'function') {
+      return machines.closeNodeForMachine(machineName, nodeId, role);
+    }
+    if (typeof dispatchControl === 'function') {
+      const id = 'mcn-' + crypto.randomBytes(8).toString('hex');
+      return Promise.resolve(dispatchControl(machineName, { t: 'mesh-close-node', id, nodeId })).then((r) => ({
+        ok: !!(r && r.ok),
+        closed: Boolean(r && r.closed),
+        count: +(r && r.count) || 0,
+        detail: cleanStr((r && (r.detail || r.msg)) || '', 200),
+      }));
+    }
+    const m = machines && machines.get(machineName);
+    if (!m || !m.online || !m.sockets || !m.sockets.size) {
+      return Promise.resolve({ ok: false, closed: false, count: 0, detail: `机器「${machineName}」不在线` });
+    }
+    const sock = [...m.sockets].reverse().find((s) => s.readyState === 1 && s.remoteControlAllowed === true);
+    if (!sock) {
+      return Promise.resolve({ ok: false, closed: false, count: 0, detail: `机器「${machineName}」未开启远程控制` });
+    }
+    const id = 'mesh-close-' + crypto.randomBytes(8).toString('hex');
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pendingActions.delete(id)) resolve({ ok: false, closed: false, count: 0, detail: '机器响应超时' });
+      }, 12000);
+      if (timer.unref) timer.unref();
+      pendingActions.set(id, { machine: machineName, resolve, timer });
+      try {
+        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId }));
+      } catch {
+        clearTimeout(timer);
+        pendingActions.delete(id);
+        resolve({ ok: false, closed: false, count: 0, detail: '发送关闭终端指令失败' });
+      }
+    });
+  }
+
+  function sendToAgent(machineName, payload) {
+    if (typeof dispatchControl === 'function') return dispatchControl(machineName, payload);
+    const m = machines && machines.get(machineName);
+    if (!m || !m.online || !m.sockets || !m.sockets.size) {
+      return Promise.resolve({ ok: false, msg: `机器「${machineName}」不在线` });
+    }
+    const sock = [...m.sockets].reverse().find((s) => s.readyState === 1 && s.remoteControlAllowed === true);
+    if (!sock) return Promise.resolve({ ok: false, msg: `机器「${machineName}」未开启远程控制` });
+    const rid = 'mesh-' + crypto.randomBytes(10).toString('hex');
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pendingActions.delete(rid)) resolve({ ok: false, msg: '机器响应超时' });
+      }, 20000);
+      if (timer.unref) timer.unref();
+      pendingActions.set(rid, { machine: machineName, resolve, timer });
+      try {
+        sock.send(JSON.stringify({ ...payload, rid }));
+      } catch {
+        clearTimeout(timer);
+        pendingActions.delete(rid);
+        resolve({ ok: false, msg: '发送控制指令失败' });
+      }
+    });
+  }
+
+  function fromAgentResult(machineName, d) {
+    const key = d && (typeof d.rid === 'string' ? d.rid : (d.t === 'mesh-close-node-res' && typeof d.id === 'string' ? d.id : ''));
+    if (!key || !key.startsWith('mesh-')) return false;
+    const p = pendingActions.get(key);
+    if (!p || p.machine !== machineName) return true;
+    clearTimeout(p.timer);
+    pendingActions.delete(key);
+    if (d.t === 'mesh-close-node-res') {
+      p.resolve({
+        ok: true,
+        closed: !!d.closed,
+        count: +d.count || 0,
+        detail: cleanStr(d.detail, 200),
+      });
+      return true;
+    }
+    const res = { ok: !!d.ok, msg: cleanStr(d.msg, 200) };
+    if (d.busy === true) res.busy = true;
+    if (d.worktreePath !== undefined) res.worktreePath = cleanStr(String(d.worktreePath || ''), 500);
+    if (d.worktreeBranch !== undefined) res.worktreeBranch = cleanStr(String(d.worktreeBranch || ''), 120);
+    if (d.worktreeParentRepo !== undefined) res.worktreeParentRepo = cleanStr(String(d.worktreeParentRepo || ''), 500);
+    if (d.dirty !== undefined) res.dirty = !!d.dirty;
+    if (d.unmergedCommits !== undefined) res.unmergedCommits = +d.unmergedCommits || 0;
+    if (d.summary !== undefined) res.summary = cleanStr(String(d.summary || ''), 1000);
+    if (d.gitBaseline && typeof d.gitBaseline === 'object' && d.gitBaseline.isGit) {
+      const files = Array.isArray(d.gitBaseline.changedFiles)
+        ? d.gitBaseline.changedFiles.map((x) => cleanStr(String(x || ''), 300)).filter(Boolean).slice(0, 200)
+        : [];
+      const fp = {};
+      if (d.gitBaseline.fingerprints && typeof d.gitBaseline.fingerprints === 'object') {
+        for (const f of files) {
+          const v = d.gitBaseline.fingerprints[f];
+          if (typeof v === 'string' && v.length <= 64) fp[f] = v;
+        }
+      }
+      const headSha = typeof d.gitBaseline.headSha === 'string' && /^[0-9a-f]{40}$/i.test(d.gitBaseline.headSha)
+        ? d.gitBaseline.headSha
+        : '';
+      res.gitBaseline = {
+        checked: true,
+        isGit: true,
+        changedFiles: files,
+        fingerprints: fp,
+        ...(headSha ? { headSha } : {}),
+      };
+    }
+    p.resolve(res);
+    return true;
+  }
+
+  function syncMarksGroup(proj) {
+    if (!marks) return;
+    const allGroups = marks.get().groups || [];
+    let grp = proj.groupId ? allGroups.find((g) => g.id === proj.groupId) : null;
+    if (!grp) {
+      grp = allGroups.find((g) => g.name === proj.name);
+      if (!grp) {
+        const r = marks.group({ op: 'add', name: proj.name });
+        if (r && r.ok && r.group) grp = r.group;
+      }
+      if (grp) proj.groupId = grp.id;
+    } else if (grp.name !== proj.name) {
+      marks.group({ op: 'rename', id: grp.id, name: proj.name });
+    }
+    if (!proj.groupId) return;
+    for (const n of proj.nodes || []) {
+      if (n.sessionId && n.machine) {
+        const key = `${n.machine}|${n.sessionId}`;
+        marks.set({ key, group: proj.groupId, ...(n.role === 'master' ? { pinned: true } : {}) });
+      }
+    }
+  }
+
+  function liveSessionOf(machineName, sessionId) {
+    if (!machineName || !sessionId) return null;
+    const m = machines && machines.get(machineName);
+    const live = m && m.sessions && m.sessions.get(sessionId);
+    if (live) {
+      const lastLine = [...(live.lines || [])].reverse().find((l) => l && l.text);
+      const asking = (live.perms && live.perms.length > 0) || (live.state === 'waiting' && lastLine && /需要确认|等待权限/.test(lastLine.text));
+      return {
+        online: !!m.online,
+        state: live.state || 'idle',
+        asking,
+        label: live.label || '',
+        model: live.model || '',
+        lastAct: lastLine ? lastLine.text : '',
+        last: live.last || 0,
+        via: live.via || 'off',
+      };
+    }
+    const saved = store && store.sessions && (store.sessions()[machineName] || []).find((x) => x.id === sessionId);
+    if (saved) {
+      return {
+        online: !!(m && m.online),
+        state: 'history',
+        asking: false,
+        label: saved.title || saved.project || '',
+        lastAct: '（会话已关闭，可唤醒续聊）',
+        last: saved.last || 0,
+        via: 'resume',
+      };
+    }
+    return null;
+  }
+
+  return { closeNodeForMachine, sendToAgent, fromAgentResult, syncMarksGroup, liveSessionOf };
+}
+
+module.exports = { createTopologyRelay };

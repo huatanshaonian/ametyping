@@ -1,0 +1,410 @@
+// AmeMesh topology T3 views: available folders, mission summaries, scoped node views and workspace configuration.
+'use strict';
+const {
+  NOISE_CWD_RE,
+  cleanStr,
+  normFolderPath,
+  shortSidLabel,
+  summarizeSnapshot,
+  summarizeCatalogItem,
+} = require('../helpers');
+
+function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject, enrichProject, saveProject, unboundMasterWarning, bindConflictMessage, ensureMasterSessionBind, resolveCaller }) {
+  const {
+    data,
+    store,
+    fsCatalog,
+    board,
+    roleStore,
+    modelRouter,
+    save,
+  } = ctx;
+
+  function missionSummary(mission) {
+    const master = (mission.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
+    const live = master && liveSessionOf(master.machine, master.sessionId);
+    const tasks = mission.tasks || [];
+    let summary = cleanStr(mission.completedSummary, 200);
+    while (Buffer.byteLength(summary, 'utf8') > 400) summary = summary.slice(0, -1);
+    return {
+      id: mission.id,
+      name: mission.name,
+      mentionAlias: mission.mentionAlias || '',
+      mentionToken: `@${mission.id}`,
+      status: mission.status || (mission.watchdogPaused ? 'paused' : 'active'),
+      subMaster: master ? { id: master.id, alias: master.alias || '', machine: master.machine || '',
+        liveState: live ? live.state : (master.sessionId ? 'offline' : 'spawning') } : null,
+      taskDone: tasks.filter((t) => t && t.status === 'done').length,
+      taskTotal: tasks.length,
+      openDecisionCount: (mission.decisions || []).filter((d) => d && d.status === 'open').length,
+      completedSummary: summary,
+      updatedAt: mission.updatedAt || 0,
+    };
+  }
+
+  function compactMissions(missions) {
+    const rows = missions.map(missionSummary);
+    // Keep identity fields and all rows. Trim summaries first, then display strings only if
+    // unusually long metadata itself would otherwise exceed the 10-mission status budget.
+    if (rows.length > 10) return rows;
+    const size = () => Buffer.byteLength(JSON.stringify(rows), 'utf8');
+    const fields = [
+      (row) => [row, 'completedSummary'],
+      (row) => [row.subMaster, 'alias'],
+      (row) => [row, 'mentionAlias'],
+      (row) => [row.subMaster, 'machine'],
+      (row) => [row, 'name'],
+    ];
+    for (const pick of fields) {
+      while (size() > 8192) {
+        let changed = false;
+        for (const row of rows) {
+          const [obj, key] = pick(row);
+          if (!obj || !obj[key]) continue;
+          const chars = Array.from(obj[key]);
+          if (key === 'name') {
+            if (chars.length <= 8) continue;
+            chars.splice(chars.length - 2, 1);
+          } else {
+            chars.pop();
+          }
+          obj[key] = chars.join('');
+          changed = true;
+          if (size() <= 8192) break;
+        }
+        if (!changed) break;
+      }
+      if (size() <= 8192) break;
+    }
+    return rows;
+  }
+
+  function collectAvailableFolders(includeTree = false) {
+    const out = [];
+    const seen = new Set();
+    const addKey = (m, p) => `${m}|${normFolderPath(p)}`;
+
+    if (fsCatalog) {
+      for (const item of fsCatalog.list()) {
+        if (!item || !item.machine || !item.path) continue;
+        const k = addKey(item.machine, item.path);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(summarizeCatalogItem(item, includeTree));
+      }
+    }
+
+    for (const p of data.projects) {
+      for (const w of p.workspaces || []) {
+        if (!w || !w.machine || !w.path) continue;
+        const k = addKey(w.machine, w.path);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({
+          key: k,
+          machine: w.machine,
+          path: w.path,
+          tag: w.tag || '',
+          userNote: '',
+          aiNote: '',
+          source: 'project_workspace',
+          projectId: p.id,
+          projectName: p.name,
+          snapshot: null,
+        });
+      }
+    }
+
+    if (store && typeof store.sessions === 'function') {
+      const allByMachine = store.sessions() || {};
+      for (const [mName, list] of Object.entries(allByMachine)) {
+        if (!Array.isArray(list)) continue;
+        let added = 0;
+        const sorted = [...list].sort((a, b) => (b.last || 0) - (a.last || 0));
+        for (const s of sorted) {
+          if (added >= 15) break;
+          const rawCwd = s && (s.cwd || (store.info && store.info(mName, s.id)?.cwd));
+          if (!rawCwd || typeof rawCwd !== 'string') continue;
+          const normSlash = rawCwd.replace(/\\/g, '/').replace(/\/$/, '');
+          if (NOISE_CWD_RE.test(normSlash)) continue;
+          const k = addKey(mName, rawCwd);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          added++;
+          out.push({
+            key: k,
+            machine: mName,
+            path: rawCwd,
+            tag: '',
+            userNote: '',
+            aiNote: '',
+            source: 'recent_session',
+            lastUsedAt: s.last || 0,
+            snapshot: null,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false }) {
+    let { project: proj, node: selfNode, isCrossProject } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd });
+    let masterBound = false;
+    // Never bind a Master from a cross-project caller; it must stay unresolved (self: null).
+    if (proj && !selfNode && sessionId && !isCrossProject) {
+      const bindRes = ensureMasterSessionBind(proj, { machine, sessionId, callerCwd, callerNodeId: nodeId });
+      if (bindRes.bound && bindRes.node) {
+        selfNode = bindRes.node;
+        masterBound = true;
+      }
+    }
+    const roleCatalog = roleStore.catalog();
+    const pools = modelRouter.getPoolsSummary();
+    const machList = ctx.machinesSummary();
+    if (!proj) {
+      const inferred = inferParentProject(machine, callerCwd);
+      return {
+        ok: true,
+        project: null,
+        self: null,
+        callerCwd: callerCwd || '',
+        ...(inferred ? {
+          suggestedParent: {
+            id: inferred.parent.id,
+            name: inferred.parent.name,
+            matchedPath: inferred.workspace.path,
+            mode: inferred.workspace.mode,
+          },
+        } : {}),
+        projects: data.projects.map((p) => {
+          const par = parentOf(p);
+          return {
+            id: p.id,
+            name: p.name,
+            status: p.status || (p.watchdogPaused ? 'paused' : 'active'),
+            parentId: par ? par.id : '',
+            parentName: par ? par.name : '',
+            workspacesCount: (p.workspaces || []).length,
+            nodesCount: (p.nodes || []).length,
+            workspacesLocked: !!p.workspacesLocked,
+            workspaces: (p.workspaces || []).map((w) => ({ machine: w.machine, path: w.path, mode: w.mode })),
+          };
+        }),
+        roleCatalog,
+        pools,
+        availableFolders: collectAvailableFolders(!!includeTree),
+        machines: machList,
+      };
+    }
+    const enriched = enrichProject(proj);
+    const projectView = includeTree
+      ? enriched
+      : { ...enriched, workspaces: (enriched.workspaces || []).map((w) => ({ ...w, snapshot: summarizeSnapshot(w.snapshot, false) })) };
+    const parent = parentOf(proj);
+    if (parent) {
+      const parentMaster = (parent.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
+      const parentLive = parentMaster && liveSessionOf(parentMaster.machine, parentMaster.sessionId);
+      const subMaster = (proj.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
+      projectView.parentSummary = {
+        id: parent.id, name: parent.name,
+        hasBoundMaster: Boolean(parentMaster && parentMaster.sessionId),
+        masterLiveState: parentLive ? parentLive.state : (parentMaster ? (parentMaster.sessionId ? 'offline' : 'spawning') : ''),
+        parentBoardSeq: board.latestSeq(parent.id),
+        parentLastReadSeq: (subMaster && subMaster.parentLastReadSeq) || 0,
+      };
+      projectView.siblings = data.projects.filter((p) => p.parentId === parent.id && p.id !== proj.id)
+        .map((p) => ({ id: p.id, name: p.name, mentionAlias: p.mentionAlias || '',
+          mentionToken: `@${p.id}`, status: p.status || (p.watchdogPaused ? 'paused' : 'active') }));
+    } else {
+      projectView.missions = compactMissions(data.projects.filter((p) => p.parentId === proj.id));
+    }
+    const warning = unboundMasterWarning(proj);
+    return {
+      ok: true,
+      project: projectView,
+      self: selfNode ? projectView.nodes.find((n) => n.id === selfNode.id) : null,
+      ...(masterBound ? { masterBound: true } : {}),
+      ...(warning ? { warning } : {}),
+      roleCatalog,
+      pools,
+      machines: machList,
+    };
+  }
+
+  function configureWorkspaces({
+    projectId,
+    projectName,
+    parentId,
+    workspaces,
+    deliveryGate,
+    maxAutoJudge,
+    lock = true,
+    userApproved = false,
+    reason = '',
+    fromNodeId,
+    fromMachine,
+    fromSessionId,
+    callerCwd,
+    _origin = '',
+  } = {}) {
+    const isUiOrigin = _origin === 'ui';
+    const resolved = resolveCaller({
+      projectId,
+      nodeId: fromNodeId,
+      machine: fromMachine,
+      sessionId: fromSessionId,
+      callerCwd,
+    });
+    if (resolved.node && resolved.node.role !== 'master') {
+      return { ok: false, msg: '仅 Master 主控节点有权配置项目工作区安全围栏' };
+    }
+    // 1a: a caller already owning a node in another active project must not touch this one at all.
+    if (resolved.isCrossProject) {
+      const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+      return {
+        ok: false,
+        crossProject: true,
+        msg: `跨项目身份串台已拦截：当前会话归属「${fromName}」，不能配置目标项目 ${resolved.project.id} 的工作区围栏；请核对 projectId，或改用目标项目自身的 Master 会话。`,
+      };
+    }
+    let proj = resolved.project || (projectId ? data.projects.find((x) => x.id === projectId) : null);
+    if (!proj) {
+      let resolvedParentId = typeof parentId === 'string' ? parentId : '';
+      if (parentId === undefined) {
+        const probeMachine = fromMachine || (Array.isArray(workspaces) && workspaces[0] && workspaces[0].machine) || '';
+        const probePath = callerCwd || (Array.isArray(workspaces) && workspaces[0] && workspaces[0].path) || '';
+        const inferred = inferParentProject(probeMachine, probePath);
+        if (inferred) resolvedParentId = inferred.parent.id;
+      }
+      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`, parentId: resolvedParentId });
+      if (!r.ok) return r;
+      proj = data.projects.find((x) => x.id === r.project.id);
+    } else if (typeof parentId === 'string') {
+      saveProject({ id: proj.id, parentId });
+    }
+    if (!proj) return { ok: false, msg: '找不到所属项目' };
+
+    const activeMasterBound = (proj.nodes || []).some((n) => n && !n.archived && n.role === 'master' && Boolean(n.sessionId));
+    if (!isUiOrigin && fromSessionId && !resolved.node && activeMasterBound
+      && Array.isArray(workspaces) && workspaces.length) {
+      return {
+        ok: false,
+        unregistered: true,
+        msg: `未登记会话（${shortSidLabel(fromSessionId)}）无权改动已绑定 Master 的项目 ${proj.id} 的安全围栏；请先补绑：mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID>")，或改用 UI 操作。`,
+      };
+    }
+
+    // Allow pure Master late-binding (projectId + sessionId without modifying workspaces) even when locked.
+    if ((!Array.isArray(workspaces) || !workspaces.length) && fromMachine && fromSessionId) {
+      const bindRes = ensureMasterSessionBind(proj, {
+        machine: fromMachine,
+        sessionId: fromSessionId,
+        callerCwd,
+        callerNodeId: fromNodeId,
+      });
+      if (bindRes.bound && bindRes.node) {
+        return {
+          ok: true,
+          masterBound: true,
+          self: enrichProject(proj).nodes.find((n) => n.id === bindRes.node.id) || bindRes.node,
+          workspaces: proj.workspaces,
+          workspacesLocked: proj.workspacesLocked,
+          project: enrichProject(proj),
+          msg: `已补绑 Master 主控会话（${bindRes.sessionId}），未改动安全围栏`,
+        };
+      }
+      const bindFailMsg = bindConflictMessage(bindRes, proj, fromSessionId);
+      if (bindFailMsg) {
+        return { ok: false, masterBound: false, ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}), msg: bindFailMsg };
+      }
+    }
+
+    if (proj.workspacesLocked === true && userApproved !== true) {
+      return {
+        ok: false,
+        locked: true,
+        msg: '项目工作区安全围栏已锁定（workspacesLocked=true）。除非获得用户明确授意并传入 userApproved=true 与 reason，否则禁止改动或扩权。',
+      };
+    }
+
+    if (!Array.isArray(workspaces) || !workspaces.length) {
+      return { ok: false, msg: 'workspaces 不能为空数组，请提供至少一个 { machine, path, mode } 规则' };
+    }
+    const cleaned = workspaces
+      .filter((w) => w && typeof w.machine === 'string' && typeof w.path === 'string' && w.machine.trim() && w.path.trim())
+      .slice(0, 40)
+      .map((w) => ({
+        machine: cleanStr(w.machine, 60),
+        path: cleanStr(w.path, 500),
+        mode: w.mode === 'ro' ? 'ro' : 'rw',
+        tag: cleanStr(w.tag, 40),
+      }));
+    if (!cleaned.length) {
+      return { ok: false, msg: 'workspaces 中没有有效的 { machine, path } 条目' };
+    }
+
+    let masterNode = resolved.node;
+    let masterBound = false;
+    if (!masterNode && fromMachine && fromSessionId) {
+      const bindRes = ensureMasterSessionBind(proj, {
+        machine: fromMachine,
+        sessionId: fromSessionId,
+        callerCwd,
+        callerNodeId: fromNodeId,
+      });
+      if (bindRes.node) {
+        masterNode = bindRes.node;
+        masterBound = bindRes.bound;
+      } else {
+        const bindFailMsg = bindConflictMessage(bindRes, proj, fromSessionId);
+        if (bindFailMsg) {
+          return { ok: false, masterBound: false, ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}), msg: bindFailMsg };
+        }
+      }
+    }
+
+    const wasLocked = proj.workspacesLocked === true;
+    const normGate = typeof deliveryGate === 'string' ? deliveryGate.trim().toUpperCase() : '';
+    if (['L1', 'L2', 'L3'].includes(normGate)) {
+      proj.deliveryGate = normGate;
+      proj.autoJudgeCount = 0;
+      proj.autoJudgeDone = false;
+    }
+    if (Number.isFinite(Number(maxAutoJudge)) && Number(maxAutoJudge) >= 1) {
+      proj.maxAutoJudge = Math.min(20, Math.trunc(Number(maxAutoJudge)));
+    }
+    proj.workspaces = cleaned;
+    proj.workspacesLocked = lock !== false;
+    proj.updatedAt = Date.now();
+
+    const fenceList = cleaned.map((w) => `${w.machine}:${w.path} (${w.mode})`).join('；');
+    const cleanReason = cleanStr(reason, 200);
+    const noteText = wasLocked
+      ? `[安全围栏已按用户授意更新并${proj.workspacesLocked ? '重新锁定' : '解锁'}] 原因：${cleanReason || '用户明确授意'}\n允许范围：${fenceList}`
+      : `[项目安全围栏已由 Master 初始化并${proj.workspacesLocked ? '锁定' : '暂未锁定'}]\n允许范围：${fenceList}`;
+    board.append(proj.id, {
+      channel: 'main',
+      kind: wasLocked ? 'control' : 'brief',
+      agent: (masterNode && (masterNode.alias || masterNode.id)) || 'Master',
+      nodeId: masterNode ? masterNode.id : '',
+      text: noteText,
+      control: wasLocked ? { op: 'workspaces_update', locked: proj.workspacesLocked, reason: cleanReason } : undefined,
+    });
+    save();
+    const warning = unboundMasterWarning(proj);
+    return {
+      ok: true,
+      ...(masterBound ? { masterBound: true } : {}),
+      ...(warning ? { warning } : {}),
+      workspaces: proj.workspaces,
+      workspacesLocked: proj.workspacesLocked,
+      project: enrichProject(proj),
+      msg: proj.workspacesLocked ? '安全围栏已配置并锁定（后续除非用户明确授意，不再允许改动）' : '安全围栏已配置',
+    };
+  }
+
+  return { collectAvailableFolders, scopedViewFor, configureWorkspaces };
+}
+
+module.exports = { createTopologyViews };

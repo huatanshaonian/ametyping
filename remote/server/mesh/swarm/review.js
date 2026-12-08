@@ -1,0 +1,469 @@
+// AmeMesh Swarm review & messaging: node review/approval, peer messages and result reports.
+'use strict';
+const { formatWakePrompt } = require('../../mesh-board');
+const { archiveGate } = require('../federation');
+const {
+  cleanStr,
+  formatEnvelope,
+  mentionTokenOf,
+  evaluateGitAudit,
+  formatAuditWarnings,
+} = require('../helpers');
+
+function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard }) {
+  const {
+    data,
+    notify,
+    save,
+    recordEvent,
+    board,
+    sendToAgent,
+    closeNodeForMachine,
+    liveSessionOf,
+    enrichProject,
+    findBySession,
+    resolveCaller,
+  } = ctx;
+
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', closeTerminal = false, forceClose = false, fromNodeId, fromMachine, fromSessionId, callerCwd } = {}) {
+    const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
+    const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
+    let proj = resolved.project;
+    if (!proj && nodeId) {
+      for (const p of data.projects) {
+        if ((p.nodes || []).some((n) => n.id === nodeId || n.alias === nodeId)) { proj = p; break; }
+      }
+    }
+    if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
+    const target = (proj.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId);
+    if (!target) return { ok: false, msg: '找不到目标节点：' + String(nodeId || '') };
+    const cleanNote = cleanStr(note, 2000);
+    const act = String(action || 'approve').trim().toLowerCase();
+    const callerNode = (resolved && resolved.node) || null;
+    const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== target.id) || null;
+
+    if (act === 'approve') {
+      target.reviewStatus = 'done';
+      target.rejectCount = 0;
+      target.watchdogAlert = null;
+      if (cleanNote) target.lastAct = '已批准结单：' + cleanNote.slice(0, 120);
+      target.updatedAt = Date.now();
+      let masterNotified = false;
+      if (callerNode && callerNode.role === 'verifier' && masterNode) {
+        await postBoard({
+          projectId: proj.id,
+          fromNodeId: callerNode.id,
+          text: `${mentionTokenOf(masterNode)} [验收通过] 节点「${target.alias || target.id}」已通过 ${callerNode.alias || callerNode.id} 复核结单${cleanNote ? '：' + cleanNote : ''}。`,
+        });
+        masterNotified = true;
+      }
+      save();
+      return {
+        ok: true,
+        projectId: proj.id,
+        action: 'approve',
+        masterNotified,
+        node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: !!target.archived },
+        msg: `已批准节点「${target.alias || target.id}」结单${masterNotified ? '并通知主控' : ''}`,
+      };
+    }
+
+    if (act === 'archive') {
+      if (closeTerminal === true) {
+        const blocked = archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose);
+        if (blocked) return blocked;
+      }
+      target.reviewStatus = 'done';
+      target.archived = true;
+      target.autoResumeClosed = false;
+      target.watchdogAlert = null;
+      let terminalClosed = false;
+      let closeMsg = '';
+      const manualHint = '（终端未能自动关闭，请手动关闭窗口）';
+      if (closeTerminal === true) {
+        if (target.role === 'master') {
+          closeMsg = '（安全保护：禁止关闭主控会话终端）';
+          target.terminalCloseFailed = false;
+        } else {
+          let exitClosed = false;
+          let nodeKilled = false;
+          if (target.sessionId && target.machine) {
+            const live = liveSessionOf(target.machine, target.sessionId);
+            if (live && live.online && live.state !== 'history' && live.state !== 'ended') {
+              const exitRes = await sendToAgent(target.machine, { t: 'send', id: target.sessionId, text: '/exit' });
+              exitClosed = Boolean(exitRes && exitRes.ok);
+            }
+          }
+          if (target.machine && typeof closeNodeForMachine === 'function') {
+            const killRes = await closeNodeForMachine(target.machine, target.id, target.role);
+            nodeKilled = Boolean(killRes && killRes.closed);
+          }
+          terminalClosed = exitClosed || nodeKilled;
+          target.terminalCloseFailed = !terminalClosed;
+          if (terminalClosed) {
+            closeMsg = exitClosed && nodeKilled
+              ? '，已发送 /exit 并清理节点终端进程'
+              : (nodeKilled ? '，已按节点标识关闭终端进程' : '，已发送 /exit 优雅退出会话');
+          } else {
+            closeMsg = manualHint;
+          }
+        }
+      } else {
+        target.terminalCloseFailed = false;
+      }
+      if (closeTerminal === true && target.role !== 'master' && !terminalClosed) {
+        target.lastAct = cleanNote
+          ? `已归档退役：${cleanNote.slice(0, 120)}${manualHint}`
+          : `已归档退役（保留拓扑痕迹）${manualHint}`;
+      } else {
+        target.lastAct = cleanNote
+          ? `已归档退役：${cleanNote.slice(0, 120)}${terminalClosed ? '（已退出会话）' : ''}`
+          : `已归档退役（保留拓扑痕迹${terminalClosed ? '，已退出会话' : ''}）`;
+      }
+      target.updatedAt = Date.now();
+      save();
+      const allNonMasterArchived = (proj.nodes || []).every((n) => !n || n.role === 'master' || n.archived);
+      if (typeof ctx.onProjectArchived === 'function' && proj.status !== 'completed' && allNonMasterArchived) {
+        try {
+          const entries = (board && typeof board.read === 'function' ? board.read(proj.id, { since: 0, limit: 200 }).entries : null) || [];
+          Promise.resolve(ctx.onProjectArchived(proj, entries)).catch(() => {});
+        } catch {}
+      }
+      return {
+        ok: true,
+        projectId: proj.id,
+        action: 'archive',
+        terminalClosed,
+        node: {
+          id: target.id,
+          alias: target.alias,
+          reviewStatus: target.reviewStatus,
+          archived: true,
+          terminalCloseFailed: Boolean(target.terminalCloseFailed),
+        },
+        msg: `节点「${target.alias || target.id}」已归档退役${closeMsg}`,
+      };
+    }
+
+    if (act === 'reject') {
+      target.rejectCount = (target.rejectCount || 0) + 1;
+      proj.totalRejects = (proj.totalRejects || 0) + 1;
+      const maxRejects = Number.isFinite(Number(target.maxRejects)) && Number(target.maxRejects) > 0 ? Number(target.maxRejects) : 3;
+      const fromId = callerNode ? callerNode.id : (masterNode ? masterNode.id : null);
+
+      if (target.rejectCount > maxRejects) {
+        target.reviewStatus = 'blocked';
+        target.watchdogAlert = null;
+        target.lastAct = `迭代打回已达上限 (${target.rejectCount}/${maxRejects})，等待主控介入`;
+        target.updatedAt = Date.now();
+        recordEvent(proj, {
+          source: 'watchdog',
+          kind: 'ITERATIVE_CIRCUIT_BREAK',
+          machine: target.machine,
+          nodeId: target.id,
+          summary: `节点「${target.alias || target.id}」连续返工第 ${target.rejectCount} 次（上限 ${maxRejects} 次），已触发迭代熔断`,
+          payload: { rejectCount: target.rejectCount, maxRejects, note: cleanNote.slice(0, 200) },
+        });
+        const masterMention = masterNode ? `${mentionTokenOf(masterNode)} ` : '@master ';
+        const postRes = await postBoard({
+          projectId: proj.id,
+          fromNodeId: fromId,
+          text: `${masterMention}[迭代熔断] 节点「${target.alias || target.id}」已连续返工 ${target.rejectCount} 次（上限 ${maxRejects} 次），已暂停自动打回并置为 blocked，请主控介入拍板${cleanNote ? '：' + cleanNote : ''}。`,
+        });
+        if (typeof notify === 'function') {
+          Promise.resolve(notify({
+            title: `迭代熔断 · ${proj.name}`,
+            body: `节点 ${target.alias || target.id} 已连续返工 ${target.rejectCount} 次（上限 ${maxRejects}），需要主控介入`,
+            tag: `iter-break-${target.id}`,
+            url: `/#proj=${proj.id}`,
+          })).catch(() => {});
+        }
+        save();
+        return {
+          ok: true,
+          projectId: proj.id,
+          action: 'reject',
+          circuitBroken: true,
+          rejectCount: target.rejectCount,
+          maxRejects,
+          node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: !!target.archived, rejectCount: target.rejectCount },
+          ...(postRes && postRes.entry ? { boardSeq: postRes.entry.seq, deliveries: postRes.deliveries } : {}),
+          msg: `节点「${target.alias || target.id}」返工次数已超上限 (${target.rejectCount}/${maxRejects})，已触发迭代熔断并通知主控`,
+        };
+      }
+
+      target.reviewStatus = 'running';
+      target.archived = false;
+      target.terminalCloseFailed = false;
+      target.watchdogAlert = null;
+      target.updatedAt = Date.now();
+      recordEvent(proj, {
+        source: 'watchdog',
+        kind: 'ITERATIVE_REJECT',
+        machine: target.machine,
+        nodeId: target.id,
+        summary: `打回节点「${target.alias || target.id}」返工 (${target.rejectCount}/${maxRejects})${cleanNote ? '：' + cleanNote.slice(0, 80) : ''}`,
+        payload: { rejectCount: target.rejectCount, maxRejects },
+      });
+      let postRes = null;
+      if (cleanNote) {
+        postRes = await postBoard({
+          projectId: proj.id,
+          fromNodeId: fromId,
+          text: `${mentionTokenOf(target)} [打回返工 ${target.rejectCount}/${maxRejects}] ${cleanNote}`,
+        });
+      }
+      save();
+      return {
+        ok: true,
+        projectId: proj.id,
+        action: 'reject',
+        circuitBroken: false,
+        rejectCount: target.rejectCount,
+        maxRejects,
+        node: { id: target.id, alias: target.alias, reviewStatus: target.reviewStatus, archived: false, rejectCount: target.rejectCount },
+        ...(postRes && postRes.entry ? { boardSeq: postRes.entry.seq, deliveries: postRes.deliveries } : {}),
+        msg: `已打回节点「${target.alias || target.id}」返工（第 ${target.rejectCount}/${maxRejects} 轮）`,
+      };
+    }
+
+    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive）' };
+  }
+
+  async function sendMessage({
+    projectId,
+    fromNodeId,
+    fromMachine,
+    fromSessionId,
+    callerCwd,
+    toNodeId,
+    toMachine,
+    toSessionId,
+    text,
+    goal,
+    stopCondition,
+    type,
+    forceWake = false,
+    _origin,
+  }) {
+    const cleanText = cleanStr(text, 6000);
+    if (!cleanText) return { ok: false, msg: '消息内容不能为空' };
+
+    const callerResolved = resolveCaller({
+      projectId,
+      nodeId: fromNodeId,
+      machine: fromMachine,
+      sessionId: fromSessionId,
+      callerCwd,
+    });
+    let proj = callerResolved.project;
+    let fromNode = callerResolved.node;
+    if (!proj && toMachine && toSessionId) {
+      const f = findBySession(toMachine, toSessionId);
+      if (f) proj = f.project;
+    }
+    if (!proj && toNodeId) {
+      const f = resolveCaller({ nodeId: toNodeId });
+      if (f.project) proj = f.project;
+    }
+    if (!proj) return { ok: false, msg: '找不到对应的协同项目拓扑' };
+
+    const proxyTarget = boardProxies(proj).find((n) => n.id === toNodeId || (n.alias && n.alias === toNodeId));
+    if (proxyTarget) {
+      if (callerResolved.isCrossProject && !parentAccess(callerResolved)) return { ok: false, crossProject: true, msg: '无权向该项目发送消息' };
+      if (!callerResolved.node && !parentAccess(callerResolved) && _origin !== 'ui') {
+        return { ok: false, unregistered: true, msg: '未登记会话无权向子局派活' };
+      }
+      return postBoard({ projectId: proj.id, fromNodeId, fromMachine, fromSessionId, callerCwd,
+        text: `@${proxyTarget.id} ${cleanText}`, mentions: [proxyTarget.id], skipTextMentionParse: true, _origin },
+      { targetOnlyId: proxyTarget.id, forceWake, targetContract: { goal, stopCondition } });
+    }
+    if (callerResolved.isCrossProject) {
+      const src = callerResolved.sourceProject;
+      const sender = callerResolved.sourceNode;
+      if (!src || !sender || sender.role !== 'master' || proj.parentId !== src.id || toNodeId !== 'master') {
+        return { ok: false, crossProject: true, msg: '无权向该项目发送消息' };
+      }
+      const target = (proj.nodes || []).find((n) => !n.archived && n.role === 'master');
+      if (!target) return { ok: false, msg: '目标子局无主控节点' };
+      if (typeof goal === 'string' && goal.trim()) target.goal = cleanStr(goal, 1000);
+      if (typeof stopCondition === 'string' && stopCondition.trim()) target.stopCondition = cleanStr(stopCondition, 1000);
+      target.reviewStatus = 'running';
+      const envelope = formatEnvelope({ project: proj, fromNode: sender, toNode: target, type: 'command',
+        text: `[跨局来源：${src.name} (${src.id}) / ${sender.alias || sender.id}] ${cleanText}` });
+      return deliverToNode(proj, target, envelope, { forceWake });
+    }
+
+    if (!fromNode && fromNodeId) fromNode = proj.nodes.find((n) => n.id === fromNodeId || n.alias === fromNodeId) || null;
+    let toNode = toNodeId ? proj.nodes.find((n) => n.id === toNodeId || n.alias === toNodeId) : null;
+    if (!toNode && toMachine && toSessionId) {
+      toNode = proj.nodes.find((n) => n.machine === toMachine && n.sessionId === toSessionId) || null;
+    }
+    if (!toNode) return { ok: false, msg: '在当前项目拓扑中找不到目标会话节点' };
+
+    if (typeof goal === 'string' && goal.trim()) toNode.goal = cleanStr(goal, 1000);
+    if (typeof stopCondition === 'string' && stopCondition.trim()) toNode.stopCondition = cleanStr(stopCondition, 1000);
+    toNode.reviewStatus = 'running';
+
+    const edge = fromNode && proj.edges.find((e) =>
+      (e.from === fromNode.id && e.to === toNode.id) || (e.from === toNode.id && e.to === fromNode.id)
+    );
+    const msgType = type || (edge && edge.type === 'cowork' ? 'cowork' : toNode.role === 'peer' ? 'cowork' : 'command');
+    const envelope = formatEnvelope({ project: proj, fromNode, toNode, type: msgType, text: cleanText, goal, stopCondition });
+
+    const toTag = toNode.alias || toNode.id;
+    const entry = board.append(proj.id, {
+      channel: 'main',
+      kind: 'post',
+      agent: fromNode ? (fromNode.alias || fromNode.id) : '项目管理中心',
+      nodeId: fromNode ? fromNode.id : null,
+      text: `@${toTag} ${cleanText}`,
+      mentions: [toTag],
+    });
+    if (fromNode) {
+      fromNode.lastPostSeq = entry.seq;
+      fromNode.lastReadSeq = Math.max(fromNode.lastReadSeq || 0, entry.seq);
+    }
+    toNode.lastMentionedSeq = entry.seq;
+    toNode.lastMentionedAt = entry.ts;
+
+    const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
+    return deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq });
+  }
+
+  async function reportResult({
+    projectId,
+    fromNodeId,
+    nodeId,
+    fromMachine,
+    machine,
+    fromSessionId,
+    sessionId,
+    callerCwd,
+    cwd,
+    summary,
+    reviewStatus = 'waiting_review',
+    artifacts = [],
+    doneWhenStatus = null,
+    checksOutput = '',
+    gitAudit = null,
+    boundaries = null,
+    toParent = false,
+  } = {}) {
+    const { project: proj, node: workerNode } = resolveCaller({
+      projectId,
+      nodeId: fromNodeId || nodeId,
+      machine: fromMachine || machine,
+      sessionId: fromSessionId || sessionId,
+      callerCwd: callerCwd || cwd,
+    });
+    if (!proj || !workerNode) return { ok: false, msg: '找不到汇报节点所属的项目拓扑' };
+
+    workerNode.reviewStatus = ['waiting_review', 'done', 'blocked', 'approved'].includes(reviewStatus) ? reviewStatus : 'waiting_review';
+    let reportText = cleanStr(summary, 4000);
+    if (Array.isArray(doneWhenStatus) && doneWhenStatus.length) {
+      const statusText = doneWhenStatus
+        .map((x) => (typeof x === 'string' ? cleanStr(x, 200) : `${cleanStr(x.item || x.title || '', 200)}:${x.ok ? '通过' : '未通过'}`))
+        .filter(Boolean)
+        .join('；');
+      if (statusText) reportText += `\n验收自检：${statusText}`;
+    }
+    if (typeof checksOutput === 'string' && checksOutput.trim()) {
+      reportText += `\n验证输出：${cleanStr(checksOutput, 1000)}`;
+    }
+    const auditRes = evaluateGitAudit(workerNode, gitAudit, boundaries, collectPeerBoundaries(proj, workerNode));
+    const warnings = formatAuditWarnings(auditRes);
+    if (warnings.length) {
+      reportText += `\n${warnings.join('\n')}`;
+    }
+    workerNode.lastReport = reportText;
+    if (Array.isArray(artifacts)) {
+      workerNode.artifacts = artifacts.map((a) => cleanStr(a, 400)).filter(Boolean).slice(0, 20);
+    }
+    workerNode.updatedAt = Date.now();
+    if (ctx.watchdog) {
+      ctx.watchdog.onNodeReport(proj.id, workerNode.id, workerNode.reviewStatus);
+    }
+
+    const epTracks = enrichProject(proj).tracks || [];
+    const subLeadEdge = (proj.edges || []).find((e) => {
+      if (e.to !== workerNode.id || (e.type !== 'master-worker' && e.type !== 'handoff')) return false;
+      return epTracks.some((tr) => tr.id !== 'main' && tr.leadNodeId && tr.leadNodeId === e.from && tr.leadNodeId !== workerNode.id);
+    });
+    const subTrackForWorker = subLeadEdge
+      ? epTracks.find((tr) => tr.id !== 'main' && tr.leadNodeId === subLeadEdge.from)
+      : null;
+
+    const inEdge = subLeadEdge || proj.edges.find((e) => e.to === workerNode.id && e.type === 'master-worker');
+    const fallbackMaster = (inEdge && proj.nodes.find((n) => n.id === inEdge.from)) ||
+      proj.nodes.find((n) => n.role === 'master' && n.id !== workerNode.id);
+
+    // Iterative Loop: when a worker submits waiting_review (not blocked) and has an assigned active verifier
+    // (explicit verifierNodeId or outgoing handoff edge to a verifier), route directly to the verifier without disturbing Master.
+    let verifierTarget = null;
+    if (workerNode.reviewStatus === 'waiting_review' && workerNode.role !== 'master' && workerNode.role !== 'verifier') {
+      if (workerNode.verifierNodeId) {
+        verifierTarget = (proj.nodes || []).find((n) => !n.archived && n.id !== workerNode.id && (n.id === workerNode.verifierNodeId || n.alias === workerNode.verifierNodeId)) || null;
+      }
+      if (!verifierTarget) {
+        const handoffEdge = (proj.edges || []).find((e) => e.from === workerNode.id && e.type === 'handoff');
+        if (handoffEdge) {
+          const cand = (proj.nodes || []).find((n) => !n.archived && n.id === handoffEdge.to && n.role === 'verifier');
+          if (cand) verifierTarget = cand;
+        }
+      }
+    }
+
+    const masterNode = verifierTarget || fallbackMaster;
+    const reportChannel = subTrackForWorker ? (subTrackForWorker.channel || subTrackForWorker.id) : 'main';
+
+    const masterTag = masterNode ? (masterNode.alias || masterNode.id) : '';
+    const statusTag = workerNode.reviewStatus === 'blocked' ? '[blocked]' : '[done]';
+    const entry = board.append(proj.id, {
+      channel: reportChannel,
+      kind: 'report',
+      agent: workerNode.alias || workerNode.id,
+      nodeId: workerNode.id,
+      text: `${masterTag ? '@' + masterTag + ' ' : ''}${statusTag} ${workerNode.lastReport}`,
+      mentions: masterTag ? [masterTag] : [],
+      artifacts: workerNode.artifacts || [],
+      done: workerNode.reviewStatus === 'done' || workerNode.reviewStatus === 'waiting_review',
+      audit: auditRes,
+    });
+    workerNode.lastPostSeq = entry.seq;
+    workerNode.lastReadSeq = Math.max(workerNode.lastReadSeq || 0, entry.seq);
+    if (masterNode) {
+      masterNode.lastMentionedSeq = entry.seq;
+      masterNode.lastMentionedAt = entry.ts;
+    }
+
+    save();
+    if (toParent === true && workerNode.role === 'master' && proj.parentId) {
+      const parent = data.projects.find((p) => p.id === proj.parentId);
+      if (parent && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId)) {
+        const parentPost = await postBoard({ projectId: parent.id, fromNodeId: workerNode.id,
+          fromMachine: workerNode.machine, fromSessionId: workerNode.sessionId,
+          text: `@master 阶段汇报：${cleanStr(summary, 1000)}`, artifacts: workerNode.artifacts || [] });
+        if (parentPost.ok) { proj.lastParentReport = { seq: parentPost.entry.seq, at: parentPost.entry.ts }; save(); }
+      }
+    }
+    if (!masterNode) {
+      return { ok: true, msg: '已记录节点汇报（当前拓扑未配置主控节点）', entry, audit: auditRes, project: enrichProject(proj) };
+    }
+
+    const envelope = formatEnvelope({
+      project: proj,
+      fromNode: workerNode,
+      toNode: masterNode,
+      type: 'report',
+      text: workerNode.lastReport,
+      artifacts: workerNode.artifacts,
+    });
+    const deliv = await deliverToNode(proj, masterNode, envelope, { seq: entry.seq });
+    return { ok: true, masterDelivery: deliv, entry, audit: auditRes, project: enrichProject(proj) };
+  }
+
+  return { reviewNode, sendMessage, reportResult };
+}
+
+module.exports = { createSwarmReview };

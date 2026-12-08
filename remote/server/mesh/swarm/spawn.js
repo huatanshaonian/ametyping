@@ -1,0 +1,554 @@
+// AmeMesh Swarm spawning: concurrency/capacity counters, worker spawn and node worktree lifecycle.
+'use strict';
+const path = require('path');
+const { normalizeRoleAlias } = require('../../mesh-repair');
+const { resolveConcurrencyCaps, projectCapHit, capLabel } = require('../../mesh-model-router');
+const {
+  TOOLS,
+  SPAWN_ALLOWED_KEYS,
+  cleanStr,
+  normalizeStrArray,
+  idGen,
+  normFolderPath,
+  isSubPath,
+  mentionTokenOf,
+  deliverPromptFor,
+  shortSidLabel,
+} = require('../helpers');
+const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode', '_origin']);
+
+function createSwarmSpawn(ctx, { postBoard }) {
+  const {
+    data,
+    machines,
+    fsCatalog,
+    pendingSpawns,
+    save,
+    roleStore,
+    knownRoles,
+    board,
+    modelRouter,
+    sendToAgent,
+    enrichProject,
+    findProjectNode,
+    ensureMasterSessionBind,
+    unboundMasterWarning,
+    resolveCaller,
+    saveProject,
+    checkWorkspaceAccess,
+    upsertNode,
+  } = ctx;
+
+  // Unfinished (not done, not archived) nodes of one project, by harness and by harness|model
+  function projectModelCounts(proj) {
+    const byHarness = {};
+    const byCandidate = {};
+    if (!proj || !Array.isArray(proj.nodes)) return { byHarness, byCandidate };
+    for (const n of proj.nodes) {
+      if (!n || n.archived || n.reviewStatus === 'done') continue;
+      const h = String(n.tool || '').trim();
+      if (!h) continue;
+      byHarness[h] = (byHarness[h] || 0) + 1;
+      const ck = `${h}|${String(n.model || '').trim()}`;
+      byCandidate[ck] = (byCandidate[ck] || 0) + 1;
+    }
+    return { byHarness, byCandidate };
+  }
+
+  function getConcurrencyCaps() {
+    return resolveConcurrencyCaps(ctx.watchdog ? ctx.watchdog.getConfig() : {});
+  }
+
+  function activeModelCounts() {
+    const byHarness = {};
+    const byCandidate = {};
+    for (const p of data.projects) {
+      for (const n of p.nodes || []) {
+        if (!n || n.archived || n.reviewStatus !== 'running') continue;
+        const h = String(n.tool || '').trim();
+        if (!h) continue;
+        byHarness[h] = (byHarness[h] || 0) + 1;
+        const ck = `${h}|${String(n.model || '').trim()}`;
+        byCandidate[ck] = (byCandidate[ck] || 0) + 1;
+      }
+    }
+    return { byHarness, byCandidate };
+  }
+
+  function machineHarnesses(machineName) {
+    const m = machines && machines.get(machineName);
+    const clients = Array.isArray(m && m.mcpStatus && m.mcpStatus.clients) ? m.mcpStatus.clients : [];
+    return clients.filter((c) => c && c.present && c.id).map((c) => c.id);
+  }
+
+  async function spawnWorker(rawParams = {}) {
+    if (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) {
+      const unknownKeys = Object.keys(rawParams).filter((k) => rawParams[k] !== undefined && !SWARM_SPAWN_ALLOWED_KEYS.has(k));
+      if (unknownKeys.length) {
+        return {
+          ok: false,
+          invalidParams: unknownKeys,
+          msg: `mesh_spawn 收到未定义参数：${unknownKeys.join(', ')}。请改用 pool（推荐，如 fast-coder / flagship / heavy-reasoner，由系统按额度自动选型），或显式指定 tool（claude/codex/opencode/agy/kiro）、model 与 alias；禁止凭记忆传参。`,
+        };
+      }
+    }
+    const {
+      projectId,
+      projectName,
+      fromNodeId,
+      fromMachine,
+      fromSessionId,
+      callerCwd,
+      machine,
+      cwd,
+      role = 'worker',
+      pool = '',
+      tool = '',
+      model = '',
+      api = '',
+      alias = '',
+      goal = '',
+      stopCondition = '',
+      prompt = '',
+      boundaries = [],
+      doneWhen = [],
+      checks = [],
+      workspaceMode = '',
+      branch = '',
+      memoryMode = 'minimal',
+      verifierNodeId = '',
+      maxRejects = 3,
+    } = rawParams || {};
+    const cleanMemoryMode = ['minimal', 'project', 'full'].includes(String(memoryMode || '').trim())
+      ? String(memoryMode).trim()
+      : 'minimal';
+    const resolved = resolveCaller({
+      projectId,
+      nodeId: fromNodeId,
+      machine: fromMachine,
+      sessionId: fromSessionId,
+      callerCwd,
+    });
+    if (rawParams.asMission === true) return ctx.federation.spawnMission(rawParams, resolved);
+    let proj = resolved.project;
+    if (!proj) {
+      let inferredParentId = typeof rawParams.parentId === 'string' ? rawParams.parentId : '';
+      if (rawParams.parentId === undefined && typeof ctx.inferParentProject === 'function') {
+        const inferred = ctx.inferParentProject(fromMachine || machine, callerCwd || cwd);
+        if (inferred && inferred.parent) inferredParentId = inferred.parent.id;
+      }
+      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`, parentId: inferredParentId });
+      if (!r.ok) return r;
+      proj = data.projects.find((x) => x.id === r.project.id);
+    }
+
+    const isUiOrigin = Boolean(rawParams && rawParams._origin === 'ui');
+    // Phase 1a: a caller owning another active project's node must not spawn into this project.
+    if (resolved.isCrossProject) {
+      const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
+      return {
+        ok: false,
+        crossProject: true,
+        msg: `跨项目派活暂未开放（Phase 1a）：当前会话归属「${fromName}」，不能向项目 ${proj.id} 派发节点；请核对 projectId。`,
+      };
+    }
+
+    let masterNode = resolved.node;
+    if (!masterNode && fromNodeId && !fromSessionId) {
+      masterNode = proj.nodes.find((n) => n.id === fromNodeId || n.alias === fromNodeId) || null;
+    }
+    if (masterNode && masterNode.role !== 'master' && !fromNodeId && !fromSessionId) {
+      masterNode = proj.nodes.find((n) => n.role === 'master') || null;
+    }
+    if (!masterNode && fromMachine && fromSessionId) {
+      const bindRes = ensureMasterSessionBind(proj, {
+        machine: fromMachine,
+        sessionId: fromSessionId,
+        callerCwd,
+        callerNodeId: fromNodeId,
+      });
+      if (bindRes.node) {
+        masterNode = bindRes.node;
+      } else if (!isUiOrigin && fromSessionId && (bindRes.conflict || bindRes.existingMaster || bindRes.slotMismatch)) {
+        const sid = shortSidLabel(fromSessionId);
+        const reason = bindRes.conflict
+          ? `该会话已绑定在其他活跃项目（${bindRes.conflictProjectId}）`
+          : bindRes.slotMismatch
+            ? '该项目 Master 空槽位已有工作目录/正在启动且与当前机器或目录不匹配'
+            : `该项目已有绑定的 Master（${bindRes.existingMaster.alias || bindRes.existingMaster.id}）`;
+        return {
+          ok: false,
+          unregistered: true,
+          ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}),
+          msg: `未登记会话（${sid}）无法向项目 ${proj.id} 派活：${reason}；请先用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID>") 补绑，或改用项目自身 Master / UI 派活。`,
+        };
+      }
+    }
+
+    const access = checkWorkspaceAccess(proj, machine, cwd, true);
+    if (!access.ok) return access;
+    if (!proj.workspaces.some((w) => w.machine === machine && isSubPath(w.path, cwd))) {
+      proj.workspaces.push({ machine: cleanStr(machine, 60), path: cleanStr(cwd, 500), mode: 'rw', tag: 'worker' });
+    }
+
+    const roleAlias = normalizeRoleAlias({ role: cleanStr(role, 60) || 'worker', alias: cleanStr(alias, 60), knownRoles: knownRoles() });
+    const cleanRole = cleanStr(roleAlias.role, 32) || 'worker';
+    const cleanAlias = roleAlias.alias;
+    const defaultAlias = `${machine}:${path.win32.basename(String(cwd || '')) || cwd}`;
+    const roleDef = roleStore.get(cleanRole);
+    const effectiveWorkspaceMode = (workspaceMode === 'worktree' || workspaceMode === 'inherit')
+      ? workspaceMode
+      : (roleDef && roleDef.workspaceMode === 'worktree' ? 'worktree' : 'inherit');
+    const cleanBranch = cleanStr(branch, 120);
+    const cleanTool = cleanStr(tool, 40);
+    if (cleanTool && !TOOLS.includes(cleanTool)) {
+      return {
+        ok: false,
+        msg: `不支持的 tool 值「${cleanTool}」（仅支持 ${TOOLS.join(' / ')}）；常规派活推荐不传 tool，直接传 pool（如 fast-coder / flagship / heavy-reasoner）。`,
+      };
+    }
+    // Record the calling Master's own directory the first time it dispatches a job. This must (a) happen
+    // only after parameter validation so a rejected call leaves state untouched, (b) rely solely on an
+    // explicitly supplied callerCwd — never the worker's target `cwd`, which belongs to a different
+    // directory — and (c) apply only when the caller really is this Master.
+    const callerIsMaster = masterNode && masterNode.role === 'master'
+      && ((resolved.node && resolved.node.id === masterNode.id)
+        || (fromNodeId && fromNodeId === masterNode.id));
+    if (callerIsMaster && !masterNode.cwd && callerCwd && machine
+      && (!masterNode.machine || masterNode.machine === machine)) {
+      masterNode.cwd = cleanStr(callerCwd, 500);
+      masterNode.updatedAt = Date.now();
+    }
+    const hasExplicitTool = Boolean(cleanTool && TOOLS.includes(cleanTool));
+    const cleanPool = cleanStr(pool, 60);
+    const cleanModel = cleanStr(model, 120);
+    const effectivePool = cleanPool || (!hasExplicitTool ? ((roleDef && roleDef.defaultPool) || 'fast-coder') : '');
+
+    const workerNodeId = idGen('node');
+
+    const normBoundaries = normalizeStrArray(boundaries, 40, 300);
+    const normDoneWhen = normalizeStrArray(doneWhen, 30, 400);
+    const normChecks = normalizeStrArray(checks, 20, 300);
+
+    const cat = fsCatalog ? fsCatalog.get(machine, cwd) : null;
+    const baseContextLines = [
+      `[AmeMesh 协同任务契约 | 项目：${proj.name}]`,
+      masterNode ? `- 主控节点：${masterNode.alias || masterNode.id} (${masterNode.machine})` : null,
+      `- 节点身份标识（调用 mesh_board_post / mesh_report / mesh_send / mesh_task / mesh_run 时务必携带，避免同目录多节点并行时身份串台）：projectId="${proj.id}", nodeId="${workerNodeId}", role="${cleanRole}"`,
+      `- 工作目录：${cwd}`,
+      roleDef && roleDef.body ? `- 角色规范（${roleDef.name}）：\n${roleDef.body}` : null,
+      roleDef && roleDef.readOnly ? '- [只读验收硬约束] 当前角色 readOnly=true：严禁修改、新建或删除任何业务代码与配置文件，仅可读取源码、审阅黑板并运行验证命令。' : null,
+      cat && cat.tag ? `- 目录角色标签：${fsCatalog.TAG_LABELS[cat.tag] || cat.tag}` : null,
+      cat && cat.userNote ? `- 用户目录备注（请严格遵守）：${cat.userNote}` : null,
+      cat && cat.aiNote ? `- AI 历史备注：${cat.aiNote}` : null,
+      goal ? `- 本阶段目标（Goal）：${goal}` : null,
+      stopCondition ? `- 停机与检视边界（Stop & Review Gate）：${stopCondition}` : `- 停机与检视边界：完成指定目标或遇到阻塞时停下，汇报结果并等待主控会话 Review`,
+      normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
+      normDoneWhen.length ? `- 验收条件（Done When，交卷时逐条核对）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
+      normChecks.length ? `- 必跑验证命令（Checks）：${normChecks.join(' ; ')}` : null,
+      '- 协作黑板约定：可通过 mesh_board_post 与成员公开协同（正文里用 at+节点别名 点名、用 #楼层号 引用历史帖子）；严禁擅自 git commit/push。',
+      '- 长时间计算约定：预计耗时超过 10 分钟的求解或跑批任务，请使用 mesh_run 工具或 `node tools/ame-mesh.js run --label "任务名" -- <命令>` 在后台脱离运行，随后可调用 mesh_report(reviewStatus="blocked") 等待计算结束自动唤醒。',
+    ].filter(Boolean);
+
+    const buildFullPrompt = (quirksText) => {
+      const lines = [...baseContextLines];
+      if (quirksText) lines.push(`- 模型微调提示：${quirksText}`);
+      if (prompt) lines.push(`\n具体执行指令：\n${prompt}`);
+      return lines.join('\n').slice(0, 7800);
+    };
+
+    const masterMention = `${mentionTokenOf(masterNode)} `;
+    const spKey = `${machine}|${normFolderPath(cwd)}`;
+    const worktreeLaunchFields = effectiveWorkspaceMode === 'worktree'
+      ? {
+          workspaceMode: 'worktree',
+          worktreeBranch: cleanBranch,
+          worktreeAlias: cleanAlias || workerNodeId,
+        }
+      : {};
+
+    const finalizeLaunchedWorker = (nr, launchRes, launchPromptText) => {
+      if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreePath) {
+        nr.node.cwd = cleanStr(launchRes.worktreePath, 500);
+        nr.node.worktreePath = cleanStr(launchRes.worktreePath, 500);
+        nr.node.worktreeBranch = cleanStr(launchRes.worktreeBranch || cleanBranch, 120);
+        nr.node.worktreeParentRepo = cleanStr(launchRes.worktreeParentRepo || cwd, 500);
+        nr.node.updatedAt = Date.now();
+
+        const wtKey = `${machine}|${normFolderPath(nr.node.worktreePath)}`;
+        if (wtKey !== spKey) {
+          const origRem = (pendingSpawns.get(spKey) || []).filter((x) => x.nodeId !== nr.node.id);
+          if (origRem.length) pendingSpawns.set(spKey, origRem);
+          else pendingSpawns.delete(spKey);
+
+          const wtList = pendingSpawns.get(wtKey) || [];
+          if (!wtList.some((x) => x.nodeId === nr.node.id)) {
+            wtList.push({ projectId: proj.id, nodeId: nr.node.id, t0: Date.now() });
+            pendingSpawns.set(wtKey, wtList);
+          }
+        }
+        try {
+          Promise.resolve(sendToAgent(machine, { t: 'memory-apply', target: proj.id })).catch(() => {});
+        } catch {}
+      }
+
+      if (launchRes && launchRes.gitBaseline && launchRes.gitBaseline.isGit && Array.isArray(launchRes.gitBaseline.changedFiles)) {
+        nr.node.gitBaseline = {
+          files: launchRes.gitBaseline.changedFiles.slice(0, 200),
+          fingerprints: (launchRes.gitBaseline.fingerprints && typeof launchRes.gitBaseline.fingerprints === 'object')
+            ? launchRes.gitBaseline.fingerprints
+            : {},
+          headSha: launchRes.gitBaseline.headSha || '',
+          capturedAt: Date.now(),
+        };
+      }
+
+      const leadSubTrack = (masterNode && masterNode.role !== 'master')
+        ? (enrichProject(proj).tracks || []).find((tr) => tr.id !== 'main' && tr.leadNodeId === masterNode.id)
+        : null;
+      const briefChannel = leadSubTrack ? (leadSubTrack.channel || leadSubTrack.id) : 'main';
+      const briefEntry = board.append(proj.id, {
+        channel: briefChannel,
+        kind: 'brief',
+        agent: masterNode ? (masterNode.alias || masterNode.id) : '主控会话',
+        nodeId: masterNode ? masterNode.id : null,
+        text: `@${nr.node.alias || nr.node.id} 派活契约已下发\n${launchPromptText}`,
+        mentions: [nr.node.alias || nr.node.id],
+        skipTextMentionParse: true,
+      });
+      nr.node.lastReadSeq = briefEntry.seq;
+      if (masterNode) {
+        masterNode.lastPostSeq = briefEntry.seq;
+        masterNode.lastReadSeq = Math.max(masterNode.lastReadSeq || 0, briefEntry.seq);
+      }
+      save();
+      const warning = unboundMasterWarning(proj);
+      return {
+        ok: true,
+        node: nr.node,
+        project: enrichProject(proj),
+        ...(warning ? { warning } : {}),
+        msg: launchRes.msg || '已在目标电脑启动协同会话',
+      };
+    };
+
+    if (effectivePool) {
+      const exclude = [];
+      let nr = null;
+      let lastErr = '';
+      let launchPrompt = '';
+      let launched = false;
+
+      for (let attempt = 0; attempt < 15; attempt++) {
+        const availHarnesses = machineHarnesses(machine);
+        const pick = modelRouter.selectCandidate(effectivePool, {
+          exclude,
+          activeCounts: activeModelCounts(),
+          availableHarnesses: availHarnesses.length ? availHarnesses : null,
+          projectCounts: projectModelCounts(proj),
+          concurrencyCaps: getConcurrencyCaps(),
+        });
+        if (!pick.ok || !pick.candidate) {
+          lastErr = pick.msg || lastErr || `模型池「${effectivePool}」无可用候选`;
+          break;
+        }
+        const cand = pick.candidate;
+        const attemptTool = TOOLS.includes(cand.harness) ? cand.harness : 'claude';
+        const attemptModel = cand.model || cleanModel || '';
+        launchPrompt = buildFullPrompt(cand.quirks || '');
+
+        if (!nr) {
+          nr = upsertNode(proj.id, {
+            id: workerNodeId,
+            machine,
+            sessionId: '',
+            alias: cleanAlias || defaultAlias,
+            role: cleanRole,
+            tool: attemptTool,
+            pool: effectivePool,
+            model: attemptModel,
+            cwd,
+            goal,
+            stopCondition,
+            workspaceMode: effectiveWorkspaceMode,
+            worktreeBranch: cleanBranch,
+            boundaries: normBoundaries,
+            doneWhen: normDoneWhen,
+            checks: normChecks,
+            verifierNodeId: cleanStr(verifierNodeId, 60),
+            maxRejects,
+            fromNodeId: masterNode ? masterNode.id : undefined,
+            edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
+          });
+          if (!nr.ok) return nr;
+        } else {
+          nr.node.tool = attemptTool;
+          nr.node.model = attemptModel;
+          nr.node.pool = effectivePool;
+          nr.node.updatedAt = Date.now();
+        }
+
+        const list = pendingSpawns.get(spKey) || [];
+        if (!list.some((x) => x.nodeId === nr.node.id)) {
+          list.push({ projectId: proj.id, nodeId: nr.node.id, t0: Date.now() });
+          pendingSpawns.set(spKey, list);
+        }
+
+        const launchRes = await sendToAgent(machine, {
+          t: 'launch',
+          cwd,
+          prompt: deliverPromptFor(attemptTool, launchPrompt),
+          tool: attemptTool,
+          ...(attemptModel ? { model: attemptModel } : {}),
+          api: api ? { id: api, local: true } : undefined,
+          env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
+          meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: workerNodeId },
+          ...worktreeLaunchFields,
+        });
+        if (launchRes && launchRes.ok) {
+          launched = true;
+          return finalizeLaunchedWorker(nr, launchRes, launchPrompt);
+        }
+
+        lastErr = (launchRes && launchRes.msg) || '启动失败';
+        modelRouter.markCooldown(cand.harness, cand.model || '', lastErr);
+        exclude.push(`${cand.harness}|${cand.model || ''}`);
+      }
+
+      if (!launched) {
+        const rem = (pendingSpawns.get(spKey) || []).filter((x) => x.nodeId !== workerNodeId);
+        if (rem.length) pendingSpawns.set(spKey, rem);
+        else pendingSpawns.delete(spKey);
+        if (nr && nr.node) {
+          nr.node.reviewStatus = 'blocked';
+          nr.node.lastAct = '启动失败：' + lastErr;
+        }
+        await postBoard({
+          projectId: proj.id,
+          agent: '模型路由',
+          kind: 'watchdog',
+          text: `${masterMention}[模型池耗尽] 为节点 ${cleanAlias || workerNodeId} 选型失败，模型池「${effectivePool}」所有候选均不可用（${cleanStr(lastErr, 120)}）。`,
+        });
+        save();
+        return {
+          ok: false,
+          exhausted: true,
+          msg: lastErr || `模型池「${effectivePool}」内所有候选均不可用`,
+          ...(nr && nr.node ? { node: nr.node } : {}),
+          project: enrichProject(proj),
+        };
+      }
+    }
+
+    const explicitTool = hasExplicitTool ? cleanTool : 'claude';
+    if (typeof modelRouter.evaluateToolQuota === 'function') {
+      const qEval = modelRouter.evaluateToolQuota(explicitTool, cleanModel);
+      if (qEval && !qEval.healthy) {
+        return {
+          ok: false,
+          exhausted: true,
+          msg: `指定 Harness「${explicitTool}${cleanModel ? ':' + cleanModel : ''}」当前无法拉起：${qEval.reason || qEval.magpieInfo || '额度已耗尽或处于冷却'}。请改用 pool（如 fast-coder / flagship）由系统自动分流，或更换其他可用 Harness。`,
+        };
+      }
+    }
+    const capHit = projectCapHit(getConcurrencyCaps(), explicitTool, cleanModel, projectModelCounts(proj));
+    if (capHit) {
+      return {
+        ok: false,
+        msg: `当前项目未完成的 ${capLabel(capHit.rule)} 成员已达上限（${capHit.rule.projectMax} 个），请改用 pool 自动分流到其他 Harness（如 agy），或在「AI 与额度 › 全局模型池 › 并发上限」中调高上限`,
+      };
+    }
+    const fullPrompt = buildFullPrompt('');
+
+    const nr = upsertNode(proj.id, {
+      id: workerNodeId,
+      machine,
+      sessionId: '',
+      alias: cleanAlias || defaultAlias,
+      role: cleanRole,
+      tool: explicitTool,
+      pool: '',
+      model: cleanModel,
+      cwd,
+      goal,
+      stopCondition,
+      workspaceMode: effectiveWorkspaceMode,
+      worktreeBranch: cleanBranch,
+      boundaries: normBoundaries,
+      doneWhen: normDoneWhen,
+      checks: normChecks,
+      verifierNodeId: cleanStr(verifierNodeId, 60),
+      maxRejects,
+      fromNodeId: masterNode ? masterNode.id : undefined,
+      edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
+    });
+    if (!nr.ok) return nr;
+
+    const list = pendingSpawns.get(spKey) || [];
+    list.push({ projectId: proj.id, nodeId: nr.node.id, t0: Date.now() });
+    pendingSpawns.set(spKey, list);
+
+    const launchRes = await sendToAgent(machine, {
+      t: 'launch',
+      cwd,
+      prompt: deliverPromptFor(explicitTool, fullPrompt),
+      tool: explicitTool,
+      ...(cleanModel ? { model: cleanModel } : {}),
+      api: api ? { id: api, local: true } : undefined,
+      env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
+      meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: workerNodeId },
+      ...worktreeLaunchFields,
+    });
+    if (!launchRes.ok) {
+      nr.node.reviewStatus = 'blocked';
+      nr.node.lastAct = '启动失败：' + (launchRes.msg || '');
+      save();
+      return { ok: false, msg: launchRes.msg || '在目标机器启动会话失败', node: nr.node, project: enrichProject(proj) };
+    }
+    return finalizeLaunchedWorker(nr, launchRes, fullPrompt);
+  }
+
+  async function checkNodeWorktree(projectId, nodeId) {
+    const { proj, node } = findProjectNode(projectId, nodeId);
+    if (!proj) return { ok: false, msg: '找不到该项目' };
+    if (!node) return { ok: false, msg: '找不到该节点' };
+    if (node.workspaceMode !== 'worktree' || !node.worktreePath) {
+      return { ok: true, isWorktree: false };
+    }
+    const r = await sendToAgent(node.machine, {
+      t: 'worktree-check',
+      worktreePath: node.worktreePath,
+      parentRepo: node.worktreeParentRepo || '',
+      branch: node.worktreeBranch || '',
+    });
+    return {
+      ok: !!r.ok,
+      isWorktree: true,
+      dirty: !!r.dirty,
+      unmergedCommits: +r.unmergedCommits || 0,
+      branch: node.worktreeBranch || r.worktreeBranch || '',
+      worktreePath: node.worktreePath,
+      msg: r.msg || '',
+    };
+  }
+
+  async function removeNodeWorktree(projectId, nodeId, { force = false } = {}) {
+    const { proj, node } = findProjectNode(projectId, nodeId);
+    if (!proj) return { ok: false, msg: '找不到该项目' };
+    if (!node) return { ok: false, msg: '找不到该节点' };
+    if (node.workspaceMode !== 'worktree' || !node.worktreePath) {
+      return { ok: true, isWorktree: false, msg: '该节点未使用独立 worktree' };
+    }
+    return sendToAgent(node.machine, {
+      t: 'worktree-remove',
+      worktreePath: node.worktreePath,
+      parentRepo: node.worktreeParentRepo || '',
+      branch: node.worktreeBranch || '',
+      force: !!force,
+    });
+  }
+
+  return { projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, spawnWorker, checkNodeWorktree, removeNodeWorktree };
+}
+
+module.exports = { createSwarmSpawn };

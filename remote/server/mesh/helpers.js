@@ -219,6 +219,16 @@ function sessionIdsMatch(a, b) {
   return !pa || !pb || pa === pb;
 }
 
+// Readable short session label for sender attribution / messages / unregistered-session attribution.
+function shortSidLabel(rawSid) {
+  const s = String(rawSid || '').trim();
+  if (!s) return '';
+  const cut = s.indexOf(':');
+  const core = cut >= 0 ? s.slice(cut + 1) : s;
+  const cleaned = core.replace(/[^A-Za-z0-9_-]/g, '') || s;
+  return cleaned.slice(0, 8);
+}
+
 function summarizeSnapshot(snap, includeTree = false) {
   if (!snap || typeof snap !== 'object') return null;
   if (includeTree) return snap;
@@ -392,6 +402,7 @@ module.exports = {
   canonicalizeSessionIdBasic,
   normalizeSessionId,
   sessionIdsMatch,
+  shortSidLabel,
   summarizeSnapshot,
   summarizeCatalogItem,
   compactProjectForRpc,

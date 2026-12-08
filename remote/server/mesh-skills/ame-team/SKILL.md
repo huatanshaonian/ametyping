@@ -98,6 +98,12 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
   alias="worker-a", goal="...", stopCondition="...", boundaries=[...], doneWhen=[...], checks=[...])
 ```
 
+### ④ 模块化单文件红线（派单时写进 `doneWhen`，防止向大文件堆砌）
+- **行数两档**（计数口径同 `wc -l`）：新建或改动的服务端模块**目标 ≤ 600 行，硬线 ≤ 800 行**。已超硬线的存量文件只登记冻结、只减不增，不再往里加新功能。
+- **独立子功能单开子模块**：新增的独立子功能超过约 150 行时，单独开子模块，经顶层薄 Facade 接线；同一职责的子模块放进同名子目录（如 `mesh/swarm/*.js` 配 `mesh/swarm.js`），子目录内不建 `index.js`。
+- **装配约定**：`require` 只用静态字面量相对路径；同层子模块之间通过显式 `deps` 参数传函数，不从 `ctx` 解构同层函数，也不互相 `require`，依赖图保持无环；晚于本工厂创建的 `ctx` 成员（如 `ctx.federation`）在调用时再读；实例状态（`Map` 等）在工厂函数内创建，不提到模块顶层。
+- **派单落地**：Master 给涉及大文件的任务写 `doneWhen` 时，附上“改动文件 ≤ 800 行、无新增循环依赖”一条；仓库有机械门禁时把它列进 `checks`（AmeTyping 为 `node --test remote/test/mesh-module-hygiene.test.js`，覆盖行数红线、零循环依赖、Facade 导出快照与装配期 `ctx` 严检）。
+
 ---
 
 ## 4. 黑板协同与双重验收闭环

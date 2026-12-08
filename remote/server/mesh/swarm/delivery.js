@@ -1,0 +1,165 @@
+// AmeMesh Swarm delivery: per-instance resume debounce, direct/inbox message delivery to nodes,
+// inbox flush and interactive-terminal resume.
+'use strict';
+const { MAX_INBOX, idGen, deliverPromptFor } = require('../helpers');
+
+function createSwarmDelivery(ctx) {
+  const {
+    data,
+    save,
+    sendToAgent,
+    liveSessionOf,
+  } = ctx;
+
+  const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
+
+  // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working
+  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '' } = {}) {
+    const inboxItem = (extra = {}) => ({
+      id: idGen('msg'),
+      text: envelopeText,
+      at: Date.now(),
+      projectId: boardProjectId || proj.id,
+      ...(seq ? { seq } : {}),
+      ...extra,
+    });
+    if (!targetNode.sessionId) {
+      targetNode.inbox = targetNode.inbox || [];
+      if (targetNode.inbox.length < MAX_INBOX) {
+        targetNode.inbox.push(inboxItem());
+      }
+      save();
+      return { ok: true, queued: true, msg: '节点正在启动中，消息已放入收件箱，启动完成后自动投递' };
+    }
+
+    const live = liveSessionOf(targetNode.machine, targetNode.sessionId);
+    const state = live ? live.state : 'history';
+    const isWorking = ['working', 'thinking', 'reading', 'message'].includes(state);
+    const isAsking = live && live.asking;
+
+    if ((isWorking || isAsking) && !forceWake) {
+      targetNode.inbox = targetNode.inbox || [];
+      if (targetNode.inbox.length < MAX_INBOX) {
+        targetNode.inbox.push(inboxItem());
+      }
+      save();
+      return {
+        ok: true,
+        queued: true,
+        msg: isAsking ? '目标会话正在等待权限确认，消息已存入收件箱' : '目标会话正在执行中，消息已存入收件箱，待本轮结束后自动注入',
+      };
+    }
+
+    const isClosed = state === 'history' || state === 'ended' || !live;
+    const allowAuto = targetNode.role === 'master' ? proj.autoResumeMaster !== false : targetNode.autoResumeClosed !== false;
+    if (isClosed && !allowAuto && !forceWake) {
+      targetNode.inbox = targetNode.inbox || [];
+      if (targetNode.inbox.length < MAX_INBOX) {
+        targetNode.inbox.push(inboxItem({ needsManualWake: true }));
+      }
+      save();
+      return { ok: true, queued: true, manualWakeRequired: true, msg: '目标会话已关闭（设为手动唤醒），已在项目管理与看板挂起待唤醒提醒' };
+    }
+
+    const safeEnvelope = deliverPromptFor(targetNode.tool, envelopeText);
+    if (isClosed && (allowAuto || forceWake)) {
+      const now = Date.now();
+      const prevResumeTs = resumingNodes.get(targetNode.id) || 0;
+      if (now - prevResumeTs < 60e3) {
+        targetNode.inbox = targetNode.inbox || [];
+        if (targetNode.inbox.length < MAX_INBOX) {
+          targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
+        }
+        save();
+        return { ok: true, queued: true, resuming: true, msg: '目标会话正在恢复交互终端，消息已合并至收件箱，就绪后自动投递' };
+      }
+      const resRes = await sendToAgent(targetNode.machine, {
+        t: 'resume',
+        id: targetNode.sessionId,
+        ...(targetNode.cwd ? { cwd: targetNode.cwd } : {}),
+        meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: targetNode.id },
+      });
+      if (resRes && resRes.ok) {
+        resumingNodes.set(targetNode.id, now);
+        targetNode.inbox = targetNode.inbox || [];
+        if (targetNode.inbox.length < MAX_INBOX) {
+          targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
+        }
+        if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
+        targetNode.updatedAt = now;
+        save();
+        return { ok: true, resumed: true, queued: true, msg: '目标会话已关闭，已自动重新拉起原交互终端，就绪后自动投递消息' };
+      }
+      // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
+    }
+
+    const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope });
+    if (!r.ok) {
+      targetNode.inbox = targetNode.inbox || [];
+      if (targetNode.inbox.length < MAX_INBOX) {
+        targetNode.inbox.push(inboxItem(r.busy === true ? {} : { needsManualWake: true }));
+      }
+      save();
+      return { ok: r.busy === true, queued: true, ...(r.busy === true ? { busy: true } : {}), msg: r.msg || '投递失败，已暂存至节点收件箱' };
+    }
+    if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
+    if (seq) {
+      const key = boardProjectId && boardProjectId !== proj.id ? 'parentLastNudgedSeq' : 'lastNudgedSeq';
+      targetNode[key] = Math.max(targetNode[key] || 0, seq);
+    }
+    targetNode.updatedAt = Date.now();
+    save();
+    return { ok: true, delivered: true, msg: isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : '已直接注入目标会话终端' };
+  }
+
+  async function flushInbox(projectId, nodeId) {
+    const proj = data.projects.find((x) => x.id === projectId);
+    const node = proj && proj.nodes.find((n) => n.id === nodeId);
+    if (!proj || !node) return { ok: false, msg: '找不到该节点' };
+    if (!node.inbox || !node.inbox.length) return { ok: true, msg: '收件箱为空' };
+    const combined = node.inbox.map((m) => m.text).join('\n\n---\n\n');
+    node.inbox = [];
+    save();
+    return deliverToNode(proj, node, combined, { forceWake: true });
+  }
+
+  // On-demand resume of a specific node's interactive terminal (e.g. one-click Master restore from Projects UI).
+  async function resumeNodeTerminal(projectId, nodeId) {
+    const proj = data.projects.find((x) => x.id === projectId);
+    if (!proj) return { ok: false, msg: '找不到该项目' };
+    const node = nodeId
+      ? (proj.nodes || []).find((n) => n.id === nodeId || n.alias === nodeId)
+      : (proj.nodes || []).find((n) => !n.archived && n.role === 'master');
+    if (!node) return { ok: false, msg: '找不到目标节点（请先绑定 Master 会话）' };
+    if (node.archived) return { ok: false, msg: '该节点已归档退役，无法拉起' };
+    if (!node.sessionId) return { ok: false, msg: '该节点尚未绑定 sessionId，无法恢复原对话' };
+
+    const live = liveSessionOf(node.machine, node.sessionId);
+    const state = live ? live.state : 'history';
+    if (live && state !== 'history' && state !== 'ended') {
+      return { ok: true, alreadyOnline: true, nodeId: node.id, sessionId: node.sessionId, msg: '该会话当前在线，无需重复拉起' };
+    }
+    const now = Date.now();
+    const prev = resumingNodes.get(node.id) || 0;
+    if (now - prev < 30e3) {
+      return { ok: true, resuming: true, nodeId: node.id, sessionId: node.sessionId, msg: '正在拉起该终端窗口，请稍候…' };
+    }
+    const r = await sendToAgent(node.machine, {
+      t: 'resume',
+      id: node.sessionId,
+      ...(node.cwd ? { cwd: node.cwd } : {}),
+      meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: node.id },
+    });
+    if (!r || !r.ok) {
+      return { ok: false, msg: (r && r.msg) || '在目标电脑拉起原会话终端失败' };
+    }
+    resumingNodes.set(node.id, now);
+    node.updatedAt = now;
+    save();
+    return { ok: true, resumed: true, nodeId: node.id, sessionId: node.sessionId, msg: r.msg || '已在目标电脑拉起交互终端恢复原对话' };
+  }
+
+  return { resumingNodes, deliverToNode, flushInbox, resumeNodeTerminal };
+}
+
+module.exports = { createSwarmDelivery };
