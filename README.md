@@ -70,27 +70,28 @@ A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん
 ### 3. 项目管理与 AmeMesh 跨机多 Agent 协同（Swarm）
 面向大型多文件或跨机器课题的主控协同中心（`#projects`，配套 `ame-mesh` MCP Server 与 `ame-team` 主控技能），详见 **[Swarm 协同设计](docs/mesh-swarm-plan.md)** 与 **[MCP 接口说明](docs/mcp.md)**：
 - **跨机目录安全围栏**：为项目一次性配置各机器 `rw` / `ro` 目录白名单并上锁（`workspacesLocked=true`），越界操作硬拦截。
-- **SVG 动态拓扑图与黑板回放**：左侧持久化通信黑板（`board.jsonl`，支持 `@节点别名` 定向门铃唤醒与 `#楼层号` 证据引用），右侧实时渲染 `Master / Worker / Verifier` 节点关系拓扑与时间轴滑块回放。
-- **共享任务板与并发隔离**：支持 `blockedBy` 依赖自动解锁、无碰撞文件白名单 `boundaries` 声明、`workspaceMode="worktree"` 自动切出独立 Git Worktree，以及交卷时本机零 Token 确定性 `gitAudit` 改动边界对账。
-- **L1 / L2 / L3 分级交付门禁与 2.5GbE 全尺寸直传**：默认 L1 隔离验证汇报，L2 单阶段全绿自动合入，L3 量化红线自治推进；跨机文件传输依托 2.5GbE 局域网全尺寸自动流式分块直传（支持断点续传与 CRC-32 整文件校验），传完自动唤醒下游会话。
-- **研究目录工作总结**：自动按机器与目录聚合原生会话，生成可人工审阅确认的课题研究主线、阶段指标与未决问题档案（见 [研究归档说明](docs/research-archive.md)）。
+- **两级双黑板联邦（Root ↔ Sub-Master）**：支持顶层总 Master 经 `mesh_spawn(asMission=true)` 派生独立子协作局，父/子双黑板隔离并支持跨局依赖边、兄弟子局乒乓熔断、总控验收/驳回自动重开闭环，以及工作区与记忆归口继承。
+- **SVG 动态拓扑图与黑板回放**：左侧持久化通信黑板（`board.jsonl`，支持 `@节点别名` 定向门铃唤醒与 `#楼层号` 证据引用），右侧实时渲染 `Master / Worker / Verifier` 及子局联邦拓扑与时间轴滑块回放。
+- **共享任务板、非阻塞决策队列与标准化交接**：支持 `blockedBy` 依赖自动解锁、无碰撞文件白名单 `boundaries`、`workspaceMode="worktree"` 独立分支工作树与本机零 Token `gitAudit` 改动边界对账；支持 `mesh_decision` 非阻塞人工决策队列（挂起关联任务而不阻断旁路，附黑板/文件锚点跳转与批量批复解锁）；支持看门狗自动回落与 `mesh_review(action="handoff")` 标准化交接（自动继承契约、过户任务与 `verifierNodeId`、注入指定 `boardRefs` 楼层与工作区盘点指令）。
+- **L1 / L2 / L3 分级交付门禁与 2.5GbE 全尺寸直传**：默认 L1 在隔离分支/工作树验证通过后可提交再汇报（不自动合入主干、推送或部署），L2 单阶段全绿自动合入，L3 量化红线自治推进；跨机文件传输依托 2.5GbE 局域网全尺寸自动流式分块直传（支持断点续传与 CRC-32 整文件校验），传完自动唤醒下游会话。
+- **研究目录工作总结**：自动按机器与目录聚合原生会话（含已删除 worktree 归档与子局汇总），生成可人工审阅确认的课题研究主线、阶段指标与未决问题档案（见 [研究归档说明](docs/research-archive.md)）。
 
 ### 4. 设备与算力（Mini-Slurm 调度 + Fleet 设备统筹）
 统一基础设施中心（`#infra`），包含四个子面板：
 - **拓扑与服务（`tab=topo`）**：监控全网完整 Agent 工作站与轻量 POSIX 服务器探针（`install/ame-probe.sh`，支持 OpenWrt / 云主机 / Docker 容器启停与升级）。
 - **算力与作业 Mini-Slurm（`tab=compute`）**：实时采集各算力机逐卡 GPU 显存/利用率、NUMA 拓扑与机器能力画像；支持向本地算力机、**Google Colab**（A100/L4/T4，作业结束强制 `colab stop` 停表防漏扣）及 **曙光超算 / 国家超算互联网（`sugon` Provider，支持 SSH+Slurm 与 OpenAPI v2 双模式，产物自动回传 `/mnt/nas`）** 提交、置顶与中止作业。详见 **[算力队列方案](docs/mesh-compute-queue-plan.md)** 与 **[曙光超算指南](docs/sugon-hpc-guide.md)**。
-- **Agent 与 Harness 统筹（`tab=fleet`）**：`deploy.js` 发布后经 Agent 自身连接自动增量更新全网设备（含独立 `update-guard.js` 120 秒断线自动回滚，且**严格跳过本机开发目录与多工作树仓库**）；支持单台或全网一键安装/更新四大编程工具、一键配置 Magpie 专属网关密钥，以及每日 `03:40` 自动巡检工具新版本写入次日早报。详见 **[Fleet 设备统筹说明](docs/fleet.md)**。
+- **Agent 与 Harness 统筹（`tab=fleet`）**：`deploy.js` 发布后经 Agent 自身连接自动增量更新全网设备（含独立 `update-guard.js` 120 秒断线自动回滚，且**严格跳过本机开发目录与多工作树仓库**），设备上线重连时按内容指纹自动拉齐最新 Skills 与 Hook/MCP；支持单台或全网一键安装/更新四大编程工具、一键配置 Magpie 专属网关密钥，以及每日 `03:40` 自动巡检工具新版本写入次日早报。详见 **[Fleet 设备统筹说明](docs/fleet.md)**。
 - **设备接入与令牌（`tab=agents`）**：网页端一键签发新设备令牌并生成带参安装命令，支持随时吊销。
 
 ### 5. AI 与额度中心（Magpie 网关 + 模型池确定性路由）
 统一模型与配额治理中心（`#ai`）：
 - **实时额度与费用监控（`tab=quota`）**：每 5 分钟同步 NAS Magpie 网关各上游账号（AGY、Devin、Kiro、DeepSeek 等）的窗口余量百分比、重置倒计时与 Token 估算花费；桌面右上角提供可折叠微件。内置 **Devin / Fable 5.2 临近到期消化顾问**，当窗口余量充足且临近重置时自动从项目阻塞项与重要计划中筛选高难课题，一键派发只读顾问会话。
-- **模型路由与能力池（`tab=models`）**：维护 `fast-coder`、`flagship`、`heavy-reasoner` 等能力池候选顺位，遇到 `429` 或配额耗尽自动熔断顺延；统一配置 13 项群晖后台任务（日报、周报、问一问、记忆整理、邮件、文献等）的模型与思考强度；并支持为 **Clippy 全域助手、L3 自动续推独立裁判、曙光超算报错诊断** 自由切换五大纯 HTTP 接口（Magpie、Google AI Studio、DeepSeek API、Claude 官方 API、NAS API 别名或仅确定性规则），以及在线热重载 **向量检索 Embedding API**（无需重启服务）。
+- **模型路由与能力池（`tab=models`）**：维护 `fast-coder`、`flagship`、`heavy-reasoner` 等能力池候选顺位，结合 Magpie 上游配额与本地 Codex 重连即报配额实行**四档余量优先动态路由**（充足 ≥50% > 中等 > 偏低 > 告急 <10%，支持临近重置优先消耗、面板实时展示「当前首选」与「实排 #N」），遇到 `429` 或 `error` 态额度耗尽自动冷却并触发标准化交接；内置**可配置并发上限与角色约束**（按顶层大项目汇总的硬上限 `projectMax`、跨项目软上限 `globalSoft`，以及 `Sub-Master` 允许 Harness 白名单，默认仅 `agy`）；统一配置 13 项群晖后台任务、**Clippy / L3 裁判 / 曙光报错诊断**纯 HTTP 接口以及 **向量检索 Embedding API** 在线热重载。
 
-| 纯 API 实时助手与守护模型配置 | 向量检索 Embedding 在线热重载 |
-| --- | --- |
-| ![纯 API 助手与守护模型配置](docs/img/ai-pure-models.png) | ![向量检索 Embedding 在线配置](docs/img/ai-embed-box.png) |
-- **Skill · 角色 · MCP 一键下发（`tab=skills` / `tab=mcp`）**：仓库集中托管共享 Skill（`remote/server/mesh-skills/`）、Swarm 角色规范与 MCP Server（`ame-mesh`、`windose-hpc`、`windose-literature`、`windose-research`），面板一键同步分发至全网在线电脑的各客户端目录。
+| 模型池实时排位与并发约束 | 纯 API 实时助手与守护模型配置 | 向量检索 Embedding 在线热重载 |
+| --- | --- | --- |
+| ![模型池实时排位与并发约束](docs/img/ai-model-pools-rank.png) | ![纯 API 助手与守护模型配置](docs/img/ai-pure-models.png) | ![向量检索 Embedding 在线配置](docs/img/ai-embed-box.png) |
+- **Skill · 角色 · MCP 一键下发（`tab=skills` / `tab=mcp`）**：仓库集中托管共享 Skill（`remote/server/mesh-skills/`）、Swarm 角色规范与五大 MCP Server（`ame-mesh`、`windose-memory`、`windose-hpc`、`windose-literature`、`windose-research`），支持上线自动拉齐与面板一键同步分发至全网在线电脑的各客户端目录。
 
 ### 6. 文献库与深读知识库（Zotero 10 + 结构化证据核验）
 构建于群晖 Zotero 容器之上的科研文献工作台（`#lit`），详见 **[文献知识库架构](docs/literature-kb-architecture.md)**：
@@ -101,7 +102,7 @@ A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん
 ### 7. 知识与记忆 + 混合向量检索
 跨工具统一记忆金库（`#knowledge`），详见 **[Knowledge Vault 说明](docs/knowledge-vault.md)** 与 **[向量检索服务说明](docs/embedding-service.md)**：
 - **字节级原生会话归档**：实时将五大客户端原始会话文件、子代理记录与产物按原始字节流归档至 NAS SQLite，带整文件 SHA-256 校验与断点续传。
-- **三层长期记忆双向同步**：统一管理「共享全局 · 机器专属 · 项目专属」三层记忆，保留完整修订历史与智能去重审阅，自动按托管区块安全导出至各机器的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md` 等规则文件（绝不覆盖用户手写规则）。
+- **三层长期记忆双向同步与按需读取**：统一管理「共享全局 · 机器专属 · 项目专属」三层记忆，保留完整修订历史与智能去重审阅，L0 规则按托管区块安全导出至各机器的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md`（冲突支持一键带备份重置且不覆盖用户手写规则），L1 态势简报与 L2 长期记忆经 `windose-memory` MCP 按项目按需读取，避免跨项目上下文污染。
 - **增量语义向量引擎**：后台对历史会话切片、长期记忆与 Zotero 文献摘要/笔记建立 SQLite 向量索引，支撑看板跨机语义搜索与 Clippy 全域问答。
 
 ### 8. 日常研发效率套件与外观定制
@@ -165,7 +166,8 @@ node remote/deploy/deploy.js --test      # 发布前先运行全套端到端测�
 # 1. 全仓毫秒级静态语法与前端 ESM import/export 链接门禁（每次提交必跑）
 node remote/test/check-static.js
 
-# 2. 核心单元与协议测试
+# 2. 核心单元、协议与模块化卫生门禁测试
+node --test remote/test/mesh-module-hygiene.test.js remote/test/mesh-model-router.test.js remote/test/mesh-handoff.test.js remote/test/mesh-federation-phase2.test.js
 node --test remote/test/clippy-omni.test.js remote/test/knowledge.test.js remote/test/sound-events.test.js
 node --test agy-hook.test.js codex-hook.test.js kiro-hook.test.js install-mesh-mcp.test.js
 node --test app/agy-support.test.js app/codex-support.test.js app/kiro-support.test.js app/opencode.test.js opencode-plugin/protocol.test.mjs
