@@ -1,0 +1,241 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const {
+  createAgentMemoryVerifier,
+  buildReadonlyCommand,
+  extractJsonPayload,
+} = require('../agent/memory-verify');
+const {
+  createMemoryVerifier,
+  detectAmbiguousMemories,
+  resolveVerifyTarget,
+  VERIFY_POOL,
+} = require('../server/vault/verify');
+const { openVault } = require('../server/vault/database');
+const { createMemory } = require('../server/vault/memory');
+const { createReview } = require('../server/vault/review');
+
+function tmpDir(prefix = 'ame-mv-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('buildReadonlyCommand enforces read-only flags for each harness', () => {
+  const c1 = buildReadonlyCommand('claude', '/usr/bin/claude', 'sonnet', 'check this');
+  assert.ok(c1.args.includes('--permission-mode'));
+  assert.ok(c1.args.includes('plan'));
+  assert.ok(c1.args.includes('--allowedTools'));
+  assert.ok(c1.args.includes('--model'));
+  assert.equal(c1.stdin, 'check this');
+
+  const c2 = buildReadonlyCommand('codex', '/usr/bin/codex', 'gpt-6.1-terra', 'check this');
+  assert.deepEqual(c2.args.slice(0, 3), ['exec', '--sandbox', 'read-only']);
+  assert.equal(c2.stdin, 'check this');
+
+  const c3 = buildReadonlyCommand('agy', '/usr/bin/agy', 'claude-sonnet-5-5-medium', 'check this');
+  assert.ok(c3.args.includes('--approval-mode'));
+  assert.ok(c3.args.includes('plan'));
+});
+
+test('extractJsonPayload parses fenced and trailing JSON blocks', () => {
+  const fenced = '核查完成：\n```json\n{"verdict":"outdated","summary":"已部署","evidence":["deploy.js:12"],"suggestedBody":"已于 2026-12-01 部署","lowRisk":true}\n```';
+  const p1 = extractJsonPayload(fenced);
+  assert.equal(p1.verdict, 'outdated');
+  assert.deepEqual(p1.evidence, ['deploy.js:12']);
+
+  const trailing = '分析过程...\n{"verdict":"confirmed","summary":"与代码一致","evidence":[],"suggestedBody":"","lowRisk":true}';
+  const p2 = extractJsonPayload(trailing);
+  assert.equal(p2.verdict, 'confirmed');
+});
+
+test('agent memory verifier enforces control gate, directory check, and quota detection', async () => {
+  const dir = tmpDir('ame-mv-cwd-');
+  try {
+    const noCtrl = createAgentMemoryVerifier({ control: false });
+    const r0 = await noCtrl.verify({ cwd: dir, harness: 'claude', memory: { name: 'x', body: 'y' } });
+    assert.equal(r0.ok, false);
+    assert.equal(r0.code, 'no_control');
+
+    const fakeHarness = {
+      find: (id) => (id === 'claude' ? '/fake/claude' : ''),
+      proxyFor: () => '',
+      childEnv: () => ({ ...process.env }),
+    };
+
+    const quotaExec = async () => ({ ok: false, code: 1, out: '', err: '429 rate limit exceeded', timedOut: false });
+    const vQuota = createAgentMemoryVerifier({ harness: fakeHarness, control: true, exec: quotaExec });
+    const rQuota = await vQuota.verify({ cwd: dir, harness: 'claude', model: 'sonnet', memory: { name: 'a', body: 'b' } });
+    assert.equal(rQuota.ok, false);
+    assert.equal(rQuota.quota, true);
+    assert.equal(rQuota.code, 'quota');
+
+    const okExec = async () => ({
+      ok: true,
+      code: 0,
+      out: JSON.stringify({
+        verdict: 'outdated',
+        summary: '已合入 main 并部署',
+        evidence: ['remote/server/server.js:167'],
+        suggestedBody: '该功能已于 2026-12-09 合入 main 并完成部署。',
+        lowRisk: true,
+      }),
+      err: '',
+      timedOut: false,
+    });
+    const vOk = createAgentMemoryVerifier({ harness: fakeHarness, control: true, exec: okExec });
+    const rOk = await vOk.verify({ cwd: dir, harness: 'claude', model: 'sonnet', memory: { name: 'a', body: '是否部署还需实际查看' } });
+    assert.equal(rOk.ok, true);
+    assert.equal(rOk.result.verdict, 'outdated');
+    assert.equal(rOk.result.evidence[0], 'remote/server/server.js:167');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('server verifier reuses AmeTeam fast-coder pool, falls back on quota, and integrates with low-risk auto-approve', async () => {
+  const dir = tmpDir('ame-mv-vault-');
+  const vault = openVault(dir);
+  const memory = createMemory(vault, { linked: () => [] });
+  try {
+    memory.project({ id: 'ametyping', name: 'AmeTyping', paths: [{ machine: 'pc1', path: 'D:/ametyping' }] });
+    const m1 = memory.save({
+      scope: 'project',
+      owner: 'ametyping',
+      name: '部署状态记录',
+      body: '新记忆模块是否部署还需实际查看。',
+      enabled: true,
+      source: 'test',
+    });
+    const m2 = memory.save({
+      scope: 'project',
+      owner: 'ametyping',
+      name: '明确规范',
+      body: '所有测试必须通过 node --test 验证。',
+      enabled: true,
+      source: 'test',
+    });
+
+    const cooldownCalls = [];
+    const poolCandidates = [
+      { harness: 'agy', model: 'claude-sonnet-5-5-medium' },
+      { harness: 'claude', model: 'sonnet' },
+    ];
+    const fakeModelRouter = {
+      selectCandidate(poolName, { exclude = [] } = {}) {
+        assert.equal(poolName, VERIFY_POOL);
+        const ex = new Set(exclude);
+        const next = poolCandidates.find((c) => !ex.has(`${c.harness}|${c.model}`) && !ex.has(c.harness));
+        return next ? { ok: true, pool: poolName, candidate: next } : { ok: false, exhausted: true };
+      },
+      markCooldown(harness, model, reason) {
+        cooldownCalls.push({ harness, model, reason });
+      },
+    };
+
+    const sent = [];
+    let verifierRef = null;
+    const fakeSocket = {
+      readyState: 1,
+      memoryAllowed: true,
+      send(raw) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (msg.t === 'memory-verify') {
+          setImmediate(() => {
+            if (msg.harness === 'agy') {
+              // First candidate hits quota -> triggers markCooldown and fallback to claude:sonnet
+              verifierRef.handleMessage('pc1', {
+                t: 'memory-verify-result',
+                rid: msg.rid,
+                ok: false,
+                code: 'quota',
+                quota: true,
+                harness: 'agy',
+                model: msg.model,
+                msg: '429 quota exceeded',
+              });
+            } else {
+              verifierRef.handleMessage('pc1', {
+                t: 'memory-verify-result',
+                rid: msg.rid,
+                ok: true,
+                harness: msg.harness,
+                model: msg.model,
+                cwd: msg.cwd,
+                durationMs: 420,
+                result: {
+                  verdict: 'outdated',
+                  summary: '实测已合入 main 并上线运行',
+                  evidence: ['remote/server/vault/verify.js:1'],
+                  suggestedBody: '新记忆模块已合入 main 并部署运行（依据：remote/server/vault/verify.js:1）。',
+                  lowRisk: true,
+                },
+              });
+            }
+          });
+        }
+      },
+    };
+    const machines = new Map([['pc1', { name: 'pc1', online: true, sockets: [fakeSocket] }]]);
+
+    verifierRef = createMemoryVerifier({
+      machines,
+      memory,
+      getModelRouter: () => fakeModelRouter,
+    });
+
+    // Ambiguous detection should only pick m1, not m2
+    const detected = detectAmbiguousMemories(memory.list(), memory, machines);
+    assert.equal(detected.length, 1);
+    assert.equal(detected[0].id, m1.id);
+    assert.deepEqual(resolveVerifyTarget(m1, memory, machines), { machine: 'pc1', cwd: 'D:/ametyping', source: 'project-dir' });
+
+    const ask = async (_prompt, _schema, task) => {
+      if (task === 'memoryApprove') {
+        return { approve: true, risk: 'low', note: '有明确文件实测证据，低风险放行' };
+      }
+      return { summary: '', groups: [] };
+    };
+
+    const review = createReview({
+      vault,
+      memory,
+      ask,
+      machines: () => ['pc1'],
+      verifier: verifierRef,
+    });
+
+    // Enable low-risk auto-approve and run batch verification
+    review.setAutoApproveEnabled(true);
+    const batch = await review.verifyAmbiguousBatch({ limit: 5, autoApprove: true });
+    assert.equal(batch.ok, true);
+    assert.equal(batch.verified, 1);
+    assert.equal(batch.autoApproved, 1);
+    assert.equal(cooldownCalls.length, 1);
+    assert.equal(cooldownCalls[0].harness, 'agy');
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].harness, 'claude');
+    assert.equal(sent[1].model, 'sonnet');
+
+    const updated = memory.list().find((x) => x.id === m1.id);
+    assert.match(updated.body, /已合入 main 并部署运行/);
+
+    // Verify rollback works cleanly
+    const approvals = review.listAutoApprovals(10);
+    assert.equal(approvals.length, 1);
+    const rb = review.rollbackAutoApproval(approvals[0].id);
+    assert.equal(rb.ok, true);
+    const restored = memory.list().find((x) => x.id === m1.id);
+    assert.equal(restored.body, '新记忆模块是否部署还需实际查看。');
+
+    review.close();
+    verifierRef.close();
+  } finally {
+    vault.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

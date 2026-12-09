@@ -3,11 +3,13 @@ const {openVault}=require('./database');
 const {createMemory}=require('./memory');
 const {convert}=require('./opencode');
 const {createReview}=require('./review');
+const {createMemoryVerifier}=require('./verify');
 const {createMemoryGit}=require('./memory-git');
 const {mineAndRefreshBrief,retroMeshProject}=require('./auto-brief');
 const drain=res=>new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});
-function createVaultService({dir,machines,control,fresh,audit,log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null}){
+function createVaultService({dir,machines,control,fresh,audit,log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null}){
   const vault=openVault(dir),memory=createMemory(vault,{linked}),memoryGit=createMemoryGit(dir);
+  const verifier=createMemoryVerifier({machines,memory,getModelRouter,log});
   // Linked 项目管理 workspaces live outside SQLite, so their signature is part of the published version.
   const version=()=>(vault.db.prepare("SELECT value FROM vault_meta WHERE key='memory_version'").get()?.value||'')+':'+memory.linkSignature();
   let publishedVersion=version();
@@ -19,7 +21,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     if(ws)try{ws.send(JSON.stringify({t:'memory-bundle',...memory.bundle(name)}));}catch{log('记忆下发连接中断，重连后同步：'+name);}
   }
   const publishAll=()=>{for(const name of machines.keys())publish(name);publishedVersion=version();};
-  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,
+  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,verifier,
     onAutoApplied:outcome=>{if(outcome.autoApplied>0){publishAll();try{memoryGit.syncCommit(memory.list(),`[${outcome.kind||'auto'}] 自动应用 ${outcome.autoApplied} 条记忆`);}catch{}}if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
   // Also notice migrations performed through the same memory module by an administrator on the NAS.
   const timer=setInterval(()=>{try{if(version()!==publishedVersion)publishAll();}catch(e){log('记忆版本检查失败：'+e.message);}},5000);timer.unref();
@@ -48,6 +50,9 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     if(d.t==='memory-applied'){
       if(ws.memoryAllowed)memory.deployed(machine,d);
       return true;
+    }
+    if(d.t==='memory-verify-result'){
+      return verifier.handleMessage(machine,d);
     }
     return false;
   }
@@ -157,8 +162,34 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         }
       }
       else if(p==='/api/knowledge/review/rollback-approval')result=review.rollbackAutoApproval(d.id);
-      else if(p==='/api/knowledge/draft-fix')result=await review.draftSuspectFix({id:d.id,apiOnly:d.apiOnly===true});
-      else if(p==='/api/knowledge/review/discard')review.discard(d.id);
+        else if(p==='/api/knowledge/draft-fix')result=await review.draftSuspectFix({id:d.id,apiOnly:d.apiOnly===true});
+        else if(p==='/api/knowledge/verify'){
+          if(d.async===true){
+            setImmediate(()=>{review.verifyMemory({id:d.id,question:d.question||'',machine:d.machine||'',cwd:d.cwd||'',autoApprove:d.autoApprove!==false}).catch(()=>{});});
+            result={status:'verifying',async:true,id:d.id};
+          }else{
+            result=await review.verifyMemory({id:d.id,question:d.question||'',machine:d.machine||'',cwd:d.cwd||'',autoApprove:d.autoApprove!==false});
+            if(result&&result.autoApproved)publishAll();
+          }
+        }
+        else if(p==='/api/knowledge/verify/auto'){
+          if(d.async===false){
+            result=await review.verifyAmbiguousBatch({limit:d.limit||6,autoApprove:d.autoApprove!==false});
+            if(result&&result.autoApproved>0)publishAll();
+          }else if(review.isVerifying()){
+            result={skipped:true,reason:'running'};
+          }else{
+            const detected=verifier.detectAmbiguous();
+            const actionable=detected.filter(c=>c.target);
+            if(!actionable.length){
+              result={ok:true,skipped:true,reason:'no-ambiguous',scanned:detected.length,actionable:0};
+            }else{
+              setImmediate(()=>{review.verifyAmbiguousBatch({limit:d.limit||6,autoApprove:d.autoApprove!==false}).then(r=>{if(r&&r.autoApproved>0)publishAll();}).catch(()=>{});});
+              result={ok:true,status:'running',async:true,scanned:detected.length,actionable:actionable.length};
+            }
+          }
+        }
+        else if(p==='/api/knowledge/review/discard')review.discard(d.id);
       else if(p==='/api/knowledge/promote')result=memory.promoted(d);
       else if(p==='/api/knowledge/flag')result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
       else if(p==='/api/knowledge/unflag')result=memory.unflag(d.id);
@@ -200,6 +231,6 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     mineAndRefreshBrief:({report,date}={})=>mineAndRefreshBrief({memory,report,date,ask}),
     retroMeshProject:({project,boardEntries}={})=>retroMeshProject({memory,project,boardEntries,ask}),
   };
-  return {vault,memory,getEmbed,autoBrief,review,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,close:()=>{review.close();clearInterval(timer);vault.close();}};
+  return {vault,memory,getEmbed,autoBrief,review,verifier,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,close:()=>{verifier.close();review.close();clearInterval(timer);vault.close();}};
 }
 module.exports={createVaultService};

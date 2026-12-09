@@ -1,0 +1,282 @@
+// Server-side coordinator for read-only memory verification.
+// Reuses AmeTeam's modelRouter ('fast-coder' pool = sonnet tier) to select a healthy harness+model,
+// dispatches read-only verification RPCs to online agents in the target project directory,
+// and falls back across pool candidates (marking cooldowns on quota exhaustion).
+'use strict';
+const crypto = require('crypto');
+
+const VERIFY_POOL = 'fast-coder';
+const DEFAULT_FALLBACK_CANDIDATES = [
+  { harness: 'claude', model: 'sonnet' },
+  { harness: 'codex', model: 'gpt-6.1-terra' },
+];
+const RPC_TIMEOUT_MS = 150e3;
+
+// Heuristic detector for ambiguous / uncertain / unverified memory phrasing.
+const AMBIGUOUS_PATTERNS = [
+  /是否(?:已)?(?:部署|合并|上线|生效|适用|存在|需要|同步|修复|清理|删除|开启|关闭)/,
+  /(?:还需|需要|需|尚需|待)(?:实际|手动|人工|进一步|现场)?(?:查看|核实|确认|验证|检查|核对|测试)/,
+  /(?:待确认|待核实|待验证|待检查|尚未确认|暂未核实|未核实|尚未核实|不确定是否|存疑|可能已过时|可能不再适用)/,
+  /\b(?:to be confirmed|needs? verification|not yet verified|tbd)\b/i,
+];
+
+function findAmbiguousMatch(text) {
+  const s = String(text || '');
+  for (const re of AMBIGUOUS_PATTERNS) {
+    const m = re.exec(s);
+    if (m) return m[0];
+  }
+  return '';
+}
+
+function isAmbiguousMemory(mem) {
+  if (!mem || !mem.enabled) return false;
+  return Boolean(findAmbiguousMatch(mem.body) || findAmbiguousMatch(mem.name));
+}
+
+function pickOnlineSocket(machines, machineName) {
+  if (!machines || !machineName) return null;
+  const m = machines.get(machineName);
+  if (!m || !m.online) return null;
+  const sockets = [...(m.sockets || [])].reverse();
+  return sockets.find((s) => s.readyState === 1 && s.memoryAllowed)
+    || sockets.find((s) => s.readyState === 1)
+    || null;
+}
+
+function extractPathFromBody(body) {
+  const s = String(body || '');
+  const win = /([A-Za-z]:[\\/][^\s'"`<>|，。；：、（）()]+)/.exec(s);
+  if (win) return win[1].replace(/[.,;:!?)]+$/, '');
+  const posix = /(\/(?:home|Users|opt|srv|var|etc|data|mnt|workspace)[/][^\s'"`<>|，。；：、（）()]+)/.exec(s);
+  if (posix) return posix[1].replace(/[.,;:!?)]+$/, '');
+  return '';
+}
+
+// Resolve { machine, cwd } for a memory item using registered project mappings & online machines.
+function resolveVerifyTarget(mem, memory, machines) {
+  if (!mem) return null;
+  const projects = typeof memory.projects === 'function' ? memory.projects() : [];
+
+  if (mem.scope === 'project' && mem.owner) {
+    const dirs = projects.filter((p) => p.id === mem.owner && p.machine && p.path);
+    for (const d of dirs) {
+      if (pickOnlineSocket(machines, d.machine)) {
+        return { machine: d.machine, cwd: d.path, source: 'project-dir' };
+      }
+    }
+    return null;
+  }
+
+  if (mem.scope === 'machine' && mem.owner) {
+    if (!pickOnlineSocket(machines, mem.owner)) return null;
+    const hinted = extractPathFromBody(mem.body);
+    return { machine: mem.owner, cwd: hinted || '', source: hinted ? 'body-path' : 'machine-home' };
+  }
+
+  // Global memory: try matching any registered project path or project id mentioned in the memory
+  const text = `${mem.name || ''}\n${mem.body || ''}`;
+  for (const d of projects) {
+    if (!d.machine || !d.path) continue;
+    if (!pickOnlineSocket(machines, d.machine)) continue;
+    const normPath = d.path.replace(/\\/g, '/');
+    if (text.includes(d.path) || text.includes(normPath) || (d.id && d.id.length >= 3 && new RegExp(`\\b${d.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text))) {
+      return { machine: d.machine, cwd: d.path, source: 'global-hint' };
+    }
+  }
+  return null;
+}
+
+function detectAmbiguousMemories(memories, memory, machines) {
+  const out = [];
+  for (const m of memories || []) {
+    if (!m || !m.enabled) continue;
+    const matched = findAmbiguousMatch(m.body) || findAmbiguousMatch(m.name);
+    if (!matched) continue;
+    const target = resolveVerifyTarget(m, memory, machines);
+    out.push({
+      id: m.id,
+      name: m.name,
+      scope: m.scope,
+      owner: m.owner,
+      matched,
+      target,
+    });
+  }
+  return out;
+}
+
+function createMemoryVerifier({
+  machines,
+  memory,
+  getModelRouter = () => null,
+  poolName = VERIFY_POOL,
+  rpcTimeoutMs = RPC_TIMEOUT_MS,
+  log = console.error,
+} = {}) {
+  const pending = new Map(); // rid -> { resolve, timer }
+
+  function handleMessage(machine, d) {
+    if (!d || d.t !== 'memory-verify-result' || typeof d.rid !== 'string') return false;
+    const waiter = pending.get(d.rid);
+    if (!waiter) return true;
+    pending.delete(d.rid);
+    clearTimeout(waiter.timer);
+    waiter.resolve(d);
+    return true;
+  }
+
+  function sendVerifyRpc(machineName, payload) {
+    return new Promise((resolve) => {
+      const ws = pickOnlineSocket(machines, machineName);
+      if (!ws) {
+        return resolve({ ok: false, code: 'offline', msg: `机器「${machineName}」当前离线` });
+      }
+      const rid = 'mv_' + crypto.randomUUID();
+      const timer = setTimeout(() => {
+        pending.delete(rid);
+        resolve({ ok: false, code: 'rpc_timeout', msg: `等待机器「${machineName}」核查结果超时` });
+      }, rpcTimeoutMs);
+      timer.unref();
+      pending.set(rid, { resolve, timer });
+      try {
+        ws.send(JSON.stringify({ t: 'memory-verify', rid, ...payload }));
+      } catch (e) {
+        clearTimeout(timer);
+        pending.delete(rid);
+        resolve({ ok: false, code: 'send_failed', msg: e.message || '发送核查请求失败' });
+      }
+    });
+  }
+
+  function pickNextCandidate(exclude, machineName) {
+    const router = typeof getModelRouter === 'function' ? getModelRouter() : null;
+    const mObj = machines && machines.get(machineName);
+    const availableHarnesses = Array.isArray(mObj && mObj.harnesses)
+      ? mObj.harnesses.filter((h) => h && h.installed && h.id).map((h) => h.id)
+      : null;
+
+    if (router && typeof router.selectCandidate === 'function') {
+      const sel = router.selectCandidate(poolName, {
+        exclude,
+        ...(availableHarnesses && availableHarnesses.length ? { availableHarnesses } : {}),
+      });
+      if (sel && sel.ok && sel.candidate) {
+        return { harness: sel.candidate.harness, model: sel.candidate.model, fromPool: poolName };
+      }
+    }
+
+    const exSet = new Set(exclude);
+    for (const c of DEFAULT_FALLBACK_CANDIDATES) {
+      const key = `${c.harness}|${c.model}`;
+      if (exSet.has(key) || exSet.has(c.harness)) continue;
+      if (availableHarnesses && availableHarnesses.length && !availableHarnesses.includes(c.harness)) continue;
+      return { ...c, fromPool: 'fallback' };
+    }
+    return null;
+  }
+
+  async function verifyMemory(mem, { question = '', machine = '', cwd = '', maxAttempts = 3 } = {}) {
+    const target = machine
+      ? { machine, cwd: cwd || '', source: 'explicit' }
+      : resolveVerifyTarget(mem, memory, machines);
+    if (!target) {
+      return {
+        ok: false,
+        skipped: true,
+        code: 'no_target',
+        msg: '无法定位该记忆对应的在线机器或项目目录（机器可能离线或未登记项目路径）',
+      };
+    }
+
+    const router = typeof getModelRouter === 'function' ? getModelRouter() : null;
+    const exclude = [];
+    let lastErr = null;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const cand = pickNextCandidate(exclude, target.machine);
+      if (!cand) break;
+      const candKey = `${cand.harness}|${cand.model}`;
+
+      const res = await sendVerifyRpc(target.machine, {
+        cwd: target.cwd,
+        harness: cand.harness,
+        model: cand.model,
+        memory: {
+          id: mem.id,
+          name: mem.name,
+          scope: mem.scope,
+          owner: mem.owner,
+          body: mem.body,
+        },
+        question: question || `核实记忆中模棱两可或疑似过时的表述（重点：${findAmbiguousMatch(mem.body) || '确认当前代码/配置/部署真实状态'}）`,
+      });
+
+      if (res && res.ok && res.result) {
+        return {
+          ok: true,
+          machine: target.machine,
+          cwd: res.cwd || target.cwd,
+          harness: res.harness || cand.harness,
+          model: res.model || cand.model,
+          pool: cand.fromPool,
+          durationMs: res.durationMs || 0,
+          result: res.result,
+        };
+      }
+
+      lastErr = res;
+      if (res && res.code === 'harness_not_installed') {
+        exclude.push(cand.harness);
+        continue;
+      }
+      if (res && (res.quota || res.code === 'quota')) {
+        if (router && typeof router.markCooldown === 'function') {
+          try { router.markCooldown(cand.harness, cand.model, res.msg || 'memory-verify quota'); } catch {}
+        }
+        exclude.push(candKey);
+        continue;
+      }
+      // Fatal environment errors (offline, no_control, missing_dir) shouldn't retry other models
+      if (res && ['offline', 'no_control', 'missing_dir', 'no_cwd'].includes(res.code)) {
+        break;
+      }
+      exclude.push(candKey);
+    }
+
+    log && log(`[memory-verify] 核查失败 (${mem.name} @ ${target.machine}): ${(lastErr && lastErr.msg) || '无可用模型候选'}`);
+    return {
+      ok: false,
+      machine: target.machine,
+      cwd: target.cwd,
+      code: (lastErr && lastErr.code) || 'exhausted',
+      msg: (lastErr && lastErr.msg) || `模型池「${poolName}」暂无可用候选`,
+    };
+  }
+
+  function close() {
+    for (const [, w] of pending) {
+      clearTimeout(w.timer);
+      w.resolve({ ok: false, code: 'closed', msg: '服务已停止' });
+    }
+    pending.clear();
+  }
+
+  return {
+    handleMessage,
+    verifyMemory,
+    resolveVerifyTarget: (mem) => resolveVerifyTarget(mem, memory, machines),
+    detectAmbiguous: () => detectAmbiguousMemories(memory.list(), memory, machines),
+    close,
+  };
+}
+
+module.exports = {
+  createMemoryVerifier,
+  AMBIGUOUS_PATTERNS,
+  findAmbiguousMatch,
+  isAmbiguousMemory,
+  resolveVerifyTarget,
+  detectAmbiguousMemories,
+  VERIFY_POOL,
+};

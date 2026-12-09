@@ -15,6 +15,7 @@ const { decodeFsFrame, listLocalLanIps } = require('./fs-wire');
 const { createLanP2P } = require('./lan-p2p');
 const { createNativeArchive } = require('./native-archive');
 const { createMemorySync } = require('./memory-sync');
+const { createAgentMemoryVerifier } = require('./memory-verify');
 const { createOpenCodeExport } = require('./opencode-export');
 const { createArtifacts } = require('./artifacts');
 const { createFleet } = require('./fleet');
@@ -143,6 +144,7 @@ const quotaNotices = createQuotaNotices({ deliver: (n) => petClient.petCall('POS
 const fleet = createFleet({ cfg, log: console.error });
 const agentConfig = createAgentConfig();
 const harness = createHarness();
+const memoryVerifier = createAgentMemoryVerifier({ harness, control: CONTROL });
 
 // ---- Infrastructure collector ----
 const infraCollector = createCollector({ isNas: false });
@@ -333,6 +335,12 @@ function handleServerMessage(socket, raw, isBinary) {
   if (nativeArchive.handle(d)) return;
   if (d.t === 'memory-bundle') { memorySync.handle(d).catch((e) => console.error('记忆同步失败：' + e.message)); return; }
   if (d.t === 'memory-apply' && typeof d.target === 'string') { memorySync.applyTarget(d.target, { forceReset: d.forceReset === true }).catch((e) => console.error('单项目记忆刷新失败：' + e.message)); return; }
+  if (d.t === 'memory-verify' && typeof d.rid === 'string') {
+    memoryVerifier.verify(d)
+      .then((r) => sendJSON({ t: 'memory-verify-result', rid: d.rid, ...r }))
+      .catch((e) => sendJSON({ t: 'memory-verify-result', rid: d.rid, ok: false, code: 'error', msg: String((e && e.message) || e).slice(0, 400) }));
+    return;
+  }
   if (d.t === 'want-conv' && typeof d.id === 'string') return sessionScanner.sendConv(d.id);
   if (FLEET_MSG_TYPES.has(d.t) && typeof d.rid === 'string') return onFleetMessage(d);
   if (d.t === 'sync' && d.offsets && typeof d.offsets === 'object') {

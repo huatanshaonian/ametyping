@@ -57,6 +57,7 @@ export function panel(initialArg='memory'){
   let data=null,dead=false,mode=initOpts.tab||'memory',page=0,seq=0,reviewPanel=null,scopeFilter=initOpts.scope||'all',tierFilter=initOpts.tier||'all',ownerFilter=initOpts.owner||'',pendingCompose=initOpts.compose||null;
   const button=(text,onclick,cls='')=>h('button',{class:'btn'+(cls?' '+cls:''),type:'button',text,onclick});
   const selected=new Map();
+  const expandedMemoryIds=new Set();
   const selection=h('span',{class:'knowledge-sel-pill',text:'已选 0 条'});
   const selActions=h('span',{class:'capi-btns',style:'display:none'},
     selection,
@@ -274,6 +275,22 @@ export function panel(initialArg='memory'){
       if(!ok)tierPick.value=tier;
     });
     const suspectInfo=isSuspect?parseSuspect(m):{reason:'',fix:''};
+    const verifyBtn=m.enabled?button('🔍 核实',async()=>{
+      verifyBtn.disabled=true;verifyBtn.textContent='核实中…';
+      try{
+        say(`正在对应目录启动只读 Agent 核实「${m.name}」（复用 AmeTeam fast-coder 模型池）…`);
+        const r=await net.post('/api/knowledge/verify',{id:m.id});
+        if(dead)return;
+        if(!r.ok)throw Error(r.msg||'核实失败');
+        const it=r.item||{};
+        if(it.skipped&&it.code==='no_target'){say(it.msg||'无法定位在线机器或项目目录',true);}
+        else if(!it.ok&&it.msg){say(it.msg,true);}
+        else if(it.autoApproved){await load();say(`已核实并自动修正「${m.name}」（${it.harness}/${it.model} @ ${it.machine}）：${it.summary||'已低风险自动放行'}`);}
+        else if(it.changed){await load();say(`只读核实完成（${it.harness}/${it.model} @ ${it.machine}）：${it.summary||'已生成带证据修订提案'}，请在「对齐与智能整理」查看`);}
+        else{say(`只读核实完成（${it.harness}/${it.model} @ ${it.machine}）：${it.summary||'与当前目录现状一致，无需修改'}`);}
+      }catch(e){if(!dead)say(e.message||'只读核实失败',true);}
+      finally{if(!dead){verifyBtn.disabled=false;verifyBtn.textContent='🔍 核实';}}
+    }):null;
     const actions=h('div',{class:'capi-btns knowledge-card-actions'},
       ...(isSuspect?[
         button(suspectInfo.fix?'查看对比 / 应用修订':'核对并修订',()=>editor(m),'go'),
@@ -281,6 +298,7 @@ export function panel(initialArg='memory'){
       ]:[
         button('编辑',()=>editor(m))
       ]),
+      ...(verifyBtn?[verifyBtn]:[]),
       button(m.enabled?'停用':'启用',()=>post('save',{...m,enabled:!m.enabled})),
       button('修订历史',()=>showHistory(m)),
       tierPick);
@@ -288,10 +306,12 @@ export function panel(initialArg='memory'){
     const scopeText=(m.scope==='global'?'共享全局':m.scope==='machine'?'机器：':'项目：')+(m.owner||'')+' · v'+m.revision+(m.enabled?'':' · 已停用');
     const scopeCls=m.enabled?'scope-'+m.scope:'scope-disabled';
     const isLong=m.body.length>140||m.body.split('\n').length>3;
-    const bodyBox=h('pre',{class:'knowledge-preview'+(isLong?' is-collapsed':'')},...renderCiteNodes(m.body));
-    const toggleBtn=isLong?h('button',{class:'knowledge-expand-btn',type:'button',text:'展开全文 ('+m.body.length+' 字) ▾',onclick:()=>{
+    const isExpanded=isLong&&expandedMemoryIds.has(m.id);
+    const bodyBox=h('pre',{class:'knowledge-preview'+(isLong?(isExpanded?' is-expanded':' is-collapsed'):'')},...renderCiteNodes(m.body));
+    const toggleBtn=isLong?h('button',{class:'knowledge-expand-btn',type:'button',text:isExpanded?'收起全文 ▴':('展开全文 ('+m.body.length+' 字) ▾'),onclick:()=>{
       const collapsed=bodyBox.classList.toggle('is-collapsed');
       bodyBox.classList.toggle('is-expanded',!collapsed);
+      if(collapsed)expandedMemoryIds.delete(m.id);else expandedMemoryIds.add(m.id);
       toggleBtn.textContent=collapsed?('展开全文 ('+m.body.length+' 字) ▾'):'收起全文 ▴';
     }}):null;
     const suspectNote=isSuspect?h('div',{class:'knowledge-suspect-note'},
@@ -542,7 +562,7 @@ export function panel(initialArg='memory'){
       }
       content.append(groupsWrap);
     }else if(mode==='review'){
-      reviewPanel=createReviewPanel({refs:()=>[...selected.values()],clearSelection:()=>{selected.clear();selectionChanged();},get,notify:say,applied:()=>load(),initialReviewId:data.latestReadyReviewId||null});content.append(reviewPanel.root);
+      reviewPanel=createReviewPanel({refs:()=>[...selected.values()],clearSelection:()=>{selected.clear();selectionChanged();},get,notify:say,applied:()=>refreshMetaOnly(),initialReviewId:data.latestReadyReviewId||null});content.append(reviewPanel.root);
     }else if(mode==='projects'){
       content.append(h('div',{class:'knowledge-banner'},h('span',{text:'📁 项目专属记忆下发到每台电脑登记的全部目录。目录内的 git 仓库会自动展开到同一仓库的所有 worktree；关联「项目管理」项目后，那里的工作区（数据、结果类除外）也会一起下发。'})));
       let meshProjects=[];const version=++seq;
@@ -647,6 +667,7 @@ export function panel(initialArg='memory'){
       }catch(e){say(e.message,true);}
     }
   }
+  async function refreshMetaOnly(){try{const d=await get('');if(dead)return;data=d;stats.textContent='NAS SQLite：'+d.stats.versions+' 个原生会话归档文件，'+(d.stats.bytes/1048576).toFixed(1)+' MB；'+d.memories.length+' 条统一记忆。';renderKpis();}catch(e){say(e.message,true);}}
   async function load(){try{const d=await get('');if(dead)return;data=d;stats.textContent='NAS SQLite：'+d.stats.versions+' 个原生会话归档文件，'+(d.stats.bytes/1048576).toFixed(1)+' MB；'+d.memories.length+' 条统一记忆。';renderKpis();if(pendingCompose){const c=pendingCompose;pendingCompose=null;mode='memory';syncTabBtns();editor({scope:c.scope||'project',owner:c.owner||'',name:c.name||'',body:c.body||'',enabled:1});}else{await draw();}}catch(e){say(e.message,true);}}
   const tabBtns=[];
   const syncTabBtns=()=>{for(const b of tabBtns)b.classList.toggle('go',b.dataset.tab===mode);};
