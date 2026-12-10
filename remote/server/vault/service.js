@@ -174,7 +174,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
         }
         else if(p==='/api/knowledge/verify/auto'){
           if(d.async===false){
-            result=await review.verifyAmbiguousBatch({limit:d.limit||6,autoApprove:d.autoApprove!==false});
+            result=await review.verifyAmbiguousBatch({limit:d.limit||0,concurrency:d.concurrency||3,autoApprove:d.autoApprove!==false});
             if(result&&result.autoApproved>0)publishAll();
           }else if(review.isVerifying()){
             result={skipped:true,reason:'running'};
@@ -184,7 +184,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
             if(!actionable.length){
               result={ok:true,skipped:true,reason:'no-ambiguous',scanned:detected.length,actionable:0};
             }else{
-              setImmediate(()=>{review.verifyAmbiguousBatch({limit:d.limit||6,autoApprove:d.autoApprove!==false}).then(r=>{if(r&&r.autoApproved>0)publishAll();}).catch(()=>{});});
+              setImmediate(()=>{review.verifyAmbiguousBatch({limit:d.limit||0,concurrency:d.concurrency||3,autoApprove:d.autoApprove!==false}).then(r=>{if(r&&r.autoApproved>0)publishAll();}).catch(()=>{});});
               result={ok:true,status:'running',async:true,scanned:detected.length,actionable:actionable.length};
             }
           }

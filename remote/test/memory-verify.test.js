@@ -239,3 +239,81 @@ test('server verifier reuses AmeTeam fast-coder pool, falls back on quota, and i
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('verifyAmbiguousBatch processes all ambiguous memories without cap at concurrency 3', async () => {
+  const dir = tmpDir('ame-mv-conc-');
+  const vault = openVault(dir);
+  const memory = createMemory(vault, { linked: () => [] });
+  try {
+    memory.project({ id: 'ametyping', name: 'AmeTyping', paths: [{ machine: 'pc1', path: 'D:/ametyping' }] });
+    for (let i = 1; i <= 7; i++) {
+      memory.save({
+        scope: 'project',
+        owner: 'ametyping',
+        name: `模糊记忆-${i}`,
+        body: `第 ${i} 条功能是否部署还需实际查看。`,
+        enabled: true,
+        source: 'test',
+      });
+    }
+
+    let inFlight = 0, maxInFlight = 0;
+    const order = [];
+    const fakeVerifier = {
+      detectAmbiguous() {
+        return memory.list().filter((m) => m.enabled).map((m) => ({
+          id: m.id,
+          name: m.name,
+          scope: m.scope,
+          owner: m.owner,
+          matched: '是否部署',
+          target: { machine: 'pc1', cwd: 'D:/ametyping', source: 'project-dir' },
+        }));
+      },
+      async verifyMemory(row) {
+        inFlight++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        order.push(row.name);
+        await new Promise((r) => setTimeout(r, 25));
+        inFlight--;
+        return {
+          ok: true,
+          machine: 'pc1',
+          cwd: 'D:/ametyping',
+          harness: 'claude',
+          model: 'sonnet',
+          pool: 'fast-coder',
+          durationMs: 25,
+          result: {
+            verdict: 'outdated',
+            summary: '已核实',
+            evidence: ['test.js:1'],
+            suggestedBody: `${row.name} 已实测确认部署完成。`,
+            lowRisk: true,
+          },
+        };
+      },
+    };
+
+    const review = createReview({
+      vault,
+      memory,
+      ask: async () => ({ summary: '', groups: [] }),
+      machines: () => ['pc1'],
+      verifier: fakeVerifier,
+    });
+
+    const batch = await review.verifyAmbiguousBatch({ autoApprove: false });
+    assert.equal(batch.ok, true);
+    assert.equal(batch.actionable, 7);
+    assert.equal(batch.verified, 7);
+    assert.equal(batch.queued, 7);
+    assert.equal(maxInFlight, 3);
+    assert.equal(order.length, 7);
+
+    review.close();
+  } finally {
+    vault.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

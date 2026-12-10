@@ -412,7 +412,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const outcome={ok:true,skipped:false,kind:'auto',id:pendingReviewId||id,autoApplied,pendingManual:manualGroups.length,summary:result.summary};
       try{onAutoApplied(outcome);}catch{}
       if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
-        setImmediate(()=>{verifyAmbiguousBatch({limit:6,autoApprove:true}).catch(()=>{});});
+        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true}).catch(()=>{});});
       }
       return outcome;
     }catch(e){
@@ -485,7 +485,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       }
       try{onAutoApplied(outcome);}catch{}
       if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
-        setImmediate(()=>{verifyAmbiguousBatch({limit:6,autoApprove:true}).catch(()=>{});});
+        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true}).catch(()=>{});});
       }
       return outcome;
     }catch(e){
@@ -974,42 +974,51 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
   }
 
-  async function verifyAmbiguousBatch({limit=6,autoApprove=true}={}){
+  async function verifyAmbiguousBatch({limit=0,concurrency=3,autoApprove=true}={}){
     if(closed)return {ok:false,skipped:true,reason:'closed'};
     if(!verifier||typeof verifier.detectAmbiguous!=='function')return {ok:false,skipped:true,reason:'no-verifier'};
     if(batchVerifying)return {ok:true,skipped:true,reason:'running'};
     batchVerifying=true;
     try{
       const candidates=verifier.detectAmbiguous();
-      const actionable=candidates.filter(c=>c.target).slice(0,Math.max(1,Math.min(20,Number(limit)||6)));
-      const skippedOffline=candidates.length-candidates.filter(c=>c.target).length;
-      const items=[];
-      let verified=0,autoApproved=0,queued=0,unchanged=0,failed=0;
-      for(const c of actionable){
-        if(closed)break;
-        try{
-          const r=await verifyMemory({
-            id:c.id,
-            question:`核实记忆中模棱两可的表述「${c.matched}」，确认当前代码/配置/部署的真实情况并修正为准确结论`,
-            machine:c.target.machine,
-            cwd:c.target.cwd,
-            autoApprove,
-          });
-          items.push(r);
-          if(r.ok&&!r.skipped){
-            verified++;
-            if(r.autoApproved)autoApproved++;
-            else if(r.changed)queued++;
-            else unchanged++;
-          }else if(!r.skipped){
+      const allActionable=candidates.filter(c=>c.target);
+      const maxCount=Number(limit)>0?Math.trunc(Number(limit)):0;
+      const actionable=maxCount>0?allActionable.slice(0,maxCount):allActionable;
+      const skippedOffline=candidates.length-allActionable.length;
+      const workers=Math.max(1,Math.min(Math.trunc(Number(concurrency)||3),actionable.length||1));
+      const items=new Array(actionable.length);
+      let verified=0,autoApproved=0,queued=0,unchanged=0,failed=0,nextIdx=0,poolExhausted=false;
+      const runWorker=async()=>{
+        while(!closed&&!poolExhausted){
+          const idx=nextIdx++;
+          if(idx>=actionable.length)break;
+          const c=actionable[idx];
+          try{
+            const r=await verifyMemory({
+              id:c.id,
+              question:`核实记忆中模棱两可的表述「${c.matched}」，确认当前代码/配置/部署的真实情况并修正为准确结论`,
+              machine:c.target.machine,
+              cwd:c.target.cwd,
+              autoApprove,
+            });
+            items[idx]=r;
+            if(r.ok&&!r.skipped){
+              verified++;
+              if(r.autoApproved)autoApproved++;
+              else if(r.changed)queued++;
+              else unchanged++;
+            }else if(!r.skipped){
+              failed++;
+              if(r.code==='exhausted')poolExhausted=true;
+            }
+          }catch(e){
             failed++;
+            items[idx]={ok:false,id:c.id,name:c.name,msg:String(e&&e.message||e)};
           }
-        }catch(e){
-          failed++;
-          items.push({ok:false,id:c.id,name:c.name,msg:String(e&&e.message||e)});
         }
-      }
-      return {ok:true,scanned:candidates.length,actionable:actionable.length,skippedOffline,verified,autoApproved,queued,unchanged,failed,items};
+      };
+      await Promise.all(Array.from({length:workers},()=>runWorker()));
+      return {ok:true,scanned:candidates.length,actionable:actionable.length,skippedOffline,verified,autoApproved,queued,unchanged,failed,poolExhausted,items:items.filter(Boolean)};
     }finally{
       batchVerifying=false;
     }
