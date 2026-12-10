@@ -19,6 +19,7 @@ const GROUP = { claude: 'Claude', codex: 'OpenAI（Codex）', magpie: 'Magpie' }
 const button = (text, onclick, cls = '') => h('button', { class: 'btn' + (cls ? ' ' + cls : ''), type: 'button', text, onclick });
 export function createReviewPanel({ refs, clearSelection = null, get, notify, applied, initialReviewId = null }) {
   let dead = false, timer = null, ai = null, currentReviewId = null, wasQueueBusy = false;
+  let lastQueueSig = '', lastHistorySig = '', queueStatusEl = null, queueDeferredBar = null, queueSweepBtn = null;
   const root = h('div', { class: 'knowledge-review' }), report = h('div', { class: 'knowledge-report-area' }), history = h('div', { class: 'knowledge-history-card knowledge-card' });
   const selBanner = h('div', { class: 'knowledge-banner knowledge-sel-banner' });
   const instructions = h('textarea', { class: 'field knowledge-instruction', placeholder: '例如：把长文拆成一事一条；找出不同电脑上的重复与矛盾；保留日期和证据。' });
@@ -207,7 +208,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
     try {
       const r = (await get('/review?id=' + encodeURIComponent(id))).item;
       if (dead || !r) return;
-      const kindBadge = r.kind === 'monthly' ? '📅 月度记忆体检（需手动确认）' : r.kind === 'auto' ? '⚡ 每日增量审阅待裁决' : r.kind === 'ai' ? '🤖 智能整理方案' : '✏️ 手动对齐方案';
+      const kindBadge = r.kind === 'monthly' ? '📅 月度记忆体检（需手动确认）' : r.kind === 'verify' ? '🔍 只读 Agent 实测核查' : r.kind === 'auto' ? '⚡ 每日增量审阅待裁决' : r.kind === 'ai' ? '🤖 智能整理方案' : '✏️ 手动对齐方案';
       const box = h('div', { class: 'knowledge-card' },
         h('div', { class: 'knowledge-card-head' },
           h('h3', { class: 'knowledge-section-title', text: `${kindBadge} · ${statuses[r.status] || r.status}` }),
@@ -421,16 +422,90 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       await loadHistory(false);
     } catch (e) { if (!dead) notify(e.message, true); }
   }
-  const kindLbl = k => k === 'monthly' ? '📅 月度体检' : k === 'auto' ? '⚡ 增量审阅' : k === 'rebase' ? '🔄 自动重对齐' : k === 'ai' ? '智能整理' : '手动对齐';
+  const kindLbl = k => k === 'monthly' ? '📅 月度体检' : k === 'verify' ? '🔍 只读核实' : k === 'auto' ? '⚡ 增量审阅' : k === 'rebase' ? '🔄 自动重对齐' : k === 'ai' ? '智能整理' : '手动对齐';
 
-  async function loadQueue() {
+  function isUserEditingQueue() {
+    if (!report) return false;
+    if (report.querySelector('details.knowledge-op-edit[open]')) return true;
+    const active = document.activeElement;
+    if (active && report.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return true;
+    if (report.querySelector('[data-dirty="1"]')) return true;
+    return false;
+  }
+
+  function queueSignature(q, ap) {
+    const props = (q.proposals || []).map(p => [
+      p.key,
+      p.updated || 0,
+      p.stale ? 1 : 0,
+      p.rebasing ? 1 : 0,
+      p.verifying ? 1 : 0,
+      p.title || '',
+      (p.operations || []).map(o => `${o.action}:${o.target || ''}:${o.name || ''}:${(o.body || '').length}:${o.before?.currentRev ?? ''}`).join('|'),
+    ].join('#')).join(';');
+    const approvals = (ap?.items || []).slice(0, 15).map(a => `${a.id}:${a.rolledBack ? 1 : 0}`).join(',');
+    const gitTop = (ap?.gitLog || [])[0]?.sha || '';
+    return `${props}||${approvals}||${gitTop}||${q.autoApproveEnabled ? 1 : 0}`;
+  }
+
+  function queueBusyText(q, ap) {
+    const busy = Boolean(q.running || q.rebasing || q.sweeping || q.verifying);
+    if (!busy) return '仅展示需人工确认的提案；低风险项可交由独立审批官自动放行，所有变更可一键回滚。';
+    const parts = [];
+    if (q.running) parts.push(`分析 ${q.running}`);
+    if (q.rebasing) parts.push(`重对齐 ${q.rebasing}`);
+    if (q.verifying) parts.push(`只读核实 ${q.verifying}`);
+    if (q.sweeping || ap?.sweeping) parts.push('自动过筛中');
+    return `后台处理中（${parts.join(' · ')}）…`;
+  }
+
+  async function loadQueue({ fromPoll = false, force = false } = {}) {
     try {
       const [q, ap] = await Promise.all([
         get('/review/queue'),
         get('/auto-approvals').catch(() => ({ enabled: false, sweeping: false, items: [], gitLog: [] })),
       ]);
       if (dead) return;
+      if (fromPoll && currentReviewId !== null) return;
       currentReviewId = null;
+
+      const sig = queueSignature(q, ap);
+      const isBusy = Boolean(q.running || q.rebasing || q.sweeping || q.verifying);
+      const scheduleNext = () => {
+        clearTimeout(timer);
+        if (wasQueueBusy && !isBusy) {
+          sound.play('tada');
+          notify('记忆体检 / 只读核实 / 自动对齐过筛已完成');
+        }
+        wasQueueBusy = isBusy;
+        if (isBusy) {
+          timer = setTimeout(() => { if (!dead && currentReviewId === null) loadQueue({ fromPoll: true }); }, 2500);
+        }
+      };
+
+      // Poll fast-path: keep existing DOM intact when queue data hasn't changed,
+      // or when the user is actively expanding/editing a proposal.
+      if (fromPoll && !force && report.childNodes.length) {
+        if (queueStatusEl) queueStatusEl.textContent = queueBusyText(q, ap);
+        if (queueSweepBtn) {
+          const sw = Boolean(q.sweeping || ap.sweeping);
+          queueSweepBtn.textContent = sw ? '🤖 正在对齐与过筛…' : '🤖 自动对齐并过筛队列';
+          queueSweepBtn.disabled = !!(sw || !q.proposals.length);
+        }
+        if (sig === lastQueueSig) {
+          scheduleNext();
+          return;
+        }
+        if (isUserEditingQueue()) {
+          if (queueDeferredBar) {
+            queueDeferredBar.style.display = 'flex';
+          }
+          scheduleNext();
+          return;
+        }
+      }
+
+      lastQueueSig = sig;
       const box = h('div', { class: 'knowledge-card' });
       const autoChk = h('input', { type: 'checkbox', checked: !!(q.autoApproveEnabled ?? ap.enabled) });
       autoChk.addEventListener('change', async () => {
@@ -449,7 +524,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           const r = await send('review/sweep-approve', { apiOnly: apiOnly.checked });
           if (!dead) {
             notify(r.skipped ? '自动审批助手正在运行中，请稍候…' : '已启动自动对齐过时草案 + 独立审批官过筛（仅冲突与防御规则留给人工）…');
-            await loadQueue();
+            await loadQueue({ force: true });
           }
         } catch (e) {
           notify(e.message, true);
@@ -458,22 +533,49 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
         }
       });
       sweepBtn.disabled = !!(q.sweeping || ap.sweeping || !q.proposals.length);
+      queueSweepBtn = sweepBtn;
+
+      queueStatusEl = h('small', { class: 'ghint', text: queueBusyText(q, ap) });
+      queueDeferredBar = h('div', { class: 'knowledge-banner', style: 'display:none;align-items:center;justify-content:space-between;border-left-color:#15996b;background:#eefaf4;margin-bottom:8px' },
+        h('span', { text: '🔔 后台队列已有新变化（检测到你正在展开或编辑记忆，已暂停自动刷新以防丢失修改）' }),
+        button('立即刷新队列', () => loadQueue({ force: true }), 'go')
+      );
+
+      const verifyBatchBtn = button(q.verifying ? '🔍 正在只读核实…' : '🔍 核实模糊记忆', async () => {
+        verifyBatchBtn.disabled = true;
+        verifyBatchBtn.textContent = '🔍 正在只读核实…';
+        try {
+          const r = await send('verify/auto', {});
+          if (!dead) {
+            if (r.skipped) {
+              notify(r.reason === 'running' ? '已有只读核实任务在后台运行，请稍候…' : `扫描完成：共 ${r.scanned || 0} 条模糊记忆，暂无可定位到在线机器目录的待核实项`);
+            } else {
+              notify(`已启动只读 Agent 核实 ${r.actionable || 0} 条模糊记忆（使用 AmeTeam fast-coder 模型池；低风险项将自动审批放行）…`);
+            }
+            await loadQueue({ force: true });
+          }
+        } catch (e) {
+          notify(e.message, true);
+          verifyBatchBtn.disabled = false;
+          verifyBatchBtn.textContent = '🔍 核实模糊记忆';
+        }
+      });
+      verifyBatchBtn.disabled = Boolean(q.verifying);
 
       const head = h('div', { class: 'knowledge-queue-head' },
         h('div', {},
           h('h3', { class: 'knowledge-section-title', style: 'margin:0', text: `📥 待审阅队列（${q.proposals.length} 条）` }),
-          (q.running || q.rebasing || q.sweeping)
-            ? h('small', { class: 'ghint', text: `后台处理中（分析 ${q.running || 0} · 重对齐 ${q.rebasing || 0}${q.sweeping ? ' · 自动过筛中' : ''}）…` })
-            : h('small', { class: 'ghint', text: '仅展示需人工确认的提案；低风险项可交由独立审批官自动放行，所有变更可一键回滚。' })
+          queueStatusEl
         ),
         h('div', { class: 'capi-btns' },
           button('▶ 全量体检', runMonthly, 'go'),
+          verifyBatchBtn,
           sweepBtn,
-          h('label', { class: 'knowledge-check-lbl', title: '开启后，体检产出的常规润色/去重/过时更新由独立审批官复核放行，冲突与防御规则仍留人工' }, autoChk, '自动审批低风险'),
-          button('刷新', () => loadQueue())
+          h('label', { class: 'knowledge-check-lbl', title: '开启后，体检与只读核实产出的常规修订由独立审批官复核放行，冲突与防御规则仍留人工' }, autoChk, '自动审批低风险'),
+          button('刷新', () => loadQueue({ force: true }))
         )
       );
-      box.append(head);
+      box.append(head, queueDeferredBar);
 
       if (!q.proposals.length) {
         box.append(h('p', { class: 'ghint', text: q.running || q.rebasing ? '后台正在生成/重新对齐提案，稍后自动刷新…' : '当前没有待审阅的记忆修改提案，所有记忆已对齐。' }));
@@ -499,8 +601,11 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                     : `修改对比（当前 v${op.before?.currentRev ?? op.before?.baseRev ?? '?'} → 提案稿）`,
               }));
             };
-            bodyIn.addEventListener('input', refreshDiff);
-            nameIn.addEventListener('input', refreshDiff);
+            const markDirty = () => { bodyIn.dataset.dirty = '1'; };
+            bodyIn.addEventListener('input', () => { markDirty(); refreshDiff(); });
+            nameIn.addEventListener('input', () => { markDirty(); refreshDiff(); });
+            ownerIn.addEventListener('input', markDirty);
+            scopeSel.addEventListener('change', markDirty);
             refreshDiff();
             opInputs.push({ op, scopeSel, ownerIn, nameIn, bodyIn });
 
@@ -511,7 +616,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                   h('small', { class: 'knowledge-badge scope-' + (op.scope || 'global'), text: (scopes[op.scope] || op.scope) + (op.owner ? ' · ' + op.owner : '') })
                 ),
                 diffWrap,
-                h('details', { class: 'knowledge-version-item' },
+                h('details', { class: 'knowledge-version-item knowledge-op-edit' },
                   h('summary', { text: '手动微调正文或归属' }),
                   h('div', { class: 'knowledge-toolbar' }, scopeSel, ownerIn, nameIn),
                   bodyIn
@@ -666,16 +771,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       }
 
       report.replaceChildren(box);
-      clearTimeout(timer);
-      const isBusy = Boolean(q.running || q.rebasing || q.sweeping);
-      if (wasQueueBusy && !isBusy) {
-        sound.play('tada');
-        notify('记忆体检 / 自动对齐过筛已完成，队列已刷新');
-      }
-      wasQueueBusy = isBusy;
-      if (isBusy) {
-        timer = setTimeout(() => { if (!dead) loadQueue(); }, 2500);
-      }
+      scheduleNext();
       await loadHistory(false);
     } catch (e) { if (!dead) notify(e.message, true); }
   }
@@ -716,16 +812,21 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       const d = await get('/reviews');
       if (dead) return;
       const doneItems = d.items.filter(x => x.status !== 'ready');
-      history.replaceChildren(
-        h('details', { class: 'knowledge-history-fold' },
-          h('summary', { text: `📜 历史处理记录（${doneItems.length} 条已应用/已丢弃/失败）` }),
-          doneItems.length
-            ? h('div', { class: 'capi-btns', style: 'margin-top:6px' }, ...doneItems.slice(0, 30).map(x => button(new Date(x.created).toLocaleString() + ' · ' + kindLbl(x.kind) + ' · ' + statuses[x.status], () => show(x.id))))
-            : h('p', { class: 'ghint', text: '暂无历史记录。' })
-        )
-      );
+      const histSig = doneItems.slice(0, 30).map(x => `${x.id}:${x.status}:${x.updated || x.created}`).join('|');
+      if (histSig !== lastHistorySig || !history.childNodes.length) {
+        const wasOpen = Boolean(history.querySelector('details.knowledge-history-fold[open]'));
+        lastHistorySig = histSig;
+        history.replaceChildren(
+          h('details', { class: 'knowledge-history-fold', ...(wasOpen ? { open: true } : {}) },
+            h('summary', { text: `📜 历史处理记录（${doneItems.length} 条已应用/已丢弃/失败）` }),
+            doneItems.length
+              ? h('div', { class: 'capi-btns', style: 'margin-top:6px' }, ...doneItems.slice(0, 30).map(x => button(new Date(x.created).toLocaleString() + ' · ' + kindLbl(x.kind) + ' · ' + statuses[x.status], () => show(x.id))))
+              : h('p', { class: 'ghint', text: '暂无历史记录。' })
+          )
+        );
+      }
       if (autoOpenQueue) {
-        await loadQueue();
+        await loadQueue({ force: true });
       }
     } catch (e) { if (!dead) notify(e.message, true); }
   }

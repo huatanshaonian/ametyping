@@ -299,7 +299,7 @@ function createHarness({ home = os.homedir(), env = process.env, platform = proc
       return { ok: r.ok && !behind, id, action, before: before.version, after: after.version, target, behind, msg, notes, log };
     } finally { busy.delete(id); }
   }
-  return { inventory, run, commandFor, find, methodOf, detectNet, candidates };
+  return { inventory, run, commandFor, find, methodOf, detectNet, candidates, childEnv, proxyFor: (tool) => proxyFor(tool, home) };
 }
 
 module.exports = { createHarness, SPEC, IDS, TARGETS, readNet, writeNet, proxyFor, netFile, PROXY_URL, NO_PROXY, older, plain, proxyUrlOf, get };

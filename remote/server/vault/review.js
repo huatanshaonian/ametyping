@@ -15,7 +15,7 @@ const SCHEMA={type:'object',additionalProperties:false,properties:{summary:{type
 const APPROVE_SCHEMA={type:'object',additionalProperties:false,properties:{approve:{type:'boolean'},risk:{type:'string',enum:['low','medium','high']},note:{type:'string'}},required:['approve','risk','note']};
 const HUMAN_ONLY_CATEGORIES=new Set(['conflict','defensive']);
 const AUTO_REVIEWABLE_CATEGORIES=new Set(['expression','rewrite','duplicate','outdated','scope','split']);
-function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null}){
+function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null,verifier=null}){
   const {db,transaction}=vault;let closed=false;
   db.exec(`CREATE TABLE IF NOT EXISTS memory_reviews(id TEXT PRIMARY KEY,status TEXT NOT NULL,kind TEXT NOT NULL,
     snapshot TEXT NOT NULL,result TEXT NOT NULL,error TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
@@ -411,6 +411,9 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       }
       const outcome={ok:true,skipped:false,kind:'auto',id:pendingReviewId||id,autoApplied,pendingManual:manualGroups.length,summary:result.summary};
       try{onAutoApplied(outcome);}catch{}
+      if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
+        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true}).catch(()=>{});});
+      }
       return outcome;
     }catch(e){
       if(!closed)db.prepare("UPDATE memory_reviews SET status='failed',error=?,updated=? WHERE id=?").run(String(e.message).slice(0,1000),Date.now(),id);
@@ -481,6 +484,9 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         }catch{}
       }
       try{onAutoApplied(outcome);}catch{}
+      if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
+        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true}).catch(()=>{});});
+      }
       return outcome;
     }catch(e){
       if(!closed)db.prepare("UPDATE memory_reviews SET status='failed',error=?,updated=? WHERE id=?").run(String(e.message).slice(0,1000),Date.now(),id);
@@ -489,6 +495,8 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   }
   const autoRebaseAttempts=new Map(); // memoryId -> { count, ts }
   const activeRebases=new Set();      // "reviewId:groupIndex" currently rebasing
+  const activeVerifies=new Set();     // memoryId currently being read-only verified
+  let batchVerifying=false;
 
   // Flatten all ready review groups into a single unified Pending Review Queue.
   function listPendingProposals(){
@@ -559,7 +567,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       }
     }
     const running=db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n;
-    return {proposals,running,rebasing:activeRebases.size};
+    return {proposals,running,rebasing:activeRebases.size,verifying:activeVerifies.size+(batchVerifying?1:0)};
   }
 
   // Re-draft a single stale/selected group against the latest memory revisions.
@@ -877,10 +885,151 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return {id:row.id,body:nextFix,note:String(res.note||'').slice(0,300)};
   }
 
+  // Spawn a read-only agent in the target machine/directory (via AmeTeam fast-coder pool) to verify
+  // ambiguous or uncertain memory claims against real code/git state, then draft an evidence-backed
+  // revision proposal (auto-approved via Maker-Checker if low-risk auto-approve is enabled).
+  async function verifyMemory({id,question='',machine='',cwd='',autoApprove=true}={}){
+    if(closed)throw Error('服务已停止');
+    if(!verifier||typeof verifier.verifyMemory!=='function')throw Error('只读核查器未启用');
+    const mid=String(id||'').trim();
+    const row=db.prepare('SELECT * FROM memory WHERE id=?').get(mid);
+    if(!row)throw Error('找不到这条记忆');
+    if(activeVerifies.has(mid))return {ok:true,skipped:true,reason:'verifying',id:mid,name:row.name};
+    activeVerifies.add(mid);
+    try{
+      const v=await verifier.verifyMemory(row,{question,machine,cwd});
+      if(closed)return {ok:false,skipped:true,reason:'closed',id:mid};
+      if(!v||!v.ok){
+        return {ok:false,skipped:Boolean(v&&v.skipped),id:mid,name:row.name,code:v?.code||'failed',msg:v?.msg||'只读核实失败'};
+      }
+      const res=v.result;
+      const evidenceText=res.evidence&&res.evidence.length?`实测依据：${res.evidence.join('；')}`:'';
+      const metaTag=`[只读核实 · ${v.machine}${v.cwd?':'+v.cwd:''} · ${v.harness}/${v.model}${v.pool?' ('+v.pool+')':''}]`;
+      if(res.verdict==='unverifiable'){
+        return {ok:true,id:mid,name:row.name,verdict:'unverifiable',changed:false,summary:res.summary||'当前目录未找到足够证据',evidence:res.evidence||[],machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+      }
+      const nextBody=String(res.suggestedBody||'').trim();
+      const hasBodyChange=Boolean(nextBody&&normalize(nextBody)!==normalize(row.body));
+      if(!hasBodyChange){
+        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,summary:res.summary||'已现场核实准确，无需修改',evidence:res.evidence||[],machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+      }
+      const freshItems=snapshot([{kind:'memory',id:row.id,revision:row.revision}]);
+      const targetLabel=freshItems[0].label;
+      const reason=[`${metaTag} ${res.summary||'基于目标目录只读实测修正模棱两可/过时表述'}`,evidenceText].filter(Boolean).join('\n');
+      const proposalResult={
+        summary:`【只读核实】${row.name}：${res.summary||res.verdict}`,
+        groups:[{
+          title:`只读核实修正：${row.name}`,
+          category:'outdated',
+          reason,
+          operations:[{
+            action:'update',
+            target:targetLabel,
+            scope:row.scope,
+            owner:row.owner||'',
+            name:row.name,
+            body:nextBody,
+          }],
+        }],
+      };
+      validate(proposalResult,freshItems);
+      const reviewId=crypto.randomUUID(),now=Date.now();
+      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict:res.verdict,evidence:res.evidence||[]}};
+      db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(reviewId,'ready','verify',JSON.stringify(snap),JSON.stringify(proposalResult),'',now,now);
+
+      let autoApproved=false,approvalNote='';
+      if(autoApprove!==false&&getAutoApproveEnabled()&&res.lowRisk!==false&&ask){
+        try{
+          const ap=await autoApproveProposal({id:reviewId,group:0,apiOnly:false});
+          if(ap&&ap.approved){
+            autoApproved=true;
+            approvalNote=ap.note||'只读实测低风险放行';
+            onMemoryChanged([row.id]);
+            try{onAutoApplied({ok:true,skipped:false,kind:'verify',id:reviewId,autoApplied:1,pendingManual:0,summary:proposalResult.summary});}catch{}
+          }else{
+            approvalNote=(ap&&(ap.note||ap.reason))||'留待人工确认';
+          }
+        }catch(e){
+          approvalNote=String(e&&e.message||'自动审批失败');
+        }
+      }
+      return {
+        ok:true,
+        id:mid,
+        name:row.name,
+        reviewId,
+        verdict:res.verdict,
+        changed:true,
+        autoApproved,
+        approvalNote,
+        summary:res.summary,
+        evidence:res.evidence||[],
+        machine:v.machine,
+        cwd:v.cwd,
+        harness:v.harness,
+        model:v.model,
+      };
+    }finally{
+      activeVerifies.delete(mid);
+    }
+  }
+
+  async function verifyAmbiguousBatch({limit=0,concurrency=3,autoApprove=true}={}){
+    if(closed)return {ok:false,skipped:true,reason:'closed'};
+    if(!verifier||typeof verifier.detectAmbiguous!=='function')return {ok:false,skipped:true,reason:'no-verifier'};
+    if(batchVerifying)return {ok:true,skipped:true,reason:'running'};
+    batchVerifying=true;
+    try{
+      const candidates=verifier.detectAmbiguous();
+      const allActionable=candidates.filter(c=>c.target);
+      const maxCount=Number(limit)>0?Math.trunc(Number(limit)):0;
+      const actionable=maxCount>0?allActionable.slice(0,maxCount):allActionable;
+      const skippedOffline=candidates.length-allActionable.length;
+      const workers=Math.max(1,Math.min(Math.trunc(Number(concurrency)||3),actionable.length||1));
+      const items=new Array(actionable.length);
+      let verified=0,autoApproved=0,queued=0,unchanged=0,failed=0,nextIdx=0,poolExhausted=false;
+      const runWorker=async()=>{
+        while(!closed&&!poolExhausted){
+          const idx=nextIdx++;
+          if(idx>=actionable.length)break;
+          const c=actionable[idx];
+          try{
+            const r=await verifyMemory({
+              id:c.id,
+              question:`核实记忆中模棱两可的表述「${c.matched}」，确认当前代码/配置/部署的真实情况并修正为准确结论`,
+              machine:c.target.machine,
+              cwd:c.target.cwd,
+              autoApprove,
+            });
+            items[idx]=r;
+            if(r.ok&&!r.skipped){
+              verified++;
+              if(r.autoApproved)autoApproved++;
+              else if(r.changed)queued++;
+              else unchanged++;
+            }else if(!r.skipped){
+              failed++;
+              if(r.code==='exhausted')poolExhausted=true;
+            }
+          }catch(e){
+            failed++;
+            items[idx]={ok:false,id:c.id,name:c.name,msg:String(e&&e.message||e)};
+          }
+        }
+      };
+      await Promise.all(Array.from({length:workers},()=>runWorker()));
+      return {ok:true,scanned:candidates.length,actionable:actionable.length,skippedOffline,verified,autoApproved,queued,unchanged,failed,poolExhausted,items:items.filter(Boolean)};
+    }finally{
+      batchVerifying=false;
+    }
+  }
+
   return {alignment,alignmentWithSemantic,semanticDuplicates,start,apply,ignoreGroup,manual,autoReview,monthlyReview,read,pendingObserved,
     listPendingProposals,rebaseGroup,onMemoryChanged,
     getAutoApproveEnabled,setAutoApproveEnabled,isLowRiskCandidate,autoApproveProposal,sweepAutoApprove,listAutoApprovals,rollbackAutoApproval,draftSuspectFix,
+    verifyMemory,verifyAmbiguousBatch,
     isSweeping:()=>sweeping,
+    isVerifying:()=>batchVerifying||activeVerifies.size>0,
     pendingReviewsCount:()=>listPendingProposals().proposals.length,
     list:()=>db.prepare('SELECT id,status,kind,error,created,updated FROM memory_reviews ORDER BY created DESC LIMIT 100').all(),
     discard:id=>{const r=db.prepare("UPDATE memory_reviews SET status='discarded',updated=? WHERE id=? AND status IN ('ready','failed')").run(Date.now(),id);if(!r.changes)throw Error('运行中或已应用的方案不能丢弃');},
