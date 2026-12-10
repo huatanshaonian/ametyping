@@ -179,8 +179,45 @@ function mount(initialProjectId, initialOpts = {}) {
     say(`已切换到「${target.name}」`);
   }
 
-  // Federation settings on a top-level project that owns child missions.
-  function renderFederationConfig(proj) {
+  // Federation / independent-mode settings on a top-level project.
+  function renderFederationConfig(proj, hasChildren = false) {
+    const isIndep = proj.independentMissions === true;
+    const indepChk = h('label', {
+      class: 'pm-chk',
+      title: '开启后：主项目 Master 仅作讨论者（不作统筹），所有子协作局会话在各自项目内部闭环运行，看门狗也仅向各子局 Sub-Master 汇报；关闭后恢复两级联邦统一统筹并自动补齐父任务关联',
+    },
+      h('input', {
+        type: 'checkbox',
+        checked: isIndep,
+        onchange: async (e) => {
+          const next = e.target.checked;
+          const r = await mesh.saveProject({ id: proj.id, name: proj.name, independentMissions: next });
+          say(r && r.ok
+            ? (next ? '已开启独立模式：主控仅讨论，子局内部运行且看门狗仅报 Sub-Master' : '已切换为联邦统筹模式：已自动关联各子局任务并通知 Sub-Master')
+            : ((r && r.msg) || '保存失败'));
+        },
+      }),
+      '独立模式（子局自治）'
+    );
+    if (isIndep) {
+      return h('div', {
+        class: 'pm-fed-cfg is-indep',
+        title: '独立模式：主项目处于讨论阶段，所有子协作局内部闭环运行，看门狗仅向各 Sub-Master 汇报',
+      },
+        h('span', { class: 'pm-fed-cfg-lbl', text: '独立模式' }),
+        indepChk,
+        h('span', { class: 'pm-fed-cfg-hint', text: '主控仅讨论 · 看门狗仅报 Sub-Master' })
+      );
+    }
+    if (!hasChildren) {
+      return h('div', {
+        class: 'pm-fed-cfg',
+        title: '可在展开子协作局前预先开启独立模式（主项目主控仅作讨论，子局内部自治）',
+      },
+        h('span', { class: 'pm-fed-cfg-lbl', text: '联邦' }),
+        indepChk
+      );
+    }
     const rounds = Number.isInteger(proj.maxSiblingRounds) && proj.maxSiblingRounds > 0 ? proj.maxSiblingRounds : 6;
     const roundsIn = h('input', {
       class: 'field pm-fed-rounds',
@@ -197,8 +234,9 @@ function mount(initialProjectId, initialOpts = {}) {
         say(r && r.ok ? `已将兄弟子局乒乓熔断上限设为 ${v} 次` : ((r && r.msg) || '保存失败'));
       },
     });
-    return h('div', { class: 'pm-fed-cfg', title: '两级联邦：子协作局结项验收与兄弟子局乒乓熔断设置' },
+    return h('div', { class: 'pm-fed-cfg', title: '两级联邦：子协作局结项验收、兄弟子局乒乓熔断与独立模式设置' },
       h('span', { class: 'pm-fed-cfg-lbl', text: '联邦' }),
+      indepChk,
       h('label', { class: 'pm-chk', title: '关闭（默认）时，子局结项后绑定的父任务进入「待审」，等总 Master 验收后才解锁下游；开启后结项直接置为完成并解锁下游' },
         h('input', {
           type: 'checkbox',
@@ -287,6 +325,11 @@ function mount(initialProjectId, initialOpts = {}) {
               : `${(p.nodes || []).length} 个会话 · ${(p.workspaces || []).length} 个工作区${subCount ? ` · ${subCount} 协作局` : ''}`,
           }),
           isCompleted ? h('span', { class: 'pm-badge done', text: '已结项' }) : null,
+          !isCompleted && !isMission && p.independentMissions ? h('span', {
+            class: 'pm-badge indep',
+            text: '独立模式',
+            title: '主项目主控仅作讨论；子协作局会话内部独立运行，看门狗仅向各 Sub-Master 汇报',
+          }) : null,
           !isCompleted && p.watchdogPaused ? h('span', { class: 'pm-badge paused', text: '看门狗已暂停' }) : null,
           !isCompleted && decisionCount ? h('span', { class: 'pm-badge dec', text: `待决策 ${decisionCount}` }) : null,
           !isCompleted && reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
@@ -425,10 +468,12 @@ function mount(initialProjectId, initialOpts = {}) {
         h('img', { src: icon('projects', true), alt: '' }),
         h('b', { text: proj.name }),
         proj.parentId && proj.parentName ? h('button', {
-          class: 'pm-parent-pill',
+          class: 'pm-parent-pill' + (proj.parentIndependentMode ? ' is-indep' : ''),
           type: 'button',
-          title: `本子协作局归属于大课题「${proj.parentName}」（共享其目录围栏与记忆库），点击切回父课题`,
-          text: `↳ 归属：${proj.parentName}`,
+          title: proj.parentIndependentMode
+            ? `本子协作局归属于大课题「${proj.parentName}」（当前为独立模式：共享目录围栏与记忆库，但所有会话在本子局内部运行，看门狗仅向本局 Sub-Master 汇报），点击切回父课题`
+            : `本子协作局归属于大课题「${proj.parentName}」（共享其目录围栏与记忆库），点击切回父课题`,
+          text: proj.parentIndependentMode ? `↳ 归属：${proj.parentName}（独立模式）` : `↳ 归属：${proj.parentName}`,
           onclick: () => {
             const par = mesh.get(proj.parentId);
             if (par) selectProject(par);
@@ -541,7 +586,7 @@ function mount(initialProjectId, initialOpts = {}) {
           }),
           '自动唤醒主会话'
         ),
-        !proj.parentId && hasChildren ? renderFederationConfig(proj) : null,
+        !proj.parentId ? renderFederationConfig(proj, hasChildren) : null,
         !hasChildren && rootCandidates.length ? h('select', {
           class: 'field pm-parent-select',
           title: '可将当前项目挂靠到某个大课题下作为子协作局，或设为独立顶层课题',

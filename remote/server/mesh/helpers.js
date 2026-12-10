@@ -258,6 +258,8 @@ function compactProjectForRpc(proj) {
     name: proj.name,
     parentId: proj.parentId || '',
     parentName: proj.parentName || '',
+    ...(proj.independentMissions ? { independentMissions: true } : {}),
+    ...(proj.parentIndependentMode ? { parentIndependentMode: true } : {}),
     memoryOwnerId: proj.memoryOwnerId || proj.parentId || proj.id,
     groupId: proj.groupId || '',
     status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),

@@ -677,7 +677,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
   function renderMentions(p) {
     const nodes = p.nodes || [];
     // 父课题总黑板上可直接点名各进行中子局的 Sub-Master（@别名 或保底的 @子局ID）
-    const missions = childMissions(p).filter((m) => m.status !== 'completed'
+    const missions = (p && p.independentMissions) ? [] : childMissions(p).filter((m) => m.status !== 'completed'
       && (m.nodes || []).some((n) => n.role === 'master' && !n.archived));
     if (!nodes.length && !missions.length) {
       mentionBarEl.replaceChildren(h('span', { class: 'pm-hint', text: '快速 @ 点名：当前项目暂无节点' }));

@@ -185,6 +185,8 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
             status: p.status || (p.watchdogPaused ? 'paused' : 'active'),
             parentId: par ? par.id : '',
             parentName: par ? par.name : '',
+            ...(p.independentMissions && !par ? { independentMissions: true } : {}),
+            ...(par && par.independentMissions ? { parentIndependentMode: true } : {}),
             workspacesCount: (p.workspaces || []).length,
             nodesCount: (p.nodes || []).length,
             workspacesLocked: !!p.workspacesLocked,
@@ -208,14 +210,18 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
       const subMaster = (proj.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
       projectView.parentSummary = {
         id: parent.id, name: parent.name,
+        independentMissions: Boolean(parent.independentMissions),
+        ...(parent.independentMissions ? { modeNote: '父课题当前处于独立模式（主控仅作讨论）：所有会话请在本子局内部闭环运行，看门狗仅向本局 Sub-Master 汇报，无需上报父课题' } : {}),
         hasBoundMaster: Boolean(parentMaster && parentMaster.sessionId),
         masterLiveState: parentLive ? parentLive.state : (parentMaster ? (parentMaster.sessionId ? 'offline' : 'spawning') : ''),
         parentBoardSeq: board.latestSeq(parent.id),
         parentLastReadSeq: (subMaster && subMaster.parentLastReadSeq) || 0,
       };
-      projectView.siblings = data.projects.filter((p) => p.parentId === parent.id && p.id !== proj.id)
-        .map((p) => ({ id: p.id, name: p.name, mentionAlias: p.mentionAlias || '',
-          mentionToken: `@${p.id}`, status: p.status || (p.watchdogPaused ? 'paused' : 'active') }));
+      projectView.siblings = parent.independentMissions
+        ? []
+        : data.projects.filter((p) => p.parentId === parent.id && p.id !== proj.id)
+          .map((p) => ({ id: p.id, name: p.name, mentionAlias: p.mentionAlias || '',
+            mentionToken: `@${p.id}`, status: p.status || (p.watchdogPaused ? 'paused' : 'active') }));
     } else {
       projectView.missions = compactMissions(data.projects.filter((p) => p.parentId === proj.id));
     }
@@ -236,6 +242,7 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
     projectId,
     projectName,
     parentId,
+    independentMissions,
     workspaces,
     deliveryGate,
     maxAutoJudge,
@@ -277,11 +284,19 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
         const inferred = inferParentProject(probeMachine, probePath);
         if (inferred) resolvedParentId = inferred.parent.id;
       }
-      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`, parentId: resolvedParentId });
+      const r = saveProject({
+        name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`,
+        parentId: resolvedParentId,
+        ...(typeof independentMissions === 'boolean' ? { independentMissions } : {}),
+      });
       if (!r.ok) return r;
       proj = data.projects.find((x) => x.id === r.project.id);
-    } else if (typeof parentId === 'string') {
-      saveProject({ id: proj.id, parentId });
+    } else if (typeof parentId === 'string' || typeof independentMissions === 'boolean') {
+      saveProject({
+        id: proj.id,
+        ...(typeof parentId === 'string' ? { parentId } : {}),
+        ...(typeof independentMissions === 'boolean' ? { independentMissions } : {}),
+      });
     }
     if (!proj) return { ok: false, msg: '找不到所属项目' };
 

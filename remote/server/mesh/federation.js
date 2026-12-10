@@ -4,6 +4,7 @@ const { cleanStr } = require('./helpers');
 const { resolveSubMasterHarnesses } = require('../mesh-model-router');
 
 function activeFederationNodes(projects, parent) {
+  if (!parent || parent.independentMissions) return [];
   return projects.filter((p) => p.parentId === parent.id && p.status !== 'completed')
     .flatMap((p) => (p.nodes || []).filter((n) => n && !n.archived));
 }
@@ -46,7 +47,9 @@ function createFederation(ctx) {
     const child = ctx.data.projects.find((p) => p.id === created.project.id);
     const { asMission, missionName, mentionAlias, missionWorkspaces, parentTaskId, fromNodeId, fromMachine, fromSessionId,
       sessionId, nodeId, callerCwd, projectName, ...rest } = raw;
-    const prompt = `${raw.prompt || ''}\n默认归属本子局；访问父黑板须显式 projectId="parent"，阶段上报用 mesh_report(toParent=true)。共享仓库使用分支或 worktree，父层串行合入。`;
+    const prompt = parent.independentMissions
+      ? `${raw.prompt || ''}\n本子局归属大课题「${parent.name}」（当前为独立模式，主项目 Master 仅作讨论）：所有会话请在本子局内部闭环运行，看门狗仅向你（本局 Sub-Master）汇报，无需上报父课题。`
+      : `${raw.prompt || ''}\n默认归属本子局；访问父黑板须显式 projectId="parent"，阶段上报用 mesh_report(toParent=true)。共享仓库使用分支或 worktree，父层串行合入。`;
     let launched;
     try {
       launched = await ctx.spawnWorker({
@@ -81,7 +84,7 @@ function createFederation(ctx) {
       if (task.missionId !== child.id) continue;
       task.completedSummary = summary;
       task.artifacts = artifacts;
-      const status = parent.autoAcceptMission === true ? 'done' : 'review';
+      const status = (parent.autoAcceptMission === true || parent.independentMissions === true) ? 'done' : 'review';
       Promise.resolve(ctx.manageTask({ projectId: parent.id, action: 'update', taskId: task.id, status, artifacts })).catch(() => {});
     }
   }
@@ -98,9 +101,44 @@ function createFederation(ctx) {
     Promise.resolve(ctx.postBoard({ projectId: parent.id, kind: 'task', text: `@${child.id} 任务 [${task.id}] 已打回返工：${reason}` })).catch(() => {});
   }
 
-  function onAdopted(child, { prevParentId = '' } = {}) {
+  function onAdopted(child, { prevParentId = '', fromIndependentMode = false } = {}) {
     const parent = child && child.parentId && ctx.data.projects.find((p) => p.id === child.parentId);
-    if (!parent) return { linkedTaskId: '', taskCreated: false, notifiedMaster: false };
+    if (!parent) return { linkedTaskId: '', taskCreated: false, notifiedMaster: false, independentMode: false };
+
+    const subMaster = (child.nodes || []).find((n) => n && !n.archived && n.role === 'master') || null;
+    if (parent.independentMissions) {
+      let notifiedMaster = false;
+      if (subMaster && typeof ctx.postBoard === 'function') {
+        const notice = [
+          `[系统通知 · 已归入父课题（独立模式）] 本项目「${child.name}」(${child.id}) 已挂靠到大课题「${parent.name}」(${parent.id}) 下（共享记忆归口与继承围栏）。`,
+          '父课题当前处于「独立模式」（主项目主控仅作讨论，不作统筹）：',
+          '- 所有会话请继续在本子局内部闭环运行；',
+          '- 看门狗仅向你（本子局 Sub-Master）汇报，不会上浮唤醒主项目主控；',
+          '- 无需调用 mesh_report(toParent=true) 或写入父课题黑板。',
+        ].join('\n');
+        Promise.resolve(ctx.postBoard({
+          projectId: child.id,
+          agent: '系统',
+          kind: 'system',
+          text: notice,
+          mentions: [subMaster.id],
+          skipTextMentionParse: true,
+          skipWake: child.status === 'completed',
+        }, { targetOnlyId: subMaster.id })).catch(() => {});
+        notifiedMaster = true;
+      }
+      if (typeof ctx.postBoard === 'function') {
+        Promise.resolve(ctx.postBoard({
+          projectId: parent.id,
+          agent: '系统',
+          kind: 'system',
+          text: `已按「独立模式」归入子协作局「${child.name}」(${child.id})：子局会话内部独立运行，看门狗仅向该局 Sub-Master 汇报。`,
+          skipTextMentionParse: true,
+          skipWake: true,
+        })).catch(() => {});
+      }
+      return { linkedTaskId: '', taskCreated: false, notifiedMaster, independentMode: true };
+    }
 
     // 1. Ensure a linked parent task exists (idempotent on re-adopt).
     let linkedTask = (parent.tasks || []).find((t) => t && t.missionId === child.id) || null;
@@ -127,11 +165,12 @@ function createFederation(ctx) {
     const linkedTaskId = linkedTask ? linkedTask.id : '';
 
     // 2. Notify the existing Sub-Master in the child project about its new parent & federation rules.
-    const subMaster = (child.nodes || []).find((n) => n && !n.archived && n.role === 'master') || null;
     let notifiedMaster = false;
     if (subMaster && typeof ctx.postBoard === 'function') {
       const taskHint = linkedTaskId ? `（已自动关联父任务 ${linkedTaskId}）` : '';
-      const switchHint = prevParentId && prevParentId !== parent.id ? '（原父课题归属已变更）' : '';
+      const switchHint = fromIndependentMode
+        ? '（父课题已退出独立模式、转入统一统筹）'
+        : (prevParentId && prevParentId !== parent.id ? '（原父课题归属已变更）' : '');
       const notice = [
         `[系统通知 · 已纳入父课题统一管理] 本项目「${child.name}」(${child.id}) 已挂靠为父课题「${parent.name}」(${parent.id}) 的子协作局${taskHint}${switchHint}。`,
         '你现在同时作为本子局的 Sub-Master：',
@@ -165,10 +204,36 @@ function createFederation(ctx) {
       })).catch(() => {});
     }
 
-    return { linkedTaskId, taskCreated, notifiedMaster };
+    return { linkedTaskId, taskCreated, notifiedMaster, independentMode: false };
   }
 
-  return { spawnMission, onCompleted, onTaskUpdate, onAdopted };
+  function onIndependentModeChanged(parent, { independent } = {}) {
+    if (!parent || parent.parentId) return;
+    const children = ctx.data.projects.filter((p) => p && p.parentId === parent.id);
+    if (!independent) {
+      // Transition from discussion/independent mode -> unified federation: link tasks & notify Sub-Masters.
+      for (const child of children) {
+        onAdopted(child, { fromIndependentMode: true });
+      }
+      return;
+    }
+    // Transition into independent mode: leave a quiet note on each active child board without interrupting turns.
+    if (typeof ctx.postBoard === 'function') {
+      for (const child of children) {
+        if (child.status === 'completed') continue;
+        Promise.resolve(ctx.postBoard({
+          projectId: child.id,
+          agent: '系统',
+          kind: 'system',
+          text: `[系统通知 · 独立模式已开启] 父课题「${parent.name}」已切换为独立模式（主项目主控仅作讨论）：本子局所有会话请保持在内部闭环运行，看门狗仅向本局 Sub-Master 汇报，无需上报父课题。`,
+          skipTextMentionParse: true,
+          skipWake: true,
+        })).catch(() => {});
+      }
+    }
+  }
+
+  return { spawnMission, onCompleted, onTaskUpdate, onAdopted, onIndependentModeChanged };
 }
 
 module.exports = { createFederation, activeFederationNodes, archiveGate };

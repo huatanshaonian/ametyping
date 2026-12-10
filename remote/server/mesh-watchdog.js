@@ -112,7 +112,7 @@ function createWatchdog({
     recordLocalEvent(proj, event);
     const node = (proj.nodes || []).find((n) => n.id === event.nodeId);
     const parent = proj.parentId && getProjects().find((p) => p.id === proj.parentId);
-    if (node && node.role === 'master' && parent && /^(W2_ASKING|W4_LOOP|W5_EXIT|W6_OFFLINE|W7_UNANSWERED_MENTION)$/.test(event.kind || '')
+    if (node && node.role === 'master' && parent && !parent.independentMissions && /^(W2_ASKING|W4_LOOP|W5_EXIT|W6_OFFLINE|W7_UNANSWERED_MENTION)$/.test(event.kind || '')
       && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId) && typeof postBoard === 'function') {
       Promise.resolve(postBoard({ projectId: parent.id, kind: 'watchdog', text: `@master 子局「${proj.name}」${event.kind}：${event.summary}` })).catch(() => {});
     }
@@ -700,7 +700,7 @@ function createWatchdog({
         pt = { stallSince: 0, stallAlerted: false };
         projTrack.set(proj.id, pt);
       }
-      const hasMissions = projects.some((p) => p.parentId === proj.id && p.status !== 'completed');
+      const hasMissions = !proj.independentMissions && projects.some((p) => p.parentId === proj.id && p.status !== 'completed');
       const workingCandidates = hasMissions ? [...nonMasterNodes, ...(proj.nodes || []).filter((n) => n && !n.archived && n.role === 'master')] : nonMasterNodes;
       const anyWorking = workingCandidates.some((n) => {
         if (!n.sessionId) return false;

@@ -98,7 +98,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
   }
 
   function getMissionProxies(parentProj) {
-    if (!parentProj) return [];
+    if (!parentProj || parentProj.independentMissions) return [];
     return data.projects.filter((p) => p.parentId === parentProj.id && p.status !== 'completed').flatMap((p) => {
       const master = (p.nodes || []).find((n) => n.role === 'master' && !n.archived);
       return master ? [{ id: p.id, alias: p.mentionAlias || '', role: 'mission_proxy', wakeMode: 'mentions',
@@ -176,6 +176,8 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       ...proj,
       parentId: parent ? parent.id : '',
       parentName: parent ? parent.name : '',
+      independentMissions: Boolean(!parent && proj.independentMissions),
+      parentIndependentMode: Boolean(parent && parent.independentMissions),
       memoryOwnerId: parent ? parent.id : proj.id,
       memoryOwnerName: parent ? parent.name : proj.name,
       inheritedWorkspaces,
@@ -211,6 +213,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     const name = cleanStr(d.name, 60);
     let proj = d.id ? data.projects.find((x) => x.id === d.id) : null;
     let adoptedChange = null;
+    let independentChange = null;
     if (!proj) {
       if (!name) return { ok: false, msg: '项目名称不能为空' };
       if (data.projects.length >= MAX_PROJECTS) return { ok: false, msg: '项目数量已达上限' };
@@ -223,6 +226,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         mentionAlias: cleanStr(d.mentionAlias, 60).replace(/\s+/g, ''),
         maxSiblingRounds: Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0 ? Math.min(40, Math.max(1, d.maxSiblingRounds)) : 6,
         autoAcceptMission: d.autoAcceptMission === true,
+        independentMissions: !normParentId && d.independentMissions === true,
         siblingRoundState: {},
         lastParentReport: null,
         groupId: '',
@@ -265,9 +269,17 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         const hasChildren = data.projects.some((x) => x.id !== proj.id && x.parentId === proj.id);
         if (!nextParent || !hasChildren) {
           proj.parentId = nextParent;
+          if (nextParent) proj.independentMissions = false;
           if (nextParent && nextParent !== prevParentId) {
             adoptedChange = { prevParentId };
           }
+        }
+      }
+      if (!proj.parentId && typeof d.independentMissions === 'boolean') {
+        const prevIndep = Boolean(proj.independentMissions);
+        proj.independentMissions = d.independentMissions;
+        if (proj.independentMissions !== prevIndep) {
+          independentChange = { independent: proj.independentMissions };
         }
       }
       if (typeof d.autoResumeMaster === 'boolean') proj.autoResumeMaster = d.autoResumeMaster;
@@ -301,6 +313,9 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     save();
     if (adoptedChange && ctx.federation && typeof ctx.federation.onAdopted === 'function') {
       ctx.federation.onAdopted(proj, adoptedChange);
+    }
+    if (independentChange && ctx.federation && typeof ctx.federation.onIndependentModeChanged === 'function') {
+      ctx.federation.onIndependentModeChanged(proj, independentChange);
     }
     return { ok: true, project: enrichProject(proj) };
   }

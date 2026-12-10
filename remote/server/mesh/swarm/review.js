@@ -304,6 +304,14 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       if (!src || !sender || sender.role !== 'master' || proj.parentId !== src.id || toNodeId !== 'master') {
         return { ok: false, crossProject: true, msg: '无权向该项目发送消息' };
       }
+      if (src.independentMissions) {
+        return {
+          ok: false,
+          crossProject: true,
+          independentMode: true,
+          msg: `父课题「${src.name}」当前处于独立模式（主控仅作讨论，子局会话内部独立运行），已拦截跨项目直发。`,
+        };
+      }
       const target = (proj.nodes || []).find((n) => !n.archived && n.role === 'master');
       if (!target) return { ok: false, msg: '目标子局无主控节点' };
       if (typeof goal === 'string' && goal.trim()) target.goal = cleanStr(goal, 1000);
@@ -319,7 +327,16 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     if (!toNode && toMachine && toSessionId) {
       toNode = proj.nodes.find((n) => n.machine === toMachine && n.sessionId === toSessionId) || null;
     }
-    if (!toNode) return { ok: false, msg: '在当前项目拓扑中找不到目标会话节点' };
+    if (!toNode) {
+      if (proj.independentMissions && toNodeId && data.projects.some((p) => p.parentId === proj.id && (p.id === toNodeId || p.mentionAlias === toNodeId))) {
+        return {
+          ok: false,
+          independentMode: true,
+          msg: `课题「${proj.name}」当前处于独立模式（主控仅作讨论），各子局会话在各自项目内部独立运行，不从父课题跨局派发消息。`,
+        };
+      }
+      return { ok: false, msg: '在当前项目拓扑中找不到目标会话节点' };
+    }
 
     if (typeof goal === 'string' && goal.trim()) toNode.goal = cleanStr(goal, 1000);
     if (typeof stopCondition === 'string' && stopCondition.trim()) toNode.stopCondition = cleanStr(stopCondition, 1000);
@@ -458,9 +475,12 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     }
 
     save();
+    let parentSkipped = '';
     if (toParent === true && workerNode.role === 'master' && proj.parentId) {
       const parent = data.projects.find((p) => p.id === proj.parentId);
-      if (parent && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId)) {
+      if (parent && parent.independentMissions) {
+        parentSkipped = 'independent_mode';
+      } else if (parent && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId)) {
         const parentPost = await postBoard({ projectId: parent.id, fromNodeId: workerNode.id,
           fromMachine: workerNode.machine, fromSessionId: workerNode.sessionId,
           text: `@master 阶段汇报：${cleanStr(summary, 1000)}`, artifacts: workerNode.artifacts || [] });
@@ -468,7 +488,14 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       }
     }
     if (!masterNode) {
-      return { ok: true, msg: '已记录节点汇报（当前拓扑未配置主控节点）', entry, audit: auditRes, project: enrichProject(proj) };
+      return {
+        ok: true,
+        msg: '已记录节点汇报（当前拓扑未配置主控节点）',
+        ...(parentSkipped ? { parentSkipped } : {}),
+        entry,
+        audit: auditRes,
+        project: enrichProject(proj),
+      };
     }
 
     const envelope = formatEnvelope({
@@ -480,7 +507,14 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       artifacts: workerNode.artifacts,
     });
     const deliv = await deliverToNode(proj, masterNode, envelope, { seq: entry.seq });
-    return { ok: true, masterDelivery: deliv, entry, audit: auditRes, project: enrichProject(proj) };
+    return {
+      ok: true,
+      masterDelivery: deliv,
+      ...(parentSkipped ? { parentSkipped } : {}),
+      entry,
+      audit: auditRes,
+      project: enrichProject(proj),
+    };
   }
 
   return { reviewNode, sendMessage, reportResult };

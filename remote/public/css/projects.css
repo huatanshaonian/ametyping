@@ -2649,9 +2649,13 @@ body.night .clippy-mini-pill:hover {
 /* ---- 两级联邦：父课题配置、子局聚合盒、跨局依赖、来源徽章与乒乓熔断 ---- */
 .pm-fed-cfg { display: inline-flex; align-items: center; gap: 8px; padding: 1px 6px; border: 1px dashed var(--line); background: var(--bg-raised); }
 .pm-fed-cfg-lbl { font-size: var(--fs-xs); font-weight: bold; padding: 0 4px; background: var(--info-bg); color: var(--info-fg); border: 1px solid var(--info-line); }
+.pm-fed-cfg.is-indep { border-color: var(--ok-line, #8cc8a0); }
+.pm-fed-cfg.is-indep .pm-fed-cfg-lbl { background: var(--ok-bg, #e6f4ea); color: var(--ok-fg, #1e6b3a); border-color: var(--ok-line, #8cc8a0); }
+.pm-badge.indep { background: var(--ok-bg, #e6f4ea); color: var(--ok-fg, #1e6b3a); border-color: var(--ok-line, #8cc8a0); font-weight: bold; }
+.pm-parent-pill.is-indep { border-color: var(--ok-line, #8cc8a0); }
 .pm-fed-cfg .pm-chk { white-space: nowrap; }
 .pm-fed-rounds { width: 46px; padding: 0 3px; height: 20px; box-sizing: border-box; }
-.pm-fed-cfg-hint { color: var(--muted); }
+.pm-fed-cfg-hint { color: var(--muted); font-size: var(--fs-xs); }
 
 .pm-leg-line.fed { border-top: 1.5px dashed var(--info-line); }
 .pm-leg-line.xdep { border-top: 2px solid var(--warn-line); }

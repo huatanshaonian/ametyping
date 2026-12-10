@@ -38,7 +38,8 @@ function createSwarmBoard(ctx, { deliverToNode }) {
   function parentAccess(resolved) {
     return Boolean(resolved.isCrossProject && resolved.sourceProject && resolved.sourceNode
       && resolved.sourceNode.role === 'master' && !resolved.sourceNode.archived
-      && resolved.sourceProject.parentId === resolved.project.id);
+      && resolved.sourceProject.parentId === resolved.project.id
+      && !resolved.project.independentMissions);
   }
 
   function collectPeerBoundaries(proj, node) {
@@ -79,6 +80,14 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     // Phase 1a: cross-project writes are rejected. (Phase 1b will allow Sub-Master -> parent board.)
     const proxySource = parentAccess(resolved);
     if (resolved.isCrossProject && !proxySource && !isUiOrigin) {
+      if (proj.independentMissions && resolved.sourceProject && resolved.sourceProject.parentId === proj.id) {
+        return {
+          ok: false,
+          crossProject: true,
+          independentMode: true,
+          msg: `父课题「${proj.name}」当前处于独立模式（主项目 Master 仅作讨论，子局会话内部独立运行），请直接在本子局黑板协同，无需写入父黑板。`,
+        };
+      }
       const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';
       return {
         ok: false,
