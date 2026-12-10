@@ -210,6 +210,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
   function saveProject(d) {
     const name = cleanStr(d.name, 60);
     let proj = d.id ? data.projects.find((x) => x.id === d.id) : null;
+    let adoptedChange = null;
     if (!proj) {
       if (!name) return { ok: false, msg: '项目名称不能为空' };
       if (data.projects.length >= MAX_PROJECTS) return { ok: false, msg: '项目数量已达上限' };
@@ -258,11 +259,15 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0) proj.maxSiblingRounds = Math.min(40, Math.max(1, d.maxSiblingRounds));
       if (typeof d.autoAcceptMission === 'boolean') proj.autoAcceptMission = d.autoAcceptMission;
       if (typeof d.parentId === 'string') {
+        const prevParentId = proj.parentId || '';
         const nextParent = normalizeParentId(d.parentId, proj.id);
         // Prevent making a project with existing child missions into a child itself
         const hasChildren = data.projects.some((x) => x.id !== proj.id && x.parentId === proj.id);
         if (!nextParent || !hasChildren) {
           proj.parentId = nextParent;
+          if (nextParent && nextParent !== prevParentId) {
+            adoptedChange = { prevParentId };
+          }
         }
       }
       if (typeof d.autoResumeMaster === 'boolean') proj.autoResumeMaster = d.autoResumeMaster;
@@ -294,6 +299,9 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     }
     syncMarksGroup(proj);
     save();
+    if (adoptedChange && ctx.federation && typeof ctx.federation.onAdopted === 'function') {
+      ctx.federation.onAdopted(proj, adoptedChange);
+    }
     return { ok: true, project: enrichProject(proj) };
   }
 

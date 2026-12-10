@@ -98,7 +98,77 @@ function createFederation(ctx) {
     Promise.resolve(ctx.postBoard({ projectId: parent.id, kind: 'task', text: `@${child.id} 任务 [${task.id}] 已打回返工：${reason}` })).catch(() => {});
   }
 
-  return { spawnMission, onCompleted, onTaskUpdate };
+  function onAdopted(child, { prevParentId = '' } = {}) {
+    const parent = child && child.parentId && ctx.data.projects.find((p) => p.id === child.parentId);
+    if (!parent) return { linkedTaskId: '', taskCreated: false, notifiedMaster: false };
+
+    // 1. Ensure a linked parent task exists (idempotent on re-adopt).
+    let linkedTask = (parent.tasks || []).find((t) => t && t.missionId === child.id) || null;
+    let taskCreated = false;
+    if (!linkedTask && typeof ctx.manageTask === 'function') {
+      const isDone = child.status === 'completed';
+      const status = isDone ? (parent.autoAcceptMission === true ? 'done' : 'review') : 'in_progress';
+      const artifacts = isDone ? (child.nodes || []).flatMap((n) => n.artifacts || []).slice(0, 20) : [];
+      const desc = child.desc
+        ? `由已启动项目「${child.name}」(${child.id}) 挂靠纳入统一管理：${child.desc}`
+        : `由已启动项目「${child.name}」(${child.id}) 挂靠纳入统一管理`;
+      Promise.resolve(ctx.manageTask({
+        projectId: parent.id,
+        action: 'add',
+        title: child.name || child.id,
+        desc,
+        status,
+        missionId: child.id,
+        artifacts,
+      })).catch(() => {});
+      linkedTask = (parent.tasks || []).find((t) => t && t.missionId === child.id) || null;
+      taskCreated = Boolean(linkedTask);
+    }
+    const linkedTaskId = linkedTask ? linkedTask.id : '';
+
+    // 2. Notify the existing Sub-Master in the child project about its new parent & federation rules.
+    const subMaster = (child.nodes || []).find((n) => n && !n.archived && n.role === 'master') || null;
+    let notifiedMaster = false;
+    if (subMaster && typeof ctx.postBoard === 'function') {
+      const taskHint = linkedTaskId ? `（已自动关联父任务 ${linkedTaskId}）` : '';
+      const switchHint = prevParentId && prevParentId !== parent.id ? '（原父课题归属已变更）' : '';
+      const notice = [
+        `[系统通知 · 已纳入父课题统一管理] 本项目「${child.name}」(${child.id}) 已挂靠为父课题「${parent.name}」(${parent.id}) 的子协作局${taskHint}${switchHint}。`,
+        '你现在同时作为本子局的 Sub-Master：',
+        '- 默认仍归属本子局推进既有工作；',
+        '- 访问或发帖到父课题黑板须显式传 projectId="parent"；',
+        '- 阶段进展或结项汇总请用 mesh_report(toParent=true) 上报父课题；',
+        '- 共享仓库请使用分支或 worktree，由父层串行合入。',
+      ].join('\n');
+      Promise.resolve(ctx.postBoard({
+        projectId: child.id,
+        agent: '系统',
+        kind: 'system',
+        text: notice,
+        mentions: [subMaster.id],
+        skipTextMentionParse: true,
+        skipWake: child.status === 'completed',
+      }, { targetOnlyId: subMaster.id })).catch(() => {});
+      notifiedMaster = true;
+    }
+
+    // 3. Leave a non-intrusive audit note on the parent board so the parent Master sees the adoption.
+    if (typeof ctx.postBoard === 'function') {
+      const parentNote = `已纳管已有项目「${child.name}」(${child.id}) 为子协作局${linkedTaskId ? `，自动关联任务 ${linkedTaskId}` : ''}${subMaster ? `，已通知其主控 ${subMaster.alias || subMaster.id}` : ''}。`;
+      Promise.resolve(ctx.postBoard({
+        projectId: parent.id,
+        agent: '系统',
+        kind: 'system',
+        text: parentNote,
+        skipTextMentionParse: true,
+        skipWake: true,
+      })).catch(() => {});
+    }
+
+    return { linkedTaskId, taskCreated, notifiedMaster };
+  }
+
+  return { spawnMission, onCompleted, onTaskUpdate, onAdopted };
 }
 
 module.exports = { createFederation, activeFederationNodes, archiveGate };

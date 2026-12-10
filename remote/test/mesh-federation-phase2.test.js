@@ -301,3 +301,73 @@ test('subMasterHarnesses defaults to ["agy"], restricts explicit tool and pool r
     assert.equal(unrestricted.node.tool, 'codex');
   } finally { f.close(); }
 });
+
+test('adopting an existing standalone project auto-links parent task, notifies only Sub-Master, and closes the review loop', async () => {
+  const f = setup();
+  try {
+    const { mesh, parent, master, events, sessions } = f;
+    // Standalone project started before parent existed
+    const solo = mesh.saveProject({ name: 'solo-sub', desc: '先启动的子模块' }).project;
+    const soloMaster = mesh.upsertNode(solo.id, { machine: 'pc', sessionId: 'codex:solo-m', role: 'master', alias: 'solo-m' }).node;
+    const soloWorker = mesh.upsertNode(solo.id, { machine: 'pc', sessionId: 'codex:solo-w', role: 'worker', alias: 'solo-w', wakeMode: 'all' }).node;
+    sessions.set(soloMaster.sessionId, { state: 'idle' });
+    sessions.set(soloWorker.sessionId, { state: 'idle' });
+
+    // Adopt solo into parent
+    const adopted = mesh.saveProject({ id: solo.id, name: solo.name, parentId: parent.id });
+    assert.equal(adopted.ok, true);
+    assert.equal(adopted.project.parentId, parent.id);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // 1. Parent automatically gets an in_progress task linked via missionId
+    const parentTasks = mesh.getProject(parent.id).tasks;
+    assert.equal(parentTasks.length, 1);
+    const linked = parentTasks[0];
+    assert.equal(linked.missionId, solo.id);
+    assert.equal(linked.status, 'in_progress');
+    assert.equal(linked.title, 'solo-sub');
+
+    // 2. Child board receives system notice & only Sub-Master (not wakeMode=all worker, not parent master) is woken
+    const childEntries = mesh.readBoard({ projectId: solo.id }).entries;
+    assert.ok(childEntries.some((e) => e.kind === 'system' && e.text.includes('projectId="parent"') && e.text.includes('mesh_report(toParent=true)') && e.text.includes(linked.id)));
+    assert.ok(events.some((e) => e.t === 'send' && e.id === soloMaster.sessionId));
+    assert.ok(!events.some((e) => e.t === 'send' && e.id === soloWorker.sessionId));
+    assert.ok(!events.some((e) => e.t === 'send' && e.id === master.sessionId));
+
+    // Parent board gets non-intrusive audit note
+    const parentEntries = mesh.readBoard({ projectId: parent.id }).entries;
+    assert.ok(parentEntries.some((e) => e.kind === 'system' && e.text.includes(solo.id) && e.text.includes(linked.id)));
+
+    // 3. Idempotent on detach + re-adopt: does not create duplicate parent task
+    mesh.saveProject({ id: solo.id, name: solo.name, parentId: '' });
+    mesh.saveProject({ id: solo.id, name: solo.name, parentId: parent.id });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(mesh.getProject(parent.id).tasks.filter((t) => t.missionId === solo.id).length, 1);
+
+    // 4. End-to-end federation lifecycle works immediately on the auto-linked task
+    mesh.setProjectStatus(solo.id, 'completed', { summary: 'done by adopted sub' });
+    assert.equal(mesh.getProject(parent.id).tasks.find((t) => t.id === linked.id).status, 'review');
+    await mesh.manageTask({ projectId: parent.id, action: 'update', taskId: linked.id, status: 'in_progress', rejectNote: 'fix edge case' });
+    assert.equal(mesh.getProject(solo.id).status, 'active');
+  } finally { f.close(); }
+});
+
+test('adopting an already-completed project links task as review/done without waking Sub-Master', async () => {
+  const f = setup({ autoAcceptMission: true });
+  try {
+    const { mesh, parent, events, sessions } = f;
+    const doneSolo = mesh.saveProject({ name: 'done-solo' }).project;
+    const doneMaster = mesh.upsertNode(doneSolo.id, { machine: 'pc', sessionId: 'codex:done-m', role: 'master', alias: 'done-m' }).node;
+    sessions.set(doneMaster.sessionId, { state: 'idle' });
+    mesh.setProjectStatus(doneSolo.id, 'completed', { summary: 'already finished' });
+
+    mesh.saveProject({ id: doneSolo.id, name: doneSolo.name, parentId: parent.id });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const linked = mesh.getProject(parent.id).tasks.find((t) => t.missionId === doneSolo.id);
+    assert.ok(linked);
+    assert.equal(linked.status, 'done');
+    assert.ok(!events.some((e) => e.t === 'send' && e.id === doneMaster.sessionId));
+    assert.ok(mesh.readBoard({ projectId: doneSolo.id }).entries.some((e) => e.kind === 'system' && e.text.includes(parent.id)));
+  } finally { f.close(); }
+});
