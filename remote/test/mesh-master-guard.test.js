@@ -64,13 +64,15 @@ test('master-guard allows .md writes, all git ops, read-only shell & read-only H
       assert.equal(isAllowedMasterShellCommand(okCmd), true, `Expected allowed: ${okCmd}`);
     }
 
-    // Execution, test runners, and file redirections blocked
+    // Execution, test runners, subshell substitution, and file redirections blocked
     for (const badCmd of [
       'pytest tests/test_geogen.py',
       'conda run -n cem_occ python tests/run_geometry_sweep.py',
       'node remote/deploy/deploy.js',
       'git status && pytest',
       'echo hacked > PILOT_MESH.toml',
+      'echo $(pytest tests/)',
+      'echo `python run.py`',
       'rm -rf build',
     ]) {
       assert.equal(isAllowedMasterShellCommand(badCmd), false, `Expected blocked: ${badCmd}`);
@@ -161,6 +163,48 @@ test('subprojects default strictMaster=true, root defaults false, and changes pu
     assert.equal(latestGuard().rules.length, 1);
     mesh.setProjectStatus(sub.id, 'completed', { summary: 'done' });
     assert.equal(latestGuard().rules.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bindPendingSpawn refuses cross-tool/stale sessions and formatWakePrompt stamps explicit targetNode identity', async () => {
+  const { formatWakePrompt } = require('../server/mesh-board');
+  const wake = formatWakePrompt({
+    project: { name: 'sub-data' },
+    entry: { seq: 66, agent: 'master', text: '@worker-qa-agy 请接手 T3' },
+    targetNode: { id: 'node_547540340c', alias: 'worker-qa-agy', role: 'worker' },
+  });
+  assert.match(wake, /发给：你=worker-qa-agy \(node_547540340c\)/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-bind-tool-'));
+  try {
+    const machines = new Map([['pc', { online: true, sessions: new Map() }]]);
+    const mesh = createMesh({ dataDir: dir, machines, dispatchControl: async () => ({ ok: true }) });
+    const proj = mesh.saveProject({ name: 'sub-data' }).project;
+    const sp = await mesh.spawnWorker({
+      projectId: proj.id,
+      machine: 'pc',
+      cwd: 'G:/neural_em/datacat',
+      tool: 'agy',
+      alias: 'worker-qa-agy',
+      prompt: 'qa',
+      _origin: 'ui',
+    });
+    assert.equal(sp.ok, true);
+    const nodeId = sp.node.id;
+
+    // 1. A stray Claude session in the same cwd MUST NOT hijack the AGY pending slot
+    mesh.onMachineState('pc', [{ id: 'e45d89ad-0000-1111-2222-333344445555', cwd: 'G:/neural_em/datacat', state: 'idle', t0: Date.now() }]);
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === nodeId).sessionId, '');
+
+    // 2. A stale AGY session started 60s before spawn MUST NOT hijack the new slot
+    mesh.onMachineState('pc', [{ id: 'agy:old-session-1', cwd: 'G:/neural_em/datacat', state: 'idle', t0: Date.now() - 60e3 }]);
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === nodeId).sessionId, '');
+
+    // 3. A newly launched AGY session in the same cwd binds cleanly
+    mesh.onMachineState('pc', [{ id: 'agy:new-session-2', cwd: 'G:/neural_em/datacat', state: 'idle', t0: Date.now() }]);
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === nodeId).sessionId, 'agy:new-session-2');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

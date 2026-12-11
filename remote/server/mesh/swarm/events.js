@@ -28,7 +28,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     checkWorkspaceAccess,
   } = ctx;
 
-  function bindPendingSpawn(machineName, sessionId, rawCwd, now = Date.now()) {
+  function bindPendingSpawn(machineName, sessionId, rawCwd, now = Date.now(), sessionStartTs = 0) {
     if (!machineName || !sessionId || !rawCwd) return false;
     const spKey = `${machineName}|${normFolderPath(rawCwd)}`;
     const waiting = pendingSpawns.get(spKey);
@@ -47,12 +47,17 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     }
 
     const sTool = inferToolFromSessionId(sessionId);
-    let pickIdx = waiting.findIndex((w) => {
+    const pickIdx = waiting.findIndex((w) => {
       const p = data.projects.find((x) => x.id === w.projectId);
       const nd = p && (p.nodes || []).find((n) => n.id === w.nodeId);
-      return nd && !nd.sessionId && (!nd.tool || nd.tool === sTool);
+      if (!nd || nd.sessionId) return false;
+      // Never bind a session from a different harness (e.g. a leftover Claude session into an AGY slot).
+      if (nd.tool && String(nd.tool).toLowerCase() !== sTool) return false;
+      // Skip pre-existing sessions that started well before this spawn request.
+      if (sessionStartTs > 0 && w.t0 > 0 && sessionStartTs < w.t0 - 15e3) return false;
+      return true;
     });
-    if (pickIdx < 0) pickIdx = 0;
+    if (pickIdx < 0) return false;
     const [match] = waiting.splice(pickIdx, 1);
     if (!waiting.length) pendingSpawns.delete(spKey);
     const proj = data.projects.find((p) => p.id === match.projectId);
@@ -61,6 +66,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       node.sessionId = sessionId;
       node.updatedAt = now;
       syncMarksGroup(proj);
+      if (node.role === 'master' && ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') {
+        ctx.federation.syncMasterGuard(machineName);
+      }
       return true;
     }
     return false;
@@ -78,7 +86,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       if (!s || typeof s.id !== 'string') continue;
       const savedInfo = store && store.info && store.info(machineName, s.id);
       const sCwd = s.cwd || (savedInfo && savedInfo.cwd) || '';
-      if (sCwd && bindPendingSpawn(machineName, s.id, sCwd, now)) {
+      if (sCwd && bindPendingSpawn(machineName, s.id, sCwd, now, Number(s.t0) || 0)) {
         dirty = true;
       }
 

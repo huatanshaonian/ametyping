@@ -148,6 +148,8 @@ function isAllowedMasterShellCommand(cmdStr) {
   const raw = String(cmdStr || '').trim();
   if (!raw) return true;
   const unquoted = stripQuoted(raw);
+  // Reject subshell command substitution (`$(...)` or backticks) outside quotes to prevent bypasses like `echo $(pytest)`.
+  if (/\$\(|`/.test(unquoted)) return false;
   if (hasFileWriteRedirection(unquoted)) return false;
   const segments = splitShellSegments(unquoted);
   if (!segments.length) return true;

@@ -213,7 +213,17 @@ function formatWakePrompt({ project, entry, targetNode, threshold = 500 }) {
   const projName = (project && project.name) || '';
   const sender = (entry && entry.agent) || '系统';
   const seq = (entry && entry.seq) || 0;
-  const header = `[AmeMesh 黑板通知 #${seq} | 项目：${projName} | 来自：${sender}]`;
+  let targetPart = '';
+  if (targetNode && (targetNode.id || targetNode.alias)) {
+    if (targetNode.role === 'mission_proxy') {
+      const mName = targetNode.missionName || targetNode.alias || targetNode.id;
+      targetPart = ` | 发给：子局 ${mName} (${targetNode.id})`;
+    } else {
+      const alias = targetNode.alias && targetNode.alias !== targetNode.id ? `${targetNode.alias} (${targetNode.id})` : (targetNode.id || targetNode.alias);
+      targetPart = ` | 发给：你=${alias}`;
+    }
+  }
+  const header = `[AmeMesh 黑板通知 #${seq} | 项目：${projName} | 来自：${sender}${targetPart}]`;
   const text = String((entry && entry.text) || '');
   const len = text.length;
 

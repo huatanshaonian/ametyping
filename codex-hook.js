@@ -80,6 +80,25 @@ function run() {
   runJsonHook({
     fallbackOutput: {},
     onPayload: async (p, ctx) => {
+      if (p && p.hook_event_name === 'PreToolUse' && !p.agent_id && typeof p.session_id === 'string' && p.session_id) {
+        const guard = checkMasterToolUse({
+          sessionId: p.session_id,
+          toolName: p.tool_name || '',
+          toolInput: p.tool_input || {},
+          isSubagent: false,
+        });
+        if (!guard.allow) {
+          return ctx.finish({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: guard.reason,
+            },
+            decision: 'block',
+            reason: guard.reason,
+          });
+        }
+      }
       const mapped = mapHook(p, ctx.eventAt);
       if (!mapped) return ctx.finish({});
       const permission = mapped.route === '/permission';
@@ -103,25 +122,6 @@ function run() {
           : Promise.resolve(false),
       ]);
       if (permission) return ctx.finish(res.ok ? decision(res.data) : {});
-      if (p.hook_event_name === 'PreToolUse' && !p.agent_id) {
-        const guard = checkMasterToolUse({
-          sessionId: p.session_id,
-          toolName: p.tool_name || '',
-          toolInput: p.tool_input || {},
-          isSubagent: Boolean(p.agent_id),
-        });
-        if (!guard.allow) {
-          return ctx.finish({
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: guard.reason,
-            },
-            decision: 'block',
-            reason: guard.reason,
-          });
-        }
-      }
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
         const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
         if (brief) {
