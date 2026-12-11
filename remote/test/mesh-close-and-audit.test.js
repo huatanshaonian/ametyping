@@ -533,6 +533,39 @@ describe('Task 5: Shared-cwd peerBoundaries audit filtering & emptyChange guard'
     assert.match(oobWarnings[0], /改动了允许边界之外的文件/);
     assert.match(oobWarnings[1], /允许边界内未检测到任何文件改动（上述改动均在允许边界之外）/);
     assert.doesNotMatch(oobWarnings[1], /git status 未检测到任何文件改动/);
+
+    // 6. Absolute-path boundaries (Windows drive letter / POSIX / worktree parent repo) normalize against repoRoot/cwd
+    const absMatch = evaluateGitAudit(
+      {
+        cwd: 'G:\\neural_em\\datacat',
+        boundaries: ['G:/neural_em/datacat/datacat/geogen', 'g:\\neural_em\\datacat\\tests', 'G:/neural_em/datacat/datacat/drive.py'],
+      },
+      {
+        checked: true,
+        isGit: true,
+        changedFiles: ['datacat/geogen/blob.py', 'tests/test_geogen.py', 'datacat/drive.py'],
+      }
+    );
+    assert.equal(absMatch.ok, true);
+    assert.deepEqual(absMatch.outOfBounds, []);
+    assert.equal(absMatch.emptyChange, false);
+
+    // Absolute path still catches genuinely out-of-bounds files in the same repo
+    const absStrict = evaluateGitAudit(
+      {
+        cwd: '/data/neural_em/datacat',
+        boundaries: ['/data/neural_em/datacat/tests'],
+      },
+      {
+        checked: true,
+        isGit: true,
+        repoRoot: '/data/neural_em/datacat',
+        changedFiles: ['tests/test_a.py', 'secret/config.toml'],
+      }
+    );
+    assert.equal(absStrict.ok, false);
+    assert.deepEqual(absStrict.outOfBounds, ['secret/config.toml']);
+    assert.equal(absStrict.emptyChange, false);
   });
 
   it('collects same-machine same-cwd peer boundaries (including recently approved peers) and isolates other cwds/machines', async () => {

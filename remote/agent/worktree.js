@@ -288,6 +288,7 @@ function collectGitAudit(cwd) {
   return {
     checked: true,
     isGit: true,
+    ...(repoRoot ? { repoRoot: String(repoRoot).replace(/\\/g, '/') } : {}),
     ...(headSha ? { headSha } : {}),
     ...(baseSha ? { baseSha } : {}),
     changedFiles: files.slice(0, 200),

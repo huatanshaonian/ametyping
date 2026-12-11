@@ -305,11 +305,50 @@ function compactProjectForRpc(proj) {
   };
 }
 
+function normalizeBoundariesForRepo(boundaries, roots) {
+  if (!Array.isArray(boundaries) || !boundaries.length) return [];
+  const normRoots = [];
+  for (const r of Array.isArray(roots) ? roots : []) {
+    const s = String(r || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (s && !normRoots.includes(s)) normRoots.push(s);
+  }
+  const out = [];
+  const pushUnique = (v) => { if (v && !out.includes(v)) out.push(v); };
+  for (const raw of boundaries) {
+    const b = String(raw || '').trim();
+    if (!b) continue;
+    pushUnique(b);
+    const bSlash = b.replace(/\\/g, '/').replace(/\/+$/, '');
+    const isAbs = /^[A-Za-z]:\//.test(bSlash) || bSlash.startsWith('/');
+    if (!isAbs || !normRoots.length) continue;
+    const winAbs = /^[A-Za-z]:\//.test(bSlash);
+    const bCmp = winAbs ? bSlash.toLowerCase() : bSlash;
+    for (const root of normRoots) {
+      const rCmp = (winAbs || /^[A-Za-z]:\//.test(root)) ? root.toLowerCase() : root;
+      if (bCmp === rCmp) {
+        pushUnique('**');
+      } else if (bCmp.startsWith(rCmp + '/')) {
+        const rel = bSlash.slice(root.length + 1).replace(/^\/+/, '');
+        if (rel) pushUnique(rel);
+      }
+    }
+  }
+  return out;
+}
+
 function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
   if (!gitAudit || !gitAudit.checked || !gitAudit.isGit) return null;
-  const boundaries = (Array.isArray(explicitBoundaries) && explicitBoundaries.length)
+  const repoRoots = [
+    gitAudit.repoRoot,
+    gitAudit.cwd,
+    node && node.cwd,
+    node && node.worktreeParentRepo,
+  ].filter(Boolean);
+  const rawBoundaries = (Array.isArray(explicitBoundaries) && explicitBoundaries.length)
     ? explicitBoundaries
     : (node && Array.isArray(node.boundaries) ? node.boundaries : []);
+  const boundaries = normalizeBoundariesForRepo(rawBoundaries, repoRoots);
+  const normPeerBoundaries = normalizeBoundariesForRepo(peerBoundaries, repoRoots);
   const rawChangedFiles = Array.isArray(gitAudit.changedFiles) ? gitAudit.changedFiles : [];
   const curFingerprints = (gitAudit.fingerprints && typeof gitAudit.fingerprints === 'object') ? gitAudit.fingerprints : null;
   const baseline = node && node.gitBaseline && Array.isArray(node.gitBaseline.files) ? node.gitBaseline : null;
@@ -345,8 +384,8 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
   const ownChangedCount = changedFiles.length - res.outOfBounds.length;
   let finalOutOfBounds = res.outOfBounds;
   let peerChangedFiles = [];
-  if (res.outOfBounds.length > 0 && Array.isArray(peerBoundaries) && peerBoundaries.length > 0) {
-    const peerRes = checkBoundaries(peerBoundaries, res.outOfBounds);
+  if (res.outOfBounds.length > 0 && normPeerBoundaries.length > 0) {
+    const peerRes = checkBoundaries(normPeerBoundaries, res.outOfBounds);
     const trueOobSet = new Set(peerRes.outOfBounds);
     finalOutOfBounds = peerRes.outOfBounds;
     peerChangedFiles = res.outOfBounds.filter((f) => !trueOobSet.has(f));
