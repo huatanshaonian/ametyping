@@ -256,6 +256,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       normChecks.length ? `- 必跑验证命令（Checks）：${normChecks.join(' ; ')}` : null,
       '- 协作黑板约定：可通过 mesh_board_post 与成员公开协同（正文里用 at+节点别名 点名、用 #楼层号 引用历史帖子）；严禁擅自 git commit/push。',
       '- 长时间计算约定：预计耗时超过 10 分钟的求解或跑批任务，请使用 mesh_run 工具或 `node tools/ame-mesh.js run --label "任务名" -- <命令>` 在后台脱离运行，随后可调用 mesh_report(reviewStatus="blocked") 等待计算结束自动唤醒。',
+      '- 汇报去重约定：同一阶段结论已通过 mesh_report 汇报且正等待主控批复时，若后续收到后台命令退出通知等无新变化事件，无需重复调用 mesh_report，直接静默等待主控回复即可。',
     ].filter(Boolean);
 
     const buildFullPrompt = (quirksText) => {

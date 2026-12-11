@@ -493,7 +493,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_report',
-    description: 'Worker 节点达成停机条件（Stop Gate）或遇到阻塞时，向主控会话（Master）汇报结果摘要与产出文件路径，并进入等待 Review 状态（自动唤醒空闲的主控会话）。',
+    description: 'Worker 节点达成停机条件（Stop Gate）或遇到阻塞时，向主控会话（Master）汇报结果摘要与产出文件路径，并进入等待 Review 状态（自动唤醒空闲的主控会话）。若相同结论已汇报且正等待主控批复（例如仅收到后台命令退出通知而无新进展），勿重复调用。',
     inputSchema: {
       type: 'object',
       properties: {

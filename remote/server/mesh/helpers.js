@@ -372,10 +372,13 @@ function formatAuditWarnings(auditRes) {
   }
   if (auditRes.emptyChange) {
     const hasPeerOnly = Array.isArray(auditRes.peerChangedFiles) && auditRes.peerChangedFiles.length > 0;
+    const hasOutOfBounds = Array.isArray(auditRes.outOfBounds) && auditRes.outOfBounds.length > 0;
     warnings.push(
       hasPeerOnly
         ? '[边界对账告警] 声明完成但允许边界内未检测到任何文件改动（工作区仅有同目录同伴改动）'
-        : '[边界对账告警] 声明完成但工作区 git status 未检测到任何文件改动'
+        : (hasOutOfBounds
+          ? '[边界对账告警] 允许边界内未检测到任何文件改动（上述改动均在允许边界之外）'
+          : '[边界对账告警] 声明完成但工作区 git status 未检测到任何文件改动')
     );
   }
   return warnings;

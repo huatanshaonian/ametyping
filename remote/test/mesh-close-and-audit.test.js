@@ -519,6 +519,20 @@ describe('Task 5: Shared-cwd peerBoundaries audit filtering & emptyChange guard'
     const warnings = formatAuditWarnings(peerOnly);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /允许边界内未检测到任何文件改动/);
+
+    // 5. Empty own change when all dirty files are out-of-bounds: avoid contradictory "git status未检测到任何文件改动"
+    const oobOnly = evaluateGitAudit(
+      { boundaries: ['src/worker-a.js'] },
+      { checked: true, isGit: true, changedFiles: ['other/file1.py', 'other/file2.py'] }
+    );
+    assert.equal(oobOnly.ok, false);
+    assert.deepEqual(oobOnly.outOfBounds, ['other/file1.py', 'other/file2.py']);
+    assert.equal(oobOnly.emptyChange, true);
+    const oobWarnings = formatAuditWarnings(oobOnly);
+    assert.equal(oobWarnings.length, 2);
+    assert.match(oobWarnings[0], /改动了允许边界之外的文件/);
+    assert.match(oobWarnings[1], /允许边界内未检测到任何文件改动（上述改动均在允许边界之外）/);
+    assert.doesNotMatch(oobWarnings[1], /git status 未检测到任何文件改动/);
   });
 
   it('collects same-machine same-cwd peer boundaries (including recently approved peers) and isolates other cwds/machines', async () => {
