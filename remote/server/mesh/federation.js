@@ -16,7 +16,40 @@ function archiveGate(node, live, forceClose) {
   return null;
 }
 
+const STRICT_MASTER_HINT = '本局已开启「主控禁动手」物理围栏：仅允许读写 .md 文档、任意 git 操作、只读查看、ame-mesh 调度与 hpc 只读查询；修改非 .md 文件、执行测试/脚本命令、调用 hpc_submit/cancel/prioritize 会被 Hook 硬拦截，请通过 mesh_spawn 派给专职 Worker。';
+
+function isStrictMasterEnabled(proj) {
+  if (!proj) return false;
+  if (typeof proj.strictMaster === 'boolean') return proj.strictMaster;
+  return Boolean(proj.parentId);
+}
+
 function createFederation(ctx) {
+  function syncMasterGuard(targetMachine = '') {
+    if (!ctx.machines || typeof ctx.machines.entries !== 'function') return;
+    const targets = targetMachine
+      ? [[targetMachine, ctx.machines.get(targetMachine)]]
+      : [...ctx.machines.entries()];
+    for (const [mName, m] of targets) {
+      if (!m || !m.ws || m.ws.readyState !== 1) continue;
+      const rules = [];
+      for (const p of (ctx.data && ctx.data.projects) || []) {
+        if (!p || p.status === 'completed' || !isStrictMasterEnabled(p)) continue;
+        for (const n of p.nodes || []) {
+          if (!n || n.archived || n.role !== 'master' || !n.sessionId || n.machine !== mName) continue;
+          rules.push({
+            sessionId: n.sessionId,
+            projectId: p.id,
+            projectName: p.name || p.id,
+            nodeId: n.id,
+            strictMaster: true,
+          });
+        }
+      }
+      try { m.ws.send(JSON.stringify({ t: 'mesh-master-guard', rules })); } catch {}
+    }
+  }
+
   async function spawnMission(raw, resolved) {
     const parent = resolved.project;
     if (!parent || parent.parentId || resolved.isCrossProject || !resolved.node || resolved.node.role !== 'master') {
@@ -47,9 +80,10 @@ function createFederation(ctx) {
     const child = ctx.data.projects.find((p) => p.id === created.project.id);
     const { asMission, missionName, mentionAlias, missionWorkspaces, parentTaskId, fromNodeId, fromMachine, fromSessionId,
       sessionId, nodeId, callerCwd, projectName, ...rest } = raw;
-    const prompt = parent.independentMissions
+    const guardLine = isStrictMasterEnabled(child) ? `\n${STRICT_MASTER_HINT}` : '';
+    const prompt = (parent.independentMissions
       ? `${raw.prompt || ''}\n本子局归属大课题「${parent.name}」（当前为独立模式，主项目 Master 仅作讨论）：所有会话请在本子局内部闭环运行，看门狗仅向你（本局 Sub-Master）汇报，无需上报父课题。`
-      : `${raw.prompt || ''}\n默认归属本子局；访问父黑板须显式 projectId="parent"，阶段上报用 mesh_report(toParent=true)。共享仓库使用分支或 worktree，父层串行合入。`;
+      : `${raw.prompt || ''}\n默认归属本子局；访问父黑板须显式 projectId="parent"，阶段上报用 mesh_report(toParent=true)。共享仓库使用分支或 worktree，父层串行合入。`) + guardLine;
     let launched;
     try {
       launched = await ctx.spawnWorker({
@@ -115,6 +149,7 @@ function createFederation(ctx) {
           '- 所有会话请继续在本子局内部闭环运行；',
           '- 看门狗仅向你（本子局 Sub-Master）汇报，不会上浮唤醒主项目主控；',
           '- 无需调用 mesh_report(toParent=true) 或写入父课题黑板。',
+          ...(isStrictMasterEnabled(child) ? [`- ${STRICT_MASTER_HINT}`] : []),
         ].join('\n');
         Promise.resolve(ctx.postBoard({
           projectId: child.id,
@@ -178,6 +213,7 @@ function createFederation(ctx) {
         '- 访问或发帖到父课题黑板须显式传 projectId="parent"；',
         '- 阶段进展或结项汇总请用 mesh_report(toParent=true) 上报父课题；',
         '- 共享仓库请使用分支或 worktree，由父层串行合入。',
+        ...(isStrictMasterEnabled(child) ? [`- ${STRICT_MASTER_HINT}`] : []),
       ].join('\n');
       Promise.resolve(ctx.postBoard({
         projectId: child.id,
@@ -233,7 +269,7 @@ function createFederation(ctx) {
     }
   }
 
-  return { spawnMission, onCompleted, onTaskUpdate, onAdopted, onIndependentModeChanged };
+  return { spawnMission, onCompleted, onTaskUpdate, onAdopted, onIndependentModeChanged, syncMasterGuard };
 }
 
 module.exports = { createFederation, activeFederationNodes, archiveGate };

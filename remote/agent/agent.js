@@ -27,6 +27,7 @@ const { createSessionScanner } = require('./session-scanner');
 const { createPetClient } = require('./pet-client');
 const { createComputeDispatcher } = require('./compute-dispatcher');
 const { createMeshBridge } = require('./mesh-bridge');
+const { writeMasterGuardRules } = require('./master-guard');
 const { closeNodeTerminal } = require('./worktree');
 
 const CFG = process.env.AME_AGENT_CONFIG || path.join(__dirname, 'agent.json');
@@ -376,6 +377,7 @@ function handleServerMessage(socket, raw, isBinary) {
   if (d.t === 'mesh-res' && typeof d.rid === 'string') return meshBridge.onMeshRes(d);
   if ((d.t === 'mcp-res' || d.t === 'mcp-chunk') && typeof d.rid === 'string') return meshBridge.mcpFromServer(d);
   if (d.t === 'mesh-triggers' && Array.isArray(d.triggers)) return meshBridge.updateMeshFolderTriggers(d.triggers);
+  if (d.t === 'mesh-master-guard' && Array.isArray(d.rules)) return writeMasterGuardRules(d.rules);
   if (d.t === 'infra-cfg') {
     if (Number.isFinite(+d.intervalSec) && +d.intervalSec >= 5) infraIntervalMs = +d.intervalSec * 1000;
     if (Array.isArray(d.watched)) infraWatched = d.watched;

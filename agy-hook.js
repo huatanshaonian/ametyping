@@ -7,6 +7,7 @@ const os = require('os');
 const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
 const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession } = require('./remote/agent/hook-common');
+const { checkMasterToolUse } = require('./remote/agent/master-guard');
 
 const short = (s, n = 50) => cut(s, n, true);
 const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
@@ -280,6 +281,21 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
       const tc = d.toolCall || {};
       const name = tc.name || d.tool_name || 'tool';
       const args = parseArgs(tc.args || d.tool_input);
+      if (ev === 'PreToolUse') {
+        const guard = checkMasterToolUse({
+          sessionId: base.session,
+          toolName: name,
+          toolInput: args,
+          isSubagent: isSub,
+        });
+        if (!guard.allow) {
+          return ret(
+            '/event/thinking',
+            { ...base, tool: name, text: '主控禁动手拦截: ' + name },
+            { decision: 'deny', permissionDecision: 'deny', reason: guard.reason, message: guard.reason, permissionDecisionReason: guard.reason }
+          );
+        }
+      }
       const perm = buildPermissionPayload(base, ev, name, args);
       if (perm) {
         return { permission: perm, endpoint: '/permission', route: '/permission', payload: perm, body: perm };

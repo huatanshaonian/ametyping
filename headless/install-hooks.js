@@ -14,8 +14,9 @@ const ROOT = path.resolve(__dirname, '..');
 const NODE = fwdSlash(process.execPath);
 const RELAY = fwdSlash(path.join(ROOT, 'hook-relay.js'));
 const PERM = fwdSlash(path.join(ROOT, 'permission-hook.js'));
+const GUARD = fwdSlash(path.join(ROOT, 'master-guard-hook.js'));
 const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
-const MARK = /[\\/](hook-relay|permission-hook)\.js"?$/;
+const MARK = /[\\/](hook-relay|permission-hook|master-guard-hook)\.js"?$/;
 
 const RELAY_EVENTS = {
   SessionStart: false, UserPromptSubmit: false, PreCompact: false, PostCompact: false,
@@ -42,6 +43,10 @@ if (!remove) {
       hooks: [{ type: 'command', command: `${q(NODE)} ${q(RELAY)}`, timeout: 5, async: true }],
     });
   }
+  (hooks.PreToolUse = hooks.PreToolUse || []).push({
+    matcher: '*',
+    hooks: [{ type: 'command', command: `${q(NODE)} ${q(GUARD)}`, timeout: 5 }],
+  });
   (hooks.PermissionRequest = hooks.PermissionRequest || []).push({
     matcher: '*',
     hooks: [{ type: 'command', command: `${q(NODE)} ${q(PERM)}`, timeout: 3660 }],

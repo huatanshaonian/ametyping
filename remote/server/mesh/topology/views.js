@@ -226,12 +226,19 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
       projectView.missions = compactMissions(data.projects.filter((p) => p.parentId === proj.id));
     }
     const warning = unboundMasterWarning(proj);
+    const masterGuard = (selfNode && selfNode.role === 'master' && enriched.strictMaster)
+      ? {
+          strictMaster: true,
+          rule: '已开启「主控禁动手」物理围栏：仅允许读写 .md 文档、任意 git 操作、只读查看、ame-mesh 调度与 hpc 只读查询；修改非 .md 文件、执行测试/脚本命令、调用 hpc_submit/cancel/prioritize 会被 Hook 硬拦截，请通过 mesh_spawn 派给专职 Worker。',
+        }
+      : null;
     return {
       ok: true,
       project: projectView,
       self: selfNode ? projectView.nodes.find((n) => n.id === selfNode.id) : null,
       ...(masterBound ? { masterBound: true } : {}),
       ...(warning ? { warning } : {}),
+      ...(masterGuard ? { masterGuard } : {}),
       roleCatalog,
       pools,
       machines: machList,

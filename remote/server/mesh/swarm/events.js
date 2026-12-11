@@ -157,6 +157,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     }
     if (dirty) save();
     syncAgentTriggers(machineName);
+    if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') {
+      ctx.federation.syncMasterGuard(machineName);
+    }
     if (ctx.watchdog) ctx.watchdog.tick();
   }
 

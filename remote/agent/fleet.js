@@ -269,7 +269,7 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
     const wrapperProbe = process.platform === 'win32' ? path.join(binDir, 'agy-i.cmd') : path.join(binDir, 'agy-i');
 
     return [
-      { id: 'claude', label: 'Claude Code', present: hasPath(claudeDir), installed: /hook-relay\.js/.test(claudeTxt) && /permission-hook\.js/.test(claudeTxt) },
+      { id: 'claude', label: 'Claude Code', present: hasPath(claudeDir), installed: /hook-relay\.js/.test(claudeTxt) && /permission-hook\.js/.test(claudeTxt) && /master-guard-hook\.js/.test(claudeTxt) },
       { id: 'codex', label: 'Codex', present: hasPath(codexDir), installed: /codex-hook\.js/.test(codexTxt) },
       { id: 'opencode', label: 'OpenCode', present: hasPath(ocDir), installed: /opencode-plugin/.test(ocTxt) },
       { id: 'agy', label: 'Antigravity', present: !!env.AGY_CONFIG_DIR || hasPath(agyBase), installed: /agy-hook\.js/.test(agyTxt) },
@@ -292,14 +292,14 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
         id: 'claude',
         label: 'Claude Code hooks',
         script: path.join(root, 'headless', 'install-hooks.js'),
-        match: (p) => p === 'headless/install-hooks.js' || p === 'hook-relay.js' || p === 'permission-hook.js' || isInstCommon(p),
+        match: (p) => p === 'headless/install-hooks.js' || p === 'hook-relay.js' || p === 'permission-hook.js' || p === 'master-guard-hook.js' || p === 'remote/agent/master-guard.js' || isInstCommon(p),
         present: () => hasPath(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude')),
       },
       {
         id: 'codex',
         label: 'Codex hooks',
         script: path.join(root, 'install-codex-hooks.js'),
-        match: (p) => p === 'install-codex-hooks.js' || p === 'codex-hook.js' || isInstCommon(p),
+        match: (p) => p === 'install-codex-hooks.js' || p === 'codex-hook.js' || p === 'remote/agent/master-guard.js' || isInstCommon(p),
         present: () => hasPath(env.CODEX_HOME || path.join(home, '.codex')),
       },
       {
@@ -313,7 +313,7 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
         id: 'agy',
         label: 'Antigravity hooks',
         script: path.join(root, 'install-agy-hooks.js'),
-        match: (p) => p === 'install-agy-hooks.js' || p === 'agy-hook.js' || isInstCommon(p),
+        match: (p) => p === 'install-agy-hooks.js' || p === 'agy-hook.js' || p === 'remote/agent/master-guard.js' || isInstCommon(p),
         present: () => !!env.AGY_CONFIG_DIR || hasPath(path.join(home, '.gemini')),
       },
       {

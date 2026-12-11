@@ -3,6 +3,7 @@
 // Codex lifecycle + permission adapter. stdout is reserved for the hook protocol.
 const path = require('path');
 const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
+const { checkMasterToolUse } = require('./remote/agent/master-guard');
 
 function mapHook(p, eventAt = Date.now()) {
   if (!p || typeof p.session_id !== 'string' || !p.session_id) return null;
@@ -102,6 +103,25 @@ function run() {
           : Promise.resolve(false),
       ]);
       if (permission) return ctx.finish(res.ok ? decision(res.data) : {});
+      if (p.hook_event_name === 'PreToolUse' && !p.agent_id) {
+        const guard = checkMasterToolUse({
+          sessionId: p.session_id,
+          toolName: p.tool_name || '',
+          toolInput: p.tool_input || {},
+          isSubagent: Boolean(p.agent_id),
+        });
+        if (!guard.allow) {
+          return ctx.finish({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: guard.reason,
+            },
+            decision: 'block',
+            reason: guard.reason,
+          });
+        }
+      }
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
         const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
         if (brief) {

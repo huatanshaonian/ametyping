@@ -178,6 +178,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       parentName: parent ? parent.name : '',
       independentMissions: Boolean(!parent && proj.independentMissions),
       parentIndependentMode: Boolean(parent && parent.independentMissions),
+      strictMaster: typeof proj.strictMaster === 'boolean' ? proj.strictMaster : Boolean(parent),
       memoryOwnerId: parent ? parent.id : proj.id,
       memoryOwnerName: parent ? parent.name : proj.name,
       inheritedWorkspaces,
@@ -227,6 +228,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         maxSiblingRounds: Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0 ? Math.min(40, Math.max(1, d.maxSiblingRounds)) : 6,
         autoAcceptMission: d.autoAcceptMission === true,
         independentMissions: !normParentId && d.independentMissions === true,
+        strictMaster: typeof d.strictMaster === 'boolean' ? d.strictMaster : Boolean(normParentId),
         siblingRoundState: {},
         lastParentReport: null,
         groupId: '',
@@ -271,9 +273,13 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
           proj.parentId = nextParent;
           if (nextParent) proj.independentMissions = false;
           if (nextParent && nextParent !== prevParentId) {
+            if (typeof d.strictMaster !== 'boolean') proj.strictMaster = true;
             adoptedChange = { prevParentId };
           }
         }
+      }
+      if (typeof d.strictMaster === 'boolean') {
+        proj.strictMaster = d.strictMaster;
       }
       if (!proj.parentId && typeof d.independentMissions === 'boolean') {
         const prevIndep = Boolean(proj.independentMissions);
@@ -316,6 +322,9 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     }
     if (independentChange && ctx.federation && typeof ctx.federation.onIndependentModeChanged === 'function') {
       ctx.federation.onIndependentModeChanged(proj, independentChange);
+    }
+    if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') {
+      ctx.federation.syncMasterGuard();
     }
     return { ok: true, project: enrichProject(proj) };
   }
@@ -458,7 +467,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     });
 
     const parent = parentOf(proj);
-    if (curStatus !== 'completed' && opts.notifyParent !== false && parent
+    if (curStatus !== 'completed' && opts.notifyParent !== false && parent && !parent.independentMissions
       && (parent.nodes || []).some((n) => n.role === 'master' && !n.archived && n.sessionId)
       && typeof ctx.postBoard === 'function') {
       const artifacts = (proj.nodes || []).flatMap((n) => n.artifacts || []).slice(0, 5);
@@ -472,6 +481,10 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         const entries = (board && typeof board.read === 'function' ? board.read(proj.id, { since: 0, limit: 200 }).entries : null) || [];
         Promise.resolve(ctx.onProjectArchived(enrichProject(proj), entries)).catch(() => {});
       } catch {}
+    }
+
+    if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') {
+      ctx.federation.syncMasterGuard();
     }
 
     return {
@@ -495,6 +508,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     }
     board.removeProject(id);
     save();
+    if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') ctx.federation.syncMasterGuard();
     return { ok: true };
   }
 
@@ -625,6 +639,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
 
     syncMarksGroup(proj);
     save();
+    if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') ctx.federation.syncMasterGuard();
     return { ok: true, node, project: enrichProject(proj) };
   }
 
@@ -634,6 +649,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     proj.nodes = proj.nodes.filter((n) => n.id !== nodeId);
     proj.edges = proj.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
     save();
+    if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') ctx.federation.syncMasterGuard();
     return { ok: true, project: enrichProject(proj) };
   }
 

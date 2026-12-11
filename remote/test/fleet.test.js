@@ -722,6 +722,7 @@ test('agent hookStatus detects installed hooks and syncSkills writes, skips unch
   write(path.join(home, '.claude', 'settings.json'), JSON.stringify({
     hooks: {
       Stop: [{ hooks: [{ type: 'command', command: 'node /x/hook-relay.js' }] }],
+      PreToolUse: [{ hooks: [{ type: 'command', command: 'node /x/master-guard-hook.js' }] }],
       PermissionRequest: [{ hooks: [{ type: 'command', command: 'node /x/permission-hook.js' }] }],
     },
   }));

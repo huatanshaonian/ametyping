@@ -586,6 +586,23 @@ function mount(initialProjectId, initialOpts = {}) {
           }),
           '自动唤醒主会话'
         ),
+        h('label', {
+          class: 'pm-chk',
+          title: '开启后通过 PreToolUse Hook 物理硬拦截 Master 亲自干活：放行读写 .md 文档、任意 git 操作、只读查看、ame-mesh 调度与 hpc 只读查询；硬拦修改非 .md 文件、跑测试/脚本命令、调用 hpc_submit/cancel/prioritize（子项目默认开启，1 秒内实时生效）',
+        },
+          h('input', {
+            type: 'checkbox',
+            checked: proj.strictMaster === true,
+            onchange: async (e) => {
+              const next = e.target.checked;
+              const r = await mesh.saveProject({ id: proj.id, name: proj.name, strictMaster: next });
+              say(r && r.ok
+                ? (next ? '已开启「主控禁动手」：Master 仅可统筹、写 .md 文档与执行 git/只读命令' : '已关闭「主控禁动手」：Master 恢复完整工具权限')
+                : ((r && r.msg) || '保存失败'));
+            },
+          }),
+          '主控禁动手'
+        ),
         !proj.parentId ? renderFederationConfig(proj, hasChildren) : null,
         !hasChildren && rootCandidates.length ? h('select', {
           class: 'field pm-parent-select',
