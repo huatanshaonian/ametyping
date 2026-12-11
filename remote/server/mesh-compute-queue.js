@@ -461,6 +461,8 @@ function createComputeQueue({
     label = '',
     projectId = '',
     nodeId = '',
+    batchId = '',
+    notifyMode = '',
     command = '',
   } = {}) {
     const provType = cleanStr(providerType, 32) || 'local-agent';
@@ -528,6 +530,11 @@ function createComputeQueue({
     } : {};
 
     const t = now();
+    const cleanBatchId = cleanStr(batchId, 60);
+    const rawNotify = String(notifyMode || '').trim().toLowerCase();
+    const cleanNotifyMode = ['batch_or_error', 'each', 'error_only'].includes(rawNotify)
+      ? rawNotify
+      : (cleanBatchId ? 'batch_or_error' : 'each');
     const job = {
       id: 'qjob_' + crypto.randomBytes(5).toString('hex'),
       machine: m,
@@ -546,6 +553,8 @@ function createComputeQueue({
       label: cleanStr(label, 120) || `${r.toUpperCase()} 计算作业`,
       projectId: cleanStr(projectId, 40),
       nodeId: cleanStr(nodeId, 40),
+      ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
+      notifyMode: cleanNotifyMode,
       command: cleanStr(command, 1000),
       status: 'queued',
       waitReason: '',

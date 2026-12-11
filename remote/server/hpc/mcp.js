@@ -7,7 +7,8 @@ const INSTRUCTIONS = [
   'Windose 统一超算与算力调度 MCP（覆盖曙光/SCNet 多中心集群、Google Colab 与本地 GPU/NUMA 算力机）。',
   '1. 提交前先调 hpc_status 查看可用集群/分区/GPU 负载与 Colab 余额；',
   '2. 曙光大算例产物需要高速回传（rayfile-c 720Mbps）时，工作目录应落在对应账号的快传共享根目录下（如合肥 huatan 的 /public/home/huatan/workspace/... 或 acc143g266 的 /public/home/acc143g266/TangYC/...），outputDir 指向 /mnt/nas/sugon-out/...；',
-  '3. 科研算例失败严禁盲目重投或擅改科研代码，先调 hpc_logs / hpc_history 收集报错证据向用户或 Master 汇报。',
+  '3. 批量投产（>=2 个作业）务必传相同的 batchId（默认 notifyMode="batch_or_error"）：单作业 exit 0 静默记账不唤醒，非 0 立刻报警，整批全部结束后统一汇总唤醒一次以大幅节省 token；作业脚本末尾应自带物理/数据硬自检并在异常时返回非 0 退出码，防止 exit 0 假成功；',
+  '4. 科研算例失败严禁盲目重投或擅改科研代码，先调 hpc_logs / hpc_history 收集报错证据向用户或 Master 汇报。',
 ].join('\n');
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -29,6 +30,7 @@ const TOOLS = [
         machine: { type: 'string', description: '可选：按算力机或网关机名过滤' },
         providerType: { type: 'string', enum: ['local-agent', 'colab', 'sugon'], description: '可选：按算力提供方过滤' },
         status: { type: 'string', enum: ['running', 'queued', 'done', 'failed', 'cancelled'], description: '可选：按状态过滤' },
+        batchId: { type: 'string', description: '可选：按批次 ID 过滤' },
         limit: { type: 'integer', minimum: 1, maximum: 100, description: '返回条数上限（默认 30）' },
       },
       additionalProperties: false,
@@ -63,6 +65,9 @@ const TOOLS = [
         cwd: { type: 'string', description: '工作目录' },
         priority: { type: 'string', enum: ['urgent', 'normal', 'low'], description: '队列优先级（默认 normal）' },
         projectId: { type: 'string', description: '可选：关联 AmeMesh 项目 ID（完成后结果回传黑板）' },
+        nodeId: { type: 'string', description: '可选：关联提交节点 ID（定向唤醒该 Worker）' },
+        batchId: { type: 'string', description: '可选：批次 ID（如 PILOT_MESH / P0_BENCH）；填写后默认启用 batch_or_error 通知模式：单作业 exit 0 静默不唤醒，非 0 立刻报警，整批结束统一汇总唤醒一次' },
+        notifyMode: { type: 'string', enum: ['batch_or_error', 'each', 'error_only'], description: '可选：完成通知模式（传 batchId 时默认 batch_or_error，否则默认 each；error_only 仅失败时通知）' },
       },
       required: ['command'],
       additionalProperties: false,
@@ -154,6 +159,7 @@ function createHpcTools({ mesh }) {
       let jobs = Array.isArray(q.jobs) ? q.jobs : [];
       if (args.providerType) jobs = jobs.filter((j) => j.providerType === args.providerType);
       if (args.status) jobs = jobs.filter((j) => j.status === args.status);
+      if (args.batchId) jobs = jobs.filter((j) => j.batchId === String(args.batchId).trim());
       const lim = Math.min(100, Math.max(1, Number(args.limit) || 30));
       return { ok: true, total: jobs.length, jobs: jobs.slice(-lim).reverse() };
     }
@@ -186,6 +192,9 @@ function createHpcTools({ mesh }) {
         cwd: args.cwd || '',
         label: args.label || command.slice(0, 50),
         projectId: args.projectId || '',
+        nodeId: args.nodeId || '',
+        batchId: args.batchId || '',
+        notifyMode: args.notifyMode || '',
         command,
       });
     }

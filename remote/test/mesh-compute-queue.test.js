@@ -538,4 +538,69 @@ describe('mesh-compute-queue (Mini-Slurm multi-GPU & dual-socket NUMA scheduler)
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('batch_or_error stays silent on mid-batch exit 0, alerts immediately on non-zero failure, and emits one consolidated summary at batch end', async () => {
+    const { createMesh } = require('../server/mesh');
+    const { createHpcTools } = require('../server/hpc/mcp');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-batch-'));
+    try {
+      const ws = { readyState: 1, remoteControlAllowed: true, send() {} };
+      const machines = new Map([['dell97', { online: true, control: true, ws, sockets: new Set([ws]), sessions: new Map() }]]);
+      const mesh = createMesh({ dataDir: tmp, machines, dispatchControl: async () => ({ ok: true }) });
+      const proj = mesh.saveProject({ name: 'sub-data' }).project;
+      const hpc = createHpcTools({ mesh });
+
+      // 1) All-pass batch of 3 jobs with batchId -> default notifyMode='batch_or_error'
+      const j1 = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python run.py 1', label: 'case-1', projectId: proj.id, batchId: 'PILOT_MESH' });
+      const j2 = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python run.py 2', label: 'case-2', projectId: proj.id, batchId: 'PILOT_MESH' });
+      const j3 = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python run.py 3', label: 'case-3', projectId: proj.id, batchId: 'PILOT_MESH' });
+      assert.equal(j1.job.notifyMode, 'batch_or_error');
+
+      // Filter by batchId works in hpc_jobs
+      const listed = await hpc.call('hpc_jobs', { batchId: 'PILOT_MESH' });
+      assert.equal(listed.total, 3);
+
+      // First two exit 0 -> zero run events emitted
+      await mesh.onComputeDone('dell97', { jobId: j1.job.id, exitCode: 0, durationMs: 1000 });
+      await mesh.onComputeDone('dell97', { jobId: j2.job.id, exitCode: 0, durationMs: 1200 });
+      assert.equal((mesh.getProject(proj.id).events || []).filter((e) => e.source === 'run').length, 0);
+
+      // Last job exits 0 -> exactly ONE consolidated batch summary event
+      await mesh.onComputeDone('dell97', { jobId: j3.job.id, exitCode: 0, durationMs: 1500 });
+      const passEvs = (mesh.getProject(proj.id).events || []).filter((e) => e.source === 'run');
+      assert.equal(passEvs.length, 1);
+      assert.equal(passEvs[0].kind, 'exit_ok');
+      assert.match(passEvs[0].summary, /\[批次完成\] PILOT_MESH \(3\/3 成功\)/);
+
+      // 2) Batch with a mid-batch self-check failure (exit 2) -> immediate error alert + final summary
+      const b1 = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python p0.py 1', label: 'P0-01', projectId: proj.id, batchId: 'P0_BENCH' });
+      const b2 = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python p0.py 2', label: 'P0-02', projectId: proj.id, batchId: 'P0_BENCH' });
+      const b3 = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python p0.py 3', label: 'P0-03', projectId: proj.id, batchId: 'P0_BENCH' });
+
+      await mesh.onComputeDone('dell97', { jobId: b1.job.id, exitCode: 0, durationMs: 500 });
+      assert.equal((mesh.getProject(proj.id).events || []).filter((e) => e.source === 'run').length, 1);
+
+      // b2 fails with exit 2 -> immediate alert while b3 is still running/queued
+      await mesh.onComputeDone('dell97', { jobId: b2.job.id, exitCode: 2, durationMs: 600, tail: 'NaN detected in RCS' });
+      const afterFail = (mesh.getProject(proj.id).events || []).filter((e) => e.source === 'run');
+      assert.equal(afterFail.length, 2);
+      assert.equal(afterFail[1].kind, 'exit_err');
+      assert.match(afterFail[1].summary, /批次异常 P0_BENCH · 余 1 在途/);
+
+      // b3 succeeds -> final batch summary reports 2/3 success, 1 failure
+      await mesh.onComputeDone('dell97', { jobId: b3.job.id, exitCode: 0, durationMs: 700 });
+      const afterEnd = (mesh.getProject(proj.id).events || []).filter((e) => e.source === 'run');
+      assert.equal(afterEnd.length, 3);
+      assert.equal(afterEnd[2].kind, 'exit_err');
+      assert.match(afterEnd[2].summary, /\[批次完成\] P0_BENCH \(2\/3 成功, 1 失败\)/);
+
+      // 3) Single job without batchId keeps default 'each' behavior
+      const single = await hpc.call('hpc_submit', { providerType: 'local-agent', machine: 'dell97', resource: 'gpu', command: 'python one.py', label: 'solo-job', projectId: proj.id });
+      assert.equal(single.job.notifyMode, 'each');
+      await mesh.onComputeDone('dell97', { jobId: single.job.id, exitCode: 0, durationMs: 300 });
+      assert.equal((mesh.getProject(proj.id).events || []).filter((e) => e.source === 'run').length, 4);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

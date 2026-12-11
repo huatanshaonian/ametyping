@@ -324,19 +324,92 @@ function createMeshHpc(ctx) {
       }).catch(() => {});
     }
     if (job && job.projectId) {
+      const notifyMode = job.notifyMode || (job.batchId ? 'batch_or_error' : 'each');
       try {
-        await ctx.emitEvent({
-          source: 'run',
-          kind: ok ? 'exit_ok' : 'exit_err',
-          machine: machineName || job.machine,
-          projectId: job.projectId,
-          nodeId: job.nodeId || '',
-          label: job.label || job.command.slice(0, 60),
-          exitCode,
-          durationMs,
-          tail,
-          cwd: job.cwd || '',
-        });
+        if (notifyMode === 'error_only') {
+          if (!ok) {
+            await ctx.emitEvent({
+              source: 'run',
+              kind: 'exit_err',
+              machine: machineName || job.machine,
+              projectId: job.projectId,
+              nodeId: job.nodeId || '',
+              label: job.label || job.command.slice(0, 60),
+              exitCode,
+              durationMs,
+              tail,
+              cwd: job.cwd || '',
+            });
+          }
+        } else if (notifyMode === 'batch_or_error') {
+          const allJobs = (computeQueue.list({}).jobs || []);
+          const group = job.batchId
+            ? allJobs.filter((j) => j && j.projectId === job.projectId && j.batchId === job.batchId)
+            : allJobs.filter((j) => j && j.projectId === job.projectId && (j.notifyMode || (j.batchId ? 'batch_or_error' : 'each')) === 'batch_or_error' && !j.batchId);
+          const remaining = group.filter((j) => j.status === 'running' || j.status === 'queued').length;
+          const batchTag = job.batchId || job.projectId;
+          if (remaining > 0) {
+            // Mid-batch: stay silent on exit 0 to save tokens; alert immediately on non-zero failure.
+            if (!ok) {
+              await ctx.emitEvent({
+                source: 'run',
+                kind: 'exit_err',
+                machine: machineName || job.machine,
+                projectId: job.projectId,
+                nodeId: job.nodeId || '',
+                label: `[批次异常 ${batchTag} · 余 ${remaining} 在途] ${job.label || job.command.slice(0, 50)}`,
+                exitCode,
+                durationMs,
+                tail,
+                cwd: job.cwd || '',
+              });
+            }
+          } else {
+            // Last job in batch finished: emit a single consolidated summary event.
+            const doneJobs = group.filter((j) => j.status === 'done');
+            const failedJobs = group.filter((j) => j.status === 'failed');
+            const cancelledJobs = group.filter((j) => j.status === 'cancelled');
+            const total = group.length || 1;
+            const totalDurationMs = group.reduce((s, j) => s + (Number(j.durationMs) || 0), 0) || durationMs;
+            const summaryLines = [
+              `批次「${batchTag}」全部结束：共 ${total} 个作业，成功 ${doneJobs.length}，失败 ${failedJobs.length}${cancelledJobs.length ? `，取消 ${cancelledJobs.length}` : ''}。`,
+            ];
+            if (failedJobs.length) {
+              summaryLines.push('失败清单（前 10 项）：');
+              for (const fj of failedJobs.slice(0, 10)) {
+                summaryLines.push(`- ${fj.id} | ${fj.label || fj.command.slice(0, 40)} | exit=${fj.exitCode ?? '?'} | ${fj.reason || 'failed'}`);
+              }
+            }
+            if (!ok && tail) {
+              summaryLines.push(`末条失败日志尾：\n${tail.slice(-600)}`);
+            }
+            await ctx.emitEvent({
+              source: 'run',
+              kind: failedJobs.length > 0 ? 'exit_err' : 'exit_ok',
+              machine: machineName || job.machine,
+              projectId: job.projectId,
+              nodeId: job.nodeId || '',
+              label: `[批次完成] ${batchTag} (${doneJobs.length}/${total} 成功${failedJobs.length ? `, ${failedJobs.length} 失败` : ''}${cancelledJobs.length ? `, ${cancelledJobs.length} 取消` : ''})`,
+              exitCode: failedJobs.length > 0 ? (ok ? 1 : exitCode) : 0,
+              durationMs: totalDurationMs,
+              tail: summaryLines.join('\n').slice(0, 2000),
+              cwd: job.cwd || '',
+            });
+          }
+        } else {
+          await ctx.emitEvent({
+            source: 'run',
+            kind: ok ? 'exit_ok' : 'exit_err',
+            machine: machineName || job.machine,
+            projectId: job.projectId,
+            nodeId: job.nodeId || '',
+            label: job.label || job.command.slice(0, 60),
+            exitCode,
+            durationMs,
+            tail,
+            cwd: job.cwd || '',
+          });
+        }
       } catch {}
     }
   }
