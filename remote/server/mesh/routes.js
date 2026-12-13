@@ -160,7 +160,8 @@ function createMeshRoutes(ctx) {
     if (d && typeof d === 'object' && !Array.isArray(d)) d._origin = 'ui';
     else d = { _origin: 'ui' };
     // Operations that act on remote machines require a fresh TOTP session
-    const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/resume', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/decision', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p);
+    const needsStepUp = ['/api/mesh/spawn', '/api/mesh/fable-advice/launch', '/api/mesh/send', '/api/mesh/report', '/api/mesh/flush', '/api/mesh/resume', '/api/mesh/transfer-confirm', '/api/mesh/board/post', '/api/mesh/decision', '/api/mesh/worktree-remove', '/api/mesh/queue'].includes(p)
+      || (p === '/api/mesh/review' && String(d.action || '').toLowerCase() === 'handoff'); // handoff launches a new agent
     if (needsStepUp && typeof isFresh === 'function' && !isFresh()) {
       json(res, 200, { ok: false, need: 'totp', msg: '远程操作前请再输一次验证码' });
       return true;

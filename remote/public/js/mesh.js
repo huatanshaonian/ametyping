@@ -71,6 +71,8 @@ export const spawnWorker = (d) => { sound.play('ringout'); return post('spawn', 
 export const sendMessage = (d) => post('send', d);
 export const reportResult = (d) => post('report', d);
 export const reviewNode = (projectId, nodeId, action = 'approve', note = '', closeTerminal = false) => post('review', { projectId, nodeId, action, note, ...(closeTerminal ? { closeTerminal: true } : {}) });
+// Standardized handoff to a fresh session (worker, or a Master — the server only accepts a Master handoff from the UI).
+export const handoffNode = (projectId, nodeId, d = {}) => post('review', { projectId, nodeId, action: 'handoff', ...d });
 export const flushInbox = (projectId, nodeId) => post('flush', { projectId, nodeId });
 export const resumeNode = (projectId, nodeId = '') => post('resume', { projectId, nodeId });
 export const requestTransfer = (d) => post('transfer', d);

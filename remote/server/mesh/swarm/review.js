@@ -25,7 +25,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     resolveCaller,
   } = ctx;
 
-  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, closeTerminal, forceClose = false, fromNodeId, fromMachine, fromSessionId, callerCwd } = {}) {
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, closeTerminal, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
     let proj = resolved.project;
@@ -239,11 +239,14 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
         alias,
         boardRefs,
         note: cleanNote,
-        reason: cleanNote || 'master_handoff',
+        reason: cleanNote || (_origin === 'ui' ? '用户手动交接' : 'master_handoff'),
         closeTerminal: closeTerminal !== false,
         forceClose: forceClose === true,
         auto: false,
         callerNode,
+        // Only the server-stamped UI origin may replace a Master; agent RPC strips and re-stamps `_origin` as 'rpc'.
+        allowMaster: _origin === 'ui',
+        summarize: summarize !== false,
       });
     }
 

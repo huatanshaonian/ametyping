@@ -439,6 +439,59 @@ export function openSendDialog(proj, targetNode, defaultText = '', { say }) {
   textIn.focus();
 }
 
+const BRIEF_VIA = { llm: '模型摘要', rule: '规则摘录', none: '无（vault 中没有前任会话记录）' };
+
+export async function openHandoffDialog(proj, node, { say }) {
+  const isMaster = node.role === 'master';
+  const name = node.alias || node.id;
+  const res = await mesh.getPools();
+  const names = Object.keys((res && res.pools) || {}).filter((p) => p !== 'image-gen');
+  const pools = names.length ? names : ['fast-coder', 'flagship', 'heavy-reasoner'];
+  const defPool = node.pool && pools.includes(node.pool) ? node.pool : (isMaster ? 'flagship' : 'fast-coder');
+  const poolSel = h('select', { class: 'field' }, ...pools.map((p) => h('option', { value: p, text: p, selected: p === defPool })));
+  const noteIn = h('textarea', { class: 'field xnote-ta', rows: 3, placeholder: '给继任者的补充说明（可选），如：从 #12 的断点继续，别再试方案 A' });
+  const briefChk = h('input', { type: 'checkbox', checked: true });
+  const closeChk = isMaster ? null : h('input', { type: 'checkbox', checked: true });
+  const done = () => wrap.remove();
+  const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
+    h('div', { class: 'dlgt' }, h('span', { text: `${isMaster ? '交接主控' : '交接节点'}「${name}」给新会话` }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
+    h('div', { class: 'dlgb' },
+      h('div', { class: 'pm-rm-dlg-hint', text: isMaster
+        ? '在同一目录启动新的 Master 会话接管本项目：继承未完成任务、在岗节点与派活连线，原主控归档。继任模型从所选模型池按余量挑选，不会再选原主控当前的模型。原主控会话不会被关闭，确认新主控接手后请手动关闭。'
+        : '启动新会话继承该节点的契约、未完成任务与工作树，原节点归档。继任模型从所选模型池按余量挑选，不会再选原节点当前的模型。' }),
+      h('label', { class: 'xnote-lbl', text: '继任模型池：' }), poolSel,
+      h('label', { class: 'xnote-lbl', text: '交接补充说明：' }), noteIn,
+      h('label', { class: 'pm-chk', title: '从 NAS vault 读取前任会话原文尾部，用纯 API 模型提炼已完成/进行中/阻塞/下一步；模型不可用时退回规则摘录' },
+        briefChk, '生成前任会话摘要（最多约 40 秒）'),
+      closeChk ? h('label', { class: 'pm-chk' }, closeChk, '交接后关闭前任终端') : null,
+      h('div', { class: 'dlga' },
+        h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
+        h('button', { class: 'btn go', type: 'submit', text: isMaster ? '交接主控' : '开始交接' })
+      )
+    )
+  );
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    done();
+    say(briefChk.checked ? '正在生成前任会话摘要并启动继任会话…' : '正在启动继任会话…');
+    const r = await mesh.handoffNode(proj.id, node.id, {
+      pool: poolSel.value,
+      note: noteIn.value.trim(),
+      summarize: briefChk.checked,
+      closeTerminal: closeChk ? closeChk.checked : false,
+    });
+    if (r && r.activeSession) {
+      say(`「${name}」仍在运行（${r.liveState || 'working'}），未交接；可取消勾选「交接后关闭前任终端」后重试`);
+      return;
+    }
+    const via = r && r.ok && r.brief ? `｜前任会话：${BRIEF_VIA[r.brief.via] || r.brief.via}` : '';
+    say(((r && r.msg) || (r && r.ok ? '已交接' : '交接失败')) + via);
+  });
+  const wrap = h('div', { class: 'dlg' }, form);
+  document.body.append(wrap);
+  noteIn.focus();
+}
+
 export function openAddWorkspaceDialog(proj, allCat, { say }) {
   if (!allCat.length) {
     openManualWorkspaceDialog(proj, { say });

@@ -1,6 +1,7 @@
 // AmeMesh Swarm recovery: standardized node handoff, quota-exhaustion failover, and L3 idle auto-judge.
 'use strict';
 const { judgeL3Stall } = require('../../mesh-auto-judge');
+const { buildHandoffBrief } = require('../../mesh-handoff-brief');
 const { archiveGate } = require('../federation');
 const {
   TOOLS,
@@ -9,6 +10,9 @@ const {
   mentionTokenOf,
   deliverPromptFor,
 } = require('../helpers');
+
+const PROMPT_LIMIT = 7800;
+const oneLine = (s, n) => cleanStr(String(s || '').replace(/\s+/g, ' '), n);
 
 function normalizeSeqList(list) {
   if (!Array.isArray(list)) return [];
@@ -58,6 +62,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     machines,
     getMagpie,
     getEgress,
+    getVault,
     notify,
     pendingSpawns,
     save,
@@ -99,10 +104,30 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     return { closed, msg };
   }
 
-  function buildHandoffPrompt({ proj, target, newNode, fbTool, fbModel, fbQuirks, effectivePool, roleDef, relayCwd, reasonText, noteText, myTasks, recentLines, pinnedEntries, pinnedRefs, recentBoard, sinceSeq }) {
+  function masterContextBlock(proj, target) {
+    const workers = (proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master' && n.id !== target.id);
+    const openTasks = (proj.tasks || []).filter((t) => t && t.status !== 'done');
+    const openDecisions = (proj.decisions || []).filter((d) => d && d.status === 'open');
+    const workerLine = (n) => `  - ${n.alias || n.id} [${n.id}] ${n.tool || 'claude'}${n.model ? ':' + n.model : ''} · ${n.reviewStatus || 'running'}`
+      + `${n.goal ? ' · 目标：' + oneLine(n.goal, 80) : ''}${n.lastReport ? ' · 最近汇报：' + oneLine(n.lastReport, 100) : ''}`;
+    return [
+      '- [主控交接] 你接替的是本项目的 Master：负责编排、派活、验收和向用户汇报，按 ame-team skill 的规程工作，不亲自改业务代码。',
+      proj.desc ? `- 项目说明：${oneLine(proj.desc, 300)}` : null,
+      `- 交付门禁：${proj.deliveryGate || 'L1'}`,
+      workers.length ? `- 在岗节点（${workers.length}）：\n${workers.slice(0, 12).map(workerLine).join('\n')}` : '- 在岗节点：无',
+      openTasks.length ? `- 未完成任务（${openTasks.length}）：\n${openTasks.slice(0, 12).map((t) => `  - [${t.id}] (${t.status}) ${oneLine(t.title, 80)}${t.ownerNodeId ? ' → ' + t.ownerNodeId : ''}`).join('\n')}` : null,
+      openDecisions.length ? `- 等待用户拍板的决策：\n${openDecisions.slice(0, 8).map((d) => `  - [${d.id}] ${oneLine(d.title || d.question, 100)}`).join('\n')}` : null,
+    ].filter(Boolean).join('\n');
+  }
+
+  // Mandatory lines first, the first-step directive always last; optional context is packed by priority so the
+  // 7800-char launch budget never cuts off the directive.
+  function buildHandoffPrompt({ proj, target, newNode, fbTool, fbModel, fbQuirks, effectivePool, roleDef, relayCwd, reasonText, noteText, myTasks, recentLines, pinnedEntries, pinnedRefs, recentBoard, sinceSeq, brief }) {
+    const isMaster = target.role === 'master';
     const prevKey = `${target.tool || 'claude'}${target.model ? ':' + target.model : ''}`;
     const nextKey = `${fbTool}${fbModel ? ':' + fbModel : ''}`;
-    const lines = [
+    const hasBrief = Boolean(brief && brief.summary);
+    const head = [
       `[AmeMesh 标准化交接接力 | 项目：${proj.name}]`,
       `- 你的节点身份：${newNode.alias || newNode.id} (projectId="${proj.id}", nodeId="${newNode.id}", role="${newNode.role}")`,
       `- 交接来源：接替前任节点「${target.alias || target.id}」(${prevKey}) → 当前 ${nextKey}${effectivePool ? `（模型池 ${effectivePool}）` : ''}`,
@@ -117,16 +142,30 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       Array.isArray(target.boundaries) && target.boundaries.length ? `- 允许修改边界（Boundaries）：${target.boundaries.join(', ')}` : null,
       Array.isArray(target.doneWhen) && target.doneWhen.length ? `- 验收条件（Done When）：\n${target.doneWhen.map((x, i) => `  ${i + 1}. ${String(x).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
       Array.isArray(target.checks) && target.checks.length ? `- 必跑验证命令：${target.checks.join(' ; ')}` : null,
-      myTasks.length ? `- 已过户到你名下的未完成任务：\n${myTasks.map((t) => `  - [${t.id}] (${t.status}) ${t.title}`).join('\n')}` : null,
-      target.lastReport ? `- 前任上次阶段汇报：${target.lastReport.slice(0, 400)}` : null,
-      recentLines.length ? `- 前任会话最后进展：\n${recentLines.join('\n')}` : null,
-      pinnedEntries.length ? `- 交接必读黑板楼层（#${pinnedRefs.join(', #')}）：\n${pinnedEntries.map(formatBoardLine).join('\n')}` : null,
-      recentBoard.length ? `- 最近黑板记录：\n${recentBoard.map(formatBoardLine).join('\n')}` : null,
-      pinnedRefs.length
-        ? `- [必做第一步] 先调用 mesh_board_read(seqList=[${pinnedRefs.join(', ')}]) 读取上述指定楼层全文，再运行 git status / git diff 盘点工作区已有改动（避免重复劳动或覆盖前任成果），然后继续完成剩余任务。`
-        : `- [必做第一步] 先运行 git status / git diff 盘点工作区已有改动，并按需调用 mesh_board_read(since=${sinceSeq}) 核对上下文，然后继续完成剩余任务。`,
     ].filter(Boolean);
-    return lines.join('\n').slice(0, 7800);
+    const optional = [
+      isMaster ? masterContextBlock(proj, target) : null,
+      hasBrief ? brief.summary : null,
+      brief && brief.pointer ? brief.pointer : null,
+      myTasks.length ? `- 已过户到你名下的未完成任务：\n${myTasks.map((t) => `  - [${t.id}] (${t.status}) ${t.title}`).join('\n')}` : null,
+      target.lastReport ? `- 前任上次阶段汇报：${target.lastReport.slice(0, 800)}` : null,
+      pinnedEntries.length ? `- 交接必读黑板楼层（#${pinnedRefs.join(', #')}）：\n${pinnedEntries.map(formatBoardLine).join('\n')}` : null,
+      !hasBrief && recentLines.length ? `- 前任会话最后进展：\n${recentLines.join('\n')}` : null,
+      recentBoard.length ? `- 最近黑板记录：\n${recentBoard.map(formatBoardLine).join('\n')}` : null,
+    ];
+    const boardStep = pinnedRefs.length
+      ? `调用 mesh_board_read(seqList=[${pinnedRefs.join(', ')}]) 读取上述指定楼层全文`
+      : `按需调用 mesh_board_read(since=${sinceSeq}) 核对上下文`;
+    const firstStep = isMaster
+      ? `- [必做第一步] 先调用 mesh_tree / mesh_status 盘点拓扑与各节点状态，再${boardStep}，然后在黑板发一条「新主控已接手」并继续编排剩余工作。`
+      : (pinnedRefs.length
+        ? `- [必做第一步] 先${boardStep}，再运行 git status / git diff 盘点工作区已有改动（避免重复劳动或覆盖前任成果），然后继续完成剩余任务。`
+        : `- [必做第一步] 先运行 git status / git diff 盘点工作区已有改动，并${boardStep}，然后继续完成剩余任务。`);
+    let text = head.join('\n');
+    for (const part of optional) {
+      if (part && text.length + part.length + firstStep.length + 2 <= PROMPT_LIMIT) text += '\n' + part;
+    }
+    return `${text.slice(0, Math.max(0, PROMPT_LIMIT - firstStep.length - 1))}\n${firstStep}`;
   }
 
   async function handoffNode({
@@ -145,13 +184,18 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     forceClose = false,
     auto = false,
     callerNode = null,
+    allowMaster = false,
+    summarize = true,
   } = {}) {
     if (!proj || !target) return { ok: false, msg: '找不到项目或交接源节点' };
-    if (target.role === 'master') return { ok: false, msg: '安全保护：禁止对主控节点执行交接替换' };
+    const isMaster = target.role === 'master';
+    // Master handoff is a manual, UI-only operation; agents (including the Master itself) and the watchdog never trigger it.
+    if (isMaster && (auto || allowMaster !== true)) return { ok: false, msg: '安全保护：主控节点只能由用户在项目管理界面手动交接' };
     if (auto && target.archived) return { ok: false, skipped: true, msg: '节点已归档，跳过自动交接' };
     if (handoffsInFlight.has(target.id)) return { ok: false, inFlight: true, msg: '该节点正在交接中，请勿重复触发' };
 
-    if (closeTerminal === true && !auto) {
+    // The predecessor Master's terminal is never closed, so the running-session gate only applies to workers.
+    if (closeTerminal === true && !auto && !isMaster) {
       const blocked = archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose);
       if (blocked) return blocked;
     }
@@ -175,10 +219,11 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
 
       const effectivePool = cleanTool && !explicitPool
         ? ''
-        : (explicitPool || target.pool || (roleDef && roleDef.defaultPool) || 'fast-coder');
+        : (explicitPool || target.pool || (roleDef && roleDef.defaultPool) || (isMaster ? 'flagship' : 'fast-coder'));
 
       const ownedTasks = (proj.tasks || []).filter((t) => t.status !== 'done' && t.ownerNodeId === target.id);
-      const myTasks = ownedTasks.length
+      // A new Master sees every open task in its context block, so only a worker inherits the unowned backlog here.
+      const myTasks = ownedTasks.length || isMaster
         ? ownedTasks
         : (proj.tasks || []).filter((t) => t.status !== 'done' && !t.ownerNodeId);
       const taskRefs = ownedTasks.flatMap((t) => (Array.isArray(t.boardRefs) ? t.boardRefs : []));
@@ -200,7 +245,9 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         : [];
 
       const excludeList = [...(Array.isArray(exclude) ? exclude : [])];
-      if (!cleanTool && !cleanModel && (!explicitPool || explicitPool === target.pool) && !excludeList.includes(prevKey)) {
+      // The predecessor's exact tool|model is skipped whichever pool is chosen (it is usually the exhausted one),
+      // unless the caller pinned a tool/model explicitly.
+      if (!cleanTool && !cleanModel && !excludeList.includes(prevKey)) {
         excludeList.push(prevKey);
       }
 
@@ -209,6 +256,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       const sinceSeq = Math.max(0, target.lastReadSeq || 0);
       const maxAttempts = cleanTool && !explicitPool ? 1 : 10;
       let lastErr = '';
+      let brief;
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         let fb;
@@ -250,6 +298,19 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           return { ok: true, projectId: proj.id, action: 'handoff', inPlace: true, toNode: target };
         }
 
+        // Built once, only after a candidate is in hand, so an exhausted pool never pays for a summary call.
+        if (brief === undefined) {
+          brief = summarize === false ? null : await buildHandoffBrief({
+            vault: typeof getVault === 'function' ? getVault() : null,
+            node: target,
+            relayMachine: targetMachine,
+            dataDir,
+            magpie: typeof getMagpie === 'function' ? getMagpie() : null,
+            egress: typeof getEgress === 'function' ? getEgress() : null,
+          });
+          if (target.archived && auto) return { ok: false, skipped: true, msg: '节点已在生成交接摘要期间归档，跳过自动交接' };
+        }
+
         const nr = upsertNode(proj.id, {
           machine: targetMachine,
           sessionId: '',
@@ -270,8 +331,8 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           checks: target.checks,
           verifierNodeId: target.verifierNodeId,
           maxRejects: target.maxRejects,
-          fromNodeId: target.id,
-          edgeType: 'handoff',
+          // upsertNode would type an edge from a Master as master-worker; the Master→Master handoff edge is added after launch.
+          ...(isMaster ? {} : { fromNodeId: target.id, edgeType: 'handoff' }),
         });
         if (!nr || !nr.ok || !nr.node) {
           return { ok: false, msg: (nr && nr.msg) || '创建继任节点失败' };
@@ -279,7 +340,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         const newNode = nr.node;
         newNode.handoffFrom = target.id;
         newNode.handoffRefs = mergedRefs;
-        newNode.memoryMode = target.memoryMode || 'summary';
+        if (!isMaster || target.memoryMode) newNode.memoryMode = target.memoryMode || 'summary';
         newNode.lastReadSeq = board.latestSeq(proj.id);
 
         const relayPrompt = buildHandoffPrompt({
@@ -292,7 +353,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           effectivePool,
           roleDef,
           relayCwd,
-          reasonText: reason || (auto ? '前任额度耗尽/限流自动回落' : '主控发起标准化交接'),
+          reasonText: reason || (auto ? '前任额度耗尽/限流自动回落' : (isMaster ? '用户发起主控交接' : '主控发起标准化交接')),
           noteText: cleanStr(note, 2000),
           myTasks,
           recentLines,
@@ -300,6 +361,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           pinnedRefs: mergedRefs,
           recentBoard,
           sinceSeq,
+          brief,
         });
 
         const spKey = `${targetMachine}|${normFolderPath(relayCwd)}`;
@@ -313,7 +375,9 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           prompt: deliverPromptFor(fbTool, relayPrompt),
           tool: fbTool,
           ...(fbModel ? { model: fbModel } : {}),
-          env: { AME_MEMORY_MODE: newNode.memoryMode, AME_MESH_WORKER: '1' },
+          env: isMaster
+            ? (newNode.memoryMode ? { AME_MEMORY_MODE: newNode.memoryMode } : {})
+            : { AME_MEMORY_MODE: newNode.memoryMode, AME_MESH_WORKER: '1' },
           meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: newNode.id },
         });
 
@@ -323,6 +387,14 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
             addEdge(proj.id, { from: target.id, to: newNode.id, type: 'handoff' });
             if (masterNode && masterNode.id !== newNode.id) {
               addEdge(proj.id, { from: masterNode.id, to: newNode.id, type: newNode.role === 'peer' ? 'cowork' : 'master-worker' });
+            }
+            if (isMaster) {
+              // The new Master takes over the predecessor's delegation edges to every still-active node.
+              for (const e of [...(proj.edges || [])]) {
+                if (!e || e.from !== target.id || e.type === 'handoff' || e.to === newNode.id) continue;
+                const to = (proj.nodes || []).find((n) => n.id === e.to);
+                if (to && !to.archived) addEdge(proj.id, { from: newNode.id, to: e.to, type: e.type });
+              }
             }
           }
 
@@ -355,7 +427,13 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           target.handoffReason = cleanStr(reason || note, 200);
           let terminalClosed = false;
           let closeMsg = '';
-          if (closeTerminal === true) {
+          if (isMaster) {
+            closeMsg = '（前任主控会话保留未关闭，确认新主控接手后请手动关闭）';
+            target.terminalCloseFailed = false;
+            if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function' && target.machine) {
+              try { ctx.federation.syncMasterGuard(target.machine); } catch {}
+            }
+          } else if (closeTerminal === true) {
             const cr = await closePredecessorTerminal(target);
             terminalClosed = cr.closed;
             closeMsg = cr.msg;
@@ -368,10 +446,12 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
 
           const refSummary = mergedRefs.length ? `｜指定必读楼层：${mergedRefs.map((s) => '#' + s).join(' ')}` : '';
           const taskSummary = transferredTasks.length ? `｜过户任务：${transferredTasks.join(', ')}` : '';
+          const briefVia = brief && brief.via === 'llm' ? `${brief.provider}·${brief.model} 摘要` : (brief && brief.via === 'rule' ? '规则摘录' : '无');
+          const briefSummary = `｜前任会话：${briefVia}`;
           const postRes = await postBoard({
             projectId: proj.id,
             ...(auto ? { agent: '模型路由', kind: 'watchdog' } : { fromNodeId: callerNode ? callerNode.id : (masterNode ? masterNode.id : undefined) }),
-            text: `[标准化交接] 节点 ${target.alias || target.id} (${target.tool || 'claude'}${target.model ? ':' + target.model : ''}) → 继任 ${newNode.alias || newNode.id} (${fbTool}${fbModel ? ':' + fbModel : ''})${effectivePool ? `（模型池 ${effectivePool}）` : ''}｜原因：${cleanStr(reason || note, 120) || '接力续做'}${taskSummary}${refSummary}`,
+            text: `[${isMaster ? '主控交接' : '标准化交接'}] 节点 ${target.alias || target.id} (${target.tool || 'claude'}${target.model ? ':' + target.model : ''}) → 继任 ${newNode.alias || newNode.id} (${fbTool}${fbModel ? ':' + fbModel : ''})${effectivePool ? `（模型池 ${effectivePool}）` : ''}｜原因：${cleanStr(reason || note, 120) || '接力续做'}${taskSummary}${refSummary}${briefSummary}`,
             skipWake: true,
           });
           recordEvent(proj, {
@@ -380,13 +460,15 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
             machine: targetMachine,
             nodeId: newNode.id,
             summary: `节点交接：${target.alias || target.id} → ${newNode.alias || newNode.id} (${fbTool}${fbModel ? ':' + fbModel : ''})`,
-            payload: { fromNodeId: target.id, toNodeId: newNode.id, prevKey, nextKey: fbKey, transferredTasks, boardRefs: mergedRefs, auto },
+            payload: { fromNodeId: target.id, toNodeId: newNode.id, prevKey, nextKey: fbKey, transferredTasks, boardRefs: mergedRefs, auto, master: isMaster, brief: brief ? brief.via : 'none' },
           });
           save();
           return {
             ok: true,
             projectId: proj.id,
             action: 'handoff',
+            master: isMaster,
+            brief: brief ? { via: brief.via, provider: brief.provider, model: brief.model, source: brief.source || null, msg: brief.msg || '' } : { via: 'none' },
             fromNode: { id: target.id, alias: target.alias, archived: true, handoffTo: newNode.id, terminalCloseFailed: Boolean(target.terminalCloseFailed) },
             toNode: { id: newNode.id, alias: newNode.alias, machine: newNode.machine, tool: newNode.tool, model: newNode.model, pool: newNode.pool, handoffFrom: target.id },
             transferredTasks,

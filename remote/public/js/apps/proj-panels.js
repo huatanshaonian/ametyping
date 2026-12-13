@@ -7,6 +7,7 @@ import { confirmBox } from '../dialog.js';
 import { openNoteDialog, open as openExplorer } from './explorer.js';
 import * as dashboard from './dashboard.js';
 import { ROLE_NAMES, REVIEW_NAMES, TOPO_EDGE_TYPE_NAMES } from './proj-const.js';
+import { openHandoffDialog } from './proj-dialogs.js';
 
 // 节点详情卡片里的静态连线：每条出/入边一个小 × 用于断开
 function nodeEdgeRow(proj, n, { say }) {
@@ -90,6 +91,15 @@ export function renderNodeCard(proj, n, { say, openSendDialog }) {
         say(r.msg || (r.ok ? '已批准结单' : '操作失败'));
       } }) : null,
       n.reviewStatus === 'waiting_review' ? h('button', { class: 'btn', type: 'button', text: '✓ 批准检视继续', onclick: () => openSendDialog(proj, n, '检视通过，请继续下一阶段任务。') }) : null,
+      !n.archived ? h('button', {
+        class: 'btn',
+        type: 'button',
+        title: n.role === 'master'
+          ? '主控额度用完时，在同一目录启动新的 Master 会话接管本项目（原主控会话保留不关）'
+          : '额度用完或需要换模型时，启动新会话继承契约、任务和工作树，并附前任会话摘要',
+        text: n.role === 'master' ? '交接主控…' : '交接…',
+        onclick: () => openHandoffDialog(proj, n, { say }),
+      }) : null,
       !n.archived && n.role !== 'master' ? h('button', { class: 'btn', type: 'button', title: '停止唤醒与看门狗巡检，但永久保留在拓扑图和黑板历史痕迹中', text: '归档退役', onclick: async () => {
         const closeTerm = await confirmBox(
           `是否同时向「${n.alias || n.id}」发送 /exit 优雅退出该会话？`,
