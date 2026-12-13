@@ -125,6 +125,13 @@ function createSessionRuntime({
     const s = sessions.get(sid), say = end && PERM_END[end.why];
     if (say && s && s.state === 'waiting' && !permissions.list(sid).length) onClaudeEvent('thinking', { session: sid, text: `${say(end)}：${end.tool}` });
     else pushBubble(null);
+    if (end && end.why === 'decided') {
+      const win = getWin();
+      if (win && !win.isDestroyed()) {
+        const isAllow = end.choice === 'allow' || end.choice === 'always' || end.choice === 'answer' || end.choice === 'chat';
+        win.webContents.send('claude', isAllow ? 'approved' : 'denied');
+      }
+    }
   });
 
   ipcMain.handle('permission-decide', (e, id, choice, extra) => {
@@ -429,7 +436,7 @@ function createSessionRuntime({
       if (s && t && t !== s.title) { s.title = t; pushBubble(null); }
       return out(200, { ok: !!s });
     }
-    if (!settings.remoteControl) return out(200, { ok: false, msg: '糖糖菜单里没勾「允许远程控制」' });
+    if (!settings.remoteControl) return out(200, { ok: false, msg: '桌宠菜单里没勾「允许远程控制」' });
     if (req.method === 'POST' && req.url === '/control/send') {
       const text = typeof d.text === 'string' ? d.text : '';
       if (typeof d.id !== 'string' || !text.trim() || text.length > 8000) return out(400, { ok: false, msg: '内容为空或太长' });

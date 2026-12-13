@@ -135,6 +135,7 @@ function createPanelAndGestures({
     bubbleWin.loadFile('bubble.html');
     bubbleWin.webContents.on('did-finish-load', () => { onPushBubble(null); sendFolded(); });
     bubbleWin.on('focus', keepAmeOnTop);
+    bubbleWin.on('blur', () => endPanelResize());
     bubbleWin.webContents.on('console-message', (_e, level, message, line, source) => {
       if (level < 1) return;
       try {
@@ -243,8 +244,9 @@ function createPanelAndGestures({
         win.setBounds({ x: c.x, y: c.y, width: gest.w, height: gest.h });
       }
     } else {
-      const s = Math.max(0.16, Math.min(0.9, (gest.w + p.x - gest.x0) / ART_W));
-      if (Math.abs(s - settings.scale) > 0.002) setScale(s, false);
+      const baseW = typeof ART_W === 'function' ? ART_W() : ART_W;
+      const s = Math.max(0.5, Math.min(2.0, (gest.w + p.x - gest.x0) / Math.max(120, baseW)));
+      if (Math.abs(s - settings.scale) > 0.005) setScale(s, false);
     }
   }
 
@@ -276,7 +278,7 @@ function createPanelAndGestures({
       const sz = winSize();
       gest = { kind: kind === 'drag-start' ? 'drag' : 'resize', dx: p.x - b.x, dy: p.y - b.y, x0: p.x, w: sz.width, h: sz.height, lx: b.x, ly: b.y, touch, at: p };
       gestTimer = setInterval(stepGesture, 8);
-    } else if (kind === 'drag-end' || kind === 'resize-end') {
+    } else if (kind === 'drag-end' || kind === 'resize-end' || kind === 'end') {
       endGesture();
     }
   });

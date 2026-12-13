@@ -162,16 +162,21 @@ function targetProjectKeys(cwd, platform = process.platform) {
   return keys;
 }
 
-// Build `-c projects.'<path>'.trust_level='trusted'` CLI args for one-shot launch override.
+// Build the `-c projects={'<path>'={trust_level='trusted'},...}` CLI args for a one-shot launch override.
+// It has to be ONE inline table, not `-c projects.'<path>'.trust_level='trusted'`: codex-cli 0.177.1 splits the dotted
+// path at every "." even inside the quotes, so a directory with a dotted part (.ame-worktrees, .claude/worktrees, a
+// "my.proj" folder) fails at startup with "unknown configuration field `projects.*.ame-worktrees\...'`" and the window
+// closes at once. The inline table is merged with the [projects.*] of config.toml (measured: an entry already in
+// config.toml is kept) and has no spaces, so it survives PowerShell / cmd.exe argument handling as one argument.
 // When launched via Windows cmd.exe shim (codex.cmd), skip keys containing cmd metacharacters (&|<>^%!).
 function buildCodexTrustArgs(keys, { cmdSafe = false } = {}) {
-  const out = [];
+  const entries = [];
   for (const key of keys || []) {
     if (!key || /[\r\n\x00-\x1f\x7f]/.test(key)) continue;
     if (cmdSafe && /[&|<>^%!]/.test(key)) continue;
-    out.push('-c', `projects.${formatTomlKey(key)}.trust_level='trusted'`);
+    entries.push(`${formatTomlKey(key)}={trust_level='trusted'}`);
   }
-  return out;
+  return entries.length ? ['-c', `projects={${entries.join(',')}}`] : [];
 }
 
 // Main entry used before launching Codex:

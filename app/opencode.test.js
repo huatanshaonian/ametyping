@@ -134,3 +134,78 @@ test('a config with no plugins key gets one, and the file stays valid JSONC', ()
   assert.equal(cfg.plugins.length, 1);
   assert.match(cfg.plugins[0], /opencode-plugin$/);
 });
+
+// OpenCode v2's interactive TUI has no --model flag (only `opencode run` has): `opencode -m x/y` prints its usage and
+// exits with 1, so the window Windose opened flashed and was gone. A chosen model goes in by creating the session
+// first (POST /api/session takes model + location) and opening it with -s.
+test('parseModel: provider is before the first slash, the rest is the model id, #variant is optional', () => {
+  assert.deepEqual(opencode.parseModel('google-ai-plan/gemini-4-neon'), { providerID: 'google-ai-plan', id: 'gemini-4-neon' });
+  assert.deepEqual(opencode.parseModel(' magpie/antigravity/gemini-4-hydrogen#high '), { providerID: 'magpie', id: 'antigravity/gemini-4-hydrogen', variant: 'high' });
+  for (const bad of ['', 'gemini', '/x', 'x/', null, undefined, 42]) assert.equal(opencode.parseModel(bad), null, String(bad));
+});
+
+function withFakeBin(fn) {
+  const bin = path.join(T, 'fakebin-' + Math.random().toString(36).slice(2));
+  fs.mkdirSync(bin, { recursive: true });
+  const exe = path.join(bin, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
+  fs.writeFileSync(exe, '');
+  const old = process.env.PATH;
+  process.env.PATH = bin;
+  try { return fn(exe); } finally { process.env.PATH = old; }
+}
+
+test('launchSpec: a preset session is opened with -s and keeps the first message; no -m anywhere', () => {
+  withFakeBin((exe) => {
+    const plain = opencode.launchSpec({ prompt: ' fix bug ' });
+    assert.equal(plain.exe, exe);
+    assert.deepEqual(plain.args, ['--prompt', 'fix bug']);
+    assert.deepEqual(opencode.launchSpec({}).args, []);
+    assert.deepEqual(opencode.launchSpec({ session: 'opencode:' + SID, prompt: 'fix bug' }).args, ['-s', SID, '--prompt', 'fix bug']);
+    assert.deepEqual(opencode.launchSpec({ session: SID }).args, ['-s', SID]);
+    // resuming ignores the message, as before, and wins over a preset session
+    assert.deepEqual(opencode.launchSpec({ resume: 'opencode:' + SID, prompt: 'x' }).args, ['-s', SID]);
+    for (const a of [plain.args, opencode.launchSpec({ session: SID, prompt: 'p' }).args]) assert.ok(!a.includes('-m') && !a.includes('--model'));
+  });
+});
+
+test('createSession asks the service for a session with the model and the folder, and checks what came back', async () => {
+  await withFakeBin(async (exe) => {
+    const seen = [];
+    const ok = (file, args, opts, cb) => {
+      seen.push({ file, args });
+      const body = JSON.parse(args[args.indexOf('-d') + 1]);
+      cb(null, JSON.stringify({ data: { id: 'ses_new123456789', model: { ...body.model, variant: 'default' } } }), '');
+    };
+    const r = await opencode.createSession({ cwd: '/work/proj', model: 'google-ai-plan/gemini-4-neon', title: 't', run: ok });
+    assert.deepEqual(r, { ok: true, id: 'ses_new123456789' });
+    assert.equal(seen[0].file, exe);
+    assert.deepEqual(seen[0].args.slice(0, 3), ['api', 'POST', '/api/session']);
+    assert.deepEqual(JSON.parse(seen[0].args[seen[0].args.indexOf('-d') + 1]),
+      { model: { providerID: 'google-ai-plan', id: 'gemini-4-neon' }, location: { directory: '/work/proj' }, title: 't' });
+
+    // the server stored another model than the one asked for: not trusted
+    const other = await opencode.createSession({ cwd: '/w', model: 'a/b', run: (f, a, o, cb) => cb(null, JSON.stringify({ data: { id: 'ses_new123456789', model: { providerID: 'x', id: 'y' } } }), '') });
+    assert.equal(other.ok, false); assert.match(other.msg, /a\/b/);
+    // no session id / not JSON / the command failed / bad model text: all answered, none thrown
+    const noId = await opencode.createSession({ cwd: '/w', model: 'a/b', run: (f, a, o, cb) => cb(null, '{"data":{}}', '') });
+    assert.equal(noId.ok, false);
+    const junk = await opencode.createSession({ cwd: '/w', model: 'a/b', run: (f, a, o, cb) => cb(null, 'nope', '') });
+    assert.equal(junk.ok, false);
+    const failed = await opencode.createSession({ cwd: '/w', model: 'a/b', run: (f, a, o, cb) => cb(new Error('boom'), '', 'service down') });
+    assert.equal(failed.ok, false); assert.match(failed.msg, /service down/);
+    let ran = false;
+    const bad = await opencode.createSession({ cwd: '/w', model: 'nomodel', run: () => { ran = true; } });
+    assert.equal(bad.ok, false);
+    assert.equal(ran, false, 'a model without provider/ never reaches the service');
+    const thrown = await opencode.createSession({ cwd: '/w', model: 'a/b', run: () => { throw new Error('spawn EACCES'); } });
+    assert.equal(thrown.ok, false); assert.match(thrown.msg, /EACCES/);
+  });
+  // no opencode on PATH at all: answered without running anything
+  const oldPath = process.env.PATH; const oldApp = process.env.APPDATA;
+  process.env.PATH = path.join(T, 'nowhere'); process.env.APPDATA = path.join(T, 'no-appdata');
+  try {
+    let ran2 = false;
+    const none = await opencode.createSession({ cwd: '/w', model: 'a/b', run: () => { ran2 = true; } });
+    assert.equal(none.ok, false); assert.match(none.msg, /找不到/); assert.equal(ran2, false);
+  } finally { process.env.PATH = oldPath; if (oldApp === undefined) delete process.env.APPDATA; else process.env.APPDATA = oldApp; }
+});

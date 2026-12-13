@@ -7,7 +7,8 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const cp = require('child_process');
+const { spawn } = cp;
 
 const ROOT = process.env.OPENCODE_AME_HOME || path.join(os.homedir(), '.ametyping', 'opencode');
 const SESSIONS = path.join(ROOT, 'sessions');
@@ -127,14 +128,59 @@ function command(env) {
   return null;
 }
 
-// a new session (with an optional first message) or an existing one, opened in its folder with the normal TUI
-function launchSpec({ resume = '', prompt = '' } = {}) {
+// a new session (with an optional first message) or an existing one, opened in its folder with the normal TUI.
+// session: a session created beforehand with its model already set (createSession): opened with -s, and the first
+// message still goes along as --prompt (resume ignores the message: the conversation already has its own)
+function launchSpec({ resume = '', session = '', prompt = '' } = {}) {
   const c = command();
   if (!c) return null;
-  const raw = rawId(resume);
-  if (resume) return { ...c, args: [...c.args, '-s', raw] };
   const first = String(prompt || '').trim();
+  if (resume) return { ...c, args: [...c.args, '-s', rawId(resume)] };
+  if (session) return { ...c, args: [...c.args, '-s', rawId(session), ...(first ? ['--prompt', first] : [])] };
   return { ...c, args: [...c.args, ...(first ? ['--prompt', first] : [])] };
+}
+
+// "provider/model[#variant]" -> the {providerID, id, variant?} the server's Model.Ref wants. The provider is what is
+// before the first "/" (model ids may contain "/" themselves, e.g. magpie/antigravity/gemini-4-hydrogen).
+function parseModel(model) {
+  const s = String(model || '').trim();
+  const hash = s.indexOf('#');
+  const ref = hash < 0 ? s : s.slice(0, hash);
+  const variant = hash < 0 ? '' : s.slice(hash + 1);
+  const slash = ref.indexOf('/');
+  if (slash <= 0 || slash === ref.length - 1) return null;
+  const out = { providerID: ref.slice(0, slash), id: ref.slice(slash + 1) };
+  if (variant) out.variant = variant;
+  return out;
+}
+
+// The interactive TUI has no --model flag (only `opencode run` does: passing -m to the TUI prints the usage and exits
+// at once, so the window flashes and is gone). What does work, measured against OpenCode v2.5.1: create the session
+// first through the background service (`opencode api POST /api/session`, which takes model + location), then open
+// it with `opencode -s <id>`; the session keeps that model, it does not fall back to the default one. Resolves
+// { ok:true, id } or { ok:false, msg } -- the caller then starts the TUI without a preset model.
+function createSession({ cwd, model, title = '', env = null, timeout = 20000, run = null } = {}) {
+  return new Promise((resolve) => {
+    const ref = parseModel(model);
+    if (!ref) return resolve({ ok: false, msg: '模型要写成 provider/model' });
+    const c = command(env);
+    if (!c) return resolve({ ok: false, msg: '找不到 opencode' });
+    const body = { model: ref, location: { directory: cwd } };
+    if (title) body.title = String(title);
+    const opts = { env: env || process.env, timeout, windowsHide: true, maxBuffer: 1 << 20 };
+    try {
+      (run || cp.execFile)(c.exe, [...c.args, 'api', 'POST', '/api/session', '-d', JSON.stringify(body)], opts, (err, stdout, stderr) => {
+        if (err) return resolve({ ok: false, msg: '预建会话失败：' + String(stderr || err.message).trim().slice(0, 150) });
+        let d = null;
+        try { d = JSON.parse(String(stdout)).data; } catch {}
+        if (!d || !isId(d.id)) return resolve({ ok: false, msg: '预建会话失败：服务没有返回会话 id' });
+        // trust what the server stored, not what was asked for
+        const got = d.model || {};
+        if (got.providerID !== ref.providerID || got.id !== ref.id) return resolve({ ok: false, msg: `预建会话的模型不是 ${ref.providerID}/${ref.id}` });
+        resolve({ ok: true, id: d.id });
+      });
+    } catch (e) { resolve({ ok: false, msg: '预建会话失败：' + e.message }); }
+  });
 }
 
 // a session whose process is gone: continue it without a terminal (`opencode run --auto --session <id>`); the server
@@ -151,4 +197,4 @@ function resume(id, cwd, text, env) {
   return p;
 }
 
-module.exports = { ROOT, SESSIONS, PREFIX, rawId, nsId, isId, metaOf, alive, listLive, transcriptOf, prompt, interrupt, screen, title, command, launchSpec, resume };
+module.exports = { ROOT, SESSIONS, PREFIX, rawId, nsId, isId, metaOf, alive, listLive, transcriptOf, prompt, interrupt, screen, title, command, launchSpec, parseModel, createSession, resume };

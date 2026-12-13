@@ -199,3 +199,126 @@ test('headless/launch.js injects meshEnv into agy envFile and opencode tmux comm
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// OpenCode v2's TUI has no --model flag: `-m` made it print its usage and exit (the window flashed, the tmux session
+// vanished). A chosen model is set by creating the session first through the service and opening it with -s.
+const SES = 'ses_t2bmodel123456';
+function apiAnswer(args, over = {}) {
+  const body = JSON.parse(args[args.indexOf('-d') + 1]);
+  return { body, out: JSON.stringify({ data: { id: SES, model: { ...body.model, variant: 'default' }, ...over } }) };
+}
+
+test('Windows launch of OpenCode with a model: session is created with it, the TUI opens it with -s, no -m', { skip: process.platform !== 'win32' }, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-oc-model-win-'));
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const opencodeExe = path.join(bin, 'opencode.exe');
+  fs.writeFileSync(opencodeExe, '');
+  const oldPath = process.env.PATH;
+  const origExecFile = cp.execFile;
+  process.env.PATH = bin;
+  const api = [];
+  let mode = 'ok';
+  cp.execFile = (file, args, opts, cb) => {
+    api.push({ file, args });
+    if (mode === 'down') return cb(new Error('connect ECONNREFUSED'), '', 'service is not running');
+    cb(null, apiAnswer(args).out, '');
+  };
+  const calls = [];
+  const rc = createRemoteControl({
+    sessions: new Map(), permissions: { list: () => [] }, procAlive: async () => false, pushBubble() {}, home: () => home,
+    bridge: { launch: async (...a) => { calls.push(a); return 4321; }, screen: async () => null },
+  });
+  try {
+    const r = await rc.launch(home, 'fix bug', '', 'opencode', null, null, 'google-ai-plan/gemini-4-neon');
+    assert.equal(r.ok, true, r.msg);
+    assert.equal(api.length, 1);
+    assert.equal(api[0].file, opencodeExe);
+    assert.deepEqual(JSON.parse(api[0].args[api[0].args.indexOf('-d') + 1]).model, { providerID: 'google-ai-plan', id: 'gemini-4-neon' });
+    assert.deepEqual(calls[0], [opencodeExe, ['-s', SES, '--prompt', 'fix bug'], home]);
+    assert.ok(!calls[0][1].includes('-m'));
+
+    // meshEnv wrapper: same arguments inside the PowerShell command
+    const r2 = await rc.launch(home, 'fix bug', '', 'opencode', null, { AME_PROJECT_ID: 'p9', AME_NODE_ID: 'n9' }, 'google-ai-plan/gemini-4-neon');
+    assert.equal(r2.ok, true, r2.msg);
+    const ps = calls[1][1];
+    const cmd = Buffer.from(ps[ps.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+    assert.ok(cmd.includes(`'${opencodeExe}' '-s' '${SES}' '--prompt' 'fix bug'`), cmd);
+    assert.doesNotMatch(cmd, /'-m'/);
+
+    // no model / a resumed session: the service is not asked, arguments as before
+    api.length = 0;
+    await rc.launch(home, 'plain', '', 'opencode', null);
+    assert.equal(api.length, 0);
+    assert.deepEqual(calls[2], [opencodeExe, ['--prompt', 'plain'], home]);
+    await rc.launch(home, '', 'opencode:' + SES, 'opencode', null, null, 'google-ai-plan/gemini-4-neon');
+    assert.equal(api.length, 0);
+    assert.deepEqual(calls[3], [opencodeExe, ['-s', SES], home]);
+
+    // service not reachable: the TUI still opens (default model), never with -m, and the user is told
+    mode = 'down';
+    const r3 = await rc.launch(home, 'x', '', 'opencode', null, null, 'google-ai-plan/gemini-4-neon');
+    assert.equal(r3.ok, true);
+    assert.match(r3.msg, /没能预设模型 google-ai-plan\/gemini-4-neon/);
+    assert.deepEqual(calls[4], [opencodeExe, ['--prompt', 'x'], home]);
+  } finally {
+    cp.execFile = origExecFile;
+    process.env.PATH = oldPath;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('headless/launch.js OpenCode with a model: session is created with it, tmux runs `opencode -s <id>`, no -m', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-oc-model-linux-'));
+  const bin = path.join(tmp, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const ocPath = path.join(bin, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
+  fs.writeFileSync(ocPath, '');
+  const launchModPath = require.resolve('../../headless/launch');
+  const origExecFile = cp.execFile;
+  const api = [];
+  const tmux = [];
+  let down = false;
+  cp.execFile = (file, args, opts, cb) => {
+    const done = typeof opts === 'function' ? opts : cb;
+    if (args.includes('api')) {
+      api.push({ file, args });
+      return down ? done(new Error('ECONNREFUSED'), '', 'service is not running') : done(null, apiAnswer(args).out, '');
+    }
+    const tmuxArgs = file === 'systemd-run' ? args.slice(args.indexOf('tmux') + 1) : args;
+    tmux.push(tmuxArgs[tmuxArgs.length - 1]);
+    done(null, '', '');
+  };
+  delete require.cache[launchModPath];
+  const { launch } = require('../../headless/launch');
+  try {
+    const r = await launch({ cwd: tmp, prompt: ' open check ', env: { PATH: bin }, tool: 'opencode', model: 'google-ai-plan/gemini-4-neon' });
+    assert.equal(r.ok, true, r.msg);
+    assert.equal(api.length, 1);
+    assert.deepEqual(JSON.parse(api[0].args[api[0].args.indexOf('-d') + 1]).location, { directory: tmp });
+    assert.match(tmux[0], new RegExp(`exec '${ocPath.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}' '-s' '${SES}' '--prompt' 'open check'$`));
+    assert.doesNotMatch(tmux[0], /'-m'/);
+
+    // no model, or a resumed session: the service is not asked
+    api.length = 0;
+    await launch({ cwd: tmp, prompt: 'plain', env: { PATH: bin }, tool: 'opencode' });
+    assert.equal(api.length, 0);
+    assert.match(tmux[1], /' '--prompt' 'plain'$/);
+    assert.doesNotMatch(tmux[1], /'-s'/);
+    await launch({ cwd: tmp, resume: 'opencode:' + SES, env: { PATH: bin }, tool: 'opencode', model: 'google-ai-plan/gemini-4-neon' });
+    assert.equal(api.length, 0);
+    assert.match(tmux[2], new RegExp(`'-s' '${SES}'$`));
+
+    // service not reachable: opens with the default model, never with -m, and says so
+    down = true;
+    const r3 = await launch({ cwd: tmp, prompt: 'x', env: { PATH: bin }, tool: 'opencode', model: 'google-ai-plan/gemini-4-neon' });
+    assert.equal(r3.ok, true);
+    assert.match(r3.msg, /没能预设模型/);
+    assert.match(tmux[3], /' '--prompt' 'x'$/);
+    assert.doesNotMatch(tmux[3], /'-m'|'-s'/);
+  } finally {
+    cp.execFile = origExecFile;
+    delete require.cache[launchModPath];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

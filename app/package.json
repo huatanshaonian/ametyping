@@ -7,9 +7,7 @@
     "start": "electron .",
     "dist": "electron-packager . AmeTyping --platform=win32 --arch=x64 --out=../dist --overwrite --icon=assets/app.ico --asar --asar.unpack=**/*.node --extra-resource=../remote/agent/claude-profiles.js --prune=true --win32metadata.ProductName=AmeTyping --win32metadata.FileDescription=AmeTyping"
   },
-  "dependencies": {
-    "uiohook-napi": "^1.5.4"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@electron/packager": "^20.3.0",
     "electron": "^33.0.0",

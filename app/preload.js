@@ -1,3 +1,4 @@
+'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pet', {
@@ -11,9 +12,15 @@ contextBridge.exposeInMainWorld('pet', {
   // x, y: where the finger is in the window, for a gesture made by touch (none: the mouse, read by the main process)
   gesture: (kind, x, y) => ipcRenderer.send('gesture', kind, x, y),
   gestureAt: (x, y) => ipcRenderer.send('gesture-at', x, y),
+  endGesture: () => ipcRenderer.send('gesture', 'end'),
   openDashboard: () => ipcRenderer.send('open-dashboard'),
+  openContextMenu: () => ipcRenderer.send('pet-context-menu'),
   onClaude: (fn) => ipcRenderer.on('claude', (_e, t) => fn(t)),
   onPanel: (fn) => ipcRenderer.on('panel', (_e, s) => fn(s)),
   panelExpand: () => ipcRenderer.send('panel-expand'),
   onWinMove: (fn) => ipcRenderer.on('winmove', (_e, dx, dy) => fn(dx, dy)),
+  // New pet-pack & interactive bar endpoints
+  getPackInfo: (packId) => ipcRenderer.invoke('pet-pack-info', packId),
+  setDrunk: (v) => ipcRenderer.send('pet-drunk', v),
+  onPetAction: (fn) => ipcRenderer.on('pet-action', (_e, a) => fn(a)),
 });
