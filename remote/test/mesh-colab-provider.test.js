@@ -7,14 +7,20 @@ const path = require('path');
 
 const {
   findColabBin,
+  stripUpdateBanner,
   parseColabUsage,
   parseSessionId,
+  buildSessionName,
+  classifyProvisionError,
+  normalizeUploadSpec,
+  buildExecWrapperScript,
+  parseExecMarkers,
   probeColabUsage,
   runColabJob,
 } = require('../agent/colab-runner');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
 
-describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
+describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)', () => {
   it('findColabBin locates ~/.local/bin/colab or PATH binary and returns null when missing', () => {
     const foundLocal = findColabBin({
       homedir: '/home/huatan',
@@ -41,25 +47,30 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
     assert.equal(missing, null);
   });
 
-  it('parseColabUsage & probeColabUsage accurately extract CCU balance, burn rate, and active runtimes', async () => {
-    const sampleOut = [
-      'Compute Units Balance: 200.00',
-      'Consumption Rate: 1.96 / hr',
-      'Active Runtimes: 1',
+  it('parseColabUsage & parseSessionId handle real google-colab-cli 0.8.0 output with update banner', async () => {
+    const realUsageOut = [
+      '[colab] A new version of Colab CLI is available: 0.8.1 (current: 0.8.0)',
+      "[colab] Run 'colab update' to update.",
+      '[colab] To silence this check, set "enable_update_check": false in ~/.config/colab-cli/settings.json',
+      '',
+      'Current balance: 1140.73 compute units',
+      'Usage rate: 0.00/hr',
+      'Active assignments: 2',
     ].join('\n');
-    const parsed = parseColabUsage(sampleOut, () => 1700000000000);
+    const parsed = parseColabUsage(realUsageOut, () => 1700000000000);
     assert.equal(parsed.available, true);
-    assert.equal(parsed.balanceCcu, 200);
-    assert.equal(parsed.burnRatePerHour, 1.96);
-    assert.equal(parsed.activeRuntimes, 1);
+    assert.equal(parsed.balanceCcu, 1140.73);
+    assert.equal(parsed.burnRatePerHour, 0);
+    assert.equal(parsed.activeRuntimes, 2);
     assert.equal(parsed.at, 1700000000000);
+    assert.equal(stripUpdateBanner(realUsageOut).includes('A new version'), false);
 
-    const jsonOut = JSON.stringify({ balanceCcu: 88.5, burnRatePerHour: 0, activeRuntimes: 0 });
+    const jsonOut = JSON.stringify({ currentBalance: 88.5, consumptionRateHourly: 1.96, assignmentsCount: 1 });
     const parsedJson = parseColabUsage(jsonOut, () => 1700000000100);
     assert.equal(parsedJson.available, true);
     assert.equal(parsedJson.balanceCcu, 88.5);
-    assert.equal(parsedJson.burnRatePerHour, 0);
-    assert.equal(parsedJson.activeRuntimes, 0);
+    assert.equal(parsedJson.burnRatePerHour, 1.96);
+    assert.equal(parsedJson.activeRuntimes, 1);
 
     const empty = parseColabUsage('');
     assert.equal(empty.available, false);
@@ -68,13 +79,41 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
     const probed = await probeColabUsage(async (bin, args) => {
       assert.equal(bin, 'colab');
       assert.deepEqual(args, ['usage']);
-      return { ok: true, code: 0, stdout: sampleOut, stderr: '' };
+      return { ok: true, code: 0, stdout: realUsageOut, stderr: '' };
     });
     assert.equal(probed.available, true);
-    assert.equal(probed.balanceCcu, 200);
+    assert.equal(probed.balanceCcu, 1140.73);
 
+    // Transient ConnectionResetError retries and succeeds on 2nd attempt
+    let usageTries = 0;
+    const probedRetry = await probeColabUsage(async () => {
+      usageTries++;
+      if (usageTries === 1) {
+        return { ok: true, code: 0, stdout: "[colab] Warning: failed to fetch compute-unit info: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n", stderr: '' };
+      }
+      return { ok: true, code: 0, stdout: realUsageOut, stderr: '' };
+    }, { sleepFn: async () => {}, retryDelayMs: 0 });
+    assert.equal(usageTries, 2);
+    assert.equal(probedRetry.available, true);
+    assert.equal(probedRetry.balanceCcu, 1140.73);
+
+    assert.equal(parseSessionId("[colab] Creating session 'ame_job1_ab12cd'...\n[colab] Session READY.\n"), 'ame_job1_ab12cd');
     assert.equal(parseSessionId('Created session: sess-abc-123\n'), 'sess-abc-123');
     assert.equal(parseSessionId('{"sessionId":"rt_999"}'), 'rt_999');
+  });
+
+  it('normalizeUploadSpec preserves Windows drive letters and parses local:remote mappings', () => {
+    const winPlain = normalizeUploadSpec('C:\\data\\corpus.tar.gz');
+    assert.equal(winPlain.localPath, 'C:\\data\\corpus.tar.gz');
+    assert.equal(winPlain.remotePath, '/content/corpus.tar.gz');
+
+    const winMapped = normalizeUploadSpec('C:\\data\\corpus.tar.gz:/content/in/data.tar.gz');
+    assert.equal(winMapped.localPath, 'C:\\data\\corpus.tar.gz');
+    assert.equal(winMapped.remotePath, '/content/in/data.tar.gz');
+
+    const posixRel = normalizeUploadSpec('/tmp/train.py:scripts/train.py');
+    assert.equal(posixRel.localPath, '/tmp/train.py');
+    assert.equal(posixRel.remotePath, '/content/scripts/train.py');
   });
 
   it('rejects job launch when CCU balance is below minBalanceCcu red-line without calling colab new', async () => {
@@ -85,7 +124,7 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
         return {
           ok: true,
           code: 0,
-          stdout: 'Compute Units Balance: 12.50\nConsumption Rate: 0.00 / hr\nActive Runtimes: 0\n',
+          stdout: 'Current balance: 12.50 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n',
           stderr: '',
         };
       }
@@ -108,66 +147,211 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
     assert.deepEqual(calls[0], ['usage']);
   });
 
-  it('falls back from A100 to L4, runs upload -> exec -> download, emits heartbeat, and stops runtime', async () => {
-    const calls = [];
-    const mockExec = async (bin, args) => {
-      calls.push(args);
-      if (args[0] === 'usage') {
-        return { ok: true, code: 0, stdout: 'Compute Units Balance: 180.00\nConsumption Rate: 0.00 / hr\nActive Runtimes: 0\n', stderr: '' };
-      }
-      if (args[0] === 'new' && args[2] === 'A100') {
-        return { ok: false, code: 1, stdout: '', stderr: 'A100 unavailable right now' };
-      }
-      if (args[0] === 'new' && args[2] === 'L4') {
-        return { ok: true, code: 0, stdout: 'Session ID: sess_l4_01\n', stderr: '' };
-      }
-      if (args[0] === 'upload') {
-        return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
-      }
-      if (args[0] === 'exec') {
-        return { ok: true, code: 0, stdout: 'RCS converged: -18.4 dBsm\n', stderr: '' };
-      }
-      if (args[0] === 'download') {
-        return { ok: true, code: 0, stdout: 'downloaded to /mnt/nas/out\n', stderr: '' };
-      }
-      if (args[0] === 'stop') {
-        return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
-      }
-      return { ok: false, code: 1, stdout: '', stderr: 'unexpected' };
-    };
+  it('uses real CLI signatures: new --session, upload <local> <remote>, exec --timeout 0 -f, download <remote> <localFile>, and stop', async () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-out-'));
+    try {
+      const calls = [];
+      let wrapperContent = '';
+      const nonce = 'testnonce01';
+      const expectedSession = buildSessionName('qjob_fallback', nonce);
 
-    const res = await runColabJob({
-      jobId: 'qjob_fallback',
-      gpu: 'A100',
-      fallbackGpus: ['L4', 'T4'],
-      command: 'python3 solve.py --freq 10e9',
-      uploadPaths: ['solve.py'],
-      downloadPath: 'results/',
-      outputDir: '/mnt/nas/out',
-      minBalanceCcu: 15,
-      execFn: mockExec,
+      const mockExec = async (bin, args) => {
+        calls.push(args);
+        if (args[0] === 'usage') {
+          return { ok: true, code: 0, stdout: 'Current balance: 180.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n', stderr: '' };
+        }
+        if (args[0] === 'new' && args.includes('A100')) {
+          return { ok: false, code: 1, stdout: '', stderr: '[colab] Allocation refused (precondition failed).' };
+        }
+        if (args[0] === 'new' && args.includes('L4')) {
+          return { ok: true, code: 0, stdout: `[colab] Creating session '${expectedSession}'...\n[colab] Session READY.\n`, stderr: '' };
+        }
+        if (args[0] === 'upload') {
+          return { ok: true, code: 0, stdout: "[colab] Uploaded 'solve.py' to '/content/solve.py'\n", stderr: '' };
+        }
+        if (args[0] === 'exec') {
+          const fIdx = args.indexOf('-f');
+          assert.ok(fIdx > 0 && args[fIdx + 1], 'exec must pass -f <wrapper.py>');
+          assert.ok(args.includes('--timeout') && args[args.indexOf('--timeout') + 1] === '0', 'exec must disable 30s default timeout');
+          wrapperContent = fs.readFileSync(args[fIdx + 1], 'utf8');
+          return {
+            ok: true,
+            code: 0,
+            stdout: [
+              'RCS converged: -18.4 dBsm',
+              `__AME_COLAB_DL_FILE_${nonce}=/content/results/out.npz`,
+              `__AME_COLAB_EXIT_${nonce}=0`,
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'download') {
+          return { ok: true, code: 0, stdout: '[colab] Downloaded\n', stderr: '' };
+        }
+        if (args[0] === 'stop') {
+          return { ok: true, code: 0, stdout: '[colab] Stopped\n', stderr: '' };
+        }
+        return { ok: false, code: 1, stdout: '', stderr: 'unexpected' };
+      };
+
+      const res = await runColabJob({
+        jobId: 'qjob_fallback',
+        gpu: 'A100',
+        fallbackGpus: ['L4', 'T4'],
+        highMem: true,
+        command: 'python3 solve.py --freq 10e9',
+        uploadPaths: ['solve.py'],
+        downloadPath: 'results/out.npz',
+        outputDir: outDir,
+        minBalanceCcu: 15,
+        nonce,
+        execFn: mockExec,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.gpu, 'L4');
+      assert.deepEqual(res.triedGpus, ['A100', 'L4']);
+      assert.equal(res.sessionId, expectedSession);
+      assert.equal(res.stopped, true);
+      assert.match(res.tail, /RCS converged/);
+      assert.equal(res.tail.includes('__AME_COLAB_EXIT_'), false);
+      assert.ok(wrapperContent.includes('python3 solve.py --freq 10e9'));
+
+      assert.deepEqual(calls.map((c) => c[0]), ['usage', 'new', 'new', 'upload', 'exec', 'download', 'stop']);
+      assert.deepEqual(calls[1], ['new', '--session', expectedSession, '--gpu', 'A100', '--high-mem']);
+      assert.deepEqual(calls[2], ['new', '--session', expectedSession, '--gpu', 'L4', '--high-mem']);
+      assert.deepEqual(calls[3], ['upload', '--session', expectedSession, 'solve.py', '/content/solve.py']);
+      assert.equal(calls[5][0], 'download');
+      assert.equal(calls[5][1], '--session');
+      assert.equal(calls[5][2], expectedSession);
+      assert.equal(calls[5][3], '/content/results/out.npz');
+      assert.equal(calls[5][4], path.join(outDir, 'out.npz'));
+      assert.deepEqual(calls[6], ['stop', '--session', expectedSession]);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('catches non-zero remote exit codes and missing sentinel even when colab exec CLI exits 0', async () => {
+    const nonce1 = 'failrc01';
+    const rNonZero = await runColabJob({
+      jobId: 'qjob_rc2',
+      gpu: 'T4',
+      command: 'python3 bad.py',
+      nonce: nonce1,
+      execFn: async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        if (args[0] === 'exec') return { ok: true, code: 0, stdout: `Traceback...\n__AME_COLAB_EXIT_${nonce1}=2\n`, stderr: '' };
+        if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped', stderr: '' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
     });
+    assert.equal(rNonZero.ok, false);
+    assert.equal(rNonZero.exitCode, 2);
+    assert.equal(rNonZero.stopped, true);
+    assert.match(rNonZero.error, /退出码 2/);
 
-    assert.equal(res.ok, true);
-    assert.equal(res.exitCode, 0);
-    assert.equal(res.gpu, 'L4');
-    assert.deepEqual(res.triedGpus, ['A100', 'L4']);
-    assert.equal(res.sessionId, 'sess_l4_01');
-    assert.equal(res.stopped, true);
-    assert.match(res.tail, /RCS converged/);
-    assert.deepEqual(calls.map((c) => c[0]), ['usage', 'new', 'new', 'upload', 'exec', 'download', 'stop']);
-    assert.deepEqual(calls[6], ['stop', '--session', 'sess_l4_01']);
+    const nonce2 = 'oomkill2';
+    const rMissingMarker = await runColabJob({
+      jobId: 'qjob_oom',
+      gpu: 'T4',
+      command: 'python3 oom.py',
+      nonce: nonce2,
+      execFn: async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        if (args[0] === 'exec') return { ok: true, code: 0, stdout: 'Killed\n', stderr: '' };
+        if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped', stderr: '' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(rMissingMarker.ok, false);
+    assert.equal(rMissingMarker.exitCode, 1);
+    assert.equal(rMissingMarker.stopped, true);
+    assert.match(rMissingMarker.error, /未收到退出码标记/);
+  });
+
+  it('implements classified GPU acquire retries: retries 412, drops 400 entitlement errors, and aborts on 429 cooldown', async () => {
+    assert.equal(classifyProvisionError("Backend rejected accelerator 'H100'. You may not have quota or entitlement"), 'entitlement');
+    assert.equal(classifyProvisionError('HTTP 429 Too Many Requests: usage limits reached'), 'cooldown');
+    assert.equal(classifyProvisionError('Allocation refused (precondition failed)'), 'capacity');
+
+    // 1) H100 rejected by 400 (dropped), A100 gets 412 on round 0 then succeeds on round 1
+    const sleepWaits = [];
+    const newCalls = [];
+    const nonce = 'retry01';
+    let a100Tries = 0;
+    const rRetry = await runColabJob({
+      jobId: 'qjob_grab',
+      gpu: 'H100',
+      fallbackGpus: ['A100'],
+      acquireRetries: 3,
+      acquireWaitSec: 20,
+      command: 'echo hi',
+      nonce,
+      rng: () => 0.5,
+      sleepFn: async (ms) => { sleepWaits.push(ms); },
+      execFn: async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') {
+          const g = args[args.indexOf('--gpu') + 1];
+          newCalls.push(g);
+          if (g === 'H100') {
+            return { ok: false, code: 1, stdout: '', stderr: "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement" };
+          }
+          a100Tries++;
+          if (a100Tries === 1) {
+            return { ok: false, code: 1, stdout: '', stderr: '[colab] Allocation refused (precondition failed).' };
+          }
+          return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        }
+        if (args[0] === 'exec') return { ok: true, code: 0, stdout: `hi\n__AME_COLAB_EXIT_${nonce}=0\n`, stderr: '' };
+        if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped', stderr: '' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(rRetry.ok, true);
+    assert.equal(rRetry.gpu, 'A100');
+    assert.deepEqual(newCalls, ['H100', 'A100', 'A100']); // H100 was NOT retried on round 1
+    assert.deepEqual(rRetry.droppedGpus, ['H100']);
+    assert.equal(sleepWaits.length, 1);
+    assert.equal(sleepWaits[0], 20000);
+
+    // 2) Cooldown / 429 aborts retries immediately without sleeping
+    const cooldownSleeps = [];
+    const rCool = await runColabJob({
+      jobId: 'qjob_cool',
+      gpu: 'A100',
+      fallbackGpus: ['L4'],
+      acquireRetries: 5,
+      acquireWaitSec: 30,
+      command: 'echo hi',
+      sleepFn: async (ms) => { cooldownSleeps.push(ms); },
+      execFn: async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: false, code: 1, stdout: '', stderr: 'You cannot currently connect to a GPU due to usage limits' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(rCool.ok, false);
+    assert.equal(rCool.cooldownHit, true);
+    assert.equal(cooldownSleeps.length, 0);
+    assert.match(rCool.error, /冷却/);
   });
 
   it('guarantees colab stop in finally when colab exec fails or throws an exception', async () => {
     const calls = [];
+    const nonce = 'crash01';
+    const expectedSession = buildSessionName('qjob_crash', nonce);
     const mockExec = async (bin, args) => {
       calls.push(args);
       if (args[0] === 'usage') {
-        return { ok: true, code: 0, stdout: 'Compute Units Balance: 150.00\nConsumption Rate: 0.00 / hr\nActive Runtimes: 0\n', stderr: '' };
+        return { ok: true, code: 0, stdout: 'Current balance: 150.00 compute units\n', stderr: '' };
       }
       if (args[0] === 'new') {
-        return { ok: true, code: 0, stdout: 'Session ID: sess_err_99\n', stderr: '' };
+        return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
       }
       if (args[0] === 'exec') {
         throw new Error('CUDA out of memory crash');
@@ -182,25 +366,27 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
       jobId: 'qjob_crash',
       gpu: 'A100',
       command: 'python3 oom.py',
+      nonce,
       execFn: mockExec,
     });
 
     assert.equal(res.ok, false);
     assert.equal(res.stopped, true);
     assert.match(res.error, /CUDA out of memory/);
-    assert.ok(calls.some((c) => c[0] === 'stop' && c[1] === '--session' && c[2] === 'sess_err_99'));
+    assert.ok(calls.some((c) => c[0] === 'stop' && c[1] === '--session' && c[2] === expectedSession));
   });
 
   it('force-stops runtime on maxDurationMin timeout and on external AbortSignal cancellation', async () => {
-    // 1) Timeout test
+    const nonce1 = 'to01';
+    const sess1 = buildSessionName('qjob_timeout', nonce1);
     const timeoutCalls = [];
     const slowExec = (bin, args, opts = {}) => new Promise((resolve) => {
       timeoutCalls.push(args);
       if (args[0] === 'usage') {
-        return resolve({ ok: true, code: 0, stdout: 'Compute Units Balance: 100.00\n', stderr: '' });
+        return resolve({ ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' });
       }
       if (args[0] === 'new') {
-        return resolve({ ok: true, code: 0, stdout: 'Session ID: sess_to_1\n', stderr: '' });
+        return resolve({ ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' });
       }
       if (args[0] === 'stop') {
         return resolve({ ok: true, code: 0, stdout: 'stopped\n', stderr: '' });
@@ -221,24 +407,26 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
       gpu: 'T4',
       command: 'sleep 999',
       maxDurationMin: 0.001, // ~60ms
+      nonce: nonce1,
       execFn: slowExec,
     });
     assert.equal(rTimeout.ok, false);
     assert.equal(rTimeout.timedOut, true);
     assert.equal(rTimeout.exitCode, 124);
     assert.equal(rTimeout.stopped, true);
-    assert.ok(timeoutCalls.some((c) => c[0] === 'stop' && c[2] === 'sess_to_1'));
+    assert.ok(timeoutCalls.some((c) => c[0] === 'stop' && c[2] === sess1));
 
-    // 2) External cancellation test (simulates colab-kill)
+    const nonce2 = 'kill02';
+    const sess2 = buildSessionName('qjob_cancel', nonce2);
     const cancelCalls = [];
     const ac = new AbortController();
     const cancelExec = (bin, args, opts = {}) => new Promise((resolve) => {
       cancelCalls.push(args);
       if (args[0] === 'usage') {
-        return resolve({ ok: true, code: 0, stdout: 'Compute Units Balance: 100.00\n', stderr: '' });
+        return resolve({ ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' });
       }
       if (args[0] === 'new') {
-        return resolve({ ok: true, code: 0, stdout: 'Session ID: sess_kill_2\n', stderr: '' });
+        return resolve({ ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' });
       }
       if (args[0] === 'stop') {
         return resolve({ ok: true, code: 0, stdout: 'stopped\n', stderr: '' });
@@ -261,18 +449,38 @@ describe('colab-runner (Google Colab CLI driver & CCU stop-loss)', () => {
       command: 'python3 long_job.py',
       maxDurationMin: 60,
       signal: ac.signal,
+      nonce: nonce2,
       execFn: cancelExec,
     });
     assert.equal(rCancel.ok, false);
     assert.equal(rCancel.cancelled, true);
     assert.equal(rCancel.exitCode, 130);
     assert.equal(rCancel.stopped, true);
-    assert.ok(cancelCalls.some((c) => c[0] === 'stop' && c[2] === 'sess_kill_2'));
+    assert.ok(cancelCalls.some((c) => c[0] === 'stop' && c[2] === sess2));
+  });
+
+  it('builds valid wrapper script and parses download markers cleanly', () => {
+    const script = buildExecWrapperScript({
+      command: 'echo ok',
+      nonce: 'abc123',
+      dirUploads: [{ archiveRemote: '/content/_up.tar.gz', extractDir: '/content/data' }],
+      downloadPath: 'out/',
+    });
+    assert.ok(script.includes('tarfile.open'));
+    assert.ok(script.includes('__AME_COLAB_EXIT_abc123='));
+    assert.ok(script.includes('__AME_COLAB_DL_ARCHIVE_abc123='));
+
+    const markers = parseExecMarkers(
+      'log line\n__AME_COLAB_DL_ARCHIVE_abc123=/content/_ame_dl_abc123.tar.gz\n__AME_COLAB_EXIT_abc123=0\n',
+      'abc123'
+    );
+    assert.equal(markers.exitCode, 0);
+    assert.equal(markers.downloadArchive, '/content/_ame_dl_abc123.tar.gz');
   });
 });
 
 describe('mesh-compute-queue Colab provider integration', () => {
-  it('routes providerType=colab jobs to gateway machine independently of local GPU busy state and supports serial queueing + cancel + complete', () => {
+  it('routes providerType=colab jobs to gateway machine independently of local GPU busy state and forwards acquire/highMem options', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-colab-'));
     try {
       let curTime = 5000000;
@@ -282,13 +490,11 @@ describe('mesh-compute-queue Colab provider integration', () => {
       const q = createComputeQueue({
         dataDir: tmp,
         now: () => curTime,
-        // Gateway machine has local GPU busy — must NOT block cloud Colab jobs
         getMachineProbe: (m) => (m === 'ubuntu_hpc' ? { hasGpu: true, gpuBusy: true, cpuBusy: true, at: curTime } : null),
         onDispatchRemote: (job) => dispatched.push(job),
         onCancelRemote: (job) => cancelled.push(job),
       });
 
-      // Before colab provider is activated, omitting machine returns clear error
       const failBefore = q.enqueue({
         providerType: 'colab',
         mode: 'remote',
@@ -297,7 +503,6 @@ describe('mesh-compute-queue Colab provider integration', () => {
       assert.equal(failBefore.ok, false);
       assert.match(failBefore.msg, /网关机/);
 
-      // Register active Colab provider (as mesh.onColabStatus does)
       q.registerProvider({
         id: 'colab',
         name: 'Google Colab (WSL CLI)',
@@ -313,44 +518,52 @@ describe('mesh-compute-queue Colab provider integration', () => {
         },
       });
 
-      // 1) First Colab job auto-resolves gateway machine and dispatches immediately
       const j1 = q.enqueue({
         providerType: 'colab',
         mode: 'remote',
-        colabGpu: 'A100',
-        fallbackGpus: ['L4', 'T4'],
+        colabGpu: 'H100',
+        fallbackGpus: ['A100', 'L4'],
+        colabHighMem: true,
+        acquireRetries: 6,
+        acquireWaitSec: 25,
+        acquireTimeoutMin: 15,
         maxDurationMin: 90,
         minBalanceCcu: 20,
         downloadPath: 'out/',
         outputDir: '/mnt/nas/colab-out',
         projectId: 'proj_demo',
-        label: 'Colab A100 MoM',
+        label: 'Colab H100 MoM',
         command: 'python3 solve.py',
       });
       assert.equal(j1.ok, true);
       assert.equal(j1.granted, true);
       assert.equal(j1.job.machine, 'ubuntu_hpc');
       assert.equal(j1.job.providerType, 'colab');
-      assert.equal(j1.job.colabGpu, 'A100');
+      assert.equal(j1.job.colabGpu, 'H100');
+      assert.deepEqual(j1.job.fallbackGpus, ['A100', 'L4']);
+      assert.equal(j1.job.colabHighMem, true);
+      assert.equal(j1.job.acquireRetries, 6);
+      assert.equal(j1.job.acquireWaitSec, 25);
+      assert.equal(j1.job.acquireTimeoutMin, 15);
       assert.equal(j1.job.outputDir, '/mnt/nas/colab-out');
       assert.equal(dispatched.length, 1);
       assert.equal(dispatched[0].id, j1.job.id);
 
-      // 2) Second Colab job queues while j1 is running
       curTime += 100;
       const j2 = q.enqueue({
         providerType: 'colab',
         mode: 'remote',
         colabGpu: 'L4',
-        label: 'Colab L4 Sweep',
+        fallbackGpus: [],
+        label: 'Colab L4 Strict',
         command: 'python3 sweep.py',
       });
       assert.equal(j2.ok, true);
       assert.equal(j2.granted, false);
       assert.equal(j2.job.status, 'queued');
+      assert.deepEqual(j2.job.fallbackGpus, []);
       assert.match(j2.job.waitReason, /Colab/);
 
-      // 3) Completing j1 records result/tail and promotes j2
       const done1 = q.complete(j1.job.id, { ok: true, exitCode: 0, durationMs: 42000, tail: 'saved /mnt/nas/colab-out/rcs.npz' });
       assert.equal(done1.ok, true);
       assert.equal(done1.job.status, 'done');
@@ -358,7 +571,6 @@ describe('mesh-compute-queue Colab provider integration', () => {
       assert.equal(dispatched.length, 2);
       assert.equal(dispatched[1].id, j2.job.id);
 
-      // 4) Cancelling running j2 invokes onCancelRemote (triggers colab-kill)
       const c2 = q.cancel(j2.job.id);
       assert.equal(c2.ok, true);
       assert.equal(c2.job.status, 'cancelled');

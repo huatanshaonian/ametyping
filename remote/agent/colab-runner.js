@@ -1,17 +1,25 @@
 // Pure deterministic Google Colab CLI runner (zero LLM tokens).
-// Supports CCU usage probing, quota-floor guard, GPU fallback (A100 -> L4 -> T4),
-// upload -> exec -> download lifecycle, heartbeat callbacks, timeout/abort handling,
+// Supports CCU usage probing, quota-floor guard, smart GPU provisioning with
+// classified backoff retry & fallback (H100 -> A100 -> G4 -> L4 -> T4),
+// upload (file & auto-tarred dir) -> exec (Python wrapper with --timeout 0 & nonce exit code)
+// -> download (file & auto-tarred dir), heartbeat callbacks, timeout/abort handling,
 // and guaranteed try/finally `colab stop` billing stop-loss.
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const child_process = require('child_process');
 
 const DEFAULT_FALLBACK_GPUS = ['L4', 'T4'];
 const DEFAULT_MAX_DURATION_MIN = 120;
 const DEFAULT_MIN_BALANCE_CCU = 15;
 const DEFAULT_HEARTBEAT_MS = 60000;
+const DEFAULT_ACQUIRE_WAIT_SEC = 30;
+const MAX_ACQUIRE_WAIT_SEC = 180;
+const MAX_ACQUIRE_RETRIES = 30;
+const COLAB_NEW_TIMEOUT_MS = 150000;
+const COLAB_CLI_REQUEST_TIMEOUT_SEC = '120';
 
 function cleanStr(v, max = 300) {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -53,8 +61,16 @@ function findColabBin({
   return null;
 }
 
+function stripUpdateBanner(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\[colab\]\s*(?:A new version of Colab CLI|Run 'colab update'|To silence this check)/i.test(line))
+    .join('\n')
+    .trim();
+}
+
 function parseColabUsage(stdout, now = () => Date.now()) {
-  const raw = String(stdout || '').trim();
+  const raw = stripUpdateBanner(stdout);
   const at = now();
   if (!raw) {
     return {
@@ -71,9 +87,9 @@ function parseColabUsage(stdout, now = () => Date.now()) {
   if (raw.startsWith('{') && raw.endsWith('}')) {
     try {
       const obj = JSON.parse(raw);
-      const bal = obj.balanceCcu ?? obj.balance ?? obj.computeUnitsBalance ?? obj.ccu;
-      const rate = obj.burnRatePerHour ?? obj.burnRate ?? obj.consumptionRate ?? obj.rate;
-      const active = obj.activeRuntimes ?? obj.runtimes ?? obj.activeSessions ?? 0;
+      const bal = obj.balanceCcu ?? obj.balance ?? obj.computeUnitsBalance ?? obj.currentBalance ?? obj.ccu;
+      const rate = obj.burnRatePerHour ?? obj.burnRate ?? obj.consumptionRate ?? obj.consumptionRateHourly ?? obj.rate;
+      const active = obj.activeRuntimes ?? obj.runtimes ?? obj.activeSessions ?? obj.assignmentsCount ?? 0;
       const balanceCcu = Number.isFinite(Number(bal)) ? Number(bal) : null;
       const burnRatePerHour = Number.isFinite(Number(rate)) ? Number(rate) : null;
       const activeRuntimes = Number.isFinite(Number(active)) ? Math.max(0, Math.trunc(Number(active))) : 0;
@@ -89,7 +105,7 @@ function parseColabUsage(stdout, now = () => Date.now()) {
   }
 
   const balMatch =
-    /(?:compute\s+units?\s+balance|ccu\s+balance|remaining(?:\s+ccu|\s+units?)?|balance|余额)[^\d.-]*(-?\d+(?:\.\d+)?)/i.exec(raw) ||
+    /(?:current\s+balance|compute\s+units?\s+balance|ccu\s+balance|remaining(?:\s+ccu|\s+units?)?|balance|余额)[^\d.-]*(-?\d+(?:\.\d+)?)/i.exec(raw) ||
     /(-?\d+(?:\.\d+)?)\s*(?:compute\s+units?|ccu)\b/i.exec(raw);
 
   const rateMatch =
@@ -97,7 +113,7 @@ function parseColabUsage(stdout, now = () => Date.now()) {
     /(\d+(?:\.\d+)?)\s*(?:ccu\s*)?\/\s*(?:h|hr|hour)\b/i.exec(raw);
 
   const activeMatch =
-    /(?:active\s+(?:runtimes?|sessions?)|running\s+runtimes?|runtimes?|活动运行时)[^\d]*(\d+)/i.exec(raw);
+    /(?:active\s+(?:runtimes?|sessions?|assignments?)|running\s+runtimes?|runtimes?|活动运行时)[^\d]*(\d+)/i.exec(raw);
 
   const balanceCcu = balMatch && Number.isFinite(Number(balMatch[1])) ? Number(balMatch[1]) : null;
   const burnRatePerHour = rateMatch && Number.isFinite(Number(rateMatch[1])) ? Number(rateMatch[1]) : null;
@@ -116,7 +132,7 @@ function parseColabUsage(stdout, now = () => Date.now()) {
 }
 
 function parseSessionId(stdout) {
-  const raw = String(stdout || '').trim();
+  const raw = stripUpdateBanner(stdout);
   if (!raw) return '';
   if (raw.startsWith('{') && raw.endsWith('}')) {
     try {
@@ -125,13 +141,198 @@ function parseSessionId(stdout) {
       if (typeof id === 'string' && id.trim()) return id.trim().slice(0, 120);
     } catch {}
   }
-  const m = /(?:session(?:\s+id)?|runtime(?:\s+id)?|id)\s*[:=]\s*([A-Za-z0-9._:/-]{2,120})/i.exec(raw);
-  if (m) return m[1];
-  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const m = /(?:creating\s+session\s+['"]?([A-Za-z0-9._:/-]{2,120})['"]?|(?:session(?:\s+id)?|runtime(?:\s+id)?|id)\s*[:=]\s*['"]?([A-Za-z0-9._:/-]{2,120})['"]?)/i.exec(raw);
+  if (m) return m[1] || m[2] || '';
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('[colab]'));
   if (lines.length === 1 && /^[A-Za-z0-9._:/-]{2,120}$/.test(lines[0])) {
     return lines[0];
   }
   return '';
+}
+
+function buildSessionName(jobId = '', nonce = '') {
+  const suffix = (nonce || crypto.randomBytes(3).toString('hex')).replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || '000000';
+  const base = String(jobId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  return base ? `ame_${base}_${suffix}` : `ame_${suffix}`;
+}
+
+// Classify `colab new` failure output to guide GPU retry & fallback safely.
+// Returns:
+//   'entitlement' -> account lacks quota/entitlement for this GPU (400); drop from candidates
+//   'cooldown'    -> rate-limited / account usage limit (429 / usage limits); abort retry loop to protect account
+//   'capacity'    -> temporary capacity / 412 / 5xx / timeout; eligible for fallback & backoff retry
+function classifyProvisionError(errText) {
+  const s = String(errText || '');
+  if (/not have quota or entitlement|backend rejected accelerator|invalid\s+--gpu|unsupported.*accelerator|\b400\b.*bad\s*request/i.test(s)) {
+    return 'entitlement';
+  }
+  if (/too many requests|\b429\b|rate\s*limit|usage\s+limits?\s+reached|cannot\s+currently\s+connect\s+to\s+a\s+gpu\s+due\s+to\s+usage\s+limits|cooldown/i.test(s)) {
+    return 'cooldown';
+  }
+  return 'capacity';
+}
+
+function computeAcquireBackoffMs(roundIndex, baseWaitSec, rng = Math.random) {
+  const base = Number.isFinite(Number(baseWaitSec)) && Number(baseWaitSec) > 0
+    ? Math.min(MAX_ACQUIRE_WAIT_SEC, Math.max(1, Number(baseWaitSec)))
+    : DEFAULT_ACQUIRE_WAIT_SEC;
+  const scaled = Math.min(MAX_ACQUIRE_WAIT_SEC, base * Math.pow(1.5, Math.max(0, roundIndex)));
+  const r = typeof rng === 'function' ? Number(rng()) : 0.5;
+  const jitter = 0.85 + Math.min(1, Math.max(0, Number.isFinite(r) ? r : 0.5)) * 0.3; // [0.85, 1.15]
+  return Math.max(500, Math.round(scaled * jitter * 1000));
+}
+
+function sleepWithSignal(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve();
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal) {
+        try { signal.removeEventListener('abort', done); } catch {}
+      }
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (timer.unref) timer.unref();
+    if (signal) signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+// Parse upload spec: supports "/local/path.tar.gz" or "/local/path.tar.gz:/content/target.tar.gz"
+// while safely preserving Windows drive letters like "C:\foo\bar.bin".
+function normalizeUploadSpec(spec) {
+  const raw = cleanStr(String(spec || ''), 600);
+  if (!raw) return null;
+  let localPath = raw;
+  let remotePath = '';
+
+  // Find a colon separator that is NOT a Windows drive letter (index 1 followed by \ or /)
+  let splitIdx = -1;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== ':') continue;
+    if (i === 1 && /^[A-Za-z]$/.test(raw[0]) && (raw[2] === '\\' || raw[2] === '/')) continue;
+    splitIdx = i;
+    break;
+  }
+  if (splitIdx > 0) {
+    localPath = raw.slice(0, splitIdx).trim();
+    remotePath = raw.slice(splitIdx + 1).trim();
+  }
+  if (!localPath) return null;
+  const baseName = path.basename(localPath.replace(/[\\/]+$/, '')) || 'upload.bin';
+  if (!remotePath) {
+    remotePath = `/content/${baseName}`;
+  } else if (!remotePath.startsWith('/')) {
+    remotePath = `/content/${remotePath.replace(/^\/+/, '')}`;
+  }
+  return { localPath, remotePath, baseName };
+}
+
+function normalizeRemotePath(remotePath) {
+  const raw = cleanStr(remotePath, 400);
+  if (!raw) return '';
+  if (raw.startsWith('/')) return raw;
+  return `/content/${raw.replace(/^\.\/+/, '')}`;
+}
+
+function buildExecWrapperScript({
+  command,
+  nonce,
+  dirUploads = [],
+  downloadPath = '',
+}) {
+  const exitPrefix = `__AME_COLAB_EXIT_${nonce}=`;
+  const dlFilePrefix = `__AME_COLAB_DL_FILE_${nonce}=`;
+  const dlArchivePrefix = `__AME_COLAB_DL_ARCHIVE_${nonce}=`;
+  const dlMissingPrefix = `__AME_COLAB_DL_MISSING_${nonce}=`;
+  const dlNorm = downloadPath ? normalizeRemotePath(downloadPath) : '';
+  const dlArchivePath = `/content/_ame_dl_${nonce}.tar.gz`;
+
+  const lines = [
+    'import os, sys, tarfile, subprocess, traceback',
+    'os.makedirs("/content", exist_ok=True)',
+    'os.chdir("/content")',
+  ];
+
+  if (Array.isArray(dirUploads) && dirUploads.length) {
+    lines.push(`_ame_dir_uploads = ${JSON.stringify(dirUploads)}`);
+    lines.push('for _item in _ame_dir_uploads:');
+    lines.push('    _arc = _item["archiveRemote"]');
+    lines.push('    _dst = _item["extractDir"]');
+    lines.push('    os.makedirs(_dst, exist_ok=True)');
+    lines.push('    with tarfile.open(_arc, "r:gz") as _tf:');
+    lines.push('        try: _tf.extractall(_dst, filter="data")');
+    lines.push('        except TypeError: _tf.extractall(_dst)');
+    lines.push('    try: os.remove(_arc)');
+    lines.push('    except OSError: pass');
+  }
+
+  lines.push(`_ame_cmd = ${JSON.stringify(String(command || ''))}`);
+  lines.push('_ame_rc = 1');
+  lines.push('try:');
+  lines.push('    _ame_proc = subprocess.Popen(');
+  lines.push('        ["bash", "-lc", _ame_cmd],');
+  lines.push('        cwd="/content",');
+  lines.push('        stdout=subprocess.PIPE,');
+  lines.push('        stderr=subprocess.STDOUT,');
+  lines.push('        text=True,');
+  lines.push('        bufsize=1,');
+  lines.push('    )');
+  lines.push('    if _ame_proc.stdout is not None:');
+  lines.push('        for _ame_line in _ame_proc.stdout:');
+  lines.push('            sys.stdout.write(_ame_line)');
+  lines.push('            sys.stdout.flush()');
+  lines.push('    _ame_rc = _ame_proc.wait()');
+  lines.push('except Exception:');
+  lines.push('    traceback.print_exc()');
+  lines.push('    _ame_rc = 1');
+
+  if (dlNorm) {
+    lines.push('if _ame_rc == 0:');
+    lines.push(`    _ame_dl = ${JSON.stringify(dlNorm)}.rstrip("/") or "/content"`);
+    lines.push('    if os.path.isdir(_ame_dl):');
+    lines.push(`        _ame_out_arc = ${JSON.stringify(dlArchivePath)}`);
+    lines.push('        with tarfile.open(_ame_out_arc, "w:gz") as _tf:');
+    lines.push('            for _entry in os.listdir(_ame_dl):');
+    lines.push('                _tf.add(os.path.join(_ame_dl, _entry), arcname=_entry)');
+    lines.push(`        print(${JSON.stringify(dlArchivePrefix)} + _ame_out_arc, flush=True)`);
+    lines.push('    elif os.path.isfile(_ame_dl):');
+    lines.push(`        print(${JSON.stringify(dlFilePrefix)} + _ame_dl, flush=True)`);
+    lines.push('    else:');
+    lines.push(`        print(${JSON.stringify(dlMissingPrefix)} + _ame_dl, flush=True)`);
+  }
+
+  lines.push(`print(${JSON.stringify(exitPrefix)} + str(_ame_rc), flush=True)`);
+  return lines.join('\n') + '\n';
+}
+
+function parseExecMarkers(stdout, nonce) {
+  const text = String(stdout || '');
+  const esc = String(nonce || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rcRe = new RegExp(`__AME_COLAB_EXIT_${esc}=(-?\\d+)`, 'g');
+  let exitCode = null;
+  let m;
+  while ((m = rcRe.exec(text)) !== null) {
+    const n = Number(m[1]);
+    if (Number.isFinite(n)) exitCode = Math.trunc(n);
+  }
+  const fileMatch = new RegExp(`__AME_COLAB_DL_FILE_${esc}=([^\\r\\n]+)`).exec(text);
+  const archiveMatch = new RegExp(`__AME_COLAB_DL_ARCHIVE_${esc}=([^\\r\\n]+)`).exec(text);
+  const missingMatch = new RegExp(`__AME_COLAB_DL_MISSING_${esc}=([^\\r\\n]+)`).exec(text);
+  return {
+    exitCode,
+    downloadFile: fileMatch ? fileMatch[1].trim() : '',
+    downloadArchive: archiveMatch ? archiveMatch[1].trim() : '',
+    downloadMissing: missingMatch ? missingMatch[1].trim() : '',
+  };
 }
 
 function defaultExecFn(bin, args, opts = {}) {
@@ -139,17 +340,19 @@ function defaultExecFn(bin, args, opts = {}) {
     const cwd = (typeof opts.cwd === 'string' && opts.cwd.trim() && fs.existsSync(opts.cwd.trim()))
       ? opts.cwd.trim()
       : undefined;
+    const mergedEnv = opts.env ? { ...process.env, ...opts.env } : process.env;
     const child = child_process.spawn(bin, args, {
       cwd,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
+      env: mergedEnv,
     });
 
     let stdout = '';
     let stderr = '';
     let settled = false;
     let timer = null;
+    let timedOut = false;
 
     const killChild = () => {
       try {
@@ -177,6 +380,7 @@ function defaultExecFn(bin, args, opts = {}) {
 
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       timer = setTimeout(() => {
+        timedOut = true;
         killChild();
       }, opts.timeoutMs);
       if (timer.unref) timer.unref();
@@ -190,18 +394,20 @@ function defaultExecFn(bin, args, opts = {}) {
         try { opts.signal.removeEventListener('abort', onAbort); } catch {}
       }
       const exitCode = code !== null && code !== undefined ? Number(code) : 1;
+      const finalErr = errMsg || (timedOut ? `timeout after ${opts.timeoutMs}ms` : '');
       resolve({
-        ok: exitCode === 0 && !errMsg,
-        code: exitCode,
+        ok: exitCode === 0 && !finalErr,
+        code: timedOut ? 124 : exitCode,
+        timedOut,
         stdout,
-        stderr: errMsg ? (stderr ? `${stderr}\n${errMsg}` : errMsg) : stderr,
+        stderr: finalErr ? (stderr ? `${stderr}\n${finalErr}` : finalErr) : stderr,
       });
     };
 
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
         const s = chunk.toString('utf8');
-        stdout = (stdout + s).slice(-16000);
+        stdout = (stdout + s).slice(-32000);
         if (typeof opts.onOutput === 'function') opts.onOutput(s);
       });
     }
@@ -215,6 +421,10 @@ function defaultExecFn(bin, args, opts = {}) {
     child.on('close', (code) => done(code));
     child.on('error', (err) => done(1, err && err.message ? err.message : 'spawn failed'));
   });
+}
+
+function isTransientNetError(text) {
+  return /connection\s+aborted|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|bad\s+gateway|502|503|504/i.test(String(text || ''));
 }
 
 async function probeColabUsage(execFn = null, opts = {}) {
@@ -232,38 +442,65 @@ async function probeColabUsage(execFn = null, opts = {}) {
     };
   }
   const run = typeof execFn === 'function' ? execFn : defaultExecFn;
-  try {
-    const res = await run(bin, ['usage'], { timeoutMs: opts.timeoutMs || 20000 });
-    const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
-    const stdout = (res && res.stdout) || '';
-    const stderr = (res && res.stderr) || '';
-    if (code !== 0) {
-      return {
+  const doSleep = typeof opts.sleepFn === 'function' ? opts.sleepFn : sleepWithSignal;
+  const maxAttempts = Number.isFinite(Number(opts.retries)) ? Math.max(1, Math.trunc(Number(opts.retries)) + 1) : 3;
+  const retryDelayMs = Number.isFinite(Number(opts.retryDelayMs)) ? Math.max(0, Number(opts.retryDelayMs)) : 1500;
+
+  let lastResult = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await run(bin, ['usage'], { timeoutMs: opts.timeoutMs || 20000 });
+      const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+      const stdout = (res && res.stdout) || '';
+      const stderr = (res && res.stderr) || '';
+      if (code === 0) {
+        const parsed = parseColabUsage(stdout, now);
+        if (parsed.available) return parsed;
+        const combined = stripUpdateBanner(`${stderr}\n${stdout}`);
+        lastResult = {
+          ...parsed,
+          error: cleanStr(combined || '无法解析 colab usage 的 CCU 余额', 200),
+        };
+        if (attempt < maxAttempts && isTransientNetError(combined)) {
+          await doSleep(retryDelayMs, opts.signal);
+          continue;
+        }
+        return lastResult;
+      }
+      const errText = cleanStr(stripUpdateBanner(stderr || stdout) || `colab usage exit ${code}`, 200);
+      lastResult = {
         available: false,
         balanceCcu: null,
         burnRatePerHour: null,
         activeRuntimes: 0,
-        error: cleanStr(stderr || stdout || `colab usage exit ${code}`, 200),
-        raw: cleanStr(stdout || stderr, 1000),
+        error: errText,
+        raw: cleanStr(stripUpdateBanner(stdout || stderr), 1000),
         at: now(),
       };
+      if (attempt < maxAttempts && isTransientNetError(errText)) {
+        await doSleep(retryDelayMs, opts.signal);
+        continue;
+      }
+      return lastResult;
+    } catch (e) {
+      const errText = cleanStr((e && e.message) || 'colab usage 调用异常', 200);
+      lastResult = {
+        available: false,
+        balanceCcu: null,
+        burnRatePerHour: null,
+        activeRuntimes: 0,
+        error: errText,
+        raw: '',
+        at: now(),
+      };
+      if (attempt < maxAttempts && isTransientNetError(errText)) {
+        await doSleep(retryDelayMs, opts.signal);
+        continue;
+      }
+      return lastResult;
     }
-    const parsed = parseColabUsage(stdout, now);
-    if (!parsed.available) {
-      parsed.error = '无法解析 colab usage 的 CCU 余额';
-    }
-    return parsed;
-  } catch (e) {
-    return {
-      available: false,
-      balanceCcu: null,
-      burnRatePerHour: null,
-      activeRuntimes: 0,
-      error: cleanStr((e && e.message) || 'colab usage 调用异常', 200),
-      raw: '',
-      at: now(),
-    };
   }
+  return lastResult;
 }
 
 function normalizeGpuList(gpu, fallbackGpus) {
@@ -280,10 +517,44 @@ function sessionFlagArgs(sessionId) {
   return sessionId ? ['--session', sessionId] : [];
 }
 
+function safeUnlink(filePath) {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {}
+}
+
+function tarCreateDir(srcDir, archivePath) {
+  const res = child_process.spawnSync('tar', ['-czf', archivePath, '-C', srcDir, '.'], {
+    windowsHide: true,
+    encoding: 'utf8',
+  });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error(cleanStr(res.stderr || res.stdout || `tar exit ${res.status}`, 200));
+  }
+}
+
+function tarExtractArchive(archivePath, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const res = child_process.spawnSync('tar', ['-xzf', archivePath, '-C', destDir], {
+    windowsHide: true,
+    encoding: 'utf8',
+  });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error(cleanStr(res.stderr || res.stdout || `tar extract exit ${res.status}`, 200));
+  }
+}
+
 async function runColabJob({
   jobId = '',
   gpu = 'A100',
   fallbackGpus = DEFAULT_FALLBACK_GPUS,
+  highMem = false,
+  acquireRetries = 0,
+  acquireWaitSec = DEFAULT_ACQUIRE_WAIT_SEC,
+  acquireTimeoutMin = 0,
   command = '',
   cwd = '',
   uploadPaths = [],
@@ -295,11 +566,14 @@ async function runColabJob({
   heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS,
   signal = null,
   execFn = null,
+  sleepFn = null,
+  rng = Math.random,
+  nonce = '',
   bin = null,
   now = () => Date.now(),
 } = {}) {
   const startMs = now();
-  const cmdStr = cleanStr(command, 2000);
+  const cmdStr = cleanStr(command, 8000);
   if (!cmdStr) {
     return {
       ok: false,
@@ -324,13 +598,21 @@ async function runColabJob({
   }
 
   const run = typeof execFn === 'function' ? execFn : defaultExecFn;
+  const doSleep = typeof sleepFn === 'function' ? sleepFn : sleepWithSignal;
   const floorCcu = Number.isFinite(Number(minBalanceCcu)) ? Math.max(0, Number(minBalanceCcu)) : DEFAULT_MIN_BALANCE_CCU;
   const maxDurMin = Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0
     ? Number(maxDurationMin)
     : DEFAULT_MAX_DURATION_MIN;
+  const maxRetries = Number.isFinite(Number(acquireRetries)) && Number(acquireRetries) > 0
+    ? Math.min(MAX_ACQUIRE_RETRIES, Math.trunc(Number(acquireRetries)))
+    : 0;
+  const acqTimeoutMs = Number.isFinite(Number(acquireTimeoutMin)) && Number(acquireTimeoutMin) > 0
+    ? Math.round(Number(acquireTimeoutMin) * 60 * 1000)
+    : 0;
+  const runNonce = cleanStr(nonce, 24) || crypto.randomBytes(6).toString('hex');
 
-  // 1) Pre-flight CCU balance red-line check
-  const usage = await probeColabUsage(run, { bin: colabBin, now });
+  // 1) Pre-flight CCU balance red-line check (with transient network retry)
+  const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal });
   if (!usage.available || usage.balanceCcu === null) {
     return {
       ok: false,
@@ -356,48 +638,140 @@ async function runColabJob({
     };
   }
 
-  // 2) Provision runtime with GPU fallback
+  // 2) Provision runtime with explicit session name, GPU fallback & classified backoff retry
   const gpuCandidates = normalizeGpuList(gpu, fallbackGpus);
+  const activeCandidates = [...gpuCandidates];
+  const droppedGpus = [];
   const triedGpus = [];
+  const desiredSession = buildSessionName(jobId, runNonce);
   let selectedGpu = '';
   let sessionId = '';
   let lastNewErr = '';
+  let cooldownHit = false;
+  let acquireAttempts = 0;
+  let mayHaveLeakedSession = false;
 
-  for (const candidate of gpuCandidates) {
-    if (signal && signal.aborted) {
-      return {
-        ok: false,
-        exitCode: 1,
-        error: '作业在申请 Colab 运行时前已被取消',
-        cancelled: true,
-        triedGpus,
-        usage,
-        stopped: false,
-        durationMs: Math.max(0, now() - startMs),
-        tail: '',
-      };
-    }
-    triedGpus.push(candidate);
+  const stopSessionBestEffort = async (sid) => {
+    if (!sid) return { stopped: false, stopError: '' };
     try {
-      const res = await run(colabBin, ['new', '--gpu', candidate], { cwd, timeoutMs: 120000, signal });
-      const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
-      if (code === 0) {
-        selectedGpu = candidate;
-        sessionId = parseSessionId(res && res.stdout);
-        break;
-      }
-      lastNewErr = cleanStr((res && (res.stderr || res.stdout)) || `exit ${code}`, 200);
+      const stopArgs = ['stop', ...sessionFlagArgs(sid)];
+      const stopRes = await run(colabBin, stopArgs, { timeoutMs: 30000 });
+      const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
+      if (stopCode === 0) return { stopped: true, stopError: '' };
+      return {
+        stopped: false,
+        stopError: cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180),
+      };
     } catch (e) {
-      lastNewErr = cleanStr((e && e.message) || 'colab new 异常', 200);
+      return { stopped: false, stopError: cleanStr((e && e.message) || 'colab stop 异常', 180) };
+    }
+  };
+
+  for (let round = 0; round <= maxRetries; round++) {
+    if (!activeCandidates.length) break;
+    if (acqTimeoutMs > 0 && round > 0 && (now() - startMs) >= acqTimeoutMs) break;
+
+    for (let idx = 0; idx < activeCandidates.length; idx++) {
+      const candidate = activeCandidates[idx];
+      if (signal && signal.aborted) {
+        if (mayHaveLeakedSession) await stopSessionBestEffort(desiredSession);
+        return {
+          ok: false,
+          exitCode: 130,
+          error: '作业在申请 Colab 运行时前已被取消',
+          cancelled: true,
+          triedGpus,
+          acquireAttempts,
+          usage,
+          stopped: false,
+          durationMs: Math.max(0, now() - startMs),
+          tail: '',
+        };
+      }
+
+      acquireAttempts++;
+      if (!triedGpus.includes(candidate)) triedGpus.push(candidate);
+
+      const newArgs = ['new', '--session', desiredSession, '--gpu', candidate];
+      if (highMem) newArgs.push('--high-mem');
+
+      try {
+        const res = await run(colabBin, newArgs, {
+          cwd,
+          timeoutMs: COLAB_NEW_TIMEOUT_MS,
+          signal,
+          env: { COLAB_CLI_REQUEST_TIMEOUT: COLAB_CLI_REQUEST_TIMEOUT_SEC },
+        });
+        const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+        if (code === 0) {
+          selectedGpu = candidate;
+          const parsedSid = parseSessionId(res && res.stdout);
+          sessionId = parsedSid || desiredSession;
+          break;
+        }
+        if (res && res.timedOut) {
+          mayHaveLeakedSession = true;
+        }
+        const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || `exit ${code}`);
+        lastNewErr = cleanStr(rawErr, 240);
+        const errKind = classifyProvisionError(rawErr);
+        if (errKind === 'entitlement') {
+          droppedGpus.push(candidate);
+          activeCandidates.splice(idx, 1);
+          idx--;
+        } else if (errKind === 'cooldown') {
+          cooldownHit = true;
+          break;
+        }
+      } catch (e) {
+        lastNewErr = cleanStr((e && e.message) || 'colab new 异常', 240);
+        const errKind = classifyProvisionError(lastNewErr);
+        if (errKind === 'cooldown') {
+          cooldownHit = true;
+          break;
+        }
+      }
+    }
+
+    if (selectedGpu || cooldownHit || !activeCandidates.length) break;
+    if (round < maxRetries) {
+      const waitMs = computeAcquireBackoffMs(round, acquireWaitSec, rng);
+      if (acqTimeoutMs > 0 && (now() - startMs + waitMs) > acqTimeoutMs) break;
+      if (typeof onHeartbeat === 'function') {
+        try {
+          onHeartbeat({
+            jobId,
+            sessionId: '',
+            gpu: '',
+            phase: 'acquiring',
+            round: round + 1,
+            maxRetries,
+            nextWaitMs: waitMs,
+            elapsedMs: Math.max(0, now() - startMs),
+          });
+        } catch {}
+      }
+      await doSleep(waitMs, signal);
     }
   }
 
   if (!selectedGpu) {
+    if (mayHaveLeakedSession) {
+      await stopSessionBestEffort(desiredSession);
+    }
+    const reasonTag = cooldownHit
+      ? '触发账号限流/使用配额冷却，已立即停止重试保护账号'
+      : (activeCandidates.length === 0 && droppedGpus.length
+        ? `候选 GPU（${droppedGpus.join(', ')}）均被后端拒绝（无资格或配额）`
+        : `无可用库存（已尝试 ${acquireAttempts} 次：${triedGpus.join(' -> ')}）`);
     return {
       ok: false,
       exitCode: 1,
-      error: `无法申请 Colab GPU 运行时（已尝试 ${triedGpus.join(' -> ')}）：${lastNewErr || '无可用库存'}`,
+      error: `无法申请 Colab GPU 运行时（${reasonTag}）：${lastNewErr || '无可用库存'}`,
       triedGpus,
+      droppedGpus,
+      acquireAttempts,
+      cooldownHit,
       usage,
       stopped: false,
       durationMs: Math.max(0, now() - startMs),
@@ -405,16 +779,42 @@ async function runColabJob({
     };
   }
 
-  // 3) Execute lifecycle inside try/finally to guarantee `colab stop`
+  // 3) Execute lifecycle inside try/finally to guarantee `colab stop` and temp cleanup
   const rolling = [];
   const pushLines = (text) => {
     if (!text) return;
     for (const line of String(text).split(/\r?\n/)) {
-      if (line.trim()) {
-        rolling.push(line);
-        if (rolling.length > 40) rolling.shift();
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/^\s*\[colab\]\s*(?:A new version of Colab CLI|Run 'colab update'|To silence this check)/i.test(trimmed)) {
+        continue;
       }
+      if (trimmed.includes(`__AME_COLAB_EXIT_${runNonce}=`)
+        || trimmed.includes(`__AME_COLAB_DL_FILE_${runNonce}=`)
+        || trimmed.includes(`__AME_COLAB_DL_ARCHIVE_${runNonce}=`)
+        || trimmed.includes(`__AME_COLAB_DL_MISSING_${runNonce}=`)) {
+        continue;
+      }
+      rolling.push(line);
+      if (rolling.length > 40) rolling.shift();
     }
+  };
+  const runLogged = async (args, extraOpts = {}) => {
+    let streamed = false;
+    const res = await run(colabBin, args, {
+      cwd,
+      signal: execController.signal,
+      ...extraOpts,
+      onOutput: (chunk) => {
+        streamed = true;
+        pushLines(chunk);
+      },
+    });
+    if (!streamed) {
+      pushLines(res && res.stdout);
+      pushLines(res && res.stderr);
+    }
+    return res;
   };
 
   const execController = new AbortController();
@@ -425,6 +825,7 @@ async function runColabJob({
   let errMsg = '';
   let stopped = false;
   let stopError = '';
+  const localTempFiles = [];
 
   const onExternalAbort = () => {
     cancelled = true;
@@ -446,6 +847,7 @@ async function runColabJob({
           jobId,
           sessionId,
           gpu: selectedGpu,
+          phase: 'running',
           elapsedMs: Math.max(0, now() - startMs),
         });
       } catch {}
@@ -462,68 +864,134 @@ async function runColabJob({
   try {
     const sessArgs = sessionFlagArgs(sessionId);
 
-    // 3a) Optional uploads
-    const uploads = Array.isArray(uploadPaths)
-      ? uploadPaths.map((p) => cleanStr(String(p || ''), 500)).filter(Boolean)
+    // 3a) Optional uploads (supports single file, local:remote, and auto-tarred directories)
+    const rawUploads = Array.isArray(uploadPaths)
+      ? uploadPaths
       : (typeof uploadPaths === 'string' && uploadPaths.trim() ? [uploadPaths.trim()] : []);
+    const dirUploads = [];
 
-    for (const upPath of uploads) {
+    for (let i = 0; i < rawUploads.length; i++) {
       if (execController.signal.aborted) break;
-      const upRes = await run(colabBin, ['upload', ...sessArgs, upPath], {
-        cwd,
-        signal: execController.signal,
-        onOutput: pushLines,
-      });
+      const spec = normalizeUploadSpec(rawUploads[i]);
+      if (!spec) continue;
+
+      let uploadLocal = spec.localPath;
+      let uploadRemote = spec.remotePath;
+
+      let isDir = false;
+      try {
+        if (fs.existsSync(spec.localPath) && fs.statSync(spec.localPath).isDirectory()) {
+          isDir = true;
+        }
+      } catch {}
+
+      if (isDir) {
+        const tmpArc = path.join(os.tmpdir(), `ame-colab-up-${runNonce}-${i}.tar.gz`);
+        localTempFiles.push(tmpArc);
+        tarCreateDir(spec.localPath, tmpArc);
+        uploadLocal = tmpArc;
+        uploadRemote = `/content/_ame_up_${runNonce}_${i}.tar.gz`;
+        dirUploads.push({
+          archiveRemote: uploadRemote,
+          extractDir: spec.remotePath,
+        });
+      }
+
+      const upRes = await runLogged(['upload', ...sessArgs, uploadLocal, uploadRemote]);
       const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
-      pushLines(upRes && upRes.stdout);
-      pushLines(upRes && upRes.stderr);
       if (upCode !== 0) {
         exitCode = upCode;
-        errMsg = `上传文件失败 (${upPath})：${cleanStr((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`, 180)}`;
+        errMsg = `上传文件失败 (${spec.localPath} -> ${uploadRemote})：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
         throw new Error(errMsg);
       }
     }
 
-    // 3b) Remote command execution
+    // 3b) Remote command execution via Python wrapper (`colab exec --timeout 0 -f <wrapper.py>`)
+    const dlRemote = cleanStr(downloadPath, 300);
+    const dlLocal = cleanStr(outputDir, 500);
+    let execMarkers = { exitCode: null, downloadFile: '', downloadArchive: '', downloadMissing: '' };
+
     if (!execController.signal.aborted) {
-      const execRes = await run(colabBin, ['exec', ...sessArgs, cmdStr], {
-        cwd,
-        signal: execController.signal,
-        onOutput: pushLines,
+      const wrapperPath = path.join(os.tmpdir(), `ame-colab-exec-${runNonce}.py`);
+      const wrapperCode = buildExecWrapperScript({
+        command: cmdStr,
+        nonce: runNonce,
+        dirUploads,
+        downloadPath: dlRemote && dlLocal ? dlRemote : '',
       });
-      const code = execRes && typeof execRes.code === 'number' ? execRes.code : (execRes && execRes.ok ? 0 : 1);
-      pushLines(execRes && execRes.stdout);
-      pushLines(execRes && execRes.stderr);
-      exitCode = code;
-      if (code !== 0) {
-        errMsg = cleanStr((execRes && execRes.stderr) || `colab exec 退出码 ${code}`, 200);
+      fs.writeFileSync(wrapperPath, wrapperCode, 'utf8');
+      localTempFiles.push(wrapperPath);
+
+      const execRes = await runLogged(['exec', ...sessArgs, '--timeout', '0', '-f', wrapperPath]);
+      const cliCode = execRes && typeof execRes.code === 'number' ? execRes.code : (execRes && execRes.ok ? 0 : 1);
+
+      if (cliCode !== 0) {
+        exitCode = cliCode;
+        errMsg = cleanStr(stripUpdateBanner((execRes && (execRes.stderr || execRes.stdout)) || `colab exec 退出码 ${cliCode}`), 220);
       } else {
-        ok = true;
+        execMarkers = parseExecMarkers(execRes && execRes.stdout, runNonce);
+        if (execMarkers.exitCode === null) {
+          exitCode = 1;
+          errMsg = 'Colab 远端执行异常中断（未收到退出码标记，可能内核崩溃或 VM 被回收）';
+        } else if (execMarkers.exitCode !== 0) {
+          exitCode = execMarkers.exitCode;
+          errMsg = cleanStr(stripUpdateBanner((execRes && execRes.stderr) || `远端命令退出码 ${execMarkers.exitCode}`), 220);
+        } else {
+          exitCode = 0;
+          ok = true;
+        }
       }
     }
 
-    // 3c) Optional artifact download
-    const dlRemote = cleanStr(downloadPath, 300);
-    const dlLocal = cleanStr(outputDir, 500);
+    // 3c) Optional artifact download (supports both single file and auto-tarred directory)
     if (ok && !execController.signal.aborted && dlRemote && dlLocal) {
-      const dlRes = await run(colabBin, ['download', ...sessArgs, dlRemote, dlLocal], {
-        cwd,
-        signal: execController.signal,
-        onOutput: pushLines,
-      });
-      const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
-      pushLines(dlRes && dlRes.stdout);
-      pushLines(dlRes && dlRes.stderr);
-      if (dlCode !== 0) {
+      if (execMarkers.downloadMissing) {
         ok = false;
-        exitCode = dlCode;
-        errMsg = `下载产物失败 (${dlRemote} -> ${dlLocal})：${cleanStr((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`, 180)}`;
+        exitCode = 1;
+        errMsg = `远端产物不存在：${execMarkers.downloadMissing}`;
+      } else {
+        const isArchive = Boolean(execMarkers.downloadArchive);
+        const remoteTarget = isArchive
+          ? execMarkers.downloadArchive
+          : (execMarkers.downloadFile || normalizeRemotePath(dlRemote));
+        const looksLikeDirOut = dlLocal.endsWith('/') || dlLocal.endsWith('\\')
+          || (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory())
+          || !path.extname(dlLocal)
+          || isArchive;
+
+        let localFileTarget = dlLocal;
+        if (isArchive) {
+          fs.mkdirSync(dlLocal, { recursive: true });
+          localFileTarget = path.join(dlLocal, `_ame_dl_${runNonce}.tar.gz`);
+          localTempFiles.push(localFileTarget);
+        } else if (looksLikeDirOut) {
+          fs.mkdirSync(dlLocal, { recursive: true });
+          localFileTarget = path.join(dlLocal, path.basename(remoteTarget) || 'artifact.bin');
+        } else {
+          fs.mkdirSync(path.dirname(dlLocal), { recursive: true });
+        }
+
+        const dlRes = await runLogged(['download', ...sessArgs, remoteTarget, localFileTarget]);
+        const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
+        if (dlCode !== 0) {
+          ok = false;
+          exitCode = dlCode;
+          errMsg = `下载产物失败 (${remoteTarget} -> ${localFileTarget})：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`;
+        } else if (isArchive && fs.existsSync(localFileTarget)) {
+          try {
+            tarExtractArchive(localFileTarget, dlLocal);
+          } catch (e) {
+            ok = false;
+            exitCode = 1;
+            errMsg = `解压产物归档失败 (${localFileTarget} -> ${dlLocal})：${cleanStr((e && e.message) || 'tar extract error', 180)}`;
+          }
+        }
       }
     }
   } catch (e) {
     ok = false;
     if (!errMsg) {
-      errMsg = cleanStr((e && e.message) || 'Colab 作业执行异常', 200);
+      errMsg = cleanStr((e && e.message) || 'Colab 作业执行异常', 220);
     }
   } finally {
     if (hbTimer) clearInterval(hbTimer);
@@ -531,20 +999,12 @@ async function runColabJob({
     if (signal) {
       try { signal.removeEventListener('abort', onExternalAbort); } catch {}
     }
+    for (const f of localTempFiles) safeUnlink(f);
 
     // Unconditionally stop the cloud runtime to prevent CCU billing leaks.
-    try {
-      const stopArgs = ['stop', ...sessionFlagArgs(sessionId)];
-      const stopRes = await run(colabBin, stopArgs, { timeoutMs: 30000 });
-      const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
-      stopped = stopCode === 0;
-      if (!stopped) {
-        stopError = cleanStr((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`, 180);
-      }
-    } catch (e) {
-      stopped = false;
-      stopError = cleanStr((e && e.message) || 'colab stop 异常', 180);
-    }
+    const stopRes = await stopSessionBestEffort(sessionId);
+    stopped = stopRes.stopped;
+    stopError = stopRes.stopError;
   }
 
   if (timedOut) {
@@ -567,6 +1027,8 @@ async function runColabJob({
     exitCode,
     gpu: selectedGpu,
     triedGpus,
+    droppedGpus,
+    acquireAttempts,
     sessionId,
     timedOut,
     cancelled,
@@ -581,11 +1043,19 @@ async function runColabJob({
 
 module.exports = {
   findColabBin,
+  stripUpdateBanner,
   parseColabUsage,
   parseSessionId,
+  buildSessionName,
+  classifyProvisionError,
+  computeAcquireBackoffMs,
+  normalizeUploadSpec,
+  buildExecWrapperScript,
+  parseExecMarkers,
   probeColabUsage,
   runColabJob,
   DEFAULT_FALLBACK_GPUS,
   DEFAULT_MAX_DURATION_MIN,
   DEFAULT_MIN_BALANCE_CCU,
+  DEFAULT_ACQUIRE_WAIT_SEC,
 };

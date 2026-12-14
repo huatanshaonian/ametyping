@@ -445,6 +445,10 @@ function createComputeQueue({
     colabGpu = '',
     gpu = '',
     fallbackGpus,
+    colabHighMem = false,
+    acquireRetries,
+    acquireWaitSec,
+    acquireTimeoutMin,
     maxDurationMin,
     minBalanceCcu,
     uploadPaths,
@@ -504,6 +508,16 @@ function createComputeQueue({
       fallbackGpus: Array.isArray(fallbackGpus)
         ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 6)
         : ['L4', 'T4'],
+      colabHighMem: Boolean(colabHighMem),
+      acquireRetries: Number.isFinite(Number(acquireRetries)) && Number(acquireRetries) >= 0
+        ? Math.min(30, Math.trunc(Number(acquireRetries)))
+        : 0,
+      acquireWaitSec: Number.isFinite(Number(acquireWaitSec)) && Number(acquireWaitSec) > 0
+        ? Math.min(300, Math.max(5, Math.trunc(Number(acquireWaitSec))))
+        : 30,
+      acquireTimeoutMin: Number.isFinite(Number(acquireTimeoutMin)) && Number(acquireTimeoutMin) >= 0
+        ? Math.min(360, Math.trunc(Number(acquireTimeoutMin)))
+        : 0,
       maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0
         ? Math.min(720, Math.max(1, Math.trunc(Number(maxDurationMin))))
         : 120,
