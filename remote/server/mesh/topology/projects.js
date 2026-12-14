@@ -15,6 +15,7 @@ const {
   inferToolFromSessionId,
   normalizeSessionId,
   sessionIdsMatch,
+  pausedBy,
 } = require('../helpers');
 
 function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
@@ -380,6 +381,26 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     };
   }
 
+  // After a user pause ends, deliver what it held back: every project that is no longer held (sub-projects held only by
+  // their parent included) gets each node's held messages as one delivery, through the normal idle/busy/closed rules.
+  function releaseHeld() {
+    for (const p of data.projects) {
+      if (!p || p.status === 'completed' || pausedBy(p, data.projects)) continue;
+      for (const n of p.nodes || []) {
+        const held = n && !n.archived && Array.isArray(n.inbox) ? n.inbox.filter((m) => m && m.held) : [];
+        if (!held.length) continue;
+        n.inbox = n.inbox.filter((m) => !(m && m.held));
+        const maxSeq = (own) => held.filter((m) => (!m.projectId || m.projectId === p.id) === own).reduce((mx, m) => Math.max(mx, m.seq || 0), 0);
+        if (maxSeq(true)) n.lastNudgedSeq = Math.max(n.lastNudgedSeq || 0, maxSeq(true));
+        if (maxSeq(false)) n.parentLastNudgedSeq = Math.max(n.parentLastNudgedSeq || 0, maxSeq(false));
+        const text = held.map((m) => m.text).join('\n\n---\n\n');
+        if (typeof ctx.deliverToNode === 'function') Promise.resolve(ctx.deliverToNode(p, n, text, {})).catch(() => {});
+        else n.inbox.push({ id: idGen('msg'), text, at: Date.now(), projectId: p.id });
+      }
+    }
+    save();
+  }
+
   function setProjectStatus(projectId, nextStatus, opts = {}) {
     const proj = data.projects.find((x) => x.id === projectId);
     if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
@@ -392,11 +413,16 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     const by = cleanStr(opts.by || '', 60);
 
     if (status === 'paused') {
+      if (curStatus === 'completed') return { ok: false, msg: '项目已结项，无需暂停' };
+      // A hard pause (see pausedBy): watchdog off, and every automatic wake, delivery, spawn and handoff held.
+      proj.paused = true;
+      proj.pausedAt = Date.now();
+      proj.pauseReason = summary;
       if (ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
-        const r = ctx.watchdog.setProjectPaused(proj.id, true, { reason: summary, by });
+        const r = ctx.watchdog.setProjectPaused(proj.id, true, { reason: summary, by, project: true });
         proj.status = 'paused';
         save();
-        return { ...r, status: 'paused', project: enrichProject(proj) };
+        return { ...r, status: 'paused', paused: true, project: enrichProject(proj), msg: `已暂停项目「${proj.name}」` };
       }
       proj.status = 'paused';
       proj.watchdogPaused = true;
@@ -408,11 +434,17 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     }
 
     if (status === 'active') {
+      // Only the user (Web UI) lifts a user pause; a Master's project_reopen must not.
+      const wasHeld = proj.paused === true && curStatus !== 'completed';
+      if (wasHeld && by !== 'ui') return { ok: false, paused: true, msg: '项目已被用户暂停，只能由用户在项目管理中恢复项目' };
       const wasCompleted = curStatus === 'completed';
+      proj.paused = false;
+      proj.pausedAt = 0;
+      proj.pauseReason = '';
       proj.status = 'active';
       proj.completedAt = 0;
       if (ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function' && proj.watchdogPaused) {
-        ctx.watchdog.setProjectPaused(proj.id, false, { reason: summary, by });
+        ctx.watchdog.setProjectPaused(proj.id, false, { reason: summary, by, project: wasHeld });
       } else {
         proj.watchdogPaused = false;
         proj.watchdogPausedAt = 0;
@@ -433,12 +465,14 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       }
       proj.updatedAt = Date.now();
       save();
-      return { ok: true, projectId: proj.id, status: 'active', project: enrichProject(proj), msg: `项目「${proj.name}」已恢复为进行中` };
+      if (wasHeld) releaseHeld();
+      return { ok: true, projectId: proj.id, status: 'active', project: enrichProject(proj), msg: `项目「${proj.name}」已恢复为进行中${wasHeld ? '，暂存的消息开始投递' : ''}` };
     }
 
     // status === 'completed'
     const nowTs = Date.now();
     proj.status = 'completed';
+    proj.paused = false;
     proj.watchdogPaused = false;
     proj.watchdogPausedAt = 0;
     proj.watchdogPauseReason = '';

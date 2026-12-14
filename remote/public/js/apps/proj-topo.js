@@ -141,7 +141,8 @@ function missionInfo(parent, m) {
   let status = '进行中', cls = 'run';
   if (m.status === 'completed') { status = review ? '待验收' : '已结项'; cls = review ? 'review' : 'done'; }
   else if (openDec) { status = `待决策 ${openDec}`; cls = 'dec'; }
-  else if (m.status === 'paused' || m.watchdogPaused) { status = '已暂停'; cls = 'paused'; }
+  else if (m.paused) { status = '已暂停'; cls = 'paused'; }
+  else if (m.status === 'paused' || m.watchdogPaused) { status = '静默等待'; cls = 'paused'; }
   return {
     id: m.id,
     name: m.name || m.id,

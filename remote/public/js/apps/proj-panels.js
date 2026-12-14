@@ -9,6 +9,22 @@ import * as dashboard from './dashboard.js';
 import { ROLE_NAMES, REVIEW_NAMES, TOPO_EDGE_TYPE_NAMES } from './proj-const.js';
 import { openHandoffDialog } from './proj-dialogs.js';
 
+// 「暂停项目」是真暂停（服务端 pausedBy）：自动唤醒、投递、派活、交接全部停下，消息进收件箱，恢复后自动投出。
+// Master 自己调用的 watchdog_pause 只是「静默等待」：只停看门狗，外部事件到达时自动恢复。
+export const PAUSE_HELP = '暂停后：看门狗停止巡检，额度耗尽也不自动交接；黑板 @、节点间消息、目录触发与算力回调只存入收件箱，不唤醒会话；Agent 不能派活或交接。正在进行的这一轮不会被打断。你在界面上的操作（下发指令、黑板发帖、立即投递、手动交接）照常生效。恢复项目后，暂存的消息自动投出。';
+
+export async function toggleProjectPause(proj, say = () => {}) {
+  if (proj.paused) {
+    const r = await mesh.setProjectStatus(proj.id, 'active');
+    say((r && r.msg) || '项目已恢复');
+    return r;
+  }
+  if (!(await confirmBox(PAUSE_HELP, { title: `暂停项目「${proj.name}」`, ok: '暂停项目', cancel: '取消' }))) return null;
+  const r = await mesh.setProjectStatus(proj.id, 'paused');
+  say((r && r.msg) || '项目已暂停');
+  return r;
+}
+
 // 节点详情卡片里的静态连线：每条出/入边一个小 × 用于断开
 function nodeEdgeRow(proj, n, { say }) {
   const nodes = proj.nodes || [];
@@ -329,13 +345,14 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
   const trigs = proj.triggers || [];
   const evts = [...(proj.events || [])].reverse().slice(0, 30);
   const isCompleted = proj.status === 'completed';
-  const wdPaused = !isCompleted && !!proj.watchdogPaused;
+  const held = !isCompleted && proj.paused === true;
+  const wdPaused = !isCompleted && !held && !!proj.watchdogPaused;
   const rp = proj.retroProfile || null;
 
   const bar = h('div', { class: 'pm-act-bar' },
     h('span', {
-      class: `pm-rev-badge ${isCompleted ? 'done' : (wdPaused ? 'paused' : 'run')}`,
-      text: isCompleted ? '项目：已结项' : (wdPaused ? '看门狗：已暂停' : '看门狗：巡检中'),
+      class: `pm-rev-badge ${isCompleted ? 'done' : (held || wdPaused ? 'paused' : 'run')}`,
+      text: isCompleted ? '项目：已结项' : (held ? '项目：已暂停' : (wdPaused ? '看门狗：静默等待' : '看门狗：巡检中')),
     }),
     isCompleted
       ? h('button', {
@@ -348,20 +365,25 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
         },
       })
       : h('button', {
-        class: 'btn' + (wdPaused ? ' go' : ''),
+        class: 'btn' + (held ? ' go' : ''),
         type: 'button',
-        title: wdPaused
-          ? '立即恢复本项目看门狗巡检'
-          : '暂停看门狗巡检并清除当前告警（外部触发器仍运行，触发时自动恢复）',
-        text: wdPaused ? '▶ 恢复看门狗' : '⏸ 暂停看门狗',
-        onclick: async () => {
-          const r = await mesh.setWatchdogPaused(proj.id, !wdPaused);
-          say((r && r.msg) || (!wdPaused ? '已暂停看门狗' : '已恢复看门狗'));
-        },
+        title: held ? '恢复项目，收件箱中暂存的消息自动投出' : PAUSE_HELP,
+        text: held ? '▶ 恢复项目' : '⏸ 暂停项目',
+        onclick: () => toggleProjectPause(proj, say),
       }),
+    wdPaused ? h('button', {
+      class: 'btn',
+      type: 'button',
+      title: 'Master 在等待外部算例或文件时暂停了看门狗；外部事件到达会自动恢复，也可以现在手动恢复',
+      text: '▶ 结束静默等待',
+      onclick: async () => {
+        const r = await mesh.setWatchdogPaused(proj.id, false);
+        say((r && r.msg) || '已恢复看门狗');
+      },
+    }) : null,
     h('button', { class: 'btn go', type: 'button', text: '＋ 添加目录文件触发器…', onclick: () => openAddTriggerDialog(proj) }),
     h('button', { class: 'btn', type: 'button', text: '看门狗参数配置 (W1~W8)…', onclick: openWatchdogConfigDialog }),
-    h('span', { class: 'pm-hint', text: '说明：看门狗自动巡检各节点状态（W1~W6 基础巡检 + W7 点名未回帖 + W8 全组停滞）；目录触发器与 ame-mesh run 进程结束事件会自动唤醒目标节点，并在看门狗暂停期间自动恢复巡检。' })
+    h('span', { class: 'pm-hint', text: '说明：看门狗自动巡检各节点状态（W1~W6 基础巡检 + W7 点名未回帖 + W8 全组停滞）；目录触发器与 ame-mesh run 进程结束事件会自动唤醒目标节点；Master 静默等待时事件到达会自动恢复巡检，用户暂停项目时事件只记录、消息进收件箱。' })
   );
 
   const completedBanner = isCompleted ? h('div', { class: 'pm-wd-done-banner' },
@@ -380,10 +402,14 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
     ) : null
   ) : null;
 
-  const pausedBanner = wdPaused ? h('div', { class: 'pm-wd-paused-banner' },
-    h('b', { text: '⏸ 本项目看门狗已暂停' }),
+  const heldCount = held ? (proj.nodes || []).reduce((s, n) => s + ((n.inbox || []).filter((m) => m && m.held).length), 0) : 0;
+  const pausedBanner = held ? h('div', { class: 'pm-wd-paused-banner' },
+    h('b', { text: '⏸ 本项目已暂停' }),
+    h('span', { text: `${proj.pausedAt ? `（${ago(proj.pausedAt)}暂停）` : ''}${proj.pauseReason ? ` 原因：${proj.pauseReason}。` : ' '}${heldCount ? `收件箱已暂存 ${heldCount} 条消息。` : ''}${PAUSE_HELP}` })
+  ) : wdPaused ? h('div', { class: 'pm-wd-paused-banner' },
+    h('b', { text: '⏸ 看门狗静默等待中（Master 发起）' }),
     h('span', {
-      text: `${proj.watchdogPausedAt ? `（${ago(proj.watchdogPausedAt)}暂停）` : ''}${proj.watchdogPauseReason ? ` 原因：${proj.watchdogPauseReason}。` : ' '}暂停期间不执行 W1~W8 巡检与 L3 自动判官；外部触发器（目录监控、后台计算回调）保持生效，触发时会自动恢复看门狗。`,
+      text: `${proj.watchdogPausedAt ? `（${ago(proj.watchdogPausedAt)}暂停）` : ''}${proj.watchdogPauseReason ? ` 原因：${proj.watchdogPauseReason}。` : ' '}只停看门狗巡检与 L3 自动判官，节点间消息照常投递；外部触发器（目录监控、后台计算回调）到达时自动恢复。`,
     })
   ) : null;
 

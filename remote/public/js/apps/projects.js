@@ -17,7 +17,7 @@ import { researchTab } from './project-research.js';
 import { createRoadmapView } from './proj-roadmap.js';
 import { createBoardTab } from './proj-board.js';
 import { createTopologyView } from './proj-topo.js';
-import { renderNodeCard, renderVfsTab, renderEventsTab } from './proj-panels.js';
+import { renderNodeCard, renderVfsTab, renderEventsTab, toggleProjectPause, PAUSE_HELP } from './proj-panels.js';
 import {
   openWatchdogConfigDialog,
   openAddTriggerDialog,
@@ -330,7 +330,8 @@ function mount(initialProjectId, initialOpts = {}) {
             text: '独立模式',
             title: '主项目主控仅作讨论；子协作局会话内部独立运行，看门狗仅向各 Sub-Master 汇报',
           }) : null,
-          !isCompleted && p.watchdogPaused ? h('span', { class: 'pm-badge paused', text: '看门狗已暂停' }) : null,
+          !isCompleted && p.paused ? h('span', { class: 'pm-badge paused', text: '已暂停' }) : null,
+          !isCompleted && !p.paused && p.watchdogPaused ? h('span', { class: 'pm-badge paused', text: '静默等待', title: 'Master 暂停了看门狗等待外部事件，事件到达时自动恢复' }) : null,
           !isCompleted && decisionCount ? h('span', { class: 'pm-badge dec', text: `待决策 ${decisionCount}` }) : null,
           !isCompleted && reviewCount ? h('span', { class: 'pm-badge warn', text: `待检视 ${reviewCount}` }) : null,
           !isCompleted && streamingCount ? h('span', { class: 'pm-badge warn', text: `传输中 ${streamingCount}` }) : null
@@ -538,17 +539,11 @@ function mount(initialProjectId, initialOpts = {}) {
         proj.status === 'completed'
           ? h('span', { class: 'pm-badge done', text: '✓ 已结项' })
           : h('button', {
-            class: 'btn' + (proj.watchdogPaused ? ' go' : ''),
+            class: 'btn' + (proj.paused ? ' go' : ''),
             type: 'button',
-            title: proj.watchdogPaused
-              ? '当前看门狗已暂停（外部触发事件到达时会自动恢复），点击立即恢复巡检'
-              : '暂停本项目看门狗巡检（W1~W8 与 L3 判官）并清除当前告警；外部触发器保持开启，触发时自动恢复',
-            text: proj.watchdogPaused ? '▶ 恢复看门狗' : '⏸ 暂停看门狗',
-            onclick: async () => {
-              const nextPaused = !proj.watchdogPaused;
-              const r = await mesh.setWatchdogPaused(proj.id, nextPaused);
-              say((r && r.msg) || (nextPaused ? '已暂停看门狗' : '已恢复看门狗'));
-            },
+            title: proj.paused ? '恢复项目，收件箱中暂存的消息自动投出' : PAUSE_HELP,
+            text: proj.paused ? '▶ 恢复项目' : '⏸ 暂停项目',
+            onclick: () => toggleProjectPause(proj, say),
           }),
         proj.status === 'completed'
           ? h('button', {

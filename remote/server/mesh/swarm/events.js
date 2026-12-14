@@ -9,6 +9,7 @@ const {
   normFolderPath,
   inferToolFromSessionId,
   sessionIdsMatch,
+  pausedBy,
 } = require('../helpers');
 
 function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
@@ -95,7 +96,8 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       const canInject = !s.via || s.via !== 'off';
       if (isIdle && !hasPerms && canInject) {
         const found = findBySession(machineName, s.id);
-        if (found) {
+        // A user-paused project keeps its inbox and unread mentions until it is resumed.
+        if (found && !pausedBy(found.project, data.projects)) {
           const node = found.node;
           resumingNodes.delete(node.id);
           const parts = [];
@@ -340,8 +342,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     };
     recordEvent(proj, evt);
 
-    // 外部事件（目录触发 / 后台计算完成回调）到达时，自动恢复已暂停（非已结项）的看门狗
-    if (proj.status !== 'completed' && proj.watchdogPaused && ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
+    // 外部事件（目录触发 / 后台计算完成回调）到达时，自动恢复 Master 的静默等待（watchdog_pause）；
+    // 用户在项目管理里「暂停项目」时不自动恢复，事件照常记录，投递进收件箱等恢复后再发
+    if (proj.status !== 'completed' && proj.watchdogPaused && !pausedBy(proj, data.projects) && ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
       ctx.watchdog.setProjectPaused(proj.id, false, {
         auto: true,
         reason: summary,

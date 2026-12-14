@@ -50,6 +50,18 @@ function normFolderPath(p) {
   return s.replace(/\/+/g, '/');
 }
 
+// The project (or the nearest ancestor) the user hard-paused in 项目管理 (`paused === true`), or null. While held, every
+// automatic wake, delivery, spawn and handoff waits; only direct UI actions go through. A Master's watchdog-only quiet
+// wait (`watchdogPaused` without `paused`) is not a hold, and external events still lift it.
+function pausedBy(proj, projects = []) {
+  let p = proj;
+  for (let i = 0; p && i < 6; i++) {
+    if (p.paused === true && p.status !== 'completed') return p;
+    p = p.parentId ? (projects || []).find((x) => x && x.id === p.parentId) : null;
+  }
+  return null;
+}
+
 function isSubPath(parentPath, childPath) {
   const p = normFolderPath(parentPath);
   const c = normFolderPath(childPath);
@@ -265,6 +277,7 @@ function compactProjectForRpc(proj) {
     groupId: proj.groupId || '',
     status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),
     workspacesLocked: !!proj.workspacesLocked,
+    paused: proj.paused === true,
     watchdogPaused: !!proj.watchdogPaused,
     watchdogPausedAt: proj.watchdogPausedAt || 0,
     watchdogPauseReason: proj.watchdogPauseReason || '',
@@ -439,6 +452,7 @@ module.exports = {
   crc32Of,
   normFolderPath,
   isSubPath,
+  pausedBy,
   formatEnvelope,
   mentionTokenOf,
   sanitizeForOpenCode,

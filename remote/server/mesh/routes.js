@@ -1,7 +1,7 @@
 // AmeMesh HTTP `/api/mesh/*` router and agent WebSocket `mesh-req` RPC dispatcher.
 'use strict';
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
-const { cleanStr, compactProjectForRpc } = require('./helpers');
+const { cleanStr, compactProjectForRpc, pausedBy } = require('./helpers');
 const {
   normalizeConcurrencyCaps,
   resolveConcurrencyCaps,
@@ -724,6 +724,7 @@ function createMeshRoutes(ctx) {
               ok: true,
               projectId: proj.id,
               status: proj.status || (proj.watchdogPaused ? 'paused' : 'active'),
+              paused: Boolean(pausedBy(proj, data.projects)), // user hard pause (own or a parent's): only the user resumes
               watchdogPaused: !!proj.watchdogPaused,
               watchdogPausedAt: proj.watchdogPausedAt || 0,
               watchdogPauseReason: proj.watchdogPauseReason || '',

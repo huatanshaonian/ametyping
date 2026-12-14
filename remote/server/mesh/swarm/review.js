@@ -247,6 +247,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
         // Only the server-stamped UI origin may replace a Master; agent RPC strips and re-stamps `_origin` as 'rpc'.
         allowMaster: _origin === 'ui',
         summarize: summarize !== false,
+        userAction: _origin === 'ui',
       });
     }
 
@@ -322,7 +323,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       target.reviewStatus = 'running';
       const envelope = formatEnvelope({ project: proj, fromNode: sender, toNode: target, type: 'command',
         text: `[跨局来源：${src.name} (${src.id}) / ${sender.alias || sender.id}] ${cleanText}` });
-      return deliverToNode(proj, target, envelope, { forceWake });
+      return deliverToNode(proj, target, envelope, { forceWake, userAction: _origin === 'ui' });
     }
 
     if (!fromNode && fromNodeId) fromNode = proj.nodes.find((n) => n.id === fromNodeId || n.alias === fromNodeId) || null;
@@ -368,7 +369,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     toNode.lastMentionedAt = entry.ts;
 
     const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
-    return deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq });
+    return deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq, userAction: _origin === 'ui' });
   }
 
   async function reportResult({

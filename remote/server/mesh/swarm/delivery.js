@@ -1,7 +1,7 @@
 // AmeMesh Swarm delivery: per-instance resume debounce, direct/inbox message delivery to nodes,
 // inbox flush and interactive-terminal resume.
 'use strict';
-const { MAX_INBOX, idGen, deliverPromptFor } = require('../helpers');
+const { MAX_INBOX, idGen, deliverPromptFor, pausedBy } = require('../helpers');
 
 function createSwarmDelivery(ctx) {
   const {
@@ -13,8 +13,9 @@ function createSwarmDelivery(ctx) {
 
   const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
 
-  // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working
-  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '' } = {}) {
+  // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working.
+  // While the user has the project paused, everything but a direct UI action (userAction) is held in the inbox.
+  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false } = {}) {
     const inboxItem = (extra = {}) => ({
       id: idGen('msg'),
       text: envelopeText,
@@ -23,6 +24,14 @@ function createSwarmDelivery(ctx) {
       ...(seq ? { seq } : {}),
       ...extra,
     });
+    const holder = userAction ? null : pausedBy(proj, data.projects);
+    if (holder) {
+      targetNode.inbox = targetNode.inbox || [];
+      if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ held: true }));
+      save();
+      return { ok: true, queued: true, held: true, msg: `项目「${holder.name || holder.id}」已暂停，消息已存入收件箱，恢复项目后投递` };
+    }
+
     if (!targetNode.sessionId) {
       targetNode.inbox = targetNode.inbox || [];
       if (targetNode.inbox.length < MAX_INBOX) {
@@ -120,7 +129,8 @@ function createSwarmDelivery(ctx) {
     const combined = node.inbox.map((m) => m.text).join('\n\n---\n\n');
     node.inbox = [];
     save();
-    return deliverToNode(proj, node, combined, { forceWake: true });
+    // Only the Web UI's 「立即唤醒投递」 calls this, so it goes through even while the project is paused.
+    return deliverToNode(proj, node, combined, { forceWake: true, userAction: true });
   }
 
   // On-demand resume of a specific node's interactive terminal (e.g. one-click Master restore from Projects UI).

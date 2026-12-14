@@ -14,6 +14,7 @@ const {
   mentionTokenOf,
   deliverPromptFor,
   shortSidLabel,
+  pausedBy,
 } = require('../helpers');
 const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode', '_origin', '_allowedHarnesses']);
 
@@ -151,6 +152,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
     }
 
     const isUiOrigin = Boolean(rawParams && rawParams._origin === 'ui');
+    const holder = isUiOrigin ? null : pausedBy(proj, data.projects);
+    if (holder) {
+      return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不派发新节点；请等待用户在项目管理中恢复项目。` };
+    }
     // Phase 1a: a caller owning another active project's node must not spawn into this project.
     if (resolved.isCrossProject) {
       const fromName = (resolved.sourceProject && (resolved.sourceProject.name || resolved.sourceProject.id)) || '其他活跃项目';

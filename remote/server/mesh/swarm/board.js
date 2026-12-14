@@ -232,7 +232,7 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       if (d.skipWake !== true) {
         let wakePrompt = formatWakePrompt({ project: proj, entry, targetNode });
         if (proxy) wakePrompt += `\n不传 projectId 默认作用于本子局；回复或读取父黑板请显式传 projectId="${proj.id}" 或 "parent"。`;
-        const deliv = await deliverToNode(actualProject, actualNode, wakePrompt, { seq: entry.seq, boardProjectId: proj.id, forceWake: internal.forceWake === true });
+        const deliv = await deliverToNode(actualProject, actualNode, wakePrompt, { seq: entry.seq, boardProjectId: proj.id, forceWake: internal.forceWake === true, userAction: isUiOrigin });
         deliveries.push({ nodeId: targetNode.id, alias: targetNode.alias, ...deliv });
       }
     }

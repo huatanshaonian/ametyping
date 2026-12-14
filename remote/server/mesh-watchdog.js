@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { activeFederationNodes } = require('./mesh/federation');
+const { pausedBy } = require('./mesh/helpers');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -181,8 +182,8 @@ function createWatchdog({
     const nextPaused = !!paused;
     const prevPaused = !!proj.watchdogPaused;
     const reason = typeof opts.reason === 'string' ? opts.reason.trim().slice(0, 200) : '';
-    const autoResumed = !nextPaused && opts.auto === true;
-
+    const autoResumed = !nextPaused && opts.auto === true, byProject = opts.project === true; // project: user 「暂停项目」
+    if (!nextPaused && proj.paused === true && !byProject) return { ok: false, paused: true, projectId: proj.id, msg: '项目已被用户暂停，只能由用户在项目管理中恢复项目' };
     proj.watchdogPaused = nextPaused;
     proj.watchdogPausedAt = nextPaused ? curTime : 0;
     proj.watchdogPauseReason = nextPaused ? reason : '';
@@ -190,36 +191,25 @@ function createWatchdog({
       proj.status = nextPaused ? 'paused' : 'active';
     }
     proj.updatedAt = curTime;
-
     clearProjectTracking(proj.id);
-
     let clearedAlerts = 0;
     if (nextPaused) {
-      for (const node of proj.nodes || []) {
-        if (node && node.watchdogAlert) {
-          node.watchdogAlert = null;
-          clearedAlerts += 1;
-        }
-      }
+      for (const node of proj.nodes || []) if (node && node.watchdogAlert) { node.watchdogAlert = null; clearedAlerts += 1; }
     }
 
-    if (prevPaused !== nextPaused || clearedAlerts > 0) {
-      const summary = nextPaused
+    if (prevPaused !== nextPaused || clearedAlerts > 0 || byProject) {
+      const summary = byProject
+        ? `${nextPaused ? '项目已暂停：停止看门狗、自动唤醒、投递、派活与交接，消息存入收件箱' : '项目已恢复：暂存的消息开始投递'}${reason ? `（${reason}）` : ''}`
+        : nextPaused
         ? `看门狗已暂停${reason ? `（${reason}）` : ''}${clearedAlerts > 0 ? `，已清除 ${clearedAlerts} 条告警` : ''}`
         : (autoResumed
           ? `外部触发事件到达，看门狗已自动恢复${reason ? `（${reason}）` : ''}`
           : `看门狗已恢复巡检${reason ? `（${reason}）` : ''}`);
       recordEvent(proj, {
         source: 'watchdog',
-        kind: nextPaused ? 'WATCHDOG_PAUSED' : 'WATCHDOG_RESUMED',
+        kind: byProject ? (nextPaused ? 'PROJECT_PAUSED' : 'PROJECT_RESUMED') : (nextPaused ? 'WATCHDOG_PAUSED' : 'WATCHDOG_RESUMED'),
         summary,
-        payload: {
-          paused: nextPaused,
-          reason,
-          clearedAlerts,
-          auto: autoResumed,
-          by: opts.by || '',
-        },
+        payload: { paused: nextPaused, reason, clearedAlerts, auto: autoResumed, by: opts.by || '', project: byProject },
       });
     } else {
       save();
@@ -273,7 +263,7 @@ function createWatchdog({
 
     // 2. Evaluate rules for running nodes
     for (const proj of projects) {
-      if (proj.watchdogPaused || proj.status === 'completed') {
+      if (proj.watchdogPaused || proj.status === 'completed' || pausedBy(proj, projects)) {
         clearProjectTracking(proj.id);
         continue;
       }

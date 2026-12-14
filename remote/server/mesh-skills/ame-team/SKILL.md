@@ -132,8 +132,8 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 - **静默批准结单**：节点处于 `waiting_review` 且验收通过时，直接调用 **`mesh_review(nodeId=..., action="approve")`** 静默结单（不用借道 `mesh_report`）。
 - **打回返工**：发现问题时调用 **`mesh_review(nodeId=..., action="reject", note="具体问题与修改要求")`**，自动切回 `running` 并在黑板发帖唤醒该节点。
 - **额度耗尽 / 换人接力的标准化交接（`handoff`）**：
-  - 绑定了 `pool` 的子节点撞上 5h 限额/429/报错态额度耗尽时，看门狗会自动冷却原模型、按实时余量档位挑充足候选拉起继任节点（`<原别名>-r2`），自动画 `handoff` 边、过户未完成任务与 `verifierNodeId`、并归档关闭旧终端；
-  - 若节点未绑 `pool`、池子已空需换池，或 Master 主动想让新 AI 接盘某个卡住/耗尽的节点并指定必读黑板楼层，**一律调用标准动作**：`mesh_review(action="handoff", nodeId="<旧节点>", pool="fast-coder", boardRefs=[12, 38], note="从 #38 驳回项继续修复")`。服务端会自动继承原契约/工作树/边界、合并 `boardRefs` 并指令继任者先 `mesh_board_read(seqList=[...])` + `git status` 盘点现场后再续做，严禁手工抄契约重派。
+  - 子节点撞上 5h 限额/429/报错态额度耗尽时（未绑 `pool` 的按其 tool/model 推断所在模型池，同组内换），看门狗会自动冷却原模型、按实时余量档位挑充足候选拉起继任节点（`<原别名>-r2`），自动画 `handoff` 边、过户未完成任务与 `verifierNodeId`、并归档关闭旧终端；
+  - 若节点所用工具不在任何池里、池子已空需换池，或 Master 主动想让新 AI 接盘某个卡住/耗尽的节点并指定必读黑板楼层，**一律调用标准动作**：`mesh_review(action="handoff", nodeId="<旧节点>", pool="fast-coder", boardRefs=[12, 38], note="从 #38 驳回项继续修复")`。服务端会自动继承原契约/工作树/边界、合并 `boardRefs` 并指令继任者先 `mesh_board_read(seqList=[...])` + `git status` 盘点现场后再续做，严禁手工抄契约重派。
 - **手动开启的 Master 精准自报家门**：首次调用 `mesh_workspace` 或 `mesh_spawn` 启动协同项目时，若已知自身会话 ID（例如 Antigravity 上下文中的 `Conversation ID`，格式传 `sessionId: "agy:<Conversation ID>"`），**务必一并传入 `sessionId`**，服务端会 100% 精准把当前会话绑定为项目 Master，后续 Worker 交卷即可自动唤醒你且绝不串台。
 - **算力作业与远端计算规范（Mini-Slurm）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、NUMA、排队数）、`software`（软件基建）与 `computeDirs`（计算分支目录），直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", priority="normal"|"urgent")` 投递到 NAS 中心队列无头执行，跑完自动把结果/报错回传项目看板；**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
 - **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。
@@ -141,7 +141,8 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 - **退役归档（保留拓扑痕迹）**：确认某个 Worker 或 `verifier` 彻底干完活、不再需要参与后续阶段时，调用 **`mesh_review(nodeId=..., action="archive")`** 将其归档退役（默认保留窗口；若确定要结束该会话，**显式传 `closeTerminal=true`** 向其发送 `/exit` 优雅退出，服务端硬限制绝不关闭 `master`）——归档后不再被看门狗巡检、不再参与 `@all` 唤醒、不再占用活跃并发配额，但**永久保留在拓扑图与黑板历史痕迹中**。若 `closeTerminal=true` 返回 `terminalClosed: false`，**Master 必须主动在回复中列出未关闭的节点别名/窗口，提醒用户手动关闭**，避免桌面残留僵尸终端。
 - **归档关终端硬纪律（禁止盲杀活跃窗口）**：发 `mesh_review(action="archive", closeTerminal=true)` **之前必须先调 `mesh_status`**，确认目标节点的实时状态是 `idle / done / error / offline` 等非运行态。目标处于 `thinking / working / reading / message` 时服务端会拒绝关闭并返回 `activeSession: true`、`liveState`、`lastAct`；这时先等它停下或问清楚，**不要反手加 `forceClose: true` 硬关**。`forceClose` 只在用户明确要求、或已确认该窗口卡死无产出时使用，并在回复中说明理由。
 - **暂停看门狗与项目结项归档（仅 Master）**：
-  - 项目阶段性搁置或长时间等待外部算例/目录文件就绪时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；外部触发器保持生效，事件到达时会自动恢复巡检。
+  - 项目阶段性搁置或长时间等待外部算例/目录文件就绪时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；外部触发器保持生效，事件到达时会自动恢复巡检。这只是「静默等待」，节点间消息照常投递。
+  - **用户暂停项目**（`mesh_trigger(action="watchdog_status")` 返回 `paused: true`，或 mesh_spawn / handoff 返回 `paused: true`）：用户在项目管理里按了「暂停项目」，所有自动唤醒、黑板 @ 投递、派活与交接都被扣下，消息进收件箱，恢复后自动投出。此时不要重试派活、不要调用 `watchdog_resume` 或 `project_reopen` 试图恢复（都会被拒绝），收尾本轮手头工作后停下等待用户。
   - 全部阶段验收交付后，主动调用 **`mesh_trigger(action="project_complete", summary="核心结论与最终产物")`** 正式结项——彻底停止看门狗、自动折叠进已结项列表，并生成组织画像与项目记忆复盘（后续需要继续时可调用 `project_reopen` 重开）。
 
 ---

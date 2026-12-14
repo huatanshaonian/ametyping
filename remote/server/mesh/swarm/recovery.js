@@ -9,6 +9,7 @@ const {
   normFolderPath,
   mentionTokenOf,
   deliverPromptFor,
+  pausedBy,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -58,6 +59,7 @@ function formatBoardLine(e) {
 
 function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses }) {
   const {
+    data,
     dataDir,
     machines,
     getMagpie,
@@ -187,8 +189,11 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     callerNode = null,
     allowMaster = false,
     summarize = true,
+    userAction = false,
   } = {}) {
     if (!proj || !target) return { ok: false, msg: '找不到项目或交接源节点' };
+    const holder = userAction ? null : pausedBy(proj, data.projects);
+    if (holder) return { ok: false, paused: true, skipped: auto, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不交接；恢复项目后再操作` };
     const isMaster = target.role === 'master';
     // Master handoff is a manual, UI-only operation; agents (including the Master itself) and the watchdog never trigger it.
     if (isMaster && (auto || allowMaster !== true)) return { ok: false, msg: '安全保护：主控节点只能由用户在项目管理界面手动交接' };
@@ -518,7 +523,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
   }
 
   async function handleQuotaExhausted(proj, node, reason = 'quota') {
-    if (!proj || !node || node.archived) return;
+    if (!proj || !node || node.archived || pausedBy(proj, data.projects)) return;
     const prevKey = `${node.tool || 'claude'}|${node.model || ''}`;
     modelRouter.markCooldown(node.tool || 'claude', node.model || '', reason);
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== node.id);
@@ -598,7 +603,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
   }
 
   async function handleL3Idle(proj, masterNode) {
-    if (!proj || !masterNode || proj.deliveryGate !== 'L3' || proj.autoJudgeDone === true) return null;
+    if (!proj || !masterNode || proj.deliveryGate !== 'L3' || proj.autoJudgeDone === true || pausedBy(proj, data.projects)) return null;
     proj.lastAutoJudgeAt = Date.now();
     const live = liveSessionOf(masterNode.machine, masterNode.sessionId);
     const masterLastOutput = [
