@@ -14,6 +14,7 @@ const { createFsServe } = require('./fs-serve');
 const { decodeFsFrame, listLocalLanIps } = require('./fs-wire');
 const { createLanP2P } = require('./lan-p2p');
 const { createNativeArchive } = require('./native-archive');
+const { createModelCatalog } = require('./model-catalog');
 const { createMemorySync } = require('./memory-sync');
 const { createAgentMemoryVerifier } = require('./memory-verify');
 const { createOpenCodeExport } = require('./opencode-export');
@@ -145,6 +146,7 @@ const quotaNotices = createQuotaNotices({ deliver: (n) => petClient.petCall('POS
 const fleet = createFleet({ cfg, log: console.error });
 const agentConfig = createAgentConfig();
 const harness = createHarness();
+const modelCatalog = createModelCatalog({ send: sendJSON, harness, log: console.error });
 const memoryVerifier = createAgentMemoryVerifier({ harness, control: CONTROL });
 
 // ---- Infrastructure collector ----
@@ -314,6 +316,8 @@ setInterval(() => {
   if (cfg.fullArchive !== false) openCodeExport.tick();
   memorySync.tick().catch((e) => console.error('记忆采集失败：' + e.message));
 }, 500).unref();
+// model lists (Codex cache, `agy models`) for the server's pool auto-upgrade; sent only when they change
+setInterval(() => { if (ws) modelCatalog.report().catch(() => {}); }, 10 * 60e3).unref();
 
 // ---- Server WebSocket connection ----
 const FLEET_MSG_TYPES = new Set([
@@ -454,6 +458,7 @@ function onSocketOpen(socket) {
   sessionScanner.resetConnection();
   computeDispatcher.resetConnection();
   nativeArchive.ready();
+  modelCatalog.report(true).catch(() => {});
   memorySync.reset();
   tick(true);
   pushInfra(true);

@@ -476,6 +476,7 @@ function onAgentMessage(m, raw, ws) {
   if (d.t === 'compute-heartbeat' && typeof d.jobId === 'string') { mesh.computeQueue.heartbeat(d.jobId); return; }
   if (d.t === 'compute-done' && typeof d.jobId === 'string') { mesh.onComputeDone(m.name, d); return; }
   if (d.t === 'local-quota' && d.quota && typeof d.quota === 'object') { mesh.onLocalQuota(m.name, d.quota); return; }
+  if (d.t === 'model-catalog' && d.models && typeof d.models === 'object') { mesh.onModelCatalog(m.name, d); return; }
   if ((d.t === 'mcp-req' || d.t === 'mcp-status') && mcpHub.fromAgent(m, d, ws)) return;
   if (d.t === 'result' && typeof d.rid === 'string' && mesh.fromAgentResult(m.name, d)) return;
   if (d.t === 'result' && typeof d.rid === 'string') return finishAction(d.rid, m.name, !!d.ok, str(d.msg, 200), d.mode, typeof d.screen === 'string' ? str(d.screen, 9000) : undefined);

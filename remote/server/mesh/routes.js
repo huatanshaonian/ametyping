@@ -96,7 +96,8 @@ function createMeshRoutes(ctx) {
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/pools') {
-      json(res, 200, { ok: true, pools: modelRouter.getPoolsStatus(), ...modelRouter.getBoostState() });
+      json(res, 200, { ok: true, pools: modelRouter.getPoolsStatus(), ...modelRouter.getBoostState(),
+        modelCatalog: ctx.modelCatalog ? ctx.modelCatalog.view() : null }); // auto-upgrade history + series awaiting a pool
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/skills') {

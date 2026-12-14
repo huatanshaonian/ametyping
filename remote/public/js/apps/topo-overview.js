@@ -168,7 +168,8 @@ export function createTopoOverview({ onFocusNode, onFocusSeq } = {}) {
     if (!proj) { root.replaceChildren(h('div', { class: 'to-empty', text: '未选择项目' })); return; }
     const threads = groupThreads(proj);
     const doneN = threads.filter((g) => g.state === 'done').length;
-    root.replaceChildren(
+    // Native replaceChildren() renders null as the text "null"; the optional sections return null when empty.
+    root.replaceChildren(...[
       renderGoal(),
       renderChips(),
       renderAttention(),
@@ -180,7 +181,8 @@ export function createTopoOverview({ onFocusNode, onFocusSeq } = {}) {
           h('button', { class: 'to-link', type: 'button', text: '只看未完成', onclick: () => { threads.forEach((g) => expanded.set(g.key, g.state !== 'done')); render(); } })) : null),
       threads.length
         ? h('div', { class: 'to-threads' }, threads.map(threadRow))
-        : h('div', { class: 'to-empty', text: '还没有任务。主控用 mesh_task 建任务后，这里按 M0 / M1 … 分组显示。' }));
+        : h('div', { class: 'to-empty', text: '还没有任务。主控用 mesh_task 建任务后，这里按 M0 / M1 … 分组显示。' }),
+    ].filter(Boolean));
   }
 
   return {

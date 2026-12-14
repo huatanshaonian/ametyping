@@ -10,6 +10,7 @@ const { createFederation } = require('./mesh/federation');
 const { repairProject } = require('./mesh-repair');
 const { createRoleStore } = require('./mesh-roles');
 const { createModelRouter } = require('./mesh-model-router');
+const { createModelCatalog } = require('./mesh-model-catalog');
 const { idGen, isSubPath, formatEnvelope } = require('./mesh/helpers');
 const { createMeshStores } = require('./mesh/stores');
 const { createMeshHpc } = require('./mesh/hpc');
@@ -198,6 +199,13 @@ function createMesh({
   });
   ctx.watchdog.start(15000);
 
+  // Pools follow new releases of the series they use; unseen series are asked about (mesh-model-catalog.js).
+  ctx.modelCatalog = createModelCatalog({ dataDir, getModelRouter: () => ctx.modelRouter, getMagpie, getWatchdog: () => ctx.watchdog,
+    notify: typeof notify === 'function' ? (msg) => notify(msg) : null, log: console.log });
+  const catalogTick = () => { try { ctx.modelCatalog.reconcile(); } catch (e) { console.error('模型池自动升级失败：' + e.message); } };
+  const catalogTimer = setInterval(catalogTick, 30 * 60e3);
+  if (catalogTimer.unref) catalogTimer.unref();
+
   Object.assign(ctx, createMeshRoutes(ctx));
 
   return {
@@ -236,6 +244,8 @@ function createMesh({
     listCliUpdates: ctx.listCliUpdates,
     clearCliUpdate: ctx.clearCliUpdate,
     onLocalQuota: ctx.onLocalQuota,
+    onModelCatalog: (machine, d) => ctx.modelCatalog.onAgentCatalog(machine, d),
+    modelCatalog: ctx.modelCatalog,
     listLocalQuotas: ctx.listLocalQuotas,
     onColabStatus: ctx.onColabStatus,
     onSugonStatus: ctx.onSugonStatus,
