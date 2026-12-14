@@ -63,6 +63,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     getMagpie,
     getEgress,
     getVault,
+    vaultRush,
     notify,
     pendingSpawns,
     save,
@@ -307,6 +308,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
             dataDir,
             magpie: typeof getMagpie === 'function' ? getMagpie() : null,
             egress: typeof getEgress === 'function' ? getEgress() : null,
+            rush: typeof vaultRush === 'function' ? vaultRush : null,
           });
           if (target.archived && auto) return { ok: false, skipped: true, msg: '节点已在生成交接摘要期间归档，跳过自动交接' };
         }
@@ -468,7 +470,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
             projectId: proj.id,
             action: 'handoff',
             master: isMaster,
-            brief: brief ? { via: brief.via, provider: brief.provider, model: brief.model, source: brief.source || null, msg: brief.msg || '' } : { via: 'none' },
+            brief: brief ? { via: brief.via, provider: brief.provider, model: brief.model, source: brief.source || null, sync: brief.sync || null, msg: brief.msg || '' } : { via: 'none' },
             fromNode: { id: target.id, alias: target.alias, archived: true, handoffTo: newNode.id, terminalCloseFailed: Boolean(target.terminalCloseFailed) },
             toNode: { id: newNode.id, alias: newNode.alias, machine: newNode.machine, tool: newNode.tool, model: newNode.model, pool: newNode.pool, handoffFrom: target.id },
             transferredTasks,
@@ -499,20 +501,45 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     }
   }
 
+  // A node spawned with an explicit tool/model has no pool; its group is the pool that lists that tool|model
+  // (role default pool first), else a pool that lists the tool at all. '' when no pool contains the tool.
+  function inferPool(node) {
+    let pools = {};
+    try { pools = (modelRouter && typeof modelRouter.getPools === 'function' && modelRouter.getPools()) || {}; } catch {}
+    const h = String(node.tool || 'claude').toLowerCase();
+    const m = String(node.model || '').toLowerCase();
+    const roleDef = roleStore ? roleStore.get(node.role) : null;
+    const pref = (roleDef && roleDef.defaultPool) || '';
+    const names = Object.keys(pools).filter((p) => p !== 'image-gen' && Array.isArray(pools[p]));
+    const order = [...(names.includes(pref) ? [pref] : []), ...names.filter((p) => p !== pref)];
+    const has = (p, exact) => pools[p].some((c) => c && String(c.harness || '').toLowerCase() === h
+      && (!exact || String(c.model || '').toLowerCase() === m));
+    return (m && order.find((p) => has(p, true))) || order.find((p) => has(p, false)) || '';
+  }
+
   async function handleQuotaExhausted(proj, node, reason = 'quota') {
     if (!proj || !node || node.archived) return;
     const prevKey = `${node.tool || 'claude'}|${node.model || ''}`;
     modelRouter.markCooldown(node.tool || 'claude', node.model || '', reason);
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== node.id);
     const masterMention = `${mentionTokenOf(masterNode)} `;
+    const group = node.pool || inferPool(node);
 
-    if (node.pool) {
+    if (group) {
+      const exclude = [prevKey];
+      if (!node.model) {
+        // Unknown model on an exhausted harness: the whole account is the likely limit, so skip every model of it.
+        let list = [];
+        try { list = (modelRouter.getPools() || {})[group] || []; } catch {}
+        const h = String(node.tool || 'claude').toLowerCase();
+        for (const c of list) if (c && String(c.harness || '').toLowerCase() === h) exclude.push(`${c.harness}|${c.model || ''}`);
+      }
       const hr = await handoffNode({
         proj,
         target: node,
-        pool: node.pool,
-        exclude: [prevKey],
-        reason: `额度/限流熔断（${cleanStr(reason, 80)}）`,
+        pool: group,
+        exclude,
+        reason: `额度/限流熔断（${cleanStr(reason, 80)}）${node.pool ? '' : `，同组「${group}」内自动换模型`}`,
         closeTerminal: true,
         auto: true,
       });
@@ -524,20 +551,20 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         kind: 'POOL_EXHAUSTED',
         machine: node.machine,
         nodeId: node.id,
-        summary: `模型池「${node.pool}」内所有候选均已冷却或耗尽`,
-        payload: { pool: node.pool, reason: cleanStr(reason, 120) },
+        summary: `模型池「${group}」内所有候选均已冷却或耗尽`,
+        payload: { pool: group, inferred: !node.pool, reason: cleanStr(reason, 120) },
       });
       await postBoard({
         projectId: proj.id,
         agent: '模型路由',
         kind: 'watchdog',
-        text: `${masterMention}[模型池耗尽] 节点 ${node.alias || node.id} 所属模型池「${node.pool}」内所有候选模型均已冷却或耗尽（原因：${cleanStr(reason, 120)}）。可调用 mesh_review(action="handoff", nodeId="${node.id}", pool="...", boardRefs=[...]) 切换其他模型池接力，或等待额度重置。`,
+        text: `${masterMention}[模型池耗尽] 节点 ${node.alias || node.id} ${node.pool ? '所属' : '所在同组'}模型池「${group}」内所有候选模型均已冷却或耗尽（原因：${cleanStr(reason, 120)}）。可调用 mesh_review(action="handoff", nodeId="${node.id}", pool="...", boardRefs=[...]) 切换其他模型池接力，或等待额度重置。`,
       });
       if (typeof notify === 'function') {
         notify({
           title: '看门狗 · 模型池全部耗尽',
-          body: `${proj.name} / 模型池「${node.pool}」内所有候选均不可用`,
-          tag: `pool-exhausted-${proj.id}-${node.pool}`,
+          body: `${proj.name} / 模型池「${group}」内所有候选均不可用`,
+          tag: `pool-exhausted-${proj.id}-${group}`,
           url: `/#proj=${proj.id}`,
         });
       }
@@ -557,7 +584,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       projectId: proj.id,
       agent: '模型路由',
       kind: 'watchdog',
-      text: `${masterMention}[额度耗尽] 节点 ${node.alias || node.id} (${prevKey}) 触发额度/限流熔断（未绑定模型池）。请调用 mesh_review(action="handoff", nodeId="${node.id}", pool="fast-coder", boardRefs=[...]) 标准化交接给余量充足的新节点继续工作。`,
+      text: `${masterMention}[额度耗尽] 节点 ${node.alias || node.id} (${prevKey}) 触发额度/限流熔断（所用工具不在任何模型池中，无法同组自动换）。请调用 mesh_review(action="handoff", nodeId="${node.id}", pool="fast-coder", boardRefs=[...]) 标准化交接给余量充足的新节点继续工作。`,
     });
     if (typeof notify === 'function') {
       notify({

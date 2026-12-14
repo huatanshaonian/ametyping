@@ -461,8 +461,8 @@ export async function openHandoffDialog(proj, node, { say }) {
         : '启动新会话继承该节点的契约、未完成任务与工作树，原节点归档。继任模型从所选模型池按余量挑选，不会再选原节点当前的模型。' }),
       h('label', { class: 'xnote-lbl', text: '继任模型池：' }), poolSel,
       h('label', { class: 'xnote-lbl', text: '交接补充说明：' }), noteIn,
-      h('label', { class: 'pm-chk', title: '从 NAS vault 读取前任会话原文尾部，用纯 API 模型提炼已完成/进行中/阻塞/下一步；模型不可用时退回规则摘录' },
-        briefChk, '生成前任会话摘要（最多约 40 秒）'),
+      h('label', { class: 'pm-chk', title: '先让前任所在电脑立即重扫并上传会话记录，再从 NAS vault 读取原文尾部，用纯 API 模型提炼已完成/进行中/阻塞/下一步；模型不可用时退回规则摘录' },
+        briefChk, '生成前任会话摘要（通常十几秒；新会话需等入库，最长约 4 分钟）'),
       closeChk ? h('label', { class: 'pm-chk' }, closeChk, '交接后关闭前任终端') : null,
       h('div', { class: 'dlga' },
         h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
@@ -473,7 +473,7 @@ export async function openHandoffDialog(proj, node, { say }) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     done();
-    say(briefChk.checked ? '正在生成前任会话摘要并启动继任会话…' : '正在启动继任会话…');
+    say(briefChk.checked ? '正在让前任电脑上传会话记录、生成摘要并启动继任会话…' : '正在启动继任会话…');
     const r = await mesh.handoffNode(proj.id, node.id, {
       pool: poolSel.value,
       note: noteIn.value.trim(),

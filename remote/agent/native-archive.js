@@ -142,23 +142,50 @@ async function fileHash(file,size) {
 }
 function createNativeArchive({send,home=os.homedir(),enabled=true,scanMs=300000,log=()=>{}}) {
   let sources=[],scanAt=0,index=0,pending=null,current=null,connected=false,busy=false,pauseUntil=0;
-  const sent=new Map();
+  const sent=new Map(),priority=new Set();
   const request=(action,d)=>{const rid=crypto.randomUUID();pending={rid,at:Date.now(),action};send({t:'vault-request',rid,action,...d});};
-  function reset(){pending=null;current=null;connected=false;sent.clear();scanAt=0;}
+  function reset(){pending=null;current=null;connected=false;sent.clear();priority.clear();scanAt=0;}
   function ready(){reset();connected=enabled;}
+  // Starts uploading c when it changed since the last confirmed upload; false when it is already archived or unreadable.
+  async function pick(c){
+    let st;try{st=fs.statSync(c.file);}catch{return false;}
+    const signature=st.size+':'+st.mtimeMs,prevSig=sent.get(c.key);
+    if(prevSig===signature)return false;
+    const prevSize=prevSig?+prevSig.split(':')[0]:-1;
+    const sha256=(prevSize===st.size&&st.size>0)?await fileHash(c.file,st.size):undefined;
+    current={...c,size:st.size,mtime:st.mtimeMs,signature,...(sha256?{sha256}:{probe:true})};request('begin',current);return true;
+  }
+  // Handoff needs the predecessor's transcript now: rescan at once (a new session file is otherwise only found by the
+  // 5-minute rescan), upload those files ahead of the round robin, and report their current sizes so the server can wait.
+  function rush(d){
+    if(typeof d.rid!=='string'||d.rid.length>80)return true;
+    const want=new Set((Array.isArray(d.sessions)?d.sessions:[]).slice(0,8).map(String));
+    const files=[];
+    if(connected){
+      try{sources=catalog(home);scanAt=Date.now();index=0;}catch(e){log('立即重扫失败：'+e.message);}
+      for(const c of sources){
+        if(c.kind!=='native'||!want.has(c.session))continue;
+        let st;try{st=fs.statSync(c.file);}catch{continue;}
+        files.push({key:c.key,session:c.session,size:st.size});priority.add(c.key);
+      }
+    }
+    send({t:'vault-rush-result',rid:d.rid,ok:connected,files});
+    setImmediate(tick);
+    return true;
+  }
   async function tick(){
     if(!connected||busy||Date.now()<pauseUntil)return;busy=true;
     try{
       if(pending){if(Date.now()-pending.at>30000){pending=null;current=null;}return;}
       if(!current){
         if(Date.now()-scanAt>scanMs){sources=catalog(home);scanAt=Date.now();index=0;}
+        for(const key of [...priority]){
+          priority.delete(key);
+          const c=sources.find((s)=>s.key===key);
+          if(c&&await pick(c))return;
+        }
         for(let n=0;n<sources.length;n++){
-          const c=sources[index++%sources.length];let st;try{st=fs.statSync(c.file);}catch{continue;}
-          const signature=st.size+':'+st.mtimeMs,prevSig=sent.get(c.key);
-          if(prevSig===signature)continue;
-          const prevSize=prevSig?+prevSig.split(':')[0]:-1;
-          const sha256=(prevSize===st.size&&st.size>0)?await fileHash(c.file,st.size):undefined;
-          current={...c,size:st.size,mtime:st.mtimeMs,signature,...(sha256?{sha256}:{probe:true})};request('begin',current);return;
+          if(await pick(sources[index++%sources.length]))return;
         }return;
       }
       const c=current;
@@ -178,6 +205,7 @@ function createNativeArchive({send,home=os.homedir(),enabled=true,scanMs=300000,
     }catch(e){log('完整存档读取失败：'+e.message);current=null;pending=null;}finally{busy=false;}
   }
   function handle(d){
+    if(d.t==='vault-rush')return rush(d);
     if(d.t!=='vault-result'||!pending||pending.rid!==d.rid)return false;
     const action=pending.action;pending=null;
     const c=current;if(!c)return true;

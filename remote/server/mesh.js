@@ -27,6 +27,7 @@ function createMesh({
   getMagpie = () => null,
   getEgress = () => null,
   getVault = () => null, // NAS knowledge vault (handoff briefs read the predecessor's native transcript)
+  vaultRush = null, // async (machine, sessions) => [{key,session,size}] | null: agent rescans now and uploads those first
   getTodos = () => [],
   dispatchControl = null, // async (machineName, payload) => { ok, msg }
   onChange = () => {},
@@ -105,6 +106,7 @@ function createMesh({
     getMagpie,
     getEgress,
     getVault,
+    vaultRush,
     getTodos,
     dispatchControl,
     onChange,

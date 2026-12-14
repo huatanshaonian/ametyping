@@ -1,4 +1,5 @@
 'use strict';
+const crypto=require('crypto');
 const {openVault}=require('./database');
 const {createMemory}=require('./memory');
 const {convert}=require('./opencode');
@@ -25,7 +26,27 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     onAutoApplied:outcome=>{if(outcome.autoApplied>0){publishAll();try{memoryGit.syncCommit(memory.list(),`[${outcome.kind||'auto'}] 自动应用 ${outcome.autoApplied} 条记忆`);}catch{}}if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
   // Also notice migrations performed through the same memory module by an administrator on the NAS.
   const timer=setInterval(()=>{try{if(version()!==publishedVersion)publishAll();}catch(e){log('记忆版本检查失败：'+e.message);}},5000);timer.unref();
+  // Ask a machine's archiving agent to rescan now and upload the given sessions first. Resolves to the agent's
+  // [{key,session,size}] list, or null when the machine is offline, has no archiving connection, or runs an agent too
+  // old to answer within timeoutMs.
+  const rushes=new Map();
+  function rush(machine,sessions,{timeoutMs=5000}={}){
+    const ws=[...(machines.get(machine)?.sockets||[])].reverse().find(s=>s.readyState===1&&s.vaultAllowed);
+    if(!ws)return Promise.resolve(null);
+    const rid=crypto.randomUUID();
+    return new Promise(resolve=>{
+      const t=setTimeout(()=>{rushes.delete(rid);resolve(null);},timeoutMs);
+      rushes.set(rid,{machine,resolve:files=>{clearTimeout(t);rushes.delete(rid);resolve(files);}});
+      try{ws.send(JSON.stringify({t:'vault-rush',rid,sessions:(sessions||[]).slice(0,8)}));}catch{clearTimeout(t);rushes.delete(rid);resolve(null);}
+    });
+  }
   function message(machine,d,ws){
+    if(d.t==='vault-rush-result'){
+      const p=typeof d.rid==='string'&&rushes.get(d.rid);
+      if(p&&p.machine===machine)p.resolve(d.ok===false?null:(Array.isArray(d.files)?d.files:[]).slice(0,20)
+        .filter(f=>f&&/^[a-f0-9]{64}$/.test(f.key||'')&&Number.isSafeInteger(f.size)&&f.size>=0).map(f=>({key:f.key,session:String(f.session||'').slice(0,200),size:f.size})));
+      return true;
+    }
     if(d.t==='hello'){
       ws.vaultAllowed=d.vaultVersion===1;ws.memoryCapture=d.memoryVersion===1;ws.memoryAllowed=d.memoryVersion===1&&d.memoryAllowed===true&&control;
       if(ws.memoryAllowed)publish(machine);
@@ -231,6 +252,6 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     mineAndRefreshBrief:({report,date}={})=>mineAndRefreshBrief({memory,report,date,ask}),
     retroMeshProject:({project,boardEntries}={})=>retroMeshProject({memory,project,boardEntries,ask}),
   };
-  return {vault,memory,getEmbed,autoBrief,review,verifier,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,close:()=>{verifier.close();review.close();clearInterval(timer);vault.close();}};
+  return {vault,memory,getEmbed,autoBrief,review,verifier,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,rush,close:()=>{verifier.close();review.close();clearInterval(timer);vault.close();}};
 }
 module.exports={createVaultService};

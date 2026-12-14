@@ -13,6 +13,7 @@ const TAIL_BYTES = 1536 * 1024;
 const OPENCODE_MAX_BYTES = 8 * 1024 * 1024;
 const EXCERPT_BUDGET = 24000;
 const BRIEF_MAX = 2400;
+const SYNC_WAIT_MS = 180000;
 const EDIT_TOOL_RE = /^(?:Edit|MultiEdit|Write|NotebookEdit|apply_patch|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|str_replace\w*|edit|write|patch)$/i;
 
 const BRIEF_SCHEMA = {
@@ -202,6 +203,30 @@ function resolveSpec({ dataDir, magpie }) {
   return model ? { provider: 'magpie', model, raw: model } : null;
 }
 
+// Already-tracked files reach the vault within a second, but a session file created after the agent's last 5-minute
+// rescan is not known yet. Ask the agent to rescan and upload these sessions first, then wait until the vault holds at
+// least the sizes the agent reported. An agent that is offline or too old to answer leaves the vault as it is.
+async function syncVault({ vault, rush, node, waitMs = SYNC_WAIT_MS, pollMs = 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+  if (typeof rush !== 'function' || !vault || typeof vault.latest !== 'function') return { rushed: false };
+  let files = null;
+  try { files = await rush(node.machine, sessionCandidates(node.sessionId, node.tool)); } catch {}
+  if (!Array.isArray(files)) return { rushed: false, msg: `${node.machine} 的 agent 未响应立即重扫（离线或版本较旧），按 vault 现有内容生成` };
+  if (!files.length) return { rushed: true, files: 0, msg: `${node.machine} 上没有找到前任会话的本地记录文件` };
+  const t0 = now();
+  for (;;) {
+    const behind = files.filter((f) => {
+      const s = vault.latest(node.machine, f.key);
+      return !s || s.bytes < f.size;
+    });
+    const waitedMs = now() - t0;
+    if (!behind.length) return { rushed: true, files: files.length, caughtUp: true, waitedMs };
+    if (waitedMs >= waitMs) {
+      return { rushed: true, files: files.length, caughtUp: false, waitedMs, msg: `等待 ${Math.round(waitedMs / 1000)} 秒后 vault 仍未收全前任会话（${behind.length} 个文件），按已入库部分生成` };
+    }
+    await sleep(pollMs);
+  }
+}
+
 function sourcePointer(src, relayMachine) {
   const where = src.machine === relayMachine ? `本机文件 ${src.path}` : `机器 ${src.machine} 上的 ${src.path}（不在你的机器上）`;
   return `- 前任原生会话记录：${where}（${src.provider}，${fmtSize(src.size || src.bytes)}）。需要细节时用 tail / grep 按需查阅，不要整份读入。`;
@@ -216,22 +241,27 @@ async function buildHandoffBrief({
   egress = null,
   timeoutMs = 40000,
   callPure = callPureSpec,
+  rush = null,
+  syncOpts = {},
 } = {}) {
   const empty = { ok: false, via: 'none', summary: '', pointer: '', files: [], provider: '', model: '' };
   if (!node || !node.sessionId || !node.machine) return { ...empty, msg: '前任节点没有绑定会话' };
+  const sync = await syncVault({ vault, rush, node, ...syncOpts });
+  empty.sync = sync;
+  const note = (msg) => [sync.msg, msg].filter(Boolean).join('；');
   let src = null;
   let events = [];
   try {
     src = findVaultSource(vault, { machine: node.machine, sessionId: node.sessionId, tool: node.tool });
     if (src) events = readTailEvents(vault, src);
   } catch (e) {
-    return { ...empty, msg: `读取 vault 会话失败：${e.message}` };
+    return { ...empty, msg: note(`读取 vault 会话失败：${e.message}`) };
   }
-  if (!src) return { ...empty, msg: 'vault 中没有找到前任会话的原生记录' };
+  if (!src) return { ...empty, msg: note('vault 中没有找到前任会话的原生记录') };
   const pointer = sourcePointer(src, relayMachine || node.machine);
   const files = editedFiles(events);
   const base = { ...empty, pointer, files, source: { machine: src.machine, key: src.key, provider: src.provider, path: src.path, bytes: src.bytes } };
-  if (!events.length) return { ...base, msg: '前任会话记录中没有可识别的事件' };
+  if (!events.length) return { ...base, msg: note('前任会话记录中没有可识别的事件') };
 
   const spec = resolveSpec({ dataDir, magpie });
   if (spec) {
@@ -239,13 +269,13 @@ async function buildHandoffBrief({
       const prompt = buildSummaryPrompt({ node, excerpt: formatExcerpt(events), files });
       const r = await callPure({ spec, dataDir, prompt, schema: BRIEF_SCHEMA, egress, magpie, timeoutMs });
       const summary = r && r.data && typeof r.data === 'object' ? formatBrief(r.data, `${r.provider}·${r.model}`) : '';
-      if (summary) return { ...base, ok: true, via: 'llm', summary, provider: r.provider, model: r.model };
+      if (summary) return { ...base, ok: true, via: 'llm', summary, provider: r.provider, model: r.model, msg: note('') };
     } catch (e) {
       base.msg = `摘要模型调用失败，改用规则摘录：${clip(e.message, 120)}`;
     }
   }
   const summary = ruleBrief(events, files);
-  return { ...base, ok: Boolean(summary), via: summary ? 'rule' : 'none', summary };
+  return { ...base, ok: Boolean(summary), via: summary ? 'rule' : 'none', summary, msg: note(base.msg) };
 }
 
 module.exports = {
@@ -256,5 +286,6 @@ module.exports = {
   readTailEvents,
   editedFiles,
   formatExcerpt,
+  syncVault,
   buildHandoffBrief,
 };
