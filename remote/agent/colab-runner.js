@@ -20,6 +20,10 @@ const MAX_ACQUIRE_WAIT_SEC = 180;
 const MAX_ACQUIRE_RETRIES = 30;
 const COLAB_NEW_TIMEOUT_MS = 150000;
 const COLAB_CLI_REQUEST_TIMEOUT_SEC = '120';
+const DEFAULT_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_CHUNK_BYTES = 10 * 1024 * 1024;
+const TRANSFER_MAX_RETRIES = 3;
+const TRANSFER_RETRY_DELAY_MS = 3000;
 
 function cleanStr(v, max = 300) {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -246,21 +250,43 @@ function normalizeRemotePath(remotePath) {
 function buildExecWrapperScript({
   command,
   nonce,
+  chunkedUploads = [],
   dirUploads = [],
   downloadPath = '',
+  downloadChunkBytes = DEFAULT_DOWNLOAD_CHUNK_BYTES,
 }) {
   const exitPrefix = `__AME_COLAB_EXIT_${nonce}=`;
   const dlFilePrefix = `__AME_COLAB_DL_FILE_${nonce}=`;
   const dlArchivePrefix = `__AME_COLAB_DL_ARCHIVE_${nonce}=`;
+  const dlPartsPrefix = `__AME_COLAB_DL_PARTS_${nonce}=`;
   const dlMissingPrefix = `__AME_COLAB_DL_MISSING_${nonce}=`;
   const dlNorm = downloadPath ? normalizeRemotePath(downloadPath) : '';
   const dlArchivePath = `/content/_ame_dl_${nonce}.tar.gz`;
+  const dlChunkLimit = Number.isFinite(Number(downloadChunkBytes)) && Number(downloadChunkBytes) > 0
+    ? Math.trunc(Number(downloadChunkBytes))
+    : DEFAULT_DOWNLOAD_CHUNK_BYTES;
 
   const lines = [
-    'import os, sys, tarfile, subprocess, traceback',
+    'import json, os, sys, tarfile, subprocess, traceback',
     'os.makedirs("/content", exist_ok=True)',
     'os.chdir("/content")',
   ];
+
+  if (Array.isArray(chunkedUploads) && chunkedUploads.length) {
+    lines.push(`_ame_chunked_uploads = ${JSON.stringify(chunkedUploads)}`);
+    lines.push('for _cu in _ame_chunked_uploads:');
+    lines.push('    _target = _cu["remotePath"]');
+    lines.push('    os.makedirs(os.path.dirname(_target) or "/content", exist_ok=True)');
+    lines.push('    with open(_target, "wb") as _out:');
+    lines.push('        for _part in _cu["parts"]:');
+    lines.push('            with open(_part, "rb") as _inp:');
+    lines.push('                while True:');
+    lines.push('                    _buf = _inp.read(1048576)');
+    lines.push('                    if not _buf: break');
+    lines.push('                    _out.write(_buf)');
+    lines.push('            try: os.remove(_part)');
+    lines.push('            except OSError: pass');
+  }
 
   if (Array.isArray(dirUploads) && dirUploads.length) {
     lines.push(`_ame_dir_uploads = ${JSON.stringify(dirUploads)}`);
@@ -298,16 +324,40 @@ function buildExecWrapperScript({
   if (dlNorm) {
     lines.push('if _ame_rc == 0:');
     lines.push(`    _ame_dl = ${JSON.stringify(dlNorm)}.rstrip("/") or "/content"`);
+    lines.push(`    _ame_chunk_limit = ${dlChunkLimit}`);
+    lines.push('    _ame_src = ""');
+    lines.push('    _ame_is_arc = False');
     lines.push('    if os.path.isdir(_ame_dl):');
-    lines.push(`        _ame_out_arc = ${JSON.stringify(dlArchivePath)}`);
-    lines.push('        with tarfile.open(_ame_out_arc, "w:gz") as _tf:');
+    lines.push(`        _ame_src = ${JSON.stringify(dlArchivePath)}`);
+    lines.push('        _ame_is_arc = True');
+    lines.push('        with tarfile.open(_ame_src, "w:gz") as _tf:');
     lines.push('            for _entry in os.listdir(_ame_dl):');
     lines.push('                _tf.add(os.path.join(_ame_dl, _entry), arcname=_entry)');
-    lines.push(`        print(${JSON.stringify(dlArchivePrefix)} + _ame_out_arc, flush=True)`);
     lines.push('    elif os.path.isfile(_ame_dl):');
-    lines.push(`        print(${JSON.stringify(dlFilePrefix)} + _ame_dl, flush=True)`);
+    lines.push('        _ame_src = _ame_dl');
     lines.push('    else:');
     lines.push(`        print(${JSON.stringify(dlMissingPrefix)} + _ame_dl, flush=True)`);
+    lines.push('    if _ame_src:');
+    lines.push('        _ame_sz = os.path.getsize(_ame_src)');
+    lines.push('        if _ame_sz > _ame_chunk_limit:');
+    lines.push('            _ame_parts = []');
+    lines.push('            with open(_ame_src, "rb") as _rf:');
+    lines.push('                _pidx = 0');
+    lines.push('                while True:');
+    lines.push('                    _chunk = _rf.read(_ame_chunk_limit)');
+    lines.push('                    if not _chunk: break');
+    lines.push(`                    _ppath = f"/content/_ame_dl_${nonce}.part{_pidx:03d}"`);
+    lines.push('                    with open(_ppath, "wb") as _wf: _wf.write(_chunk)');
+    lines.push('                    _ame_parts.append(_ppath)');
+    lines.push('                    _pidx += 1');
+    lines.push('            if _ame_is_arc:');
+    lines.push('                try: os.remove(_ame_src)');
+    lines.push('                except OSError: pass');
+    lines.push(`            print(${JSON.stringify(dlPartsPrefix)} + json.dumps({"parts": _ame_parts, "isArchive": _ame_is_arc, "fileName": os.path.basename(_ame_src), "totalBytes": _ame_sz}), flush=True)`);
+    lines.push('        elif _ame_is_arc:');
+    lines.push(`            print(${JSON.stringify(dlArchivePrefix)} + _ame_src, flush=True)`);
+    lines.push('        else:');
+    lines.push(`            print(${JSON.stringify(dlFilePrefix)} + _ame_src, flush=True)`);
   }
 
   lines.push(`print(${JSON.stringify(exitPrefix)} + str(_ame_rc), flush=True)`);
@@ -326,11 +376,22 @@ function parseExecMarkers(stdout, nonce) {
   }
   const fileMatch = new RegExp(`__AME_COLAB_DL_FILE_${esc}=([^\\r\\n]+)`).exec(text);
   const archiveMatch = new RegExp(`__AME_COLAB_DL_ARCHIVE_${esc}=([^\\r\\n]+)`).exec(text);
+  const partsMatch = new RegExp(`__AME_COLAB_DL_PARTS_${esc}=([^\\r\\n]+)`).exec(text);
   const missingMatch = new RegExp(`__AME_COLAB_DL_MISSING_${esc}=([^\\r\\n]+)`).exec(text);
+  let downloadParts = null;
+  if (partsMatch) {
+    try {
+      const parsed = JSON.parse(partsMatch[1].trim());
+      if (parsed && Array.isArray(parsed.parts) && parsed.parts.length) {
+        downloadParts = parsed;
+      }
+    } catch {}
+  }
   return {
     exitCode,
     downloadFile: fileMatch ? fileMatch[1].trim() : '',
     downloadArchive: archiveMatch ? archiveMatch[1].trim() : '',
+    downloadParts,
     downloadMissing: missingMatch ? missingMatch[1].trim() : '',
   };
 }
@@ -424,7 +485,44 @@ function defaultExecFn(bin, args, opts = {}) {
 }
 
 function isTransientNetError(text) {
-  return /connection\s+aborted|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|bad\s+gateway|502|503|504/i.test(String(text || ''));
+  return /408\s+client\s+error|request\s+timeout|connection\s+aborted|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|bad\s+gateway|502|503|504/i.test(String(text || ''));
+}
+
+function splitFileToTempChunks(filePath, chunkBytes, prefix) {
+  const stat = fs.statSync(filePath);
+  const fd = fs.openSync(filePath, 'r');
+  const parts = [];
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(chunkBytes, stat.size));
+    let offset = 0;
+    let idx = 0;
+    while (offset < stat.size) {
+      const toRead = Math.min(chunkBytes, stat.size - offset);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0) break;
+      const partPath = path.join(os.tmpdir(), `${prefix}-${String(idx).padStart(3, '0')}.part`);
+      fs.writeFileSync(partPath, buf.subarray(0, bytesRead));
+      parts.push(partPath);
+      offset += bytesRead;
+      idx++;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return parts;
+}
+
+function concatFilesToTarget(partPaths, targetPath) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const outFd = fs.openSync(targetPath, 'w');
+  try {
+    for (const p of partPaths) {
+      const data = fs.readFileSync(p);
+      fs.writeSync(outFd, data, 0, data.length);
+    }
+  } finally {
+    fs.closeSync(outFd);
+  }
 }
 
 async function probeColabUsage(execFn = null, opts = {}) {
@@ -560,6 +658,8 @@ async function runColabJob({
   uploadPaths = [],
   downloadPath = '',
   outputDir = '',
+  uploadChunkBytes = DEFAULT_UPLOAD_CHUNK_BYTES,
+  downloadChunkBytes = DEFAULT_DOWNLOAD_CHUNK_BYTES,
   maxDurationMin = DEFAULT_MAX_DURATION_MIN,
   minBalanceCcu = DEFAULT_MIN_BALANCE_CCU,
   onHeartbeat = null,
@@ -792,6 +892,7 @@ async function runColabJob({
       if (trimmed.includes(`__AME_COLAB_EXIT_${runNonce}=`)
         || trimmed.includes(`__AME_COLAB_DL_FILE_${runNonce}=`)
         || trimmed.includes(`__AME_COLAB_DL_ARCHIVE_${runNonce}=`)
+        || trimmed.includes(`__AME_COLAB_DL_PARTS_${runNonce}=`)
         || trimmed.includes(`__AME_COLAB_DL_MISSING_${runNonce}=`)) {
         continue;
       }
@@ -861,14 +962,40 @@ async function runColabJob({
     execController.abort();
   }, maxDurationMs);
 
+  const runTransferWithRetry = async (args, label) => {
+    let lastRes = null;
+    for (let attempt = 1; attempt <= TRANSFER_MAX_RETRIES; attempt++) {
+      if (execController.signal.aborted) break;
+      const res = await runLogged(args);
+      const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+      lastRes = res;
+      if (code === 0) return res;
+      const errTxt = stripUpdateBanner((res && (res.stderr || res.stdout)) || '');
+      if (attempt < TRANSFER_MAX_RETRIES && isTransientNetError(errTxt)) {
+        pushLines(`[colab-runner] ${label} 第 ${attempt}/${TRANSFER_MAX_RETRIES} 次遇瞬态超时/断连，${TRANSFER_RETRY_DELAY_MS / 1000}s 后重试`);
+        await doSleep(TRANSFER_RETRY_DELAY_MS, execController.signal);
+        continue;
+      }
+      return res;
+    }
+    return lastRes;
+  };
+
   try {
     const sessArgs = sessionFlagArgs(sessionId);
+    const upChunkSize = Number.isFinite(Number(uploadChunkBytes)) && Number(uploadChunkBytes) > 0
+      ? Math.trunc(Number(uploadChunkBytes))
+      : DEFAULT_UPLOAD_CHUNK_BYTES;
+    const dlChunkSize = Number.isFinite(Number(downloadChunkBytes)) && Number(downloadChunkBytes) > 0
+      ? Math.trunc(Number(downloadChunkBytes))
+      : DEFAULT_DOWNLOAD_CHUNK_BYTES;
 
-    // 3a) Optional uploads (supports single file, local:remote, and auto-tarred directories)
+    // 3a) Optional uploads (supports single file, local:remote, auto-tarred dirs, and chunked large uploads)
     const rawUploads = Array.isArray(uploadPaths)
       ? uploadPaths
       : (typeof uploadPaths === 'string' && uploadPaths.trim() ? [uploadPaths.trim()] : []);
     const dirUploads = [];
+    const chunkedUploads = [];
 
     for (let i = 0; i < rawUploads.length; i++) {
       if (execController.signal.aborted) break;
@@ -897,27 +1024,61 @@ async function runColabJob({
         });
       }
 
-      const upRes = await runLogged(['upload', ...sessArgs, uploadLocal, uploadRemote]);
-      const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
-      if (upCode !== 0) {
-        exitCode = upCode;
-        errMsg = `上传文件失败 (${spec.localPath} -> ${uploadRemote})：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
-        throw new Error(errMsg);
+      let fileSize = 0;
+      try {
+        if (fs.existsSync(uploadLocal) && fs.statSync(uploadLocal).isFile()) {
+          fileSize = fs.statSync(uploadLocal).size;
+        }
+      } catch {}
+
+      if (fileSize > upChunkSize) {
+        const localParts = splitFileToTempChunks(uploadLocal, upChunkSize, `ame-colab-upchunk-${runNonce}-${i}`);
+        localTempFiles.push(...localParts);
+        const remoteParts = [];
+        for (let p = 0; p < localParts.length; p++) {
+          if (execController.signal.aborted) break;
+          const remotePart = `/content/_ame_upchunk_${runNonce}_${i}_${String(p).padStart(3, '0')}.part`;
+          remoteParts.push(remotePart);
+          const upRes = await runTransferWithRetry(
+            ['upload', ...sessArgs, localParts[p], remotePart],
+            `上传分块 ${p + 1}/${localParts.length} (${path.basename(spec.localPath)})`
+          );
+          const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
+          if (upCode !== 0) {
+            exitCode = upCode;
+            errMsg = `上传文件分块失败 (${spec.localPath} [${p + 1}/${localParts.length}])：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
+            throw new Error(errMsg);
+          }
+        }
+        chunkedUploads.push({ remotePath: uploadRemote, parts: remoteParts });
+      } else {
+        const upRes = await runTransferWithRetry(
+          ['upload', ...sessArgs, uploadLocal, uploadRemote],
+          `上传文件 (${path.basename(spec.localPath)})`
+        );
+        const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
+        if (upCode !== 0) {
+          exitCode = upCode;
+          errMsg = `上传文件失败 (${spec.localPath} -> ${uploadRemote})：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
+          throw new Error(errMsg);
+        }
       }
     }
 
     // 3b) Remote command execution via Python wrapper (`colab exec --timeout 0 -f <wrapper.py>`)
     const dlRemote = cleanStr(downloadPath, 300);
     const dlLocal = cleanStr(outputDir, 500);
-    let execMarkers = { exitCode: null, downloadFile: '', downloadArchive: '', downloadMissing: '' };
+    let execMarkers = { exitCode: null, downloadFile: '', downloadArchive: '', downloadParts: null, downloadMissing: '' };
 
     if (!execController.signal.aborted) {
       const wrapperPath = path.join(os.tmpdir(), `ame-colab-exec-${runNonce}.py`);
       const wrapperCode = buildExecWrapperScript({
         command: cmdStr,
         nonce: runNonce,
+        chunkedUploads,
         dirUploads,
         downloadPath: dlRemote && dlLocal ? dlRemote : '',
+        downloadChunkBytes: dlChunkSize,
       });
       fs.writeFileSync(wrapperPath, wrapperCode, 'utf8');
       localTempFiles.push(wrapperPath);
@@ -943,12 +1104,63 @@ async function runColabJob({
       }
     }
 
-    // 3c) Optional artifact download (supports both single file and auto-tarred directory)
+    // 3c) Optional artifact download (supports single file, auto-tarred directory, and chunked large downloads)
     if (ok && !execController.signal.aborted && dlRemote && dlLocal) {
       if (execMarkers.downloadMissing) {
         ok = false;
         exitCode = 1;
         errMsg = `远端产物不存在：${execMarkers.downloadMissing}`;
+      } else if (execMarkers.downloadParts) {
+        const { parts, isArchive, fileName } = execMarkers.downloadParts;
+        const looksLikeDirOut = dlLocal.endsWith('/') || dlLocal.endsWith('\\')
+          || (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory())
+          || !path.extname(dlLocal)
+          || isArchive;
+        let localFileTarget = dlLocal;
+        if (isArchive) {
+          fs.mkdirSync(dlLocal, { recursive: true });
+          localFileTarget = path.join(dlLocal, `_ame_dl_${runNonce}.tar.gz`);
+          localTempFiles.push(localFileTarget);
+        } else if (looksLikeDirOut) {
+          fs.mkdirSync(dlLocal, { recursive: true });
+          localFileTarget = path.join(dlLocal, fileName || path.basename(normalizeRemotePath(dlRemote)) || 'artifact.bin');
+        } else {
+          fs.mkdirSync(path.dirname(dlLocal), { recursive: true });
+        }
+
+        const localPartFiles = [];
+        for (let p = 0; p < parts.length; p++) {
+          if (execController.signal.aborted) break;
+          const partLocal = path.join(os.tmpdir(), `ame-colab-dlchunk-${runNonce}-${String(p).padStart(3, '0')}.part`);
+          localTempFiles.push(partLocal);
+          localPartFiles.push(partLocal);
+          const dlRes = await runTransferWithRetry(
+            ['download', ...sessArgs, parts[p], partLocal],
+            `下载产物分块 ${p + 1}/${parts.length}`
+          );
+          const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
+          if (dlCode !== 0) {
+            ok = false;
+            exitCode = dlCode;
+            errMsg = `下载产物分块失败 (${parts[p]} [${p + 1}/${parts.length}])：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`;
+            break;
+          }
+        }
+
+        if (ok && !execController.signal.aborted) {
+          try {
+            if (localPartFiles.every((f) => fs.existsSync(f))) {
+              concatFilesToTarget(localPartFiles, localFileTarget);
+              if (isArchive) {
+                tarExtractArchive(localFileTarget, dlLocal);
+              }
+            }
+          } catch (e) {
+            ok = false;
+            exitCode = 1;
+            errMsg = `合并或解压分块产物失败 (${localFileTarget})：${cleanStr((e && e.message) || 'concat/extract error', 180)}`;
+          }
+        }
       } else {
         const isArchive = Boolean(execMarkers.downloadArchive);
         const remoteTarget = isArchive
@@ -971,7 +1183,10 @@ async function runColabJob({
           fs.mkdirSync(path.dirname(dlLocal), { recursive: true });
         }
 
-        const dlRes = await runLogged(['download', ...sessArgs, remoteTarget, localFileTarget]);
+        const dlRes = await runTransferWithRetry(
+          ['download', ...sessArgs, remoteTarget, localFileTarget],
+          `下载产物 (${path.basename(remoteTarget)})`
+        );
         const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
         if (dlCode !== 0) {
           ok = false;

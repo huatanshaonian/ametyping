@@ -477,6 +477,79 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     assert.equal(markers.exitCode, 0);
     assert.equal(markers.downloadArchive, '/content/_ame_dl_abc123.tar.gz');
   });
+
+  it('splits large uploads into chunks with 408 retry and reassembles chunked downloads', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-chunk-'));
+    try {
+      const srcFile = path.join(tmpDir, 'big.bin');
+      const outDir = path.join(tmpDir, 'out');
+      const payload = Buffer.from('A'.repeat(1000) + 'B'.repeat(1000) + 'C'.repeat(500));
+      fs.writeFileSync(srcFile, payload);
+
+      const uploadedChunks = [];
+      let failOnce408 = true;
+      let wrapperCode = '';
+      const nonce = 'chk001';
+
+      const mockExec = async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        if (args[0] === 'upload') {
+          if (failOnce408) {
+            failOnce408 = false;
+            return { ok: false, code: 1, stdout: '', stderr: '[colab] Upload failed: 408 Client Error: Request Timeout' };
+          }
+          uploadedChunks.push({ local: args[3], remote: args[4], size: fs.statSync(args[3]).size });
+          return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+        }
+        if (args[0] === 'exec') {
+          wrapperCode = fs.readFileSync(args[args.indexOf('-f') + 1], 'utf8');
+          const partsMeta = JSON.stringify({
+            parts: ['/content/_ame_dl_chk001.part000', '/content/_ame_dl_chk001.part001'],
+            isArchive: false,
+            fileName: 'result.bin',
+            totalBytes: 12,
+          });
+          return {
+            ok: true,
+            code: 0,
+            stdout: `ok\n__AME_COLAB_DL_PARTS_${nonce}=${partsMeta}\n__AME_COLAB_EXIT_${nonce}=0\n`,
+            stderr: '',
+          };
+        }
+        if (args[0] === 'download') {
+          const remote = args[3];
+          const local = args[4];
+          fs.writeFileSync(local, remote.endsWith('000') ? 'HELLO_' : 'WORLD!');
+          return { ok: true, code: 0, stdout: 'downloaded\n', stderr: '' };
+        }
+        if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      };
+
+      const res = await runColabJob({
+        jobId: 'qjob_chunk',
+        gpu: 'L4',
+        command: 'echo ok',
+        uploadPaths: [srcFile],
+        downloadPath: '/content/result.bin',
+        outputDir: outDir,
+        uploadChunkBytes: 1000,
+        downloadChunkBytes: 6,
+        nonce,
+        sleepFn: async () => {},
+        execFn: mockExec,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(uploadedChunks.length, 3);
+      assert.deepEqual(uploadedChunks.map((c) => c.size), [1000, 1000, 500]);
+      assert.ok(wrapperCode.includes('_ame_chunked_uploads'));
+      assert.equal(fs.readFileSync(path.join(outDir, 'result.bin'), 'utf8'), 'HELLO_WORLD!');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('mesh-compute-queue Colab provider integration', () => {
