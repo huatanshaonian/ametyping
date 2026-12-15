@@ -55,7 +55,7 @@
   let lastShapeAt = 0;
   let dragState = null; // { pointerId, startX, startY, moved, isTouch, isResize }
   let fakeHour = null;
-  let lastBreakNagAt = Date.now();
+  let lastBreakNagAt = Date.now(), focusUntil = 0;
   let lastFrameAt = performance.now();
   // Radial hypnosis reveal transition when ringing the handbell (1:1 <-> 16:9)
   let stageReveal = null; // { dir: 'in'|'out', t0, dur, finishSent }
@@ -223,11 +223,26 @@
     const now = Date.now();
     if (ph === 'menu-outside') { props.closeMenu(); return true; }
     if (ph === 'key-outside') { props.closeKeyShelf(); return true; }
+    if (ph === 'spell-outside') { props.closeSpellFan(); return true; }
+    if (ph.startsWith('spell:')) {
+      const sp = props.castSpell(ph.slice(6));
+      if (sp && window.PetBarDecor) {
+        window.PetBarDecor.executeSpell(sp.id, {
+          now, sm, props, bgm, cfg, petApi: window.pet,
+          getFocusUntil: () => focusUntil, setFocusUntil: (v) => { focusUntil = v; }, resetBreakNag: (t) => { lastBreakNagAt = t; },
+        });
+      }
+      applyAudio('click');
+      return true;
+    }
     if (ph.startsWith('drink:')) {
       const id = ph.slice(6);
       props.closeMenu();
       props.setBottle(id);
       const r = sm.feedDrink(id, now);
+      if (r.drinkEffect === 'rest-reset' || r.drinkEffect === 'force-break') lastBreakNagAt = now;
+      else if (r.drinkEffect === 'relax' && bgm) bgm.playGroup('bar', { onlyIfPlaying: true });
+      else if (r.drinkEffect === 'sprint') { const { w, h } = logicalSize(); fx.spawnCelebrate(w, h); if (bgm && r.drunk >= 60) bgm.playGroup('battle', { onlyIfPlaying: true }); }
       applyAudio(r.audioEvent, { syncVoice: !!r.syncVoice, now });
       return true;
     }
@@ -291,9 +306,9 @@
       return true;
     }
     if (ph === 'deck') {
-      const card = props.drawRandomTarot();
-      sm.showBubble(`抽到一张牌：${card.line}`, now, 3600);
-      applyAudio('trick', { syncVoice: false, now });
+      if (props.isSpellFanOpen && props.isSpellFanOpen()) props.closeSpellFan();
+      else if (props.openSpellFan) props.openSpellFan();
+      applyAudio('click');
       return true;
     }
     return false;
@@ -454,31 +469,12 @@
   }
 
   // Crawl state for standby_c_01 (game's CurveVector_FamAnim_Idle_C_01: glides along the bar tabletop)
-  let crawlStartedAt = 0;
-  let lastAnimForCrawl = '';
-
-  function computeHeadCrawl(w, h, barMode, tNow) {
-    const elapsed = Math.max(0, (tNow - crawlStartedAt) / 1000);
-    // Subtle bobbing step rhythm matching the 6-frame head wobble
-    const bobY = -Math.abs(Math.sin(elapsed * 8.5)) * 2.5;
-    if (barMode === 'full') {
-      // Faithful to CurveVector_FamAnim_Idle_C_01 (+200 -> -200 loop): glides right-to-left across the bar
-      const period = 14.0;
-      const p = (elapsed % period) / period;
-      const span = w * 0.62;
-      return { offsetX: span * (1 - 2 * p), offsetY: bobY, flipX: false };
-    }
-    // In 1:1 transparent mode (no side walls), patrol smoothly back and forth along the bar counter
-    const halfPeriod = 7.0;
-    const cycle = elapsed % (halfPeriod * 2);
-    const goingLeft = cycle < halfPeriod;
-    const u = goingLeft ? (cycle / halfPeriod) : ((cycle - halfPeriod) / halfPeriod);
-    // Smooth turn easing near counter ends
-    const eased = 0.5 - 0.5 * Math.cos(u * Math.PI);
-    const limit = w * 0.25;
-    const offsetX = goingLeft ? (limit - 2 * limit * eased) : (-limit + 2 * limit * eased);
-    return { offsetX, offsetY: bobY, flipX: !goingLeft };
-  }
+  let crawlStartedAt = 0, lastAnimForCrawl = '';
+  const computeHeadCrawl = (w, _h, barMode, tNow) => (
+    window.PetBarDecor && window.PetBarDecor.computeHeadCrawl
+      ? window.PetBarDecor.computeHeadCrawl(w, barMode, Math.max(0, (tNow - crawlStartedAt) / 1000))
+      : { offsetX: 0, offsetY: 0, flipX: false }
+  );
 
   function renderOnce(tNow) {
     const dt = Math.min(0.05, Math.max(0.001, (tNow - lastFrameAt) / 1000));
@@ -486,9 +482,17 @@
     const nowWall = Date.now();
     const tSec = tNow / 1000;
 
-    if (cfg.breakNag !== false && sm.state.host === 'idle' && nowWall - lastBreakNagAt > 55 * 60 * 1000) {
+    if (focusUntil > 0 && nowWall >= focusUntil) {
+      focusUntil = 0; lastBreakNagAt = nowWall;
+      sm.showBubble('25 分钟静谧结界结束！干得漂亮，起身活动一下吧♪', nowWall, 5200);
+      applyAudio('cheers', { syncVoice: false, now: nowWall });
+    } else if (focusUntil === 0 && cfg.breakNag !== false && sm.state.host === 'idle' && nowWall - lastBreakNagAt > 55 * 60 * 1000) {
       lastBreakNagAt = nowWall;
       sm.state.bubble = { text: '坐好久啦，亲爱的，喝口水伸个懒腰吧♪', until: nowWall + 5000 };
+    }
+    if (propHover && propHover.startsWith('spell:') && window.PetBarDecor) {
+      const sp = window.PetBarDecor.SPELL_CARDS.find((c) => c.id === propHover.slice(6));
+      if (sp) sm.showBubble(sp.desc, nowWall, 900);
     }
 
     const tickRes = sm.tick(nowWall, fakeHour);
@@ -594,6 +598,7 @@
       const pr = props.draw(ctx, w, h, bm, visual, tSec, propHover, {
         muted: audio.isMuted(),
         bgmPlaying: bgm ? bgm.isPlaying() : false,
+        focusRemainSec: focusUntil > nowWall ? (focusUntil - nowWall) / 1000 : 0,
         alwaysOnTop: cfg.alwaysOnTop !== false,
         barMode,
         reveal: revealSpec,

@@ -30,6 +30,9 @@
     let keyShelfOpen = false;
     let keyShelfOpenedAt = 0;
     let keyShelfRects = [];
+    let spellFanOpen = false;
+    let spellFanOpenedAt = 0;
+    let spellFanRects = [];
     let activeKey = 'key_silver';
     let bottleId = 'bottle_lucifabsinthe';
     let bellRingAt = 0; // timestamp of last handbell ring animation
@@ -618,9 +621,12 @@
             });
             const cbRel = stage().ui && stage().ui.cardBack;
             const cbImg = cbRel && img(cbRel);
-            const deckX = cx - h * 0.64;
-            const deckY = h - m.counterH * 0.24;
-            const resDeck = dMod.drawCardDeck(ctx, cbImg, drawnCard, item, deckX, deckY, h * 0.072, hover === 'deck', tNow);
+            const deckX = cx - h * 0.61;
+            const deckY = m.surfaceY + m.counterH * 0.16;
+            const resDeck = dMod.drawCardDeck(ctx, cbImg, drawnCard, item, deckX, deckY, h * 0.082, hover === 'deck', tNow, {
+              focusRemainSec: opts.focusRemainSec || 0,
+              fanOpen: spellFanOpen,
+            });
             rects.deck = resDeck.rect;
             drawnCard = resDeck.drawnCard;
           }
@@ -675,6 +681,11 @@
         if (menuOpen) {
           drawMenu(ctx, w, h, m, hover);
         }
+        if (spellFanOpen && isFullWide && dMod && dMod.drawSpellFan) {
+          spellFanRects = dMod.drawSpellFan(ctx, item, cx - h * 0.61, m.surfaceY + m.counterH * 0.16, h * 0.082, spellFanOpenedAt, hover, tNow);
+        } else {
+          spellFanRects = [];
+        }
         const gripRightX = isFullWide ? w : Math.min(w, Math.round(cx + h * 0.5));
         drawGrip(ctx, gripRightX, h, hover === 'grip', pointerNearGrip);
         return { coinLanded: coinResult };
@@ -692,6 +703,10 @@
       if (keyShelfOpen) {
         const i = keyShelfRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         return i >= 0 ? `keypick:${keyShelfRects[i].id}` : 'key-outside';
+      }
+      if (spellFanOpen) {
+        const i = spellFanRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+        return i >= 0 ? `spell:${spellFanRects[i].id}` : 'spell-outside';
       }
       const order = ['grip', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone'];
       for (const k of order) {
@@ -716,47 +731,29 @@
       bellRingAt = 0;
     }
 
-    function openKeyShelf() {
-      menuOpen = false;
-      keyShelfOpen = true;
-      keyShelfOpenedAt = performance.now();
+    function castSpell(spellId) {
+      const list = decor() ? decor().SPELL_CARDS : [];
+      const found = list.find((s) => s.id === spellId) || list[0];
+      spellFanOpen = false;
+      if (!found) return null;
+      drawnCard = { id: found.item, t0: performance.now() };
+      return found;
     }
 
-    function closeKeyShelf() {
-      keyShelfOpen = false;
-    }
+    function openSpellFan() { menuOpen = false; keyShelfOpen = false; spellFanOpen = true; spellFanOpenedAt = performance.now(); }
+    function closeSpellFan() { spellFanOpen = false; }
 
-    function openMenu() {
-      keyShelfOpen = false;
-      menuOpen = true;
-    }
-
-    function closeMenu() {
-      menuOpen = false;
-    }
+    function openKeyShelf() { menuOpen = false; spellFanOpen = false; keyShelfOpen = true; keyShelfOpenedAt = performance.now(); }
+    function closeKeyShelf() { keyShelfOpen = false; }
+    function openMenu() { keyShelfOpen = false; spellFanOpen = false; menuOpen = true; }
+    function closeMenu() { menuOpen = false; }
 
     return {
-      configure,
-      setBottle,
-      setActiveKey,
-      getActiveKey: () => activeKey,
-      drinkName,
-      keyName,
-      draw,
-      hit,
-      ringBell,
-      resetBell,
-      flipCoin,
-      resetCoin,
-      extinguishCandle,
-      confuseFrameAt,
-      drawRandomTarot,
-      openMenu,
-      closeMenu,
-      isMenuOpen: () => menuOpen,
-      openKeyShelf,
-      closeKeyShelf,
-      isKeyShelfOpen: () => keyShelfOpen,
+      configure, setBottle, setActiveKey, getActiveKey: () => activeKey, drinkName, keyName,
+      draw, hit, ringBell, resetBell, flipCoin, resetCoin, extinguishCandle, confuseFrameAt,
+      drawRandomTarot, castSpell, openSpellFan, closeSpellFan, isSpellFanOpen: () => spellFanOpen,
+      openMenu, closeMenu, isMenuOpen: () => menuOpen,
+      openKeyShelf, closeKeyShelf, isKeyShelfOpen: () => keyShelfOpen,
     };
   }
 

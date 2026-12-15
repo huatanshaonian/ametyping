@@ -369,8 +369,8 @@
         state.activeAccumMs = 0;
         const aid = pickCheersAnim('A');
         setOverride(aid, now, { durationMs: animDuration(aid, 1200), kind: 'water', audioEvent: 'cheers' });
-        setBubble(drink.line, now, 3200);
-        return { audioEvent: 'cheers', puke: false, drunk: state.drunk, syncVoice: false };
+        setBubble('喝口清水歇好了，久坐与醉酒计时已复位♪', now, 3600);
+        return { audioEvent: 'cheers', puke: false, drunk: state.drunk, syncVoice: false, drinkEffect: 'rest-reset' };
       }
 
       const prevTier = drunkTierOf(state.drunk);
@@ -378,8 +378,8 @@
       setBubble(`${labelName} — ${drink.line}`, now, 3800);
 
       if (nextDrunk >= 100) {
-        triggerPukeSequence(now, '呜呃——喝太多了，灵魂要溢出来啦！！');
-        return { audioEvent: 'puke', puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true };
+        triggerPukeSequence(now, '今天肝太狠啦，连我都撑不住了……起身喝口水歇 5 分钟吧！');
+        return { audioEvent: 'puke', puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true, drinkEffect: 'force-break' };
       }
 
       if (drink.strong && nextDrunk >= 60 && state.personaMode === 'auto') {
@@ -393,7 +393,13 @@
         ? [{ animId: drinkId, durationMs: animDuration(drinkId, 2600), kind: 'drink', audioEvent: 'drink' }]
         : [];
       setOverride(cheersId, now, { durationMs: animDuration(cheersId, 1100), kind: 'cheers', audioEvent: 'cheers', queue: q });
-      return { audioEvent: 'cheers', puke: false, drunk: state.drunk, syncVoice: true };
+      return {
+        audioEvent: 'cheers',
+        puke: false,
+        drunk: state.drunk,
+        syncVoice: true,
+        drinkEffect: drink.strong ? 'sprint' : 'relax',
+      };
     }
 
     // Coin toss: on the bar counter we use silentBubble=true & overlay=false so only the real spinning coin

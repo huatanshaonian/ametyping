@@ -5,18 +5,15 @@
   //   - flickering wax candles with warm orange glow on the dark wood
   //   - stacked gothic tarot deck (original Skillcard_Cardback) with random card draw reveal
 
-  const TAROT_CARDS = [
-    ['card_check', '查验 · 偷看命运的一角'],
-    ['card_demonblessing', '恶魔祝福 · 今晚手气绝佳'],
-    ['card_heavenhell', '天堂与地狱 · 赌一把吧，亲爱的'],
-    ['card_twohand', '双持 · 再来一杯怎么样？'],
-    ['card_cooldown', '冷静 · 先深呼吸歇一口气'],
-    ['card_breakthrough', '突破 · 难题马上迎刃而解'],
-    ['card_resetshot', '重置 · 换个思路重新洗牌'],
-    ['card_demonliver', '恶魔之肝 · 还能再战三百回合'],
-    ['card_doping', '兴奋剂 · 灵感爆棚中！'],
-    ['card_pukeykiss', '酒神之吻 · 危险又迷人的一抽♥'],
+  // 5 practical desktop spell cards (original Skillcard art + real utility effects)
+  const SPELL_CARDS = [
+    { id: 'focus', item: 'card_cooldown', name: '静谧结界', desc: '静谧结界 · 开启/取消 25 分钟免打扰专注' },
+    { id: 'dashboard', item: 'card_check', name: '魂火巡检', desc: '魂火巡检 · 打开网页看板速览全局' },
+    { id: 'sober', item: 'card_resetshot', name: '清醒咒', desc: '清醒咒 · 醉酒归零并复位久坐提醒' },
+    { id: 'relax', item: 'card_demonblessing', name: '微醺夜曲', desc: '微醺夜曲 · 切换舒缓吧台氛围与原声' },
+    { id: 'fever', item: 'card_doping', name: '狂宴冲刺', desc: '狂宴冲刺 · 唤出 Level 4 暗面与对酌乐章' },
   ];
+  const TAROT_CARDS = SPELL_CARDS.map((c) => [c.item, c.desc]);
 
   function drawCandle(ctx, candleImg, cx, floorY, hPx, tSec, seed = 0, { lit = true, hover = false, fireImg = null, fireSpec = null, fireTint = 'blue', outImg = null } = {}) {
     const wPx = candleImg ? (hPx * candleImg.naturalWidth) / candleImg.naturalHeight : hPx * 0.62;
@@ -107,57 +104,131 @@
     return { x: cx - hitW / 2, y: floorY - hitH + 2, w: hitW, h: hitH };
   }
 
-  function drawCardDeck(ctx, cardBackImg, drawnCard, itemFn, cx, cy, cardW, hover, tNow) {
-    const cardH = cardBackImg ? (cardW * cardBackImg.naturalHeight) / cardBackImg.naturalWidth : cardW * 1.32;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1, 0.56);
-    ctx.rotate(-0.26);
-
-    for (let i = 2; i >= 0; i--) {
-      const lift = (i === 0 && hover) ? 4 : 0;
-      const ox = i * 1.4;
-      const oy = i * 2.2 - lift;
+  function drawSpellFan(ctx, itemFn, cx, cy, cardW, fanOpenedAt, hoverSpell, tNow) {
+    const fanRects = [];
+    const age = Math.min(1, Math.max(0, (tNow - fanOpenedAt) / 220));
+    const ease = 1 - Math.pow(1 - age, 3);
+    const cw = Math.max(28, cardW * 1.04);
+    const ch = cw * 1.4;
+    const spanX = Math.max(cw * 4.5, 136);
+    const baseX = cx + spanX * 0.36;
+    const baseY = cy - ch * 0.82 - 16;
+    SPELL_CARDS.forEach((sc, idx) => {
+      const u = idx - 2;
+      const fx = cx + (baseX + u * (cw * 0.96) - cx) * ease;
+      const fy = cy + (baseY + Math.abs(u) * 5 - cy) * ease;
+      const isH = hoverSpell === `spell:${sc.id}`;
+      const liftY = isH ? 8 : 0;
+      const rot = u * 0.09 * ease;
+      const im = itemFn(sc.item);
       ctx.save();
-      if (i === 2) {
-        ctx.shadowColor = 'rgba(4, 1, 6, 0.72)';
-        ctx.shadowBlur = 6;
-        ctx.shadowOffsetY = 3;
-      } else if (i === 0 && hover) {
-        ctx.shadowColor = 'rgba(206, 126, 170, 0.75)';
+      ctx.globalAlpha = ease;
+      ctx.translate(fx, fy - liftY);
+      ctx.rotate(rot);
+      ctx.shadowColor = isH ? 'rgba(242, 194, 120, 0.92)' : 'rgba(6, 2, 10, 0.82)';
+      ctx.shadowBlur = isH ? 13 : 7;
+      if (isH) ctx.filter = 'brightness(1.15)';
+      if (im) ctx.drawImage(im, -cw / 2, -ch / 2, cw, ch);
+      else {
+        ctx.fillStyle = '#241422';
+        ctx.strokeStyle = '#E2B668';
+        ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
+        ctx.strokeRect(-cw / 2, -ch / 2, cw, ch);
+      }
+      ctx.restore();
+      fanRects.push({ x: fx - cw * 0.5, y: fy - ch * 0.5 - liftY, w: cw, h: ch, id: sc.id, spell: sc });
+    });
+    return fanRects;
+  }
+
+  function drawCardDeck(ctx, cardBackImg, drawnCard, itemFn, cx, cy, cardW, hover, tNow, opts = {}) {
+    const cardH = cardBackImg ? (cardW * cardBackImg.naturalHeight) / cardBackImg.naturalWidth : cardW * 1.38;
+    const focusRemainSec = Number(opts.focusRemainSec) || 0;
+    const fanOpen = !!opts.fanOpen;
+
+    // 1. Grounded contact shadow on the dark bar wood
+    ctx.save();
+    ctx.translate(cx + 2, cy + 4);
+    ctx.transform(1, 0, -0.28, 0.44, 0, 0);
+    ctx.rotate(1.04); // ~+60 deg clockwise on tabletop aligned with left-wing perspective
+    ctx.fillStyle = 'rgba(4, 1, 6, 0.62)';
+    ctx.beginPath();
+    ctx.roundRect(-cardW * 0.56, -cardH * 0.54, cardW * 1.12, cardH * 1.08, 4);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Stacked 5-card tarot deck: stack rises straight UP in screen Y while each card lies flat
+    //    on the foreshortened tabletop plane (~+60° clockwise, left-vanishing shear)
+    for (let i = 4; i >= 0; i--) {
+      const lift = (i === 0 && (hover || fanOpen)) ? 3.5 : 0;
+      const sy = cy - (4 - i) * 1.45 - lift;
+      ctx.save();
+      ctx.translate(cx, sy);
+      ctx.transform(1, 0, -0.28, 0.44, 0, 0);
+      ctx.rotate(1.04);
+      if (i === 0 && (hover || fanOpen)) {
+        ctx.shadowColor = 'rgba(232, 166, 206, 0.78)';
         ctx.shadowBlur = 10;
         ctx.filter = 'brightness(1.14)';
       }
-      if (cardBackImg) ctx.drawImage(cardBackImg, -cardW / 2 + ox, -cardH / 2 + oy, cardW, cardH);
-      else {
+      if (i > 0) {
+        // Subtle antique-gold gilt edge along stacked card layers
+        ctx.fillStyle = i % 2 === 0 ? '#5D4334' : '#9B7C52';
+        ctx.fillRect(-cardW / 2 - 0.5, -cardH / 2 - 0.5, cardW + 1, cardH + 1);
+      }
+      if (cardBackImg) {
+        ctx.drawImage(cardBackImg, -cardW / 2, -cardH / 2, cardW, cardH);
+      } else {
         ctx.fillStyle = '#1E111B';
         ctx.strokeStyle = '#C9A25B';
         ctx.lineWidth = 1.2;
-        ctx.fillRect(-cardW / 2 + ox, -cardH / 2 + oy, cardW, cardH);
-        ctx.strokeRect(-cardW / 2 + ox, -cardH / 2 + oy, cardW, cardH);
+        ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
+        ctx.strokeRect(-cardW / 2, -cardH / 2, cardW, cardH);
       }
       ctx.restore();
     }
-    ctx.restore();
 
+    // 3. Quiet antique-gold focus countdown pill beside deck when 静谧结界 is active
+    if (focusRemainSec > 0) {
+      const mm = Math.floor(focusRemainSec / 60);
+      const ss = Math.floor(focusRemainSec % 60);
+      const txt = `✦ ${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+      ctx.save();
+      ctx.font = '600 10px "Cascadia Mono", Consolas, monospace';
+      const tw = ctx.measureText(txt).width + 10;
+      const bx = cx - tw / 2;
+      const by = cy - cardH * 0.38 - 17;
+      ctx.fillStyle = 'rgba(20, 10, 18, 0.86)';
+      ctx.strokeStyle = 'rgba(226, 182, 104, 0.78)';
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx, by, tw, 15);
+      ctx.strokeRect(bx, by, tw, 15);
+      ctx.fillStyle = '#F7DBA0';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, cx, by + 7.5);
+      ctx.restore();
+    }
+
+    // 4. Cast-card reveal pop animation
     let keepCard = drawnCard;
     if (drawnCard) {
       const age = (tNow - drawnCard.t0) / 1000;
-      if (age > 3.2) {
+      if (age > 2.8) {
         keepCard = null;
       } else {
-        const pop = Math.min(1, age / 0.28);
-        const fade = age > 2.6 ? Math.max(0, 1 - (age - 2.6) / 0.6) : 1;
+        const pop = Math.min(1, age / 0.26);
+        const fade = age > 2.2 ? Math.max(0, 1 - (age - 2.2) / 0.6) : 1;
         const im = itemFn(drawnCard.id);
         if (im) {
-          const rw = cardW * 1.45;
+          const rw = cardW * 1.35;
           const rh = (rw * im.naturalHeight) / im.naturalWidth;
-          const ry = cy - rh * 0.95 - pop * 18;
+          const ry = cy - rh * 0.9 - pop * 18;
           ctx.save();
           ctx.globalAlpha = pop * fade;
           ctx.translate(cx, ry);
           ctx.scale(Math.max(0.1, Math.cos((1 - pop) * Math.PI * 0.5)), 1);
-          ctx.shadowColor = 'rgba(206, 126, 170, 0.75)';
+          ctx.shadowColor = 'rgba(232, 168, 204, 0.8)';
           ctx.shadowBlur = 14;
           ctx.drawImage(im, -rw / 2, -rh / 2, rw, rh);
           ctx.restore();
@@ -166,7 +237,7 @@
     }
 
     return {
-      rect: { x: cx - cardW * 0.7, y: cy - cardH * 0.42, w: cardW * 1.4, h: cardH * 0.85 },
+      rect: { x: cx - cardW * 0.92, y: cy - cardH * 0.36, w: cardW * 1.84, h: cardH * 0.72 },
       drawnCard: keepCard,
     };
   }
@@ -267,5 +338,51 @@
     ctx.restore();
   }
 
-  root.PetBarDecor = { TAROT_CARDS, drawCandle, drawCardDeck, drawConfuseWave, drawGramophoneState };
+  function executeSpell(spellId, ctx) {
+    const { now, sm, props, bgm, cfg, petApi, getFocusUntil, setFocusUntil, resetBreakNag } = ctx;
+    if (spellId === 'focus') {
+      if (getFocusUntil() > now) {
+        setFocusUntil(0);
+        sm.showBubble('静谧结界已解除，恢复正常提醒♪', now, 3200);
+      } else {
+        setFocusUntil(now + 25 * 60_000);
+        sm.showBubble('静谧结界展开 · 25 分钟免打扰专注，到点我叫你♪', now, 4000);
+      }
+    } else if (spellId === 'dashboard') {
+      sm.showBubble('为你打开梵梵看板巡检全场♪', now, 2800);
+      if (petApi && petApi.openDashboard) petApi.openDashboard();
+    } else if (spellId === 'sober') {
+      sm.feedDrink('bottle_water', now);
+      resetBreakNag(now);
+    } else if (spellId === 'relax') {
+      const r = sm.selectKey('key_silver', now);
+      cfg.personaMode = r.personaMode;
+      if (petApi && petApi.setPersonaMode) petApi.setPersonaMode(r.personaMode);
+      props.setActiveKey('key_silver');
+      if (bgm) bgm.playGroup('bar');
+      sm.showBubble('微醺夜曲 · 切换舒缓吧台氛围与原声♪', now, 3400);
+    } else if (spellId === 'fever') {
+      const r = sm.selectKey('key_goddess', now);
+      cfg.personaMode = r.personaMode;
+      if (petApi && petApi.setPersonaMode) petApi.setPersonaMode(r.personaMode);
+      props.setActiveKey('key_goddess');
+      if (bgm) bgm.playGroup('battle');
+      sm.showBubble('狂宴冲刺 · Level 4 暗面与对酌乐章已就绪！', now, 3600);
+    }
+  }
+
+  function computeHeadCrawl(w, barMode, elapsedSec) {
+    const bobY = -Math.abs(Math.sin(elapsedSec * 8.5)) * 2.5;
+    if (barMode === 'full') {
+      const p = (elapsedSec % 14.0) / 14.0;
+      return { offsetX: w * 0.62 * (1 - 2 * p), offsetY: bobY, flipX: false };
+    }
+    const half = 7.0, cycle = elapsedSec % (half * 2), goingLeft = cycle < half;
+    const u = goingLeft ? cycle / half : (cycle - half) / half;
+    const eased = 0.5 - 0.5 * Math.cos(u * Math.PI);
+    const limit = w * 0.25;
+    return { offsetX: goingLeft ? (limit - 2 * limit * eased) : (-limit + 2 * limit * eased), offsetY: bobY, flipX: !goingLeft };
+  }
+
+  root.PetBarDecor = { SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl, drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState };
 })(window);

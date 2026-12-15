@@ -58,6 +58,7 @@ html[data-theme="gothic"] {
   --g-side-bg: #faf0f5; --g-tool-bg: #f6e4ed; --g-card-sel: #f4d7e6; --g-card-sel-nm: #520d32;
   --g-msg-ai: #ffffff; --g-msg-ai-border: rgba(156, 26, 92, .20); --g-msg-user-border: rgba(156, 26, 92, .35);
   --g-scroll-track: #f5e2eb; --g-scroll-thumb: #b03a74;
+  --g-ico-bg: rgba(255, 246, 250, .82); --g-ico-border: rgba(156, 26, 92, .48); --g-ico-inset: rgba(255, 255, 255, .72);
   --clippy-bg: #fff8fb; --clippy-card: #ffffff; --clippy-bar: #f5e2eb; --clippy-line: rgba(156, 26, 92, .30);
   --clippy-ink: #240c1a; --clippy-muted: #683e54; --clippy-accent: #9c1a5c; --clippy-frame: #520d32;
   --clippy-alert-bg: #fae6ef; --clippy-alert-hover: #f5d3e3; --clippy-alert-line: #b8226b; --clippy-alert-fg: #7a1246;
@@ -98,23 +99,29 @@ html[data-theme="gothic"] .dicon {
   border: 1px solid transparent;
 }
 html[data-theme="gothic"] .dicon img {
-  width: 48px;
-  height: 48px;
+  width: 52px;
+  height: 52px;
+  padding: 4px;
+  background: var(--g-ico-bg);
+  border: 1px solid var(--g-ico-border);
+  box-shadow: 0 3px 8px rgba(8, 2, 10, .48), inset 0 0 0 1px var(--g-ico-inset);
   image-rendering: auto;
-  filter: drop-shadow(0 3px 6px rgba(6, 2, 10, .86)) drop-shadow(0 0 3px rgba(242, 198, 130, .34));
-  transition: transform .14s ease, filter .14s ease;
+  filter: none;
+  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
 }
+html[data-theme="gothic"] .dicon[data-id="dashboard"] img { padding: 2px; }
 html[data-theme="gothic"][data-icon-pack="win98"] .dicon img {
+  padding: 5px;
   image-rendering: pixelated;
-  filter: drop-shadow(0 2px 5px rgba(6, 2, 10, .85)) drop-shadow(0 0 4px rgba(255, 224, 190, .42));
 }
 html[data-theme="gothic"] .dicon:hover:not(.sel) {
-  background: rgba(24, 8, 18, .48);
-  border-color: rgba(226, 182, 104, .58);
+  background: rgba(24, 8, 18, .38);
+  border-color: rgba(226, 182, 104, .55);
 }
 html[data-theme="gothic"] .dicon:hover:not(.sel) img {
   transform: translateY(-2px);
-  filter: drop-shadow(0 5px 10px rgba(6, 2, 10, .90)) drop-shadow(0 0 8px rgba(244, 178, 212, .65));
+  border-color: var(--g-orn);
+  box-shadow: 0 5px 12px rgba(8, 2, 10, .62), 0 0 10px rgba(244, 178, 212, .52), inset 0 0 0 1px var(--g-ico-inset);
 }
 html[data-theme="gothic"] .dicon span {
   padding: 1px 5px;
@@ -514,6 +521,7 @@ html[data-theme="gothic"][data-shade="berry"] {
   --g-side-bg: #271327; --g-tool-bg: #311731; --g-card-sel: #421c3d; --g-card-sel-nm: #ffffff;
   --g-msg-ai: #2c162b; --g-msg-ai-border: rgba(242, 122, 180, .22); --g-msg-user-border: rgba(242, 122, 180, .42);
   --g-scroll-track: #180b18; --g-scroll-thumb: #a84276;
+  --g-ico-bg: rgba(24, 10, 26, .82); --g-ico-border: rgba(243, 201, 124, .65); --g-ico-inset: rgba(242, 122, 180, .18);
   --clippy-bg: #221122; --clippy-card: #2e182d; --clippy-bar: #3b1c39; --clippy-line: rgba(242, 122, 180, .34);
   --clippy-ink: #fff2f8; --clippy-muted: #dfbacb; --clippy-accent: #ff8dc4; --clippy-frame: #f3c97c;
   --clippy-alert-bg: #451c3a; --clippy-alert-hover: #59234b; --clippy-alert-line: #f3c97c; --clippy-alert-fg: #ffe3a8;
@@ -594,6 +602,7 @@ html[data-theme="gothic"][data-shade="velvet"] {
   --g-side-bg: #1d1522; --g-tool-bg: #261b2b; --g-card-sel: #341d32; --g-card-sel-nm: #ffffff;
   --g-msg-ai: #221927; --g-msg-ai-border: rgba(229, 109, 166, .22); --g-msg-user-border: rgba(229, 109, 166, .42);
   --g-scroll-track: #120d16; --g-scroll-thumb: #9e4b77;
+  --g-ico-bg: rgba(18, 12, 22, .84); --g-ico-border: rgba(232, 190, 114, .68); --g-ico-inset: rgba(232, 190, 114, .18);
   --clippy-bg: #18111c; --clippy-card: #241a29; --clippy-bar: #311d32; --clippy-line: rgba(232, 190, 114, .34);
   --clippy-ink: #fbf4f7; --clippy-muted: #d2bec9; --clippy-accent: #f2c97d; --clippy-frame: #e8be72;
   --clippy-alert-bg: #3b1a30; --clippy-alert-hover: #4f2240; --clippy-alert-line: #e8be72; --clippy-alert-fg: #fbe0a6;

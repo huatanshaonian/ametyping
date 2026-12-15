@@ -253,6 +253,16 @@
       return playCurrent();
     }
 
+    function playGroup(group, { onlyIfPlaying = false } = {}) {
+      if (onlyIfPlaying && !playing) return false;
+      const list = tracksOf();
+      const cands = list.map((t, i) => ({ t, i })).filter((x) => x.t.group === group);
+      if (!cands.length) return false;
+      const pick = cands[Math.floor(Math.random() * cands.length)];
+      trackIndex = pick.i;
+      return playCurrent();
+    }
+
     function pause() {
       playing = false;
       stopTicker();
@@ -380,6 +390,7 @@
       cycleSource,
       handleCommand,
       play,
+      playGroup,
       pause,
       toggle,
       next,
