@@ -12,6 +12,7 @@ export async function load() {
 }
 export const of = (key) => data.sessions[key] || {};
 export const groups = () => data.groups;
+export const countInGroup = (gid) => Object.values(data.sessions || {}).filter((v) => v && v.group === gid).length;
 export function subscribe(fn) { listeners.add(fn); fn(data); if (!loaded) load(); return () => listeners.delete(fn); }
 net.on('marks', load);
 net.on('open', load);                                 // (re)connected: catch up

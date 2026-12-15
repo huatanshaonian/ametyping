@@ -9,7 +9,7 @@ import * as marks from '../marks.js';
 import * as mesh from '../mesh.js';
 import * as projects from './projects.js';
 import * as ctx from '../ctxmenu.js';
-import { askText } from '../dialog.js';
+import { askText, confirmBox } from '../dialog.js';
 import { createFilter } from './dash-filter.js';
 import { agentTag } from './dash-agents.js';
 
@@ -18,7 +18,7 @@ const PAGE = 50;
 export function createList({ el, current, selected, onSelect, onNote }) {
   const cards = new Map(), heads = new Map(), shown = new Map();
   const collapsed = new Set(prefs.get('dash.collapsed', []));
-  let showHidden = false, onlyStarred = prefs.get('dash.onlyStarred', false);
+  let showHidden = false, showQuietGroups = false, onlyStarred = prefs.get('dash.onlyStarred', false);
 
   const lastLine = (s) => { for (let i = (s.lines || []).length - 1; i >= 0; i--) if (s.lines[i].text) return plain(s.lines[i].text); return s.state === 'history' ? '（历史会话）' : '…'; };
   const head = (k) => { let x = heads.get(k); if (!x) { x = h('div'); heads.set(k, x); } return x; };
@@ -72,15 +72,23 @@ export function createList({ el, current, selected, onSelect, onNote }) {
       if (n.role === 'verifier' || n.role === 'peer') return 1;
       return 2;
     };
+    let quietGrpN = 0;
     for (const g of groups) {
       const sk = 'g:' + g.id, proj = mesh.byGroup(g.id), hd = head(sk);
       const rawItems = inGroup.get(g.id);
       const items = proj ? rawItems.sort((a, b) => (!!b.mk.pinned - !!a.mk.pinned) || (roleRank(a) - roleRank(b)) || byLast(a, b)) : rawItems.sort(byLast).sort(pinnedFirst);
-      if (!items.length && !allView) continue;
+      const isCompleted = !!(proj && proj.status === 'completed');
+      const hasLive = items.some((it) => it.s && it.s.state !== 'history');
+      const isQuiet = !items.length || (isCompleted && !hasLive);
+      if (isQuiet && !filter.searching() && !showQuietGroups) {
+        if (allView || (isCompleted && items.length)) quietGrpN++;
+        continue;
+      }
       const archN = proj ? (proj.nodes || []).filter((n) => n.archived).length : 0;
+      const doneTag = isCompleted ? ' · 已完结' : '';
       const extra = archN > 0 ? ` · 含${archN}归档` : '';
       hd.className = 'mc grp' + (collapsed.has(sk) ? ' fold' : ''); hd.dataset.sec = sk; hd.dataset.group = g.id;
-      setText(hd, `${g.name} · ${items.length} ${unit}${extra}`, 'gi', proj);
+      setText(hd, `${g.name} · ${items.length} ${unit}${doneTag}${extra}`, 'gi', proj);
       section(sk, hd, items, true);
     }
     for (const m of machines) {
@@ -90,6 +98,12 @@ export function createList({ el, current, selected, onSelect, onNote }) {
       hd.className = 'mc' + (m.online ? ' on' : '') + (m.machine === current ? ' cur' : '') + (collapsed.has(sk) ? ' fold' : ''); hd.dataset.sec = sk;
       setText(hd, `${m.machine} · ${items.length} ${unit}${m.online ? '' : '（离线）'}${m.online && !m.control ? ' · 只读' : ''}`, 'dot');
       section(sk, hd, items.sort(pinnedFirst), false);
+    }
+    if (quietGrpN || showQuietGroups) {
+      const q = head('quiet-groups');
+      q.className = 'more qgrp';
+      q.textContent = showQuietGroups ? '收起空分组 / 已完结项目' : `显示 ${quietGrpN} 个空分组 / 已完结项目`;
+      order.push(q);
     }
     if (hiddenN) {
       const t = head('hidden');
@@ -180,6 +194,7 @@ export function createList({ el, current, selected, onSelect, onNote }) {
     const t = e.target.closest('.more, .mc, .card');
     if (!t) return;
     if (t.classList.contains('hid') && t.classList.contains('more')) { showHidden = !showHidden; render(); return; }
+    if (t.classList.contains('qgrp') && t.classList.contains('more')) { showQuietGroups = !showQuietGroups; render(); return; }
     if (t.classList.contains('more')) { const sk = t.dataset.sec; shown.set(sk, (shown.get(sk) || PAGE) + PAGE); render(); return; }
     if (t.classList.contains('mc')) { fold(t.dataset.sec); return; }
     onSelect(t.dataset.key);
@@ -237,12 +252,29 @@ export function createList({ el, current, selected, onSelect, onNote }) {
       { label: '删除群组（会话回到各自电脑下）', onClick: () => marks.removeGroup(id).then(done) },
     ];
   }
-  const listMenu = () => [
-    { label: '新建群组…', onClick: () => newGroup() },
-    '-',
-    { label: '只看星标', check: onlyStarred, onClick: () => { onlyStarred = !onlyStarred; prefs.set('dash.onlyStarred', onlyStarred); render(); } },
-    { label: '显示已隐藏的会话', check: showHidden, onClick: () => { showHidden = !showHidden; render(); } },
-  ];
+  async function pruneEmptyGroups() {
+    const empty = marks.groups().filter((g) => marks.countInGroup(g.id) === 0);
+    if (!empty.length) { onNote('目前没有 0 会话的空分组', false); return; }
+    const names = empty.map((g) => `· ${g.name}`).join('\n');
+    const ok = await confirmBox(`移除以下 ${empty.length} 个 0 会话空分组？\n（仅移除看板分组壳，不会删除会话记录或项目管理档案）\n\n${names}`, { title: '清理空分组', ok: '清理', danger: true });
+    if (!ok) return;
+    for (const g of empty) {
+      const r = await marks.removeGroup(g.id);
+      if (r && !r.ok) { done(r); return; }
+    }
+    onNote(`已清理 ${empty.length} 个空分组`, false);
+  }
+  const listMenu = () => {
+    const emptyN = marks.groups().filter((g) => marks.countInGroup(g.id) === 0).length;
+    return [
+      { label: '新建群组…', onClick: () => newGroup() },
+      '-',
+      { label: '只看星标', check: onlyStarred, onClick: () => { onlyStarred = !onlyStarred; prefs.set('dash.onlyStarred', onlyStarred); render(); } },
+      { label: '显示已隐藏的会话', check: showHidden, onClick: () => { showHidden = !showHidden; render(); } },
+      { label: '显示空分组与已完结项目', check: showQuietGroups, onClick: () => { showQuietGroups = !showQuietGroups; render(); } },
+      ...(emptyN > 0 ? ['-', { label: `清理 ${emptyN} 个空分组…`, onClick: pruneEmptyGroups }] : []),
+    ];
+  };
   ctx.attach(el, (e) => {
     const c = e.target.closest && e.target.closest('.card');
     if (c) return sessionMenu(c.dataset.key);
