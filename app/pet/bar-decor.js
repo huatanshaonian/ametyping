@@ -419,22 +419,7 @@
     ctx.arc(cx, y, haloR, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Subtle persistent emerald tether ring while in continuous chat mode
-    if (isChat) {
-      const pulse = 0.55 + 0.45 * Math.sin(tSec * 3.1);
-      ctx.save();
-      ctx.translate(cx, y);
-      ctx.rotate(-tSec * 0.45);
-      ctx.strokeStyle = `rgba(94, 240, 164, ${(ph === 'idle' ? 0.42 + pulse * 0.28 : 0.34).toFixed(3)})`;
-      ctx.lineWidth = 1.25;
-      ctx.setLineDash([7, 4]);
-      ctx.beginPath();
-      ctx.arc(0, 0, sizePx * (ph === 'idle' ? 0.50 : 0.58), 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 3. Phase-specific acoustic / arcane cues
+    // 2. Phase-specific acoustic / arcane cues (pure soft glows & ripples, no dashed circles)
     if (ph === 'recording') {
       for (let i = 0; i < 2; i++) {
         const p = (tSec * 1.15 + i * 0.5) % 1;
@@ -446,16 +431,15 @@
         ctx.stroke();
       }
     } else if (ph === 'thinking') {
-      ctx.save();
-      ctx.translate(cx, y);
-      ctx.rotate(tSec * 1.6);
-      ctx.strokeStyle = 'rgba(232, 194, 118, 0.72)';
-      ctx.lineWidth = 1.1;
-      ctx.setLineDash([4, 4]);
+      const pulse = 0.5 + 0.5 * Math.sin(tSec * 4.2);
+      const r = sizePx * (0.46 + pulse * 0.16);
+      const tg = ctx.createRadialGradient(cx, y, 2, cx, y, r);
+      tg.addColorStop(0, `rgba(116, 232, 240, ${(0.22 + pulse * 0.22).toFixed(3)})`);
+      tg.addColorStop(1, 'rgba(116, 232, 240, 0)');
+      ctx.fillStyle = tg;
       ctx.beginPath();
-      ctx.arc(0, 0, sizePx * 0.52, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+      ctx.arc(cx, y, r, 0, Math.PI * 2);
+      ctx.fill();
     } else if (ph === 'speaking') {
       const pulse = 0.5 + 0.5 * Math.sin(tSec * 7.5);
       ctx.strokeStyle = `rgba(246, 214, 134, ${(0.35 + pulse * 0.45).toFixed(3)})`;
