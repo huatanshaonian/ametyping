@@ -136,8 +136,11 @@ async function runGoogleAi({ key, model, effort = '', prompt, system = '', schem
     ...(schema ? { responseSchema: forGeminiSchema(schema) } : {}),
   };
   if (effort && /gemini-2\.5/i.test(cleanModel)) {
-    const budget = effort === 'low' ? 1024 : effort === 'high' ? 16384 : 4096;
+    const budget = effort === 'low' || effort === 'light' ? 1024 : effort === 'high' ? 16384 : 4096;
     generationConfig.thinkingConfig = { thinkingBudget: budget };
+  } else if (effort && /gemini-(?:3|4)/i.test(cleanModel)) {
+    const level = effort === 'low' || effort === 'light' ? 'LOW' : effort === 'high' ? 'HIGH' : 'MEDIUM';
+    generationConfig.thinkingConfig = { thinkingLevel: level };
   }
   const sysText = (typeof system === 'string' && system.trim()) ? system.trim() : SYSTEM;
   const body = {

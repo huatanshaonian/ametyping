@@ -192,7 +192,7 @@ export function panel(opts = {}) {
         slot: 'clippyVoice',
         title: '梵梵语音入口（原生音频路由）',
         note: '桌面梵梵按住说话的原生音频理解、桌宠动作与定时提醒路由（需 Google AI Studio 音频模型，不支持时自动回退 gemini-2.5-flash）',
-        defaultLabel: '默认（Google AI Studio · gemini-4-hydrogen）',
+        defaultLabel: '默认（Google AI Studio · gemini-4-neon 低思考）',
         allowRuleOnly: false,
         googleOnly: true,
       }),

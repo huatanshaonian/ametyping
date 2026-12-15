@@ -40,6 +40,17 @@ describe('google-ai-api native audio inlineData support', () => {
       assert.equal(seenBody.contents[0].parts[0].inlineData.mimeType, 'audio/webm');
       assert.equal(seenBody.contents[0].parts[0].inlineData.data, 'AAAA');
       assert.match(seenBody.systemInstruction.parts[0].text, /Custom Femme System/);
+
+      // Gemini 4 effort='low' maps to thinkingConfig.thinkingLevel='LOW'
+      await runGoogleAi({
+        key: 'AIzaTestKey12345678901234567890',
+        model: 'gemini-4-neon',
+        effort: 'low',
+        system: 'Custom Femme System',
+        prompt: '听音频',
+        base: `http://127.0.0.1:${port}`,
+      });
+      assert.equal(seenBody.generationConfig.thinkingConfig.thinkingLevel, 'LOW');
     } finally {
       srv.close();
     }
@@ -190,28 +201,26 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       const savedConv = conversations.get(rOmni.conversation.id);
       assert.ok(savedConv && savedConv.turns.length === 1);
 
-      // 4) Defaults to gemini-4-hydrogen, honors ai-settings.json clippyVoice slot, and falls back to gemini-2.5-flash on 400
+      // 4) Defaults to gemini-4-neon (effort='low'), honors ai-settings.json clippyVoice slot, and falls back to gemini-2.5-flash on timeout/400
       const triedModels = [];
-      const keyWithHydrogen = {
+      const keyWithNeon = {
         get: () => 'AIzaFakeKey12345678901234567890',
-        models: () => [{ model: 'gemini-2.5-flash' }, { model: 'gemini-4-hydrogen' }, { model: 'gemini-3.8-flash' }],
+        models: () => [{ model: 'gemini-2.5-flash' }, { model: 'gemini-4-neon' }, { model: 'gemini-4-hydrogen' }, { model: 'gemini-3.8-flash' }],
       };
       const vDefault = createClippyVoice({
         dataDir: tmp,
-        googleKey: keyWithHydrogen,
-        runAi: async ({ model }) => {
-          triedModels.push(model);
-          if (model === 'gemini-4-hydrogen') {
-            const err = new Error('HTTP 400 unsupported audio mime');
-            err.status = 400;
-            throw err;
+        googleKey: keyWithNeon,
+        runAi: async ({ model, effort }) => {
+          triedModels.push(`${model}:${effort}`);
+          if (model === 'gemini-4-neon') {
+            throw new Error('Google AI Studio 请求超时');
           }
           return { transcript: '你好', route: 'chat', emotion: 'welcome', spoken_zh: '亲爱的你好呀！' };
         },
       });
       const rFb = await vDefault.handleVoice({ audioBase64: 'UklGRg==', mimeType: 'audio/wav' });
       assert.equal(rFb.ok, true);
-      assert.deepEqual(triedModels, ['gemini-4-hydrogen', 'gemini-2.5-flash']);
+      assert.deepEqual(triedModels, ['gemini-4-neon:low', 'gemini-2.5-flash:low']);
       assert.equal(rFb.model, 'gemini-2.5-flash');
 
       // Explicit panel selection in ai-settings.json overrides default
@@ -219,7 +228,7 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       let pickedSlotModel = '';
       const vSlot = createClippyVoice({
         dataDir: tmp,
-        googleKey: keyWithHydrogen,
+        googleKey: keyWithNeon,
         runAi: async ({ model }) => {
           pickedSlotModel = model;
           return { transcript: '静音', route: 'pet_action', emotion: 'accept', spoken_zh: '好呀，静音了。', pet_actions: [{ type: 'mute' }] };

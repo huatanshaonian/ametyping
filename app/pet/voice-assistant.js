@@ -104,7 +104,7 @@
       const myGen = ++reqGen;
       phase = 'thinking';
       const now = Date.now();
-      sm.showBubble('🐇 正在转交给 Clippy 思考…', now, 25000);
+      sm.showBubble('🐇 正在转交给 Clippy 思考…', now, 60000);
       try {
         const audioBase64 = await blobToBase64(blob);
         if (myGen !== reqGen) return;

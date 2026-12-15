@@ -147,13 +147,13 @@ function pickVoiceGeminiModel(googleKey, dataDir = '') {
   }
   const models = googleKey && typeof googleKey.models === 'function' ? googleKey.models() : [];
   const ids = models.map((m) => String((m && m.model) || '')).filter(Boolean);
-  const preferred = ids.find((id) => /^gemini-4-hydrogen$/i.test(id))
-    || ids.find((id) => /gemini-4-hydrogen/i.test(id))
+  const preferred = ids.find((id) => /^gemini-4-neon$/i.test(id))
+    || ids.find((id) => /gemini-4-neon/i.test(id))
     || ids.find((id) => /^gemini-3\.8-flash$/i.test(id))
     || ids.find((id) => /^gemini-2\.5-flash$/i.test(id))
     || ids.find((id) => /gemini-2\.5-flash/i.test(id))
     || ids.find((id) => /flash/i.test(id));
-  return preferred || 'gemini-4-hydrogen';
+  return preferred || 'gemini-4-neon';
 }
 
 function createClippyVoice({
@@ -209,12 +209,16 @@ function createClippyVoice({
         schema: VOICE_ROUTER_SCHEMA,
         audio: cleanAudio ? { mimeType, dataBase64: cleanAudio } : null,
         egress,
-        timeoutMs: 45000,
+        timeoutMs: 25000,
       });
     } catch (e) {
-      // If selected model does not accept audio inlineData or returns 400/404, fall back cleanly to gemini-2.5-flash
+      // If selected model rejects audio, times out, or hits 5xx, fall back cleanly to gemini-2.5-flash
       const fallbackModel = 'gemini-2.5-flash';
-      if (model !== fallbackModel && (e.status === 400 || e.status === 404 || /unsupported|not found|audio|mime/i.test(String(e.message || '')))) {
+      const fallbackEligible = e.status === 400
+        || e.status === 404
+        || (e.status >= 500 && e.status < 600)
+        || /timeout|超时|unsupported|not found|audio|mime|ECONNRESET|socket/i.test(String(e.message || ''));
+      if (model !== fallbackModel && fallbackEligible) {
         model = fallbackModel;
         routed = await runAi({
           key: apiKey,
@@ -225,7 +229,7 @@ function createClippyVoice({
           schema: VOICE_ROUTER_SCHEMA,
           audio: cleanAudio ? { mimeType, dataBase64: cleanAudio } : null,
           egress,
-          timeoutMs: 45000,
+          timeoutMs: 25000,
         });
       } else {
         throw e;
