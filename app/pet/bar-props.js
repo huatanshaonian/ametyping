@@ -636,7 +636,7 @@
         // ---- Center core props (fixed center-relative offsets -> zero jump between 16:9 & 1:1!) ----
         if (dMod) {
           if (dMod.drawVoiceSpirit) {
-            rects.voice = dMod.drawVoiceSpirit(ctx, item, cx - h * 0.365, m.backY - h * 0.24, h * 0.138, tSec, hover === 'voice', opts.voicePhase || 'idle');
+            rects.voice = dMod.drawVoiceSpirit(ctx, item, cx - h * 0.365, m.backY - h * 0.24, h * 0.138, tSec, hover === 'voice', opts.voicePhase || 'idle', opts.voiceMode || 'single');
           }
           rects.candle = dMod.drawCandle(ctx, candleImg, cx - h * 0.325, m.backY + m.counterH * 0.32, h * 0.095, tSec, 0.4, {
             lit: alwaysOnTop,

@@ -19,12 +19,31 @@
     getStateSnapshot,
   }) {
     let phase = 'idle'; // idle | recording | thinking | speaking
+    let mode = 'single'; // single (blue spirit, stateless) | chat (emerald crown spirit, multi-turn context)
     let recorder = null;
     let stream = null;
     let chunks = [];
     let autoStopTimer = null;
     let lastConversationId = '';
+    let chatHistory = []; // [{ user, assistant }] (only populated while mode === 'chat')
     let reqGen = 0;
+
+    function toggleMode() {
+      reqGen += 1;
+      audio.stopAll();
+      if (phase === 'recording') stopTracks();
+      phase = 'idle';
+      chatHistory = [];
+      lastConversationId = '';
+      if (mode === 'single') {
+        mode = 'chat';
+        sm.showBubble('🟢 对话模式已开启 · 连续记住上下文（右键切回单句）', Date.now(), 3800);
+      } else {
+        mode = 'single';
+        sm.showBubble('🔵 已切回单句模式 · 独立问答不叠加历史', Date.now(), 3200);
+      }
+      return mode;
+    }
 
     function stopTracks() {
       if (autoStopTimer) { clearTimeout(autoStopTimer); autoStopTimer = null; }
@@ -122,6 +141,7 @@
 
     async function submitAudioBlob(blob, mimeType) {
       const myGen = ++reqGen;
+      const reqMode = mode;
       phase = 'thinking';
       const now = Date.now();
       sm.showBubble(pickThinkingLine(), now, 60000);
@@ -132,7 +152,8 @@
         const res = await window.pet.sendVoiceToClippy({
           audioBase64,
           mimeType: (mimeType || 'audio/webm').split(';')[0].trim(),
-          conversationId: lastConversationId,
+          conversationId: reqMode === 'chat' ? lastConversationId : '',
+          history: reqMode === 'chat' ? chatHistory.slice(-12) : [],
           petState,
         });
         if (myGen !== reqGen) return;
@@ -143,8 +164,16 @@
           return;
         }
 
-        if (res.conversation && res.conversation.id) {
-          lastConversationId = res.conversation.id;
+        if (reqMode === 'chat' && mode === 'chat') {
+          if (res.conversation && res.conversation.id) {
+            lastConversationId = res.conversation.id;
+          }
+          const uText = String(res.transcript || '').trim();
+          const aText = String(res.spokenZh || res.bubbleText || '').trim();
+          if (uText || aText) {
+            chatHistory.push({ user: uText, assistant: aText });
+            if (chatHistory.length > 12) chatHistory.splice(0, chatHistory.length - 12);
+          }
         }
 
         // Execute whitelisted pet facade actions (unless unload_tts_vram should happen AFTER speaking!)
@@ -299,9 +328,12 @@
 
     return {
       toggleRecording,
+      toggleMode,
       executePetActions,
       handleReminder,
       getPhase: () => phase,
+      getMode: () => mode,
+      getTurnCount: () => chatHistory.length,
       getLastConversationId: () => lastConversationId,
     };
   }

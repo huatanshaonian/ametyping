@@ -386,18 +386,21 @@
 
   // Floating gothic Voice Spirit (original Item_Spirits_* art):
   // clickable trigger for Femme <-> NAS Clippy voice input in BOTH 16:9 and 1:1 modes.
-  // Phase visuals: idle (violet-blue spirit_base) | recording (crimson spirit_specialtrick080 + sound waves)
-  //                thinking (cyan spirit_passivenormal + gold orbit) | speaking (gold spirit_specialtrick090 + glow)
-  function drawVoiceSpirit(ctx, itemFn, cx, cy, sizePx, tSec, hover, phase = 'idle') {
+  // Modes (right-click toggle):
+  //   - single (stateless): violet-blue spirit_base
+  //   - chat (multi-turn context): emerald-crowned spirit_specialtrick100 + subtle emerald link ring
+  // Phase visuals: recording (crimson 080 + sound waves) | thinking (cyan passivenormal + gold orbit) | speaking (gold 090 + glow)
+  function drawVoiceSpirit(ctx, itemFn, cx, cy, sizePx, tSec, hover, phase = 'idle', voiceMode = 'single') {
     const ph = phase || 'idle';
+    const isChat = voiceMode === 'chat';
     const spriteId = ph === 'recording' ? 'spirit_specialtrick080'
       : ph === 'thinking' ? 'spirit_passivenormal'
       : ph === 'speaking' ? 'spirit_specialtrick090'
-      : 'spirit_base';
+      : (isChat ? 'spirit_specialtrick100' : 'spirit_base');
     const glowRgb = ph === 'recording' ? '238, 62, 114'
       : ph === 'thinking' ? '92, 224, 232'
       : ph === 'speaking' ? '242, 198, 108'
-      : '132, 152, 245';
+      : (isChat ? '82, 232, 152' : '132, 152, 245');
 
     const bob = Math.sin(tSec * (ph === 'recording' ? 5.2 : 2.5)) * (ph === 'recording' ? 2.5 : 3.6);
     const y = cy + bob;
@@ -406,17 +409,32 @@
 
     ctx.save();
     // 1. Soft atmospheric spirit halo
-    const haloR = sizePx * (ph === 'idle' ? 0.62 : 0.85);
+    const haloR = sizePx * (ph === 'idle' ? (isChat ? 0.72 : 0.62) : 0.85);
     const halo = ctx.createRadialGradient(cx, y, 2, cx, y, haloR);
-    halo.addColorStop(0, `rgba(${glowRgb}, ${ph === 'idle' ? (hover ? 0.42 : 0.24) : 0.48})`);
-    halo.addColorStop(0.6, `rgba(${glowRgb}, ${ph === 'idle' ? 0.08 : 0.16})`);
+    halo.addColorStop(0, `rgba(${glowRgb}, ${ph === 'idle' ? (hover ? 0.46 : (isChat ? 0.34 : 0.24)) : 0.48})`);
+    halo.addColorStop(0.6, `rgba(${glowRgb}, ${ph === 'idle' ? (isChat ? 0.14 : 0.08) : 0.16})`);
     halo.addColorStop(1, `rgba(${glowRgb}, 0)`);
     ctx.fillStyle = halo;
     ctx.beginPath();
     ctx.arc(cx, y, haloR, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Phase-specific acoustic / arcane cues
+    // 2. Subtle persistent emerald tether ring while in continuous chat mode
+    if (isChat) {
+      const pulse = 0.55 + 0.45 * Math.sin(tSec * 3.1);
+      ctx.save();
+      ctx.translate(cx, y);
+      ctx.rotate(-tSec * 0.45);
+      ctx.strokeStyle = `rgba(94, 240, 164, ${(ph === 'idle' ? 0.42 + pulse * 0.28 : 0.34).toFixed(3)})`;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([7, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, sizePx * (ph === 'idle' ? 0.50 : 0.58), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Phase-specific acoustic / arcane cues
     if (ph === 'recording') {
       for (let i = 0; i < 2; i++) {
         const p = (tSec * 1.15 + i * 0.5) % 1;

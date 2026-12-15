@@ -216,6 +216,7 @@ function createMeshBridge({
         mimeType: typeof d.mimeType === 'string' ? d.mimeType : 'audio/webm',
         text: typeof d.text === 'string' ? d.text : '',
         conversationId: typeof d.conversationId === 'string' ? d.conversationId : '',
+        history: Array.isArray(d.history) ? d.history.slice(-12) : [],
         petState: d.petState && typeof d.petState === 'object' ? d.petState : {},
       });
     });

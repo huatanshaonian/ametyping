@@ -51,7 +51,7 @@
   let lastHitSent = null;
   let lastShapeAt = 0;
   let dragState = null; // { pointerId, startX, startY, moved, isTouch, isResize }
-  let fakeHour = null, demoVoicePhase = '';
+  let fakeHour = null, demoVoicePhase = '', demoVoiceMode = '';
   let lastBreakNagAt = Date.now(), focusUntil = 0;
   let lastFrameAt = performance.now();
   // Radial hypnosis reveal transition when ringing the handbell (1:1 <-> 16:9)
@@ -164,6 +164,7 @@
     const ly = (e.clientY / cssH) * h;
 
     if (e.button === 2) {
+      if (props && props.hit(lx, ly) === 'voice' && voiceAssistant) { voiceAssistant.toggleMode(); applyAudio('click'); return; }
       if (window.pet && window.pet.openContextMenu) window.pet.openContextMenu();
       return;
     }
@@ -605,6 +606,7 @@
       const pr = props.draw(ctx, w, h, bm, visual, tSec, propHover, {
         muted: audio.isMuted(), bgmPlaying: bgm ? bgm.isPlaying() : false,
         voicePhase: demoVoicePhase || (voiceAssistant ? voiceAssistant.getPhase() : 'idle'),
+        voiceMode: demoVoiceMode || (voiceAssistant ? voiceAssistant.getMode() : 'single'),
         focusRemainSec: focusUntil > nowWall ? (focusUntil - nowWall) / 1000 : 0,
         alwaysOnTop: cfg.alwaysOnTop !== false, barMode, reveal: revealSpec, pointerNearGrip,
       });
@@ -772,7 +774,7 @@
       return { mode, animId: v.animId, placeholder: stage.isPlaceholder(), barMode: cfg.barMode };
     },
     isReady: () => stage.isReadyForShot(),
-    setVoicePhase: (p) => { demoVoicePhase = p || ''; },
+    setVoicePhase: (p, m) => { demoVoicePhase = p || ''; if (m !== undefined) demoVoiceMode = m || ''; },
     getState: () => ({
       packId,
       placeholder: stage.isPlaceholder(),

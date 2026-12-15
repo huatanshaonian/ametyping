@@ -238,6 +238,34 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       assert.equal(rSlot.ok, true);
       assert.equal(pickedSlotModel, 'gemini-3.8-flash');
       assert.equal(rSlot.model, 'gemini-3.8-flash');
+
+      // 5) Continuous chat history injection into router prompt & Clippy Omni fallback
+      let seenPrompt = '';
+      let seenOmniHist = null;
+      const vHist = createClippyVoice({
+        dataDir: tmp,
+        googleKey: keyWithNeon,
+        reminders,
+        conversations,
+        directories: {
+          askAssistant: async (args) => {
+            seenOmniHist = args.history;
+            return { mood: 'chat', headline: 'dell97 正在跑一个仿真任务。', answer: '详情见看板。' };
+          },
+        },
+        runAi: async ({ prompt }) => {
+          seenPrompt = prompt;
+          return { transcript: '那上面跑着什么', route: 'clippy_omni', emotion: 'chat', spoken_zh: '', omni_question: 'dell97 上面跑着什么？' };
+        },
+      });
+      const rHist = await vHist.handleVoice({
+        text: '那上面跑着什么',
+        history: [{ user: 'dell97 空着吗', assistant: '刚有一台空闲呢。' }],
+      });
+      assert.equal(rHist.ok, true);
+      assert.match(seenPrompt, /dell97 空着吗/);
+      assert.match(seenPrompt, /刚有一台空闲呢/);
+      assert.deepEqual(seenOmniHist, [{ q: 'dell97 空着吗', a: '刚有一台空闲呢。' }]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -300,5 +328,14 @@ describe('app/pet/voice-assistant.js facade actions and daily Japanese reminder 
     await va.handleReminder({ text: '喝水', jaSpeak: 'お水を飲んでね。' });
     assert.equal(calls.ogg.length, 1);
     assert.equal(calls.ogg[0], 'proposal');
+
+    // Mode toggle: single (default) -> chat (fresh context) -> single (clears) -> chat (new conversation)
+    assert.equal(va.getMode(), 'single');
+    assert.equal(va.getTurnCount(), 0);
+    assert.equal(va.toggleMode(), 'chat');
+    assert.equal(va.getMode(), 'chat');
+    assert.equal(va.toggleMode(), 'single');
+    assert.equal(va.getMode(), 'single');
+    assert.equal(va.getTurnCount(), 0);
   });
 });

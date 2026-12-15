@@ -132,6 +132,18 @@ function cleanSpokenText(text, maxChars = 160) {
     .slice(0, maxChars);
 }
 
+function sanitizeVoiceHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(-12)) {
+    if (!item || typeof item !== 'object') continue;
+    const user = cleanSpokenText(item.user || '', 180);
+    const assistant = cleanSpokenText(item.assistant || '', 180);
+    if (user || assistant) out.push({ user, assistant });
+  }
+  return out;
+}
+
 function moodToEmotion(mood) {
   const m = String(mood || '').toLowerCase();
   if (m === 'congratulate') return 'victory';
@@ -171,6 +183,7 @@ function createClippyVoice({
     mimeType = 'audio/webm',
     text = '',
     conversationId = '',
+    history = [],
     machine = '',
     petState = {},
   } = {}) {
@@ -188,12 +201,18 @@ function createClippyVoice({
     }
 
     const nowDate = new Date(now());
+    const cleanHistory = sanitizeVoiceHistory(history);
     const stateDesc = petState && typeof petState === 'object'
       ? `当前桌宠状态：静音=${Boolean(petState.petMuted)}，音量=${petState.volume ?? '未知'}，人设=${petState.personaMode || 'auto'}，醉意=${petState.drunk ?? 0}，BGM播放中=${Boolean(petState.bgmPlaying)}。`
+      : '';
+    const historyBlock = cleanHistory.length
+      ? '【连续对话模式 · 近期上下文】（请结合前文理解代词、省略和追问）：\n'
+        + cleanHistory.map((h, i) => `第${i + 1}轮 用户：${h.user || '（语音）'}\n第${i + 1}轮 梵梵：${h.assistant || '…'}`).join('\n')
       : '';
     const promptLines = [
       `当前服务器时间：${nowDate.toLocaleString('zh-CN', { hour12: false })}`,
       stateDesc,
+      historyBlock,
       cleanText ? `用户说（文本）：${cleanText}` : '请直接听取附带的音频并按要求返回路由 JSON。',
     ].filter(Boolean);
 
@@ -330,11 +349,14 @@ function createClippyVoice({
     if (route === 'clippy_omni' && directories && typeof directories.askAssistant === 'function') {
       const question = String(routed.omni_question || transcript || cleanText).trim();
       const conv = conversationId && conversations ? conversations.get(conversationId) : null;
-      const history = conv ? conversations.historyFor(conv) : [];
+      const convHistory = conv ? conversations.historyFor(conv) : [];
+      const omniHistory = convHistory.length
+        ? convHistory
+        : cleanHistory.map((h) => ({ q: h.user, a: h.assistant }));
       const item = await directories.askAssistant({
         question,
         scope: 'omni',
-        history,
+        history: omniHistory,
       });
       const saved = conversations
         ? conversations.appendTurn(conv ? conv.id : '', { q: question, scope: 'omni', project: '', item })
