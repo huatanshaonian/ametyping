@@ -55,7 +55,7 @@ const settings = {
   petSound: true, petBarSfx: true, petVoice: true, petMuted: false, personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
   bgmVolume: 0.35, bgmLoopMode: 'list', bgmTrackId: '', bgmSourceId: '', soundtrackDir: packLoader.DEFAULT_SOUNDTRACK_DIR,
   quotaBubble: true, shade: '',
-  ttsEndpoint: '', voiceHotkey: true, voiceAccelerator: 'Alt+Shift+V',
+  ttsEndpoint: '', voiceHotkey: true, voiceAccelerator: 'Ctrl+Shift+Space',
 };
 try { Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8').replace(/^\uFEFF/, ''))); } catch {}
 
@@ -300,7 +300,7 @@ function postLocalTtsControl(subPath) {
 function syncVoiceHotkey() {
   try { globalShortcut.unregisterAll(); } catch {}
   if (settings.voiceHotkey === false) return;
-  const accel = (typeof settings.voiceAccelerator === 'string' && settings.voiceAccelerator.trim()) || 'Alt+Shift+V';
+  const accel = (typeof settings.voiceAccelerator === 'string' && settings.voiceAccelerator.trim()) || 'Ctrl+Shift+Space';
   try {
     globalShortcut.register(accel, () => {
       if (win && !win.isDestroyed()) win.webContents.send('pet-voice-toggle');
@@ -521,11 +521,11 @@ function buildMenuTemplate() {
       label: '🎙️ 梵梵语音联动（× Clippy）',
       submenu: [
         {
-          label: `开始 / 结束对梵梵说话（${settings.voiceAccelerator || 'Alt+Shift+V'}）`,
+          label: `开始 / 结束对梵梵说话（${settings.voiceAccelerator || 'Ctrl+Shift+Space'}）`,
           click: () => { if (win && !win.isDestroyed()) win.webContents.send('pet-voice-toggle'); },
         },
         {
-          label: `启用全局语音热键（${settings.voiceAccelerator || 'Alt+Shift+V'}）`,
+          label: `启用全局语音热键（${settings.voiceAccelerator || 'Ctrl+Shift+Space'}）`,
           type: 'checkbox',
           checked: settings.voiceHotkey !== false,
           click: (m) => { settings.voiceHotkey = m.checked; save(); syncVoiceHotkey(); buildMenu(); },
