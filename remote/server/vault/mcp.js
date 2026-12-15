@@ -1,6 +1,7 @@
 // Windose Memory MCP (windose-memory): L0/L1/L2 memory retrieval, proposal, and falsification flagging.
 'use strict';
 const crypto = require('crypto');
+const { stripProvenance } = require('../../agent/memory-provenance');
 
 const INSTRUCTIONS = [
   'Windose 统一记忆 MCP（windose-memory）。',
@@ -43,7 +44,7 @@ const TOOLS = [
   },
   {
     name: 'memory_get',
-    description: '按记忆 ID 读取单条完整记忆正文与元数据。',
+    description: '按记忆 ID 读取单条完整记忆正文与元数据（含 memory_brief / memory_search 中省略的开头来源说明）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -163,7 +164,7 @@ function createTools({ vault, memory, getEmbed = () => null }) {
         scope: m.scope,
         owner: m.owner,
         name: m.name,
-        body: m.body,
+        body: stripProvenance(m.body),
         updated: m.updated,
         suspect: !!m.suspect,
         ...(m.suspect ? { warning: '⚠️ 疑似过时/有误：' + (m.suspect_reason || '待核实') } : {}),
@@ -233,7 +234,7 @@ function createTools({ vault, memory, getEmbed = () => null }) {
         owner: m.owner,
         name: m.name,
         tier: m.tier || 'rule',
-        body: m.body,
+        body: stripProvenance(m.body),
         score,
         suspect: m.suspect || 0,
         ...(isSuspect ? { warning: '⚠️ 疑似过时/有误：' + (m.suspect_reason || '') } : {}),
