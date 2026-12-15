@@ -155,15 +155,18 @@
 
         const bubble = String(res.bubbleText || res.spokenZh || '').trim();
         const hint = res.route === 'clippy_omni' && res.conversation ? ' [已同步至 Clippy]' : '';
-        if (bubble) {
-          sm.showBubble(bubble + hint, Date.now(), Math.max(5500, Math.min(14000, bubble.length * 180)));
-        }
-
         const spoken = String(res.spokenZh || '').trim();
         const emotion = res.emotion || 'chat';
-        phase = 'speaking';
         let playedTts = false;
-        if (spoken && !postUnload) {
+        let bubbleShown = false;
+
+        const showFullBubble = () => {
+          if (!bubble || myGen !== reqGen) return;
+          bubbleShown = true;
+          sm.showBubble(bubble + hint, Date.now(), Math.max(5500, Math.min(14000, bubble.length * 180)));
+        };
+
+        if (spoken) {
           const st = typeof getStateSnapshot === 'function' ? getStateSnapshot() : {};
           playedTts = await audio.speak({
             text: spoken,
@@ -171,19 +174,29 @@
             mode: 'assistant',
             emotion,
             drunkTier: st.drunkTier || '',
+            onSegmentStart: ({ totalSegments, isLast, text: segText, durationMs }) => {
+              if (myGen !== reqGen) return;
+              phase = 'speaking';
+              if (bgm && typeof bgm.duck === 'function') {
+                bgm.duck(Math.max(1800, (durationMs || 2400) + 500));
+              }
+              if (!bubble) return;
+              bubbleShown = true;
+              const useClauseSync = totalSegments > 1 && bubble === spoken && segText;
+              const display = useClauseSync ? (segText + (isLast ? hint : '')) : (bubble + hint);
+              const holdMs = isLast
+                ? Math.max(4200, (durationMs || 3000) + 2200)
+                : Math.max(2600, (durationMs || 2500) + 1800);
+              sm.showBubble(display, Date.now(), holdMs);
+            },
           });
-        } else if (spoken && postUnload) {
-          const st = typeof getStateSnapshot === 'function' ? getStateSnapshot() : {};
-          playedTts = await audio.speak({
-            text: spoken,
-            lang: 'zh',
-            mode: 'assistant',
-            emotion,
-            drunkTier: st.drunkTier || '',
-          });
-          await executePetActions([{ type: 'unload_tts_vram' }]);
+          if (myGen !== reqGen) return;
         }
-        if (postUnload && !spoken) {
+
+        if (!bubbleShown && bubble) {
+          showFullBubble();
+        }
+        if (postUnload) {
           await executePetActions([{ type: 'unload_tts_vram' }]);
         }
         if (!playedTts) {

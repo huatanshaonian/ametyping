@@ -17,7 +17,9 @@
     const seLoading = new Set();   // audioId currently fetching/decoding
     let audioCtx = null;
     let preloadGen = 0;
-    const ttsCache = new Map(); // key -> Blob URL (bounded LRU)
+    let speakGen = 0;
+    const activeAbort = new Set(); // resolvers for interrupted speak() clips
+    const ttsCache = new Map(); // key -> { url, durationMs } (bounded LRU)
     const TTS_CACHE_MAX = 48;
 
     function ensureAudioCtx() {
@@ -121,6 +123,11 @@
     }
 
     function stopAll() {
+      speakGen += 1;
+      for (const fn of [...activeAbort]) {
+        try { fn(); } catch {}
+      }
+      activeAbort.clear();
       for (const a of active) {
         try { a.pause(); a.src = ''; } catch {}
       }
@@ -311,10 +318,143 @@
     }
 
     /**
+     * Split spoken text into natural short clauses so the RTX 5080 local TTS server
+     * can synthesize clause 0 in ~0.8-1.2s while prefetching clause 1+ during playback.
+     */
+    function splitSpokenSegments(rawText) {
+      const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+      if (!text) return [];
+      if (text.length <= 18) return [text];
+
+      const rawSentences = text.match(/[^。！？!?；;\n]+[。！？!?；;\n]*/g) || [text];
+      const pieces = [];
+      for (const s of rawSentences) {
+        const clean = s.trim();
+        if (!clean) continue;
+        if (clean.length <= 20) {
+          pieces.push(clean);
+          continue;
+        }
+        // Further split long clauses on commas/colons so clause 0 stays snappy
+        const sub = clean.match(/[^，,、：:]+[，,、：:]*/g) || [clean];
+        let acc = '';
+        for (const part of sub) {
+          if (!acc) {
+            acc = part;
+          } else if (acc.length < 7 || (acc.length + part.length <= 18)) {
+            acc += part;
+          } else {
+            pieces.push(acc.trim());
+            acc = part;
+          }
+        }
+        if (acc.trim()) pieces.push(acc.trim());
+      }
+
+      // Merge any tiny dangling fragment (< 5 chars) into its neighbor for natural prosody
+      const merged = [];
+      for (const p of pieces) {
+        if (!p) continue;
+        if (merged.length && p.length < 5) {
+          merged[merged.length - 1] += p;
+        } else {
+          merged.push(p);
+        }
+      }
+      return merged.length ? merged : [text];
+    }
+
+    async function fetchTtsClip(segText, { lang, mode, emotion, ref }) {
+      const cacheKey = `${mode}|${lang}|${emotion}|${ref ? ref.refAudioId : ''}|${segText}`;
+      const cached = ttsCache.get(cacheKey);
+      if (cached) return cached;
+      try {
+        const res = await fetch(ttsEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: segText,
+            lang,
+            mode,
+            emotion,
+            packId,
+            refAudioId: ref ? ref.refAudioId : '',
+            refAudioFile: ref ? ref.refAudioFile : '',
+            refText: ref ? ref.refTextJa : '',
+          }),
+        });
+        if (!res.ok) return null;
+        const durSec = Number(res.headers && res.headers.get ? res.headers.get('x-tts-duration-sec') : 0);
+        const durationMs = Number.isFinite(durSec) && durSec > 0 ? Math.round(durSec * 1000) : 0;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const entry = { url, durationMs };
+        if (ttsCache.size >= TTS_CACHE_MAX) {
+          const oldestKey = ttsCache.keys().next().value;
+          const oldest = ttsCache.get(oldestKey);
+          ttsCache.delete(oldestKey);
+          try { if (oldest && oldest.url) URL.revokeObjectURL(oldest.url); } catch {}
+        }
+        ttsCache.set(cacheKey, entry);
+        return entry;
+      } catch {
+        return null;
+      }
+    }
+
+    function playClipAndWait(clip, myGen, onPlaying) {
+      return new Promise((resolve) => {
+        if (myGen !== speakGen || muted || !voiceEnabled || !clip || !clip.url) {
+          return resolve(false);
+        }
+        let el;
+        try {
+          el = new Audio(clip.url);
+        } catch {
+          return resolve(false);
+        }
+        el.volume = volume;
+        active.add(el);
+        let settled = false;
+        const done = (ok) => {
+          if (settled) return;
+          settled = true;
+          active.delete(el);
+          activeAbort.delete(abortFn);
+          resolve(ok);
+        };
+        const abortFn = () => {
+          try { el.pause(); el.src = ''; } catch {}
+          done(false);
+        };
+        activeAbort.add(abortFn);
+        el.addEventListener('ended', () => done(true), { once: true });
+        el.addEventListener('error', () => done(false), { once: true });
+        try {
+          const p = el.play();
+          const fireStart = () => {
+            if (settled || myGen !== speakGen) return;
+            const durMs = clip.durationMs || (Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 1000) : 0);
+            if (typeof onPlaying === 'function') {
+              try { onPlaying(durMs); } catch {}
+            }
+          };
+          if (p && typeof p.then === 'function') {
+            p.then(fireStart, () => done(false));
+          } else {
+            fireStart();
+          }
+        } catch {
+          done(false);
+        }
+      });
+    }
+
+    /**
      * Standard local TTS Voice Provider hook (e.g. local GPT-SoVITS / CosyVoice HTTP server).
-     * Accepts either speak({ text, emotion, refAudioId, lang, drunkTier }) or legacy speak(text, opts).
-     * Automatically attaches a matching reference voice clip & transcript; silently returns false
-     * when ttsEndpoint is unset or unreachable so callers can fall back to the built-in Ogg pool.
+     * Accepts either speak({ text, emotion, refAudioId, lang, drunkTier, onStart, onSegmentStart }) or legacy speak(text, opts).
+     * Splits long replies into short clauses and pipelines clause N+1 synthesis while clause N plays,
+     * invoking onStart/onSegmentStart at the exact moment audio playback begins for audio-visual sync.
      */
     async function speak(textOrReq, opts = {}) {
       if (muted || !ttsEndpoint || !voiceEnabled) return false;
@@ -324,6 +464,7 @@
       const text = String(req.text || '').trim();
       if (!text) return false;
 
+      const myGen = ++speakGen;
       const emotion = req.emotion || 'chat';
       const mode = req.mode === 'assistant' ? 'assistant' : 'daily';
       const lang = req.lang || (mode === 'assistant' ? 'zh' : 'ja');
@@ -335,46 +476,36 @@
           }
         : pickReferenceVoice(emotion, req.drunkTier || '');
 
-      const cacheKey = `${mode}|${lang}|${emotion}|${ref ? ref.refAudioId : ''}|${text}`;
-      let url = ttsCache.get(cacheKey);
-      try {
-        if (!url) {
-          const res = await fetch(ttsEndpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              text,
-              lang,
-              mode,
-              emotion,
-              packId,
-              refAudioId: ref ? ref.refAudioId : '',
-              refAudioFile: ref ? ref.refAudioFile : '',
-              refText: ref ? ref.refTextJa : '',
-            }),
-          });
-          if (!res.ok) return false;
-          const blob = await res.blob();
-          url = URL.createObjectURL(blob);
-          if (ttsCache.size >= TTS_CACHE_MAX) {
-            const oldestKey = ttsCache.keys().next().value;
-            const oldestUrl = ttsCache.get(oldestKey);
-            ttsCache.delete(oldestKey);
-            try { URL.revokeObjectURL(oldestUrl); } catch {}
-          }
-          ttsCache.set(cacheKey, url);
+      const segments = req.noSplit ? [text] : splitSpokenSegments(text);
+      const fetchOpts = { lang, mode, emotion, ref };
+      let nextFetch = fetchTtsClip(segments[0], fetchOpts);
+      let playedAny = false;
+
+      for (let i = 0; i < segments.length; i++) {
+        const clip = await nextFetch;
+        if (myGen !== speakGen) return playedAny;
+        if (!clip) {
+          if (i === 0) return false;
+          break;
         }
-        const el = new Audio(url);
-        el.volume = volume;
-        active.add(el);
-        const cleanup = () => active.delete(el);
-        el.addEventListener('ended', cleanup, { once: true });
-        el.addEventListener('error', cleanup, { once: true });
-        await el.play();
-        return true;
-      } catch {
-        return false;
+        // Prefetch segment i+1 while segment i plays on screen
+        nextFetch = (i + 1 < segments.length) ? fetchTtsClip(segments[i + 1], fetchOpts) : null;
+        const ok = await playClipAndWait(clip, myGen, (durationMs) => {
+          const info = {
+            segmentIndex: i,
+            totalSegments: segments.length,
+            isLast: i === segments.length - 1,
+            text: segments[i],
+            durationMs,
+          };
+          if (i === 0 && typeof req.onStart === 'function') req.onStart(info);
+          if (typeof req.onSegmentStart === 'function') req.onSegmentStart(info);
+        });
+        if (ok) playedAny = true;
+        else if (i === 0) return false;
+        if (myGen !== speakGen) return playedAny;
       }
+      return playedAny;
     }
 
     return {
@@ -388,6 +519,7 @@
       playEvent,
       playById,
       pickReferenceVoice,
+      splitSpokenSegments,
       speak,
       stopAll,
     };

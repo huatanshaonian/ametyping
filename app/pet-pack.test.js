@@ -510,3 +510,71 @@ test('pack-loader loads official soundtrack folder preferring FLAC and blocks tr
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('audio-engine pipelines multi-clause TTS with prefetch, onSegmentStart sync, and stopAll abort', async () => {
+  const vm = require('node:vm');
+  const fetchTexts = [];
+  const audioInstances = [];
+  const startedSegs = [];
+
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.duration = 2.0;
+      this.listeners = {};
+      audioInstances.push(this);
+    }
+    addEventListener(ev, fn) { this.listeners[ev] = fn; }
+    play() {
+      return Promise.resolve().then(() => {
+        setTimeout(() => { if (this.listeners.ended) this.listeners.ended(); }, 10);
+      });
+    }
+    pause() { this.paused = true; }
+  }
+
+  let blobSeq = 0;
+  const sandbox = {
+    window: {},
+    Audio: FakeAudio,
+    fetch: async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      fetchTexts.push(body.text);
+      return {
+        ok: true,
+        headers: { get: (k) => (k.toLowerCase() === 'x-tts-duration-sec' ? '1.8' : null) },
+        blob: async () => ({ id: ++blobSeq }),
+      };
+    },
+    URL: { createObjectURL: (b) => `blob:${b.id}`, revokeObjectURL() {} },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'pet', 'audio-engine.js'), 'utf8'), sandbox);
+
+  const engine = sandbox.PetAudioEngine.createAudioEngine();
+  engine.configure({ packId: 'femme-soule', manifest: { audio: {}, audioBindings: {} }, voice: true });
+  engine.setTtsEndpoint('http://127.0.0.1:9880/tts');
+
+  const fullText = '亲爱的，我喝了点酒都有点微醺啦，晚饭不如吃点热腾腾的拉面，你顺便陪我聊聊天吧。';
+  const segs = engine.splitSpokenSegments(fullText);
+  assert.ok(segs.length >= 2, `expected multi-clause split, got ${JSON.stringify(segs)}`);
+  assert.equal(segs.join(''), fullText);
+
+  const ok = await engine.speak({
+    text: fullText,
+    lang: 'zh',
+    mode: 'assistant',
+    onSegmentStart: (info) => {
+      startedSegs.push(info);
+      // Segment 1 must already have been prefetched while segment 0 begins playing
+      if (info.segmentIndex === 0) {
+        assert.ok(fetchTexts.length >= 2, 'expected next clause to be prefetched before clause 0 ends');
+      }
+    },
+  });
+  assert.equal(ok, true);
+  assert.equal(startedSegs.length, segs.length);
+  assert.equal(startedSegs[0].durationMs, 1800);
+  assert.equal(startedSegs[segs.length - 1].isLast, true);
+});
