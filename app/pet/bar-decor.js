@@ -465,7 +465,7 @@
     }
     ctx.restore();
 
-    const hitR = Math.max(sizePx * 0.54, 22);
+    const hitR = Math.max(sizePx * 0.64, 28);
     return { x: cx - hitR, y: y - hitR, w: hitR * 2, h: hitR * 2 };
   }
 

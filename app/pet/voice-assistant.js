@@ -184,8 +184,11 @@
         return;
       }
       audio.stopAll();
+      phase = 'recording';
+      sm.showBubble('🎙️ 正在打开麦克风…', Date.now(), 6000);
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        if (phase !== 'recording') { stopTracks(); return; }
         const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
           : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
@@ -205,8 +208,7 @@
           }
           submitAudioBlob(blob, mt);
         };
-        phase = 'recording';
-        recorder.start();
+        recorder.start(250);
         sm.showBubble('🎙️ 正在听你说…（再点魂火或按快捷键发送）', Date.now(), 26000);
         autoStopTimer = setTimeout(() => {
           if (phase === 'recording' && recorder && recorder.state === 'recording') {
@@ -224,6 +226,11 @@
       if (phase === 'recording') {
         if (recorder && recorder.state === 'recording') {
           try { recorder.stop(); } catch {}
+        } else {
+          // Cancelled while microphone was still opening
+          stopTracks();
+          phase = 'idle';
+          sm.showBubble('已取消录音。', Date.now(), 2000);
         }
         return;
       }

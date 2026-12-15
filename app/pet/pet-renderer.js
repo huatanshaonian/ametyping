@@ -629,7 +629,7 @@
       if (dragState) {
         if (lastHitSent !== true) { lastHitSent = true; window.pet.setHit(true); }
       } else if (lastPointer.inWindow) {
-        const hit = stage.hitTestPixel(lastPointer.x, lastPointer.y);
+        const hit = stage.hitTestPixel(lastPointer.x, lastPointer.y) || Boolean(props && props.hit(lastPointer.x * w, lastPointer.y * h));
         if (hit !== lastHitSent) { lastHitSent = hit; window.pet.setHit(hit); }
       } else if (lastHitSent !== false) {
         lastHitSent = false;
