@@ -37,6 +37,11 @@
     const hitCtx = hitCanvas.getContext('2d', { willReadFrequently: true });
     let hitData = null;
 
+    // Offscreen snapshot of the last drawn character frame so resizes or brief seek frames never flash placeholder art
+    const lastFrameCanvas = document.createElement('canvas');
+    const lastFrameCtx = lastFrameCanvas.getContext('2d');
+    let hasLastFrame = false;
+
     function configure(pid, m) {
       packId = pid || '';
       manifest = m || null;
@@ -46,6 +51,7 @@
       activeReady = false;
       currentOverlayId = '';
       overlayReady = false;
+      hasLastFrame = false;
       for (const s of slots) {
         try { s.pause(); s.removeAttribute('src'); s.load(); } catch {}
       }
@@ -233,45 +239,84 @@
       ctx.restore();
     }
 
-    function drawVideoCenteredBottom(ctx, videoEl, entry, w, h, padTopRatio) {
+    // heightRatio: how much of the canvas height one full 480 px reference clip covers.
+    // Same value for every clip, so her size never changes between actions.
+    function drawVideoCenteredBottom(ctx, videoEl, entry, w, h, heightRatio, floorY) {
       if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) return false;
-      // Uniform world scale anchored to 480px reference height (never stretch per-clip width)
-      const drawScale = (h * (1 - padTopRatio)) / REF_HEIGHT;
+      const drawScale = (h * heightRatio) / REF_HEIGHT;
       const vw = videoEl.videoWidth;
       const vh = videoEl.videoHeight;
       const dw = vw * drawScale;
       const dh = vh * drawScale;
       const bottomGap = (entry && Number(entry.bottomGapPx)) ? Number(entry.bottomGapPx) * drawScale : 0;
       const dx = (w - dw) / 2;
-      const dy = h - dh - bottomGap;
+      const baseBottom = Number.isFinite(floorY) ? floorY : h;
+      const dy = baseBottom - dh - bottomGap;
       ctx.drawImage(videoEl, dx, dy, dw, dh);
+      // Keep an up-to-date frame snapshot for seamless resize/mode switches
+      if (lastFrameCanvas.width !== vw || lastFrameCanvas.height !== vh) {
+        lastFrameCanvas.width = vw;
+        lastFrameCanvas.height = vh;
+      }
+      lastFrameCtx.clearRect(0, 0, vw, vh);
+      lastFrameCtx.drawImage(videoEl, 0, 0, vw, vh);
+      hasLastFrame = true;
       return true;
     }
 
-    function drawCharacter(ctx, w, h, visual, tSec, { parallaxX = 0, parallaxY = 0, tiltRad = 0 } = {}) {
-      const padTopRatio = (manifest && manifest.canvas && Number.isFinite(manifest.canvas.padTopRatio))
-        ? manifest.canvas.padTopRatio : 0.22;
+    function drawCachedFrame(ctx, entry, w, h, heightRatio, floorY) {
+      if (!hasLastFrame || !lastFrameCanvas.width || !lastFrameCanvas.height) return false;
+      const drawScale = (h * heightRatio) / REF_HEIGHT;
+      const dw = lastFrameCanvas.width * drawScale;
+      const dh = lastFrameCanvas.height * drawScale;
+      const bottomGap = (entry && Number(entry.bottomGapPx)) ? Number(entry.bottomGapPx) * drawScale : 0;
+      const dx = (w - dw) / 2;
+      const baseBottom = Number.isFinite(floorY) ? floorY : h;
+      const dy = baseBottom - dh - bottomGap;
+      ctx.drawImage(lastFrameCanvas, dx, dy, dw, dh);
+      return true;
+    }
+
+    // charScale: share of the canvas height a full-height clip takes. Behind a bar the game frames her
+    // from about 15% below the top edge, so her clip bottom sits under the counter and her waist is hidden.
+    function drawCharacter(ctx, w, h, visual, tSec, { parallaxX = 0, parallaxY = 0, tiltRad = 0, floorY = h, charScale = 0.88, flipX = false, clipRect = null } = {}) {
+      const pivotY = Number.isFinite(floorY) ? floorY : h;
 
       ctx.save();
+      if (clipRect) {
+        ctx.beginPath();
+        ctx.roundRect(clipRect.x, clipRect.y, clipRect.w, clipRect.h, clipRect.r || 0);
+        ctx.clip();
+      }
       // Pivot spring tilt around bottom-center anchor
-      ctx.translate(w / 2 + parallaxX, h + parallaxY);
+      ctx.translate(w / 2 + parallaxX, pivotY + parallaxY);
       ctx.rotate(tiltRad);
-      ctx.translate(-w / 2, -h);
+      if (flipX) ctx.scale(-1, 1);
+      ctx.translate(-w / 2, -pivotY);
 
       let drew = false;
-      if (!usePlaceholder && activeReady && currentAnimId) {
-        const entry = manifest.anims[currentAnimId];
-        drew = drawVideoCenteredBottom(ctx, slots[activeIdx], entry, w, h, padTopRatio);
-      }
-      if (!drew) {
-        drawPlaceholder(ctx, w, h, visual, tSec);
+      if (!usePlaceholder) {
+        if (visual && visual.yamiMode) {
+          ctx.filter = 'brightness(0.80) contrast(1.08) saturate(1.06)';
+        }
+        const entry = currentAnimId && manifest && manifest.anims ? manifest.anims[currentAnimId] : null;
+        if (activeReady && currentAnimId) {
+          drew = drawVideoCenteredBottom(ctx, slots[activeIdx], entry, w, h, charScale, pivotY);
+        }
+        if (!drew && hasLastFrame) {
+          drew = drawCachedFrame(ctx, entry, w, h, charScale, pivotY);
+        }
+        ctx.filter = 'none';
+      } else {
+        // Only draw the built-in vector chalice when truly running without a local pet pack
+        drawPlaceholder(ctx, w, pivotY, visual, tSec);
       }
       ctx.restore();
 
       // First-person transparent overlay animation (e.g. coin toss / bell)
       if (!usePlaceholder && overlayReady && currentOverlayId) {
         const oEntry = manifest.anims[currentOverlayId];
-        drawVideoCenteredBottom(ctx, overlayEl, oEntry, w, h, padTopRatio * 0.6);
+        drawVideoCenteredBottom(ctx, overlayEl, oEntry, w, h, 0.55, h);
       }
     }
 

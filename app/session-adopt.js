@@ -81,7 +81,8 @@ async function adoptRunning({ sessions, bridge, home, isClaude, isTerminal, onCh
     }
   }
 
-  for (const m of opencode.listLive(home)) {
+  const OPENCODE_ADOPT_MAX_AGE_MS = 2 * 3600 * 1000;
+  for (const m of opencode.listLive(home, { maxAgeMs: OPENCODE_ADOPT_MAX_AGE_MS })) {
     const id = 'opencode:' + m.id;
     if (sessions.has(id)) continue;
     const t = Date.now();

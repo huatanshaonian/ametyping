@@ -4,14 +4,22 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' pet-pack: data:; media-src 'self' pet-pack: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline'">
 <style>
-  html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; user-select: none; }
-  canvas { display: block; }
+  html, body {
+    margin: 0; padding: 0; width: 100vw; height: 100vh;
+    display: flex; justify-content: center; align-items: flex-end;
+    overflow: hidden; background: transparent; user-select: none;
+  }
+  canvas { display: block; flex: none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <script src="pet/state-machine.js"></script>
 <script src="pet/video-stage.js"></script>
+<script src="pet/bar-stage.js"></script>
+<script src="pet/bar-glasses.js"></script>
+<script src="pet/bar-decor.js"></script>
+<script src="pet/bar-props.js"></script>
 <script src="pet/particles-and-mascot.js"></script>
 <script src="pet/audio-engine.js"></script>
 <script src="pet/pet-renderer.js"></script>

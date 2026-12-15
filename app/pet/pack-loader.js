@@ -55,7 +55,7 @@ function listPacks(baseDir = defaultPacksDir()) {
       if (!fs.existsSync(manifestPath)) continue;
       try {
         const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-        if (m && m.schemaVersion === 1 && m.anims && typeof m.anims === 'object') {
+        if (m && (m.schemaVersion === 1 || m.schemaVersion === 2) && m.anims && typeof m.anims === 'object') {
           out.push({ id: ent.name, name: String(m.name || ent.name), animCount: Object.keys(m.anims).length });
         }
       } catch {}
@@ -71,7 +71,7 @@ function loadPackManifest(packId, baseDir = defaultPacksDir()) {
   try {
     const raw = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
     const m = JSON.parse(raw);
-    if (!m || m.schemaVersion !== 1 || !m.anims || typeof m.anims !== 'object') return null;
+    if (!m || (m.schemaVersion !== 1 && m.schemaVersion !== 2) || !m.anims || typeof m.anims !== 'object') return null;
     const canvas = m.canvas && typeof m.canvas === 'object' ? m.canvas : {};
     return {
       ...m,

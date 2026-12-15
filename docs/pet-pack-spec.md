@@ -34,6 +34,7 @@
 | `name` | `string` | 是 | 展示名称 |
 | `mascot` | `string` | 否 | 右下角面板折叠态专属小挂件相对路径（如 `"items/Item_usagi.png"`，替代原 P 酱折叠态形象） |
 | `mascotIcon` | `string` | 否 | 折叠态像素风备选/托盘徽章相对路径（如 `"icons/Achievement_32.png"`） |
+| `stage` | `StageSpec` | 否 | 吧台场景素材：`bg`（吧台后的酒柜）、`props.gramophone`（留声机）、`wood`（吧台木纹）、`mat`（桌垫）、`glass`（酒杯精灵帧：`start` / `loop` / `select` / `shuffle` 帧列表、对应 `*Frames` 原始帧号、`fps`、`width` / `height`、`baseY` / `bodyHeight`）、`coin`（抛硬币帧 `spin` / `spinFrames` 与两面 `faceYes` / `faceNo`） |
 | `canvas` | `CanvasSpec` | 是 | 桌宠逻辑画布基准尺寸与安全留白比例 |
 | `theme` | `ThemeSpec` | 否 | 配套桌面副窗（审批/早报/邮件/额度）色板变量 |
 | `anims` | `Record<string, AnimEntry>` | 是 | 动作资源字典，键为语义化 `animId` |
@@ -55,6 +56,7 @@
 }
 ```
 
+- **画面比例**：`canvas.height` 固定，宽度由用户设置 `aspect`（`1:1` 默认 / `4:3` / `16:9`）决定，主进程按 `height × ratio` 设置窗口宽度。
 - **统一世界尺度**：所有角色动作按同一参考基准缩放（例如 1440p 原片统一按 `refHeight / 1440` 等比缩放），切动作时角色头身比例保持恒定，不因单帧裁切宽窄不同而跳变。
 - **底边对齐**：渲染层以画布底部中心 `(canvas.width / 2, canvas.height)` 为锚点绘制角色视频帧：
   - `bottomGapPx === 0` 表示该动作底边已严丝合缝贴齐窗口/任务栏下沿（包括原本悬空的趴卧/融化态，在离线裁切阶段已将底边贴齐前景下沿）。

@@ -34,7 +34,7 @@ function metaOf(id, home) {
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
-function listLive(home) {
+function listLive(home, { maxAgeMs = 0, now = Date.now() } = {}) {
   let ents = [];
   try { ents = fs.readdirSync(sessionsDir(home), { withFileTypes: true }); } catch { return []; }
   const out = [];
@@ -42,7 +42,10 @@ function listLive(home) {
     if (!e.isFile() || !e.name.endsWith('.json')) continue;
     const raw = e.name.slice(0, -5);
     const m = metaOf(raw, home);
-    if (m) out.push(m);
+    if (!m) continue;
+    // OpenCode v2 shares one background serve PID across sessions; skip stale registrations on startup adopt.
+    if (maxAgeMs > 0 && Number.isFinite(m.updated) && now - m.updated > maxAgeMs) continue;
+    out.push(m);
   }
   return out;
 }

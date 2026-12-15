@@ -50,16 +50,27 @@ function createDemoRunner({
             await wait(350);
           };
 
-          const modes = ['idle', 'thinking', 'waiting', 'done', 'sleep', 'collapsed', 'puke', 'placeholder'];
+          const modes = (process.env.AME_DEMO_MODES || 'idle,thinking,waiting,bar_full,bar_transparent,shot,collapsed,placeholder').split(',');
+          const aspects = (process.env.AME_DEMO_ASPECTS || '1:1').split(',');
           const report = [];
-          for (const mode of modes) {
-            const st = await js(`window.__petDebug.setMode(${JSON.stringify(mode)})`);
-            await waitReady();
-            const png = (await win.webContents.capturePage()).toPNG();
-            fs.writeFileSync(path.join(outDir, `pet_${mode}.png`), png);
-            const cur = await js('window.__petDebug.getState()');
-            report.push({ mode, ...st, ...cur });
-            log('[demo:pet]', mode, cur);
+          for (const aspect of aspects) {
+            settings.aspect = aspect;
+            setScale(1.0, false);
+            await wait(400);
+            const tag = aspect.replace(':', 'x');
+            for (const mode of modes) {
+              const st = await js(`window.__petDebug.setMode(${JSON.stringify(mode)})`);
+              await waitReady();
+              const png = (await win.webContents.capturePage()).toPNG();
+              fs.writeFileSync(path.join(outDir, `pet_${tag}_${mode}.png`), png);
+              const cur = await js('window.__petDebug.getState()');
+              report.push({ aspect, mode, ...st, ...cur });
+              log('[demo:pet]', aspect, mode, cur);
+            }
+          }
+          if (process.env.AME_DEMO_SKIP_DIALOGS) {
+            fs.writeFileSync(path.join(outDir, 'demo_report.json'), JSON.stringify(report, null, 2));
+            return;
           }
 
           // Capture all 4 redesigned Pandemonium Dark companion dialogs

@@ -68,7 +68,7 @@ function createMorning({ app, BrowserWindow, ipcMain, screen, anchor, enabled, d
     if (!win) {
       win = new BrowserWindow({ width: W, height: H, transparent: true, frame: false, resizable: false, hasShadow: false, skipTaskbar: true,
         alwaysOnTop: true, show: false, webPreferences: { preload: path.join(__dirname, 'morning-preload.js') } });
-      win.setAlwaysOnTop(true, 'floating');
+      win.setAlwaysOnTop(true, 'screen-saver', 1);
       win.loadFile('morning.html');
       win.on('closed', () => { win = null; });
       win.webContents.once('did-finish-load', () => { win.webContents.send('morning-note', st.note); place(); win.showInactive(); });

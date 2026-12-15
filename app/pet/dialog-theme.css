@@ -1,56 +1,58 @@
-/* Shared Pandemonium Dark theme for all 4 desktop companion dialogs:
+/* Matte Gothic Ledger theme for all 4 desktop companion dialogs:
    bubble.html, morning.html, mail-notice.html, quota-notice.html.
-   Colors follow docs/pet-pack-spec.md §4 (Femme Soule / Pandemonium palette). */
+   Zero border-radius, zero neon glow — inspired by the game artbook's crisp black-ink
+   gothic frames (P46/P47) and matte tavern parchment-on-charcoal contrast. */
 
 :root {
-  --pd-bg: #110C12;
-  --pd-surface: #1C0C14;
-  --pd-elevated: #291822;
-  --pd-border: #53263B;
-  --pd-gold: #C9A25B;
-  --pd-accent: #CE7EAA;
-  --pd-accent-strong: #9C466F;
-  --pd-accent-deep: #8F2F58;
-  --pd-spirit: #9394C1;
-  --pd-spirit-deep: #4A6181;
-  --pd-text: #F5EAF0;
-  --pd-text-muted: #B89CA9;
+  --pd-bg: #141215;
+  --pd-surface: #1A171C;
+  --pd-elevated: #231E25;
+  --pd-border: #46353D;
+  --pd-border-outer: #09070A;
+  --pd-gold: #A98B60;
+  --pd-accent: #C79AA8;
+  --pd-accent-strong: #73394D;
+  --pd-accent-deep: #5C2C3E;
+  --pd-spirit: #8E95B0;
+  --pd-spirit-deep: #4A556E;
+  --pd-text: #E6DFD5;
+  --pd-text-muted: #9C928E;
 
   /* Compatibility aliases consumed by bubble.html & companion dialogs */
   --ink: var(--pd-text);
   --muted: var(--pd-text-muted);
-  --faint: #8A6F7D;
-  --line-strong: var(--pd-accent);
-  --line: rgba(206, 126, 170, 0.34);
-  --line-soft: rgba(206, 126, 170, 0.18);
-  --title: #291822;
+  --faint: #6E6563;
+  --line-strong: #6A4D58;
+  --line: rgba(169, 139, 96, 0.28);
+  --line-soft: rgba(230, 223, 213, 0.09);
+  --title: #1E1920;
   --bg-window: var(--pd-bg);
   --bg-raised: var(--pd-surface);
-  --bg-well: #150B12;
-  --bg-tint: rgba(206, 126, 170, 0.12);
-  --bg-list: #170C14;
-  --hover: rgba(206, 126, 170, 0.14);
-  --mine: #36192A;
-  --note-bg: rgba(201, 162, 91, 0.13);
-  --on-fill: #FFF7FB;
+  --bg-well: #100E12;
+  --bg-tint: rgba(230, 223, 213, 0.06);
+  --bg-list: #171419;
+  --hover: rgba(230, 223, 213, 0.07);
+  --mine: #291E26;
+  --note-bg: rgba(169, 139, 96, 0.11);
+  --on-fill: #F5EFE6;
   --fill: var(--pd-accent-strong);
-  --unread: #E84A7F;
-  --ok-fg: #7FD8B2;
-  --warn-fg: #F4C47C;
-  --warn-bg: rgba(201, 162, 91, 0.14);
-  --warn-line: var(--pd-gold);
-  --bad-fg: #F47A9E;
-  --info-fg: #A8B6E8;
-  --idle-fg: #9D8694;
+  --unread: #C4566C;
+  --ok-fg: #82B397;
+  --warn-fg: #D2A76A;
+  --warn-bg: rgba(169, 139, 96, 0.12);
+  --warn-line: #8C704A;
+  --bad-fg: #CC6B7D;
+  --info-fg: #8BAAC7;
+  --idle-fg: #847B7A;
   --blue: var(--pd-accent);
   --pink: var(--pd-elevated);
 
-  --font-ui: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  --font-display: "Noto Serif SC", "Songti SC", Georgia, serif;
+  --font-ui: "Noto Serif SC", "STZhongsong", "Songti SC", "Microsoft YaHei UI", serif;
+  --font-display: "Cinzel", "Noto Serif SC", "STZhongsong", "Songti SC", Georgia, serif;
   --font-mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
   --fs-xs: 10.5px;
   --fs-meta: 11.5px;
-  --fs-ui: 12px;
+  --fs-ui: 12.5px;
   --fs-body: 13px;
   color-scheme: dark;
 }
@@ -65,79 +67,109 @@ html, body {
   font-family: var(--font-ui);
 }
 
-/* Unified gothic double-line Pandemonium Dark frame (replaces 9-slice windowbase_active.png) */
+/* Crisp matte gothic frame: 0px radius, ink-black outer stroke + fine antique hairline + subtle corner ticks */
 .pd-frame {
   position: absolute;
   inset: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  background:
-    radial-gradient(120% 80% at 85% 0%, rgba(206, 126, 170, 0.14), transparent 60%),
-    linear-gradient(180deg, #1E1019 0%, var(--pd-bg) 100%);
-  border: 1.5px solid var(--pd-gold);
-  border-radius: 8px;
+  background: var(--pd-bg);
+  border: 2px solid var(--pd-border-outer);
+  border-radius: 0;
   box-shadow:
-    inset 0 0 0 2px var(--pd-bg),
-    inset 0 0 0 3px var(--pd-border);
+    inset 0 0 0 1px #6E545F,
+    inset 0 0 0 3px var(--pd-bg),
+    inset 0 0 0 4px rgba(169, 139, 96, 0.24);
   overflow: hidden;
   color: var(--pd-text);
   font-family: var(--font-ui);
+  font-weight: 500;
   font-size: var(--fs-body);
   line-height: 19px;
 }
 
+/* Four subtle antique corner ornaments echoing the artbook P46/P47 frame */
+.pd-frame::before,
+.pd-frame::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 6px;
+  pointer-events: none;
+  z-index: 6;
+  background:
+    linear-gradient(var(--pd-gold), var(--pd-gold)) left top / 6px 1px no-repeat,
+    linear-gradient(var(--pd-gold), var(--pd-gold)) left top / 1px 6px no-repeat,
+    linear-gradient(var(--pd-gold), var(--pd-gold)) right top / 6px 1px no-repeat,
+    linear-gradient(var(--pd-gold), var(--pd-gold)) right top / 1px 6px no-repeat;
+  opacity: 0.65;
+}
+.pd-frame::before { top: 4px; }
+.pd-frame::after {
+  bottom: 4px;
+  transform: scaleY(-1);
+}
+
 .pd-titlebar {
   flex: none;
-  height: 30px;
-  padding: 0 10px 0 12px;
+  height: 29px;
+  margin: 4px 4px 0 4px;
+  padding: 0 7px 0 10px;
   display: flex;
   align-items: center;
   gap: 8px;
-  background: linear-gradient(90deg, #2B1422 0%, #1C0D17 70%, #241320 100%);
-  border-bottom: 1px solid rgba(201, 162, 91, 0.45);
-  color: var(--pd-accent);
+  background: #1D181E;
+  border-bottom: 1px solid #4A3941;
+  color: var(--pd-text);
   font-family: var(--font-display);
   font-size: 12.5px;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.4px;
   white-space: nowrap;
   overflow: hidden;
 }
 
 .pd-titlebar::before {
-  content: "✦";
+  content: "◆";
   color: var(--pd-gold);
-  font-size: 11px;
+  font-size: 8px;
   flex: none;
+  opacity: 0.85;
 }
 
 .pd-winbtn {
-  width: 20px;
-  height: 20px;
-  line-height: 18px;
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
   padding: 0;
   text-align: center;
-  border: 1px solid rgba(201, 162, 91, 0.55);
-  border-radius: 4px;
-  background: var(--pd-elevated);
+  border: 1px solid #57434D;
+  border-radius: 0;
+  background: #231D25;
   color: var(--pd-text);
   cursor: pointer;
   font-family: var(--font-ui);
   font-size: 12px;
   flex: none;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition: background 0.1s, border-color 0.1s;
 }
 
 .pd-winbtn:hover {
   background: var(--pd-accent-strong);
   border-color: var(--pd-gold);
-  color: #FFF7FB;
+  color: var(--on-fill);
+}
+
+.pd-winbtn:active {
+  transform: translate(1px, 1px);
 }
 
 .pd-body-compact {
   flex: 1;
   min-height: 0;
-  padding: 7px 12px 8px;
+  margin: 0 4px 4px 4px;
+  padding: 7px 11px 8px;
   box-sizing: border-box;
   overflow: hidden;
   display: flex;
@@ -147,24 +179,24 @@ html, body {
 
 .pd-hint {
   margin-top: auto;
-  font-size: 11.5px;
-  color: var(--pd-spirit);
+  font-size: 11px;
+  color: var(--faint);
 }
 
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(17, 12, 18, 0.5);
+  background: var(--bg-well);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--pd-border);
-  border-radius: 4px;
+  background: #44353D;
+  border-radius: 0;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--pd-accent-strong);
+  background: #6B4D59;
 }

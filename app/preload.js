@@ -17,10 +17,16 @@ contextBridge.exposeInMainWorld('pet', {
   openContextMenu: () => ipcRenderer.send('pet-context-menu'),
   onClaude: (fn) => ipcRenderer.on('claude', (_e, t) => fn(t)),
   onPanel: (fn) => ipcRenderer.on('panel', (_e, s) => fn(s)),
-  panelExpand: () => ipcRenderer.send('panel-expand'),
+  panelExpand: (sessionId) => ipcRenderer.send('panel-expand', sessionId),
   onWinMove: (fn) => ipcRenderer.on('winmove', (_e, dx, dy) => fn(dx, dy)),
   // New pet-pack & interactive bar endpoints
   getPackInfo: (packId) => ipcRenderer.invoke('pet-pack-info', packId),
   setDrunk: (v) => ipcRenderer.send('pet-drunk', v),
+  setMuted: (v) => ipcRenderer.send('pet-mute', v),
+  setAlwaysOnTop: (v) => ipcRenderer.send('pet-always-on-top', v),
+  toggleStageMode: () => ipcRenderer.send('pet-toggle-stage'),
+  setStagePreset: (aspect, barMode) => ipcRenderer.send('pet-set-stage', aspect, barMode),
+  setPersonaMode: (mode) => ipcRenderer.send('pet-persona', mode),
+  onIdleSec: (fn) => ipcRenderer.on('idle-sec', (_e, sec) => fn(sec)),
   onPetAction: (fn) => ipcRenderer.on('pet-action', (_e, a) => fn(a)),
 });

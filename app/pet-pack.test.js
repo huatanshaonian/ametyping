@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const packLoader = require('./pet/pack-loader');
-const { createStateMachine, drunkTierOf } = require('./pet/state-machine');
+const { createStateMachine, drunkTierOf, SHOT_DRUNK_GAIN } = require('./pet/state-machine');
 
 function sampleManifest() {
   return {
@@ -22,6 +22,7 @@ function sampleManifest() {
       standby_a_01: { file: 'anims/standby_a_01.webm', durationMs: 2000, loop: true },
       standby_a_09: { file: 'anims/standby_a_09.webm', durationMs: 2000, loop: true },
       standby_a_10: { file: 'anims/standby_a_10.webm', durationMs: 2000, loop: true },
+      standby_a_12: { file: 'anims/standby_a_12.webm', durationMs: 2000, loop: true },
       standby_a_14: { file: 'anims/standby_a_14.webm', durationMs: 2000, loop: true },
       standby_b_01: { file: 'anims/standby_b_01.webm', durationMs: 1000, loop: true },
       standby_c_01: { file: 'anims/standby_c_01.webm', durationMs: 250, loop: true },
@@ -31,6 +32,8 @@ function sampleManifest() {
       proposal_accepted_a: { file: 'anims/proposal_accepted_a.webm', durationMs: 333, loop: false },
       cheers_a: { file: 'anims/cheers_a.webm', durationMs: 1000, loop: false },
       drink_a_01: { file: 'anims/drink_a_01.webm', durationMs: 2000, loop: false },
+      drink_a_02: { file: 'anims/drink_a_02.webm', durationMs: 2200, loop: false },
+      drink_a_key: { file: 'anims/drink_a_key.webm', durationMs: 2400, loop: false },
       puke_03: { file: 'anims/puke_03.webm', durationMs: 1000, loop: false },
       puke_04: { file: 'anims/puke_04.webm', durationMs: 4959, loop: false },
       victory_b: { file: 'anims/victory_b.webm', durationMs: 500, loop: true },
@@ -40,6 +43,7 @@ function sampleManifest() {
     bindings: {
       welcome: 'bow',
       idleA: ['standby_a_blink', 'standby_a_01'],
+      idleYami: ['standby_a_12', 'standby_a_10'],
       idleB: ['standby_b_01'],
       idleC: ['standby_c_01', 'standby_c_07'],
       thinking: ['shuffle_b', 'standby_b_01', 'standby_a_09'],
@@ -48,9 +52,12 @@ function sampleManifest() {
       denied: ['standby_a_10'],
       done: ['victory_b'],
       donePartial: ['result_a_02'],
-      drinkA: ['cheers_a', 'drink_a_01'],
-      drinkB: ['cheers_a', 'drink_a_01'],
-      drinkC: ['cheers_a', 'drink_a_01'],
+      drinkA: ['cheers_a', 'drink_a_01', 'drink_a_02'],
+      drinkB: ['cheers_a', 'drink_a_01', 'drink_a_02'],
+      drinkC: ['cheers_a', 'drink_a_01', 'drink_a_02'],
+      drinkWeakA: ['drink_a_01'],
+      drinkStrongA: ['drink_a_02'],
+      drinkKey: ['drink_a_key'],
       puke: ['puke_03', 'puke_04'],
       drag: ['standby_a_14'],
       sleep: ['standby_c_07'],
@@ -138,6 +145,7 @@ test('state-machine covers host states, approval feedback, drunk tiers, puke res
   assert.equal(sm.resolveVisual(t0 + 65_000).animId, 'result_a_02');
 
   // 5. Drunk tiers A -> B -> C -> puke -> auto reset to 0 + water sober
+  sm.setDrunk(0, false);
   assert.equal(drunkTierOf(0), 'A');
   assert.equal(drunkTierOf(50), 'B');
   assert.equal(drunkTierOf(90), 'C');
@@ -152,7 +160,7 @@ test('state-machine covers host states, approval feedback, drunk tiers, puke res
   assert.equal(vPuke.animId, 'puke_03');
   assert.equal(vPuke.spawnSouls, 4);
 
-  // Advance through puke queue (puke_03 -> puke_04 -> reset drunk to 0)
+  // Advance through the puke queue (puke_03 -> puke_04 -> reset drunk to 0)
   sm.tick(t0 + 74_000, 14);
   assert.equal(sm.resolveVisual(t0 + 74_000).animId, 'puke_04');
   sm.tick(t0 + 80_000, 14);
@@ -181,4 +189,225 @@ test('state-machine covers host states, approval feedback, drunk tiers, puke res
   sm.state.override = null;
   sm.tick(t0 + 90_000 + 25 * 60 * 1000, 14);
   assert.equal(sm.resolveVisual(t0 + 90_000 + 25 * 60 * 1000).animId, 'standby_c_07');
+});
+
+test('panel slots carry up to three sessions for the glasses', () => {
+  const sm = createStateMachine({ manifest: sampleManifest(), now: 1 });
+  sm.onPanel({ collapsed: false, unread: 0, waiting: true, n: 4, slots: [
+    { id: 'a', label: 'one', state: 'thinking' },
+    { id: 'b', label: 'two', state: 'waiting' },
+    { id: 'c', label: 'three', state: 'done' },
+    { id: 'd', label: 'four', state: 'idle' },
+  ] });
+  const slots = sm.resolveVisual(1).panel.slots;
+  assert.equal(slots.length, 3);
+  assert.deepEqual(slots.map((s) => s.id), ['a', 'b', 'c']);
+  sm.onPanel({ collapsed: false });
+  assert.deepEqual(sm.resolveVisual(1).panel.slots, []);
+});
+
+test('shot roulette: three strengths 1/3/9, Femme drinks another glass, her shot raises drunk', () => {
+  const seq = [0.1, 0.9, 0.4, 0.7];
+  let k = 0;
+  const sm = createStateMachine({ manifest: sampleManifest(), now: 1000, random: () => seq[k++ % seq.length] });
+  const r = sm.pickShot(1, 1000);
+  const shot = sm.resolveVisual(1000).shot;
+  assert.deepEqual([...shot.values].sort((a, b) => a - b), [1, 3, 9]);
+  assert.equal(shot.picked, 1);
+  assert.notEqual(shot.femmePick, 1);
+  assert.equal(r.mine, shot.values[1]);
+  assert.equal(r.hers, shot.values[shot.femmePick]);
+  assert.equal(sm.state.drunk, SHOT_DRUNK_GAIN[r.hers]);
+  // the result card clears after its display time
+  assert.equal(sm.resolveVisual(1000 + 5000).shot, null);
+
+  // drinking past 100 triggers the puke sequence
+  sm.setDrunk(95, false);
+  const r2 = sm.pickShot(0, 10_000);
+  assert.equal(r2.puke, true);
+  assert.equal(sm.resolveVisual(10_000).animId, 'puke_03');
+});
+
+test('silent coin toss, weak/strong drink split, key selection, and voice-line sync', () => {
+  const sm = createStateMachine({ manifest: sampleManifest(), now: 1000, random: () => 0.7 });
+
+  // Bar coin toss produces no text prompt bubble
+  const rc = sm.triggerCoinToss(1000, { overlay: false, silentBubble: true });
+  assert.equal(rc.line, '');
+  assert.equal(sm.resolveVisual(1000).bubbleText, '');
+  assert.equal(sm.resolveVisual(1000).overlayAnimId, '');
+
+  // Strong liquor queues drink_a_02 (Drink.Strong), weak liquor queues drink_a_01 (Drink.Weak)
+  sm.feedDrink('bottle_hellmouth', 2000); // weak
+  assert.equal(sm.state.override.queue[0].animId, 'drink_a_01');
+  sm.feedDrink('bottle_satavodka', 3000); // strong
+  assert.equal(sm.state.override.queue[0].animId, 'drink_a_02');
+
+  // Key selection switches activeKey and triggers drink_a_key animation
+  const rk = sm.selectKey('key_gold', 4000);
+  assert.equal(rk.keyId, 'key_gold');
+  assert.equal(sm.resolveVisual(4000).animId, 'drink_a_key');
+  assert.match(sm.resolveVisual(4000).bubbleText, /黄金之钥/);
+
+  // Voice-line sync updates bubble to exact official text
+  sm.syncVoiceLine('……亲爱的，刚才那一轮可真刺激呢……', 5000);
+  assert.equal(sm.resolveVisual(5000).bubbleText, '……亲爱的，刚才那一轮可真刺激呢……');
+});
+
+test('Level 4 Yami persona switching (keys + auto triggers) and hybrid work/fatigue alcohol meter', () => {
+  const t0 = 1_700_000_000_000;
+  const sm = createStateMachine({ manifest: sampleManifest(), now: t0, personaMode: 'auto', random: () => 0.1 });
+  sm.onClaude('idle', t0);
+  sm.state.override = null;
+
+  // Auto mode: daytime sober -> normal idle; late night (23:00) -> Level 4 Yami idle
+  assert.equal(sm.resolveVisual(t0, 14).yamiMode, false);
+  assert.equal(sm.resolveVisual(t0, 14).animId, 'standby_a_blink');
+  assert.equal(sm.resolveVisual(t0, 23).yamiMode, true);
+  assert.equal(sm.resolveVisual(t0, 23).animId, 'standby_a_12');
+
+  // Keys switch persona mode explicitly
+  sm.selectKey('key_goddess', t0 + 1000);
+  sm.state.override = null;
+  assert.equal(sm.state.personaMode, 'yami');
+  assert.equal(sm.resolveVisual(t0 + 1000, 14).yamiMode, true);
+
+  sm.selectKey('key_silver', t0 + 2000);
+  sm.state.override = null;
+  assert.equal(sm.state.personaMode, 'normal');
+  assert.equal(sm.resolveVisual(t0 + 2000, 23).yamiMode, false);
+
+  // Back to auto: denied approval raises drunk (+8) & activates temporary L4 Yami; water calms & sobers
+  sm.selectKey('key_gold', t0 + 3000);
+  sm.setDrunk(0, false);
+  sm.onClaude('done', t0 + 4000);
+  assert.equal(sm.state.drunk, 6);
+  sm.onClaude('denied', t0 + 5000);
+  assert.equal(sm.state.drunk, 14);
+  assert.equal(sm.isYamiActive(t0 + 6000, 14), true);
+  sm.feedDrink('bottle_water', t0 + 7000);
+  assert.equal(sm.state.drunk, 0);
+  assert.equal(sm.isYamiActive(t0 + 7000, 14), false);
+
+  // Hybrid fatigue: 3 min continuous activity -> +1 drunk; 1 min rest (idle >= 300s) -> -3 drunk
+  let now = t0 + 10_000;
+  sm.onSystemActivity(0, now, 14);
+  for (let i = 0; i < 18; i++) {
+    now += 10_000;
+    sm.onSystemActivity(2, now, 14);
+  }
+  assert.equal(sm.state.drunk, 1);
+  sm.setDrunk(10, false);
+  for (let i = 0; i < 6; i++) {
+    now += 10_000;
+    sm.onSystemActivity(360, now, 14);
+  }
+  assert.equal(sm.state.drunk, 7);
+});
+
+test('opencode.listLive filters out stale registrations when maxAgeMs is specified', () => {
+  const opencode = require('./opencode');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-live-'));
+  try {
+    const sdir = path.join(tmp, '.ametyping', 'opencode', 'sessions');
+    fs.mkdirSync(sdir, { recursive: true });
+    const now = Date.now();
+    const token = 'a'.repeat(64);
+    fs.writeFileSync(path.join(sdir, 'ses_fresh1234.json'), JSON.stringify({ v: 1, id: 'ses_fresh1234', pid: process.pid, port: 45123, token, updated: now - 5 * 60e3 }));
+    fs.writeFileSync(path.join(sdir, 'ses_stale5678.json'), JSON.stringify({ v: 1, id: 'ses_stale5678', pid: process.pid, port: 45124, token, updated: now - 16 * 3600e3 }));
+
+    const all = opencode.listLive(tmp);
+    assert.equal(all.length, 2);
+    const recent = opencode.listLive(tmp, { maxAgeMs: 2 * 3600e3, now });
+    assert.deepEqual(recent.map((m) => m.id), ['ses_fresh1234']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('audio-engine splits barSfx from AI notify sound and applies trimStartMs + WebAudio fast path', async () => {
+  const vm = require('node:vm');
+  const playedAudio = [];
+  const startedBuffers = [];
+
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.listeners = {};
+    }
+    addEventListener(ev, fn) { this.listeners[ev] = fn; }
+    play() {
+      playedAudio.push({ src: this.src, currentTime: this.currentTime });
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+
+  class FakeAudioContext {
+    constructor() { this.state = 'running'; this.destination = {}; }
+    decodeAudioData() { return Promise.resolve({ duration: 2.1 }); }
+    createBufferSource() {
+      const node = {
+        buffer: null,
+        connect() {},
+        disconnect() {},
+        start(when, offset) { startedBuffers.push({ when, offset }); },
+        stop() {},
+      };
+      return node;
+    }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+  }
+
+  const sandbox = {
+    window: {},
+    Audio: FakeAudio,
+    fetch: () => Promise.resolve({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) }),
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+  };
+  sandbox.window = sandbox;
+  sandbox.AudioContext = FakeAudioContext;
+  const code = fs.readFileSync(path.join(__dirname, 'pet', 'audio-engine.js'), 'utf8');
+  vm.runInNewContext(code, sandbox);
+
+  const engine = sandbox.PetAudioEngine.createAudioEngine();
+  engine.configure({
+    packId: 'femme-soule',
+    manifest: {
+      audio: {
+        se_trick_bell: { file: 'audio/se_trick_bell.ogg', kind: 'se', category: 'bell', durationMs: 2146 },
+        se_roundstart: { file: 'audio/se_roundstart.ogg', kind: 'se', category: 'shuffle', durationMs: 997 },
+        voice_win: { file: 'audio/voice_win.ogg', kind: 'voice', category: 'victory', durationMs: 4958, trimStartMs: 3280, zh: '赢了' },
+      },
+      audioBindings: {
+        bell: ['se_trick_bell'],
+        shuffle: ['se_roundstart'],
+        victory: ['voice_win'],
+      },
+    },
+    sound: false,
+    barSfx: true,
+    voice: true,
+  });
+
+  // Let pre-decode microtasks settle
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Notify SE blocked when sound=false, but barSfx bell succeeds via WebAudio fast path
+  assert.equal(engine.playEvent('shuffle', { cooldownMs: 0 }), null);
+  const bellRes = engine.playEvent('bell', { cooldownMs: 0 });
+  assert.ok(bellRes && bellRes.played);
+  assert.equal(startedBuffers.length, 1);
+  assert.equal(startedBuffers[0].offset, 0);
+
+  // Voice with trimStartMs skips leading silence via HTMLAudio currentTime
+  const winRes = engine.playEvent('victory', { cooldownMs: 0 });
+  assert.ok(winRes && winRes.played);
+  assert.equal(winRes.trimStartMs, 3280);
+  assert.equal(winRes.durationMs, 4958 - 3280);
+  assert.equal(playedAudio.length, 1);
+  assert.equal(playedAudio[0].currentTime, 3.28);
 });
