@@ -58,6 +58,9 @@ html[data-theme="gothic"] {
   --g-side-bg: #faf0f5; --g-tool-bg: #f6e4ed; --g-card-sel: #f4d7e6; --g-card-sel-nm: #520d32;
   --g-msg-ai: #ffffff; --g-msg-ai-border: rgba(156, 26, 92, .20); --g-msg-user-border: rgba(156, 26, 92, .35);
   --g-scroll-track: #f5e2eb; --g-scroll-thumb: #b03a74;
+  --clippy-bg: #fff8fb; --clippy-card: #ffffff; --clippy-bar: #f5e2eb; --clippy-line: rgba(156, 26, 92, .30);
+  --clippy-ink: #240c1a; --clippy-muted: #683e54; --clippy-accent: #9c1a5c; --clippy-frame: #520d32;
+  --clippy-alert-bg: #fae6ef; --clippy-alert-hover: #f5d3e3; --clippy-alert-line: #b8226b; --clippy-alert-fg: #7a1246;
   color-scheme: light;
 }
 
@@ -388,13 +391,19 @@ html[data-theme="gothic"] #desktopwidgets > * {
   box-shadow: 0 6px 18px rgba(10, 2, 8, .46), inset 0 0 0 1px var(--g-orn) !important;
 }
 html[data-theme="gothic"] #desktopwidgets .mpw-head,
-html[data-theme="gothic"] #desktopwidgets .tw-head {
+html[data-theme="gothic"] #desktopwidgets .td-head {
   background-image: var(--g-filigree), linear-gradient(90deg, var(--title), var(--title-2)) !important;
   border-bottom: 1px solid var(--g-orn) !important;
   color: var(--g-title-fg) !important;
 }
-html[data-theme="gothic"] #desktopwidgets .mpw-head *,
-html[data-theme="gothic"] #desktopwidgets .tw-head * { color: var(--g-title-fg) !important; }
+html[data-theme="gothic"] #desktopwidgets .mpw-title,
+html[data-theme="gothic"] #desktopwidgets .td-head span { color: var(--g-title-fg) !important; }
+html[data-theme="gothic"] #desktopwidgets .mpw-fold,
+html[data-theme="gothic"] #desktopwidgets .td-fold {
+  background: var(--g-tbtn-bg) !important;
+  border: 1px solid var(--g-tbtn-border) !important;
+  color: var(--g-tbtn-fg) !important;
+}
 
 /* Dashboard & lists: replace dotted/2px borders with refined 1px hairlines */
 html[data-theme="gothic"] .dash .side {
@@ -473,6 +482,9 @@ html[data-theme="gothic"][data-shade="berry"] {
   --g-side-bg: #271327; --g-tool-bg: #311731; --g-card-sel: #421c3d; --g-card-sel-nm: #ffffff;
   --g-msg-ai: #2c162b; --g-msg-ai-border: rgba(242, 122, 180, .22); --g-msg-user-border: rgba(242, 122, 180, .42);
   --g-scroll-track: #180b18; --g-scroll-thumb: #a84276;
+  --clippy-bg: #221122; --clippy-card: #2e182d; --clippy-bar: #3b1c39; --clippy-line: rgba(242, 122, 180, .34);
+  --clippy-ink: #fff2f8; --clippy-muted: #dfbacb; --clippy-accent: #ff8dc4; --clippy-frame: #f3c97c;
+  --clippy-alert-bg: #451c3a; --clippy-alert-hover: #59234b; --clippy-alert-line: #f3c97c; --clippy-alert-fg: #ffe3a8;
   color-scheme: dark;
 }
 html[data-theme="gothic"][data-shade="berry"] .win.inactive .titlebar { background-color: #33192e; }
@@ -550,6 +562,66 @@ html[data-theme="gothic"][data-shade="velvet"] {
   --g-side-bg: #1d1522; --g-tool-bg: #261b2b; --g-card-sel: #341d32; --g-card-sel-nm: #ffffff;
   --g-msg-ai: #221927; --g-msg-ai-border: rgba(229, 109, 166, .22); --g-msg-user-border: rgba(229, 109, 166, .42);
   --g-scroll-track: #120d16; --g-scroll-thumb: #9e4b77;
+  --clippy-bg: #18111c; --clippy-card: #241a29; --clippy-bar: #311d32; --clippy-line: rgba(232, 190, 114, .34);
+  --clippy-ink: #fbf4f7; --clippy-muted: #d2bec9; --clippy-accent: #f2c97d; --clippy-frame: #e8be72;
+  --clippy-alert-bg: #3b1a30; --clippy-alert-hover: #4f2240; --clippy-alert-line: #e8be72; --clippy-alert-fg: #fbe0a6;
   color-scheme: dark;
 }
 html[data-theme="gothic"][data-shade="velvet"] .win.inactive .titlebar { background-color: #261c2a; }
+
+/* ---------- 12. Gothic Bunny Assistant (replaces Office-97 Clippy in gothic theme) ---------- */
+@keyframes gothicBunnyFloat {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-3px) rotate(-1.2deg); }
+}
+@keyframes gothicBunnyHop {
+  0%, 100% { transform: translateY(0px) scale(1, 1); }
+  35% { transform: translateY(-7px) scale(0.96, 1.05) rotate(-3deg); }
+  70% { transform: translateY(0px) scale(1.04, 0.96) rotate(2deg); }
+}
+html[data-theme="gothic"] .clippy-sprite {
+  content: url(/img/gothic_bunny.webp);
+  width: 82px;
+  height: 82px;
+  object-fit: contain;
+  image-rendering: auto;
+  filter: drop-shadow(0 4px 8px rgba(8, 2, 10, .65));
+  animation: gothicBunnyFloat 3.6s ease-in-out infinite;
+  transform-origin: center bottom;
+  transition: filter .15s;
+}
+html[data-theme="gothic"] .clippy-char:hover .clippy-sprite {
+  filter: drop-shadow(0 0 8px rgba(242, 182, 104, .65)) drop-shadow(0 4px 8px rgba(8, 2, 10, .65));
+  animation: gothicBunnyHop 0.72s ease-in-out infinite;
+}
+html[data-theme="gothic"] .clippy-sprite[src*="searching"],
+html[data-theme="gothic"] .clippy-sprite[src*="thinking"],
+html[data-theme="gothic"] .clippy-sprite[src*="processing"],
+html[data-theme="gothic"] .clippy-sprite[src*="wave"],
+html[data-theme="gothic"] .clippy-sprite[src*="alert"] {
+  animation: gothicBunnyHop 0.85s ease-in-out infinite;
+}
+html[data-theme="gothic"] .clippy-balloon {
+  border-radius: 0;
+  border: 1px solid var(--g-outer);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--g-orn);
+}
+html[data-theme="gothic"] .clippy-top-bar {
+  background-image: var(--g-filigree), linear-gradient(90deg, var(--title), var(--title-2));
+  border-bottom: 1px solid var(--g-orn);
+  color: var(--g-title-fg);
+}
+html[data-theme="gothic"] .clippy-top-bar * { color: var(--g-title-fg); }
+html[data-theme="gothic"] .clippy-top-bar select,
+html[data-theme="gothic"] .clippy-top-bar .clippy-head-btn {
+  background: var(--g-tbtn-bg);
+  border-color: var(--g-tbtn-border);
+  color: var(--g-tbtn-fg);
+}
+html[data-theme="gothic"] .clippy-chip,
+html[data-theme="gothic"] .clippy-q-echo,
+html[data-theme="gothic"] .clippy-conv-strip { border-radius: 0; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme="gothic"] .clippy-sprite,
+  html[data-theme="gothic"] .clippy-char:hover .clippy-sprite { animation: none; }
+}

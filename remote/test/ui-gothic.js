@@ -91,7 +91,13 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     await call('Page.reload'); await sleep(3200);
     chk('gothic kept after reload', await evalJs("document.documentElement.dataset.theme === 'gothic' && document.documentElement.dataset.iconPack === 'gothic'"), 0);
     await evalJs("(async () => { const wm = await import('/js/wm.js'); wm.minimize('dashboard'); })()"); await sleep(400);
+    chk('clippy becomes gothic bunny in gothic theme', await evalJs("getComputedStyle(document.querySelector('.clippy-sprite')).content.includes('gothic_bunny.webp')"),
+      await evalJs("getComputedStyle(document.querySelector('.clippy-sprite')).content"));
     await shot('gothic-00-clean-desktop.png');
+    // Open the gothic bunny chat balloon to inspect its gothic styling too
+    await evalJs("document.querySelector('.clippy-char').click()"); await sleep(500);
+    await shot('gothic-09-bunny-balloon.png');
+    await evalJs("document.querySelector('.clippy-char').click()"); await sleep(200);
     await evalJs("(async () => { const wm = await import('/js/wm.js'); wm.restore('dashboard'); })()"); await sleep(400);
     await evalJs("(() => { const c = [...document.querySelectorAll('.dash .card')].find(x => x.textContent.includes('FDTD')); c && c.click(); })()"); await sleep(800);
     await shot('gothic-02-desktop-dash.png');
