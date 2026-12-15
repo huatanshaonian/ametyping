@@ -107,7 +107,7 @@ export function effectiveIconPack() {
   return prefs.get('theme', 'windose') === 'gothic' ? 'gothic' : 'win98';
 }
 
-export const dashboardLabel = () => (prefs.get('theme', 'windose') === 'gothic' ? '樊樊看板' : '糖糖看板');
+export const dashboardLabel = () => (prefs.get('theme', 'windose') === 'gothic' ? '梵梵看板' : '糖糖看板');
 
 export const icon = (name, small) => {
   const mapped = GOTHIC_ICON_ALIAS[name] || name;

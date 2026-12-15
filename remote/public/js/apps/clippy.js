@@ -52,6 +52,9 @@ const SCOPE_LOADING_LABELS = {
 
 const SCOPE_LABELS = { omni: '全域', project: '项目', all: '跨项目', lit: '文献库', reports: '日报邮件' };
 const CONV_KEY = 'ame.clippy.conversation';
+const SCALE_KEY = 'ame.clippy.scale';
+const SCALE_MIN = 0.55;
+const SCALE_MAX = 2.6;
 const TRAIL_COLLAPSED = 4;
 
 function relTime(ms) {
@@ -130,6 +133,32 @@ function createClippyWidget() {
   });
 
   const miniPill = h('div', { class: 'clippy-mini-pill' });
+  const scaleBadge = h('div', { class: 'clippy-scale-badge', hidden: true });
+  const resizeGrip = h('div', {
+    class: 'clippy-resize',
+    title: '拖拽自由缩放大小（双击还原 100%，也可直接滚轮缩放）',
+  });
+
+  let charScale = 1;
+  let scaleBadgeTimer = null;
+  try {
+    const saved = parseFloat(localStorage.getItem(SCALE_KEY));
+    if (Number.isFinite(saved)) charScale = Math.max(SCALE_MIN, Math.min(SCALE_MAX, saved));
+  } catch {}
+
+  function applyCharScale(next, showBadge = false, persist = true) {
+    charScale = Math.round(Math.max(SCALE_MIN, Math.min(SCALE_MAX, next)) * 100) / 100;
+    characterBox.style.setProperty('--clippy-scale', String(charScale));
+    if (persist) {
+      try { localStorage.setItem(SCALE_KEY, String(charScale)); } catch {}
+    }
+    if (showBadge) {
+      scaleBadge.textContent = `${Math.round(charScale * 100)}%`;
+      scaleBadge.hidden = false;
+      clearTimeout(scaleBadgeTimer);
+      scaleBadgeTimer = setTimeout(() => { scaleBadge.hidden = true; }, 1100);
+    }
+  }
 
   async function toggleBalloon() {
     balloonOpen = !balloonOpen;
@@ -146,15 +175,66 @@ function createClippyWidget() {
   // Pure character sprite + quiet foot capsule: click (without dragging) toggles speech balloon; press-and-drag moves & pins on release
   const characterBox = h('div', {
     class: 'clippy-char',
-    title: '单击打开/关闭对话气泡（按住拖动位置，松手即固定）',
+    title: '单击打开/关闭对话气泡（按住拖动位置，滚轮或右下角可自由缩放）',
     onclick: (e) => {
       if (Date.now() < suppressClickUntil) return;
-      if (e.target.closest('.clippy-mini-pill')) return;
+      if (e.target.closest('.clippy-mini-pill, .clippy-resize')) return;
       e.preventDefault();
       e.stopPropagation();
       toggleBalloon();
     },
-  }, spriteImg, miniPill);
+  }, spriteImg, resizeGrip, scaleBadge, miniPill);
+
+  applyCharScale(charScale, false, false);
+
+  // Wheel over character freely scales up/down (55% - 260%)
+  characterBox.addEventListener('wheel', (e) => {
+    if (e.target.closest('.clippy-mini-pill')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.deltaY < 0 ? 0.1 : -0.1;
+    applyCharScale(charScale + step, true, true);
+  }, { passive: false });
+
+  // Corner grip drag to smoothly resize; double-click resets to 100%
+  resizeGrip.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    applyCharScale(1, true, true);
+  });
+  resizeGrip.addEventListener('pointerdown', (e) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pid = e.pointerId;
+    const startX = e.clientX, startY = e.clientY;
+    const startScale = charScale;
+    let finished = false;
+    try { resizeGrip.setPointerCapture(pid); } catch {}
+    const onMove = (ev) => {
+      if (ev.pointerId !== pid || finished) return;
+      const z = zoom();
+      // Dragging outward (down-right or up-left away from anchor) scales smoothly
+      const delta = ((ev.clientX - startX) + (ev.clientY - startY)) / (110 * z);
+      applyCharScale(startScale + delta, true, false);
+    };
+    const finish = (ev) => {
+      if (finished) return;
+      if (ev && ev.pointerId != null && ev.pointerId !== pid) return;
+      finished = true;
+      resizeGrip.removeEventListener('pointermove', onMove);
+      resizeGrip.removeEventListener('pointerup', finish);
+      resizeGrip.removeEventListener('pointercancel', finish);
+      resizeGrip.removeEventListener('lostpointercapture', finish);
+      try { if (resizeGrip.hasPointerCapture(pid)) resizeGrip.releasePointerCapture(pid); } catch {}
+      suppressClickUntil = Date.now() + 250;
+      applyCharScale(charScale, true, true);
+    };
+    resizeGrip.addEventListener('pointermove', onMove);
+    resizeGrip.addEventListener('pointerup', finish);
+    resizeGrip.addEventListener('pointercancel', finish);
+    resizeGrip.addEventListener('lostpointercapture', finish);
+  });
 
   const projSelect = h('select', { class: 'field clippy-proj-sel', title: '选择项目', style: 'display:none' });
   projSelect.addEventListener('change', () => {
@@ -658,7 +738,7 @@ function createClippyWidget() {
     handle.addEventListener('dragstart', (e) => e.preventDefault());
     handle.addEventListener('pointerdown', (e) => {
       if (e.button != null && e.button !== 0) return;
-      if (e.target.closest('button, input, select, a, .clippy-mini-pill')) return;
+      if (e.target.closest('button, input, select, a, .clippy-mini-pill, .clippy-resize')) return;
       e.preventDefault();
       const pid = e.pointerId;
       let moved = false;

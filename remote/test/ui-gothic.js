@@ -85,7 +85,7 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     chk('default gothic wall applied', await evalJs("JSON.parse(localStorage.getItem('ame.wall')) === 'gothic-bar'"), await evalJs("localStorage.getItem('ame.wall')"));
     chk('gothic pixel icons loaded on desktop', await evalJs("[...document.querySelectorAll('#icons .dicon img')].every(i => i.getAttribute('src').startsWith('/icons-gothic/') && i.complete && i.naturalWidth >= 32)"),
       await evalJs("[...document.querySelectorAll('#icons .dicon img')].map(i => [i.getAttribute('src'), i.naturalWidth])"));
-    chk('dashboard renamed to 樊樊看板 in gothic theme', await evalJs("document.querySelector('#icons .dicon[data-id=\"dashboard\"] span').textContent === '樊樊看板' && document.querySelector('.win .title').textContent.includes('樊樊看板')"),
+    chk('dashboard renamed to 梵梵看板 in gothic theme', await evalJs("document.querySelector('#icons .dicon[data-id=\"dashboard\"] span').textContent === '梵梵看板' && document.querySelector('.win .title').textContent.includes('梵梵看板')"),
       await evalJs("[document.querySelector('#icons .dicon[data-id=\"dashboard\"] span').textContent, document.querySelector('.win .title').textContent]"));
     await shot('gothic-01-settings.png');
 
@@ -100,6 +100,12 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     await evalJs("document.querySelector('.clippy-char').click()"); await sleep(500);
     await shot('gothic-09-bunny-balloon.png');
     await evalJs("document.querySelector('.clippy-char').click()"); await sleep(200);
+    // Test bunny zoom via wheel (scale up 1.0 -> 1.6) & capture scaled screenshot
+    await evalJs("(() => { const ch = document.querySelector('.clippy-char'); for (let i = 0; i < 6; i++) ch.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true })); })()"); await sleep(300);
+    chk('gothic bunny wheel zoom scales sprite and persists', await evalJs("parseFloat(localStorage.getItem('ame.clippy.scale')) >= 1.55 && document.querySelector('.clippy-sprite').getBoundingClientRect().width > 125"),
+      await evalJs("[localStorage.getItem('ame.clippy.scale'), document.querySelector('.clippy-sprite').getBoundingClientRect().width]"));
+    await shot('gothic-10-bunny-scaled.png');
+    await evalJs("document.querySelector('.clippy-resize').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))"); await sleep(200);
     await evalJs("(async () => { const wm = await import('/js/wm.js'); wm.restore('dashboard'); })()"); await sleep(400);
     await evalJs("(() => { const c = [...document.querySelectorAll('.dash .card')].find(x => x.textContent.includes('FDTD')); c && c.click(); })()"); await sleep(800);
     await shot('gothic-02-desktop-dash.png');
