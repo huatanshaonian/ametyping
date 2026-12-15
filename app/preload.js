@@ -32,4 +32,10 @@ contextBridge.exposeInMainWorld('pet', {
   onBgmCmd: (fn) => ipcRenderer.on('bgm-cmd', (_e, msg) => fn(msg)),
   onIdleSec: (fn) => ipcRenderer.on('idle-sec', (_e, sec) => fn(sec)),
   onPetAction: (fn) => ipcRenderer.on('pet-action', (_e, a) => fn(a)),
+  // Femme voice facade <-> NAS Clippy bridge & local TTS control
+  sendVoiceToClippy: (payload) => ipcRenderer.invoke('pet-voice-send', payload),
+  unloadLocalTts: () => ipcRenderer.invoke('pet-tts-unload'),
+  openWebHash: (hash) => ipcRenderer.send('open-web-hash', hash),
+  onVoiceToggle: (fn) => ipcRenderer.on('pet-voice-toggle', () => fn()),
+  onReminder: (fn) => ipcRenderer.on('pet-reminder', (_e, r) => fn(r)),
 });

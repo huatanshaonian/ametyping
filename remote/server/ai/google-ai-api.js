@@ -115,10 +115,17 @@ async function checkGoogleKey({ key, egress = null, base = '' }) {
   return { ok: true, models: models.length ? models : DEFAULT_MODELS };
 }
 
-async function runGoogleAi({ key, model, effort = '', prompt, schema, images = [], egress = null, base = '', timeoutMs = 180000 }) {
+async function runGoogleAi({ key, model, effort = '', prompt, system = '', schema, images = [], audio = null, egress = null, base = '', timeoutMs = 180000 }) {
   if (!key) throw new Error('尚未配置 Google AI Studio API key');
   const cleanModel = String(model || 'gemini-2.5-pro').replace(/^models\//, '');
-  const parts = [{ text: plain(prompt) }];
+  const parts = [];
+  if (audio && typeof audio === 'object' && typeof audio.dataBase64 === 'string' && audio.dataBase64.trim()) {
+    const mimeType = typeof audio.mimeType === 'string' && /^audio\/[a-z0-9.+-]+$/i.test(audio.mimeType.trim())
+      ? audio.mimeType.trim()
+      : 'audio/webm';
+    parts.push({ inlineData: { mimeType, data: audio.dataBase64.trim() } });
+  }
+  parts.push({ text: plain(prompt) });
   for (const img of images) {
     const filename = typeof img === 'string' ? img : img.path;
     const mimeType = /\.jpe?g$/i.test(filename) ? 'image/jpeg' : 'image/png';
@@ -132,8 +139,9 @@ async function runGoogleAi({ key, model, effort = '', prompt, schema, images = [
     const budget = effort === 'low' ? 1024 : effort === 'high' ? 16384 : 4096;
     generationConfig.thinkingConfig = { thinkingBudget: budget };
   }
+  const sysText = (typeof system === 'string' && system.trim()) ? system.trim() : SYSTEM;
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM + (schema ? '\n只输出一个符合指定 JSON Schema 的 JSON 对象。' : '') }] },
+    systemInstruction: { parts: [{ text: sysText + (schema ? '\n只输出一个符合指定 JSON Schema 的 JSON 对象。' : '') }] },
     contents: [{ role: 'user', parts }],
     generationConfig,
   };

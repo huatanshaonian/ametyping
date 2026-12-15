@@ -217,7 +217,18 @@ const mesh = createMesh({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDi
 // Google (calendar diary + events, Drive copies of notes), through the same proxies as the daily summary
 const gProxies = (cfg.summary && cfg.summary.proxies) || [];
 researchEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
-const research = createResearch({vault:knowledge.vault,config:cfg.research||{},getProject:id=>mesh.getProject(id),
+const researchDataDir = path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data');
+function reminderAlert(reminder) {
+  broadcast({ t: 'pet-reminder', reminder });
+  for (const m of machines.values()) {
+    if (m.online && m.sockets) {
+      for (const sock of m.sockets) {
+        try { sock.send(JSON.stringify({ t: 'pet-reminder', reminder })); } catch {}
+      }
+    }
+  }
+}
+const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,config:cfg.research||{},getProject:id=>mesh.getProject(id),
   listProjects:()=>mesh.listProjects(),saveProject:d=>mesh.saveProject(d),getMagpie:()=>magpie,egress:researchEgress,
   getEmbed:()=>embed,getLit:()=>lit,
   getSummary:()=>summary,
@@ -226,6 +237,7 @@ const research = createResearch({vault:knowledge.vault,config:cfg.research||{},g
   getComputeQueue:()=>(mesh&&mesh.computeQueue)||null,
   getTodos:()=>todos,
   onMemoryChange:()=>broadcast({t:'knowledge'}),
+  onReminderFire:reminderAlert,
   control:CONTROL,fresh:auth.isFresh,audit,log:console.error});
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
@@ -478,6 +490,18 @@ function onAgentMessage(m, raw, ws) {
   if (d.t === 'local-quota' && d.quota && typeof d.quota === 'object') { mesh.onLocalQuota(m.name, d.quota); return; }
   if (d.t === 'model-catalog' && d.models && typeof d.models === 'object') { mesh.onModelCatalog(m.name, d); return; }
   if ((d.t === 'mcp-req' || d.t === 'mcp-status') && mcpHub.fromAgent(m, d, ws)) return;
+  if (d.t === 'clippy-voice-req' && typeof d.rid === 'string') {
+    Promise.resolve()
+      .then(() => research.handleVoice({ ...d, machine: d.machine || m.name }))
+      .then((out) => {
+        audit('clippy-voice', out.route || '', String(out.transcript || '').slice(0, 40));
+        try { ws.send(JSON.stringify({ t: 'clippy-voice-res', rid: d.rid, ...out })); } catch {}
+      })
+      .catch((err) => {
+        try { ws.send(JSON.stringify({ t: 'clippy-voice-res', rid: d.rid, ok: false, msg: (err && err.message) || '语音处理失败' })); } catch {}
+      });
+    return;
+  }
   if (d.t === 'result' && typeof d.rid === 'string' && mesh.fromAgentResult(m.name, d)) return;
   if (d.t === 'result' && typeof d.rid === 'string') return finishAction(d.rid, m.name, !!d.ok, str(d.msg, 200), d.mode, typeof d.screen === 'string' ? str(d.screen, 9000) : undefined);
   // Only the socket that received the request can complete it.

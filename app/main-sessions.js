@@ -421,6 +421,14 @@ function createSessionRuntime({
       return out(200, { ok: quotaNotice().add(d) });
     }
     if (req.method === 'POST' && req.url === '/control/mail') return out(200, { ok: mailNotice().add(d) });
+    if (req.method === 'POST' && req.url === '/control/reminder') {
+      const w = getWin();
+      if (w && !w.isDestroyed() && d && typeof d.text === 'string' && d.text.trim()) {
+        try { w.webContents.send('pet-reminder', d); } catch {}
+        return out(200, { ok: true });
+      }
+      return out(200, { ok: false, msg: 'pet window not ready' });
+    }
     if (req.method === 'POST' && req.url === '/control/shade') {
       const sh = typeof d.shade === 'string' && ['dusk', 'night', 'plum', 'desert', 'green'].includes(d.shade) ? d.shade : '';
       if (settings.shade !== sh) {

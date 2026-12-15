@@ -1,0 +1,270 @@
+(function (root) {
+  'use strict';
+
+  /**
+   * Thin Desktop Pet Voice Facade for Femme <-> NAS Clippy Omni.
+   * No local ASR, no duplicate chat box, no local reminder DB:
+   *   - Captures short microphone audio (WebM/Opus) via MediaRecorder
+   *   - Sends audio over local agent bridge -> NAS Clippy Voice Router (Gemini Flash + Clippy Omni)
+   *   - Executes whitelisted pet_actions (mute, volume, BGM, persona, unload local TTS VRAM)
+   *   - Speaks assistant replies in Chinese via local TTS (gracefully falls back to built-in Ogg)
+   *   - Speaks NAS-pushed scheduled reminders in Japanese (daily rule) + Chinese bubble subtitle
+   */
+  function createPetVoiceAssistant({
+    sm,
+    audio,
+    bgm,
+    props,
+    applyAudio,
+    getStateSnapshot,
+  }) {
+    let phase = 'idle'; // idle | recording | thinking | speaking
+    let recorder = null;
+    let stream = null;
+    let chunks = [];
+    let autoStopTimer = null;
+    let lastConversationId = '';
+    let reqGen = 0;
+
+    function stopTracks() {
+      if (autoStopTimer) { clearTimeout(autoStopTimer); autoStopTimer = null; }
+      if (stream) {
+        try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+        stream = null;
+      }
+      recorder = null;
+      chunks = [];
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const s = String(reader.result || '');
+          const idx = s.indexOf(',');
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        reader.onerror = () => reject(new Error('音频读取失败'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function executePetActions(actions) {
+      if (!Array.isArray(actions) || !actions.length) return;
+      const now = Date.now();
+      for (const act of actions) {
+        if (!act || typeof act.type !== 'string') continue;
+        const t = act.type;
+        if (t === 'mute') {
+          if (window.pet && window.pet.setMuted) window.pet.setMuted(true);
+          else audio.setMuted(true);
+        } else if (t === 'unmute') {
+          if (window.pet && window.pet.setMuted) window.pet.setMuted(false);
+          else audio.setMuted(false);
+        } else if (t === 'set_volume') {
+          const cur = audio.getVolume ? audio.getVolume() : 0.65;
+          const next = typeof act.value === 'number' ? act.value : (cur + (Number(act.delta) || 0));
+          audio.setVolume(Math.max(0.05, Math.min(1, next)));
+        } else if (t === 'bgm_play' && bgm) {
+          bgm.handleCommand({ action: 'play' });
+        } else if (t === 'bgm_pause' && bgm) {
+          bgm.handleCommand({ action: 'pause' });
+        } else if (t === 'bgm_toggle' && bgm) {
+          bgm.handleCommand({ action: 'toggle' });
+        } else if (t === 'bgm_next' && bgm) {
+          bgm.handleCommand({ action: 'next' });
+        } else if (t === 'bgm_prev' && bgm) {
+          bgm.handleCommand({ action: 'prev' });
+        } else if (t === 'bgm_open') {
+          if (window.pet && window.pet.toggleBgmPanel) window.pet.toggleBgmPanel();
+        } else if (t === 'bgm_volume' && bgm) {
+          const st = typeof getStateSnapshot === 'function' ? getStateSnapshot() : {};
+          const cur = typeof st.bgmVolume === 'number' ? st.bgmVolume : 0.35;
+          const next = typeof act.value === 'number' ? act.value : (cur + (Number(act.delta) || 0));
+          bgm.handleCommand({ action: 'volume', payload: { volume: Math.max(0, Math.min(1, next)) } });
+        } else if (t === 'set_persona') {
+          if (window.pet && window.pet.setPersonaMode) window.pet.setPersonaMode(act.value);
+        } else if (t === 'pour_drink') {
+          if (props && props.setBottle) props.setBottle('bottle_hellmouth');
+          const r = sm.feedDrink('bottle_hellmouth', now);
+          if (r && r.audioEvent) applyAudio(r.audioEvent, { syncVoice: false, now });
+        } else if (t === 'unload_tts_vram') {
+          if (window.pet && window.pet.unloadLocalTts) {
+            try { await window.pet.unloadLocalTts(); } catch {}
+          }
+        } else if (t === 'open_clippy') {
+          if (window.pet && window.pet.openWebHash) window.pet.openWebHash('#research');
+        } else if (t === 'open_dashboard') {
+          if (window.pet && window.pet.openWebHash) window.pet.openWebHash('#dashboard');
+        }
+      }
+    }
+
+    async function submitAudioBlob(blob, mimeType) {
+      const myGen = ++reqGen;
+      phase = 'thinking';
+      const now = Date.now();
+      sm.showBubble('🐇 正在转交给 Clippy 思考…', now, 25000);
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        if (myGen !== reqGen) return;
+        const petState = typeof getStateSnapshot === 'function' ? getStateSnapshot() : {};
+        const res = await window.pet.sendVoiceToClippy({
+          audioBase64,
+          mimeType: (mimeType || 'audio/webm').split(';')[0].trim(),
+          conversationId: lastConversationId,
+          petState,
+        });
+        if (myGen !== reqGen) return;
+
+        if (!res || !res.ok) {
+          phase = 'idle';
+          sm.showBubble(`语音助手暂不可用：${(res && res.msg) || '请检查本机 agent 与 NAS 连接'}`, Date.now(), 6000);
+          return;
+        }
+
+        if (res.conversation && res.conversation.id) {
+          lastConversationId = res.conversation.id;
+        }
+
+        // Execute whitelisted pet facade actions (unless unload_tts_vram should happen AFTER speaking!)
+        const actions = Array.isArray(res.petActions) ? res.petActions : [];
+        const preActions = actions.filter((a) => a && a.type !== 'unload_tts_vram');
+        const postUnload = actions.some((a) => a && a.type === 'unload_tts_vram');
+        await executePetActions(preActions);
+
+        const bubble = String(res.bubbleText || res.spokenZh || '').trim();
+        const hint = res.route === 'clippy_omni' && res.conversation ? ' [已同步至 Clippy]' : '';
+        if (bubble) {
+          sm.showBubble(bubble + hint, Date.now(), Math.max(5500, Math.min(14000, bubble.length * 180)));
+        }
+
+        const spoken = String(res.spokenZh || '').trim();
+        const emotion = res.emotion || 'chat';
+        phase = 'speaking';
+        let playedTts = false;
+        if (spoken && !postUnload) {
+          const st = typeof getStateSnapshot === 'function' ? getStateSnapshot() : {};
+          playedTts = await audio.speak({
+            text: spoken,
+            lang: 'zh',
+            mode: 'assistant',
+            emotion,
+            drunkTier: st.drunkTier || '',
+          });
+        } else if (spoken && postUnload) {
+          const st = typeof getStateSnapshot === 'function' ? getStateSnapshot() : {};
+          playedTts = await audio.speak({
+            text: spoken,
+            lang: 'zh',
+            mode: 'assistant',
+            emotion,
+            drunkTier: st.drunkTier || '',
+          });
+          await executePetActions([{ type: 'unload_tts_vram' }]);
+        }
+        if (postUnload && !spoken) {
+          await executePetActions([{ type: 'unload_tts_vram' }]);
+        }
+        if (!playedTts) {
+          applyAudio(emotion, { syncVoice: false, now: Date.now() });
+        }
+        if (myGen === reqGen) phase = 'idle';
+      } catch (e) {
+        if (myGen === reqGen) {
+          phase = 'idle';
+          sm.showBubble(`语音请求出错：${(e && e.message) || '未知错误'}`, Date.now(), 6000);
+        }
+      }
+    }
+
+    async function startRecording() {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+        sm.showBubble('当前环境不支持麦克风录音', Date.now(), 4000);
+        return;
+      }
+      audio.stopAll();
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        chunks = [];
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+          const blob = new Blob(chunks, { type: (recorder && recorder.mimeType) || mimeType || 'audio/webm' });
+          const mt = (recorder && recorder.mimeType) || mimeType || 'audio/webm';
+          stopTracks();
+          if (blob.size < 400) {
+            phase = 'idle';
+            sm.showBubble('没听清声音哦，再靠近一点试试？', Date.now(), 3200);
+            return;
+          }
+          submitAudioBlob(blob, mt);
+        };
+        phase = 'recording';
+        recorder.start();
+        sm.showBubble('🎙️ 正在听你说…（再按一次 Alt+Space 发送）', Date.now(), 26000);
+        autoStopTimer = setTimeout(() => {
+          if (phase === 'recording' && recorder && recorder.state === 'recording') {
+            try { recorder.stop(); } catch {}
+          }
+        }, 25000);
+      } catch (e) {
+        stopTracks();
+        phase = 'idle';
+        sm.showBubble(`无法打开麦克风：${(e && e.message) || '请检查录音权限'}`, Date.now(), 5000);
+      }
+    }
+
+    function toggleRecording() {
+      if (phase === 'recording') {
+        if (recorder && recorder.state === 'recording') {
+          try { recorder.stop(); } catch {}
+        }
+        return;
+      }
+      if (phase === 'thinking' || phase === 'speaking') {
+        // Interrupt current speech / pending turn immediately
+        reqGen += 1;
+        audio.stopAll();
+        phase = 'idle';
+        sm.showBubble('好的，先停下啦。', Date.now(), 2000);
+        return;
+      }
+      startRecording();
+    }
+
+    async function handleReminder(rem) {
+      if (!rem || typeof rem.text !== 'string') return;
+      const now = Date.now();
+      sm.showBubble(`⏰ 提醒：${rem.text}`, now, 14000);
+      // Daily reminders speak Japanese via local v4 TTS (if available), falling back to native Ogg
+      let played = false;
+      if (rem.jaSpeak) {
+        played = await audio.speak({
+          text: rem.jaSpeak,
+          lang: 'ja',
+          mode: 'daily',
+          emotion: 'proposal',
+        });
+      }
+      if (!played) {
+        applyAudio('proposal', { syncVoice: false, now });
+      }
+    }
+
+    return {
+      toggleRecording,
+      executePetActions,
+      handleReminder,
+      getPhase: () => phase,
+      getLastConversationId: () => lastConversationId,
+    };
+  }
+
+  root.PetVoiceAssistant = { createPetVoiceAssistant };
+})(window);

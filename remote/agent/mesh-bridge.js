@@ -62,6 +62,7 @@ function createMeshBridge({
 }) {
   const meshPending = new Map();
   const mcpPending = new Map();
+  const voicePending = new Map();
   const MESH_TOKEN = crypto.randomBytes(24).toString('hex');
 
   let meshFolderTriggers = [];
@@ -181,10 +182,53 @@ function createMeshBridge({
     }
   }
 
+  function onClippyVoiceRes(d) {
+    const f = voicePending.get(d.rid);
+    if (f) {
+      voicePending.delete(d.rid);
+      f(d);
+    }
+  }
+
+  function clippyVoiceCall(req, res, out) {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => { body += c; if (body.length > 6 * 1024 * 1024) req.destroy(); });
+    req.on('end', () => {
+      let d = {};
+      try { d = JSON.parse(body || '{}'); } catch { return out(400, { ok: false, msg: 'invalid json' }); }
+      if (!isOnline()) return out(200, { ok: false, msg: '本机 agent 尚未连接上群晖服务器' });
+      const rid = 'cv-' + crypto.randomBytes(8).toString('hex');
+      const timer = setTimeout(() => {
+        if (voicePending.delete(rid)) out(200, { ok: false, msg: 'Clippy 语音响应超时' });
+      }, 90000);
+      if (timer.unref) timer.unref();
+      voicePending.set(rid, (reply) => {
+        clearTimeout(timer);
+        const { t, rid: _r, ...rest } = reply;
+        out(200, rest);
+      });
+      sendJSON({
+        t: 'clippy-voice-req',
+        rid,
+        machine: name,
+        audioBase64: typeof d.audioBase64 === 'string' ? d.audioBase64 : '',
+        mimeType: typeof d.mimeType === 'string' ? d.mimeType : 'audio/webm',
+        text: typeof d.text === 'string' ? d.text : '',
+        conversationId: typeof d.conversationId === 'string' ? d.conversationId : '',
+        petState: d.petState && typeof d.petState === 'object' ? d.petState : {},
+      });
+    });
+  }
+
   function onDisconnect() {
     for (const p of [...mcpPending.values()]) p.done({ ok: false, msg: '和看板服务器的连接断了' });
     for (const [rid, f] of [...meshPending.entries()]) {
       meshPending.delete(rid);
+      f({ ok: false, msg: '和看板服务器的连接断了' });
+    }
+    for (const [rid, f] of [...voicePending.entries()]) {
+      voicePending.delete(rid);
       f({ ok: false, msg: '和看板服务器的连接断了' });
     }
   }
@@ -217,6 +261,7 @@ function createMeshBridge({
         });
       }
       if (req.method === 'POST' && req.url === '/mcp/call') return mcpCall(req, res, out);
+      if (req.method === 'POST' && req.url === '/clippy/voice') return clippyVoiceCall(req, res, out);
       if (req.method !== 'POST' || req.url !== '/mesh/rpc') return out(404, { ok: false });
       let body = '';
       req.setEncoding('utf8');
@@ -341,6 +386,7 @@ function createMeshBridge({
   return {
     startMeshBridge,
     onMeshRes,
+    onClippyVoiceRes,
     mcpFromServer,
     sendMcpStatus,
     updateMeshFolderTriggers,

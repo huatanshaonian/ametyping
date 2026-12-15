@@ -325,7 +325,8 @@
       if (!text) return false;
 
       const emotion = req.emotion || 'chat';
-      const lang = req.lang || 'zh';
+      const mode = req.mode === 'assistant' ? 'assistant' : 'daily';
+      const lang = req.lang || (mode === 'assistant' ? 'zh' : 'ja');
       const ref = req.refAudioId && manifest && manifest.audio && manifest.audio[req.refAudioId]
         ? {
             refAudioId: req.refAudioId,
@@ -334,7 +335,7 @@
           }
         : pickReferenceVoice(emotion, req.drunkTier || '');
 
-      const cacheKey = `${lang}|${emotion}|${ref ? ref.refAudioId : ''}|${text}`;
+      const cacheKey = `${mode}|${lang}|${emotion}|${ref ? ref.refAudioId : ''}|${text}`;
       let url = ttsCache.get(cacheKey);
       try {
         if (!url) {
@@ -344,6 +345,7 @@
             body: JSON.stringify({
               text,
               lang,
+              mode,
               emotion,
               packId,
               refAudioId: ref ? ref.refAudioId : '',

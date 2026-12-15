@@ -114,6 +114,7 @@
       barSfx: cfg.petBarSfx !== false,
       voice: cfg.petVoice !== false,
       mute: !!cfg.petMuted,
+      ttsUrl: typeof cfg.ttsEndpoint === 'string' ? cfg.ttsEndpoint : '',
     });
     if (bgm) {
       bgm.configure({
@@ -387,6 +388,7 @@
         barSfx: cfg.petBarSfx !== false,
         voice: cfg.petVoice !== false,
         mute: !!cfg.petMuted,
+        ttsUrl: typeof cfg.ttsEndpoint === 'string' ? cfg.ttsEndpoint : '',
       });
       if (packChanged) await refreshPack(nextPack);
       else {
@@ -433,6 +435,32 @@
 
     if (window.pet.onBgmCmd && bgm) {
       window.pet.onBgmCmd((msg) => bgm.handleCommand(msg));
+    }
+
+    const voiceAssistant = window.PetVoiceAssistant
+      ? window.PetVoiceAssistant.createPetVoiceAssistant({
+          sm,
+          audio,
+          bgm,
+          props,
+          applyAudio,
+          getStateSnapshot: () => ({
+            petMuted: audio.isMuted ? audio.isMuted() : false,
+            volume: audio.getVolume ? audio.getVolume() : 0.65,
+            personaMode: sm.state.personaMode || 'auto',
+            drunk: sm.state.drunk || 0,
+            drunkTier: sm.drunkTier ? sm.drunkTier() : 'A',
+            bgmPlaying: Boolean(bgm && bgm.getState && bgm.getState().playing),
+            bgmVolume: bgm && bgm.getState ? bgm.getState().volume : 0.35,
+          }),
+        })
+      : null;
+
+    if (voiceAssistant && window.pet.onVoiceToggle) {
+      window.pet.onVoiceToggle(() => voiceAssistant.toggleRecording());
+    }
+    if (voiceAssistant && window.pet.onReminder) {
+      window.pet.onReminder((rem) => voiceAssistant.handleReminder(rem));
     }
 
     if (window.pet.onPetAction) {

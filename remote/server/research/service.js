@@ -7,20 +7,27 @@ const {createPilots}=require('./pilots');
 const {createReview}=require('./review');
 const {createDirectories}=require('./directories');
 const {createClippyConversations,isConversationId}=require('./clippy-conversations');
+const {createClippyReminders}=require('./clippy-reminders');
+const {createClippyVoice}=require('./clippy-voice');
+const {createGoogleAiKey}=require('../ai/google-ai-api');
 const { writeJsonAtomic } = require('../lib/json-store');
 
 const VALID_SCOPES = new Set(['project', 'all', 'lit', 'reports', 'omni']);
 
-function createResearch({ vault, config = {}, getProject = () => null, listProjects=()=>[],saveProject=null,control = false, fresh = () => false,
+function createResearch({ vault, dataDir = '', config = {}, getProject = () => null, listProjects=()=>[],saveProject=null,control = false, fresh = () => false,
   audit = () => {}, log = () => {}, call = runDeepseek, resolve = null, getMagpie = () => null, egress = null, getEmbed = () => null, getLit = () => null,
   getSummary = () => null, getMail = () => null, getMachines = () => null, getComputeQueue = () => null, getTodos = () => null, assistantCall = null,
-  onMemoryChange = () => {} }) {
+  onMemoryChange = () => {}, onReminderFire = () => {}, googleKey = null, voiceAiCall = null }) {
   const store = createResearchStore(vault), db = vault.db;
+  const resolvedDataDir = dataDir || path.dirname(vault.file);
   const pilots=createPilots(path.dirname(vault.file));
   const review=createReview({vault,pilots,listProjects,saveProject});
   if(control)review.seed();
   const directories=createDirectories({vault,review,store,getMagpie,egress,getEmbed,getLit,getSummary,getMail,getMachines,getComputeQueue,getTodos,assistantCall,listProjects,saveProject});
   const conversations=createClippyConversations({dir:path.join(path.dirname(vault.file),'clippy-conversations')});
+  const reminders=createClippyReminders({dataDir:resolvedDataDir,onFire:onReminderFire,autoStart:control});
+  const gKey=googleKey||createGoogleAiKey({dataDir:resolvedDataDir});
+  const voice=createClippyVoice({googleKey:gKey,egress,directories,conversations,reminders,...(voiceAiCall?{runAi:voiceAiCall}:{})});
   const settingsFile = path.join(path.dirname(vault.file),'research-api.json');
   const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile,'utf8')); } catch(e) { if(e.code==='ENOENT')return {};throw Error('NAS DeepSeek 专用配置无法读取'); } };
   const credentials = resolve || (() => resolveDeepseek({...config,...readSettings()}));
@@ -116,6 +123,10 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
           const conv=conversations.get(url.searchParams.get('id')||'');
           json(res,200,conv?{ok:true,item:conv}:{ok:false,msg:'会话不存在或已删除'});return true;
         }
+        if(url.pathname==='/api/research/reminders'){
+          const includeDone=url.searchParams.get('all')==='1';
+          json(res,200,{ok:true,items:reminders.list({includeDone,limit:url.searchParams.get('limit')})});return true;
+        }
         if(url.pathname==='/api/research/review/items'){const project=checkProject(url.searchParams.get('project'));json(res,200,{ok:true,items:review.items(project)});return true;}
         if(url.pathname==='/api/research/pilots'){json(res,200,{ok:true,...pilots.list()});return true;}
         if(url.pathname==='/api/research/pilot'){json(res,200,{ok:true,item:pilots.read(url.searchParams.get('id'))});return true;}
@@ -210,6 +221,24 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
         audit('research-assistant-delete',body.id,'');
         json(res,200,{ok:true});return true;
       }
+      if(url.pathname==='/api/research/assistant/voice'){
+        const body=JSON.parse(await readBody(req,6*1024*1024));
+        const out=await voice.handleVoice(body);
+        audit('clippy-voice',out.route||'',String(out.transcript||'').slice(0,40));
+        json(res,200,out);return true;
+      }
+      if(url.pathname==='/api/research/reminders/add'){
+        const body=JSON.parse(await readBody(req,16*1024));
+        const item=reminders.add(body);
+        audit('clippy-reminder-add',item.id,item.text.slice(0,40));
+        json(res,200,{ok:true,item});return true;
+      }
+      if(url.pathname==='/api/research/reminders/cancel'){
+        const body=JSON.parse(await readBody(req,4*1024));
+        const out=reminders.cancel(body.id);
+        if(out.ok)audit('clippy-reminder-cancel',body.id,'');
+        json(res,200,out);return true;
+      }
       if(url.pathname==='/api/research/review'){
         const body=JSON.parse(await readBody(req,256*1024)),items=review.change(body);
         audit('research-review',body.action,items.map(i=>i.id).join(','));json(res,200,{ok:true,items});return true;
@@ -228,7 +257,7 @@ function createResearch({ vault, config = {}, getProject = () => null, listProje
     } catch (e) { if(res.headersSent)res.destroy();else json(res,200,{ok:false,msg:e.message}); }
     return true;
   }
-  return { store, review,directories,tick, enqueue, retry, handle, publicConfig, saveSettings, idle:()=>!active,
-    close() { closed=true; clearInterval(timer); if(abort)abort.abort(); } };
+  return { store, review,directories,reminders,handleVoice:voice.handleVoice,tick, enqueue, retry, handle, publicConfig, saveSettings, idle:()=>!active,
+    close() { closed=true; clearInterval(timer); reminders.close(); if(abort)abort.abort(); } };
 }
 module.exports = { createResearch };

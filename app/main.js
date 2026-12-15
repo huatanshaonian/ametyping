@@ -10,9 +10,11 @@ for (const stream of [process.stdout, process.stderr]) {
   }
 }
 
-const { app, BrowserWindow, Tray, Menu, nativeImage, screen, ipcMain, shell, dialog, protocol, net, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, screen, ipcMain, shell, dialog, protocol, net, powerMonitor, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const os = require('os');
 const bridge = require('./bridge');
 const { createMorning } = require('./morning');
 const { createMailNotice } = require('./mail-notice');
@@ -53,6 +55,7 @@ const settings = {
   petSound: true, petBarSfx: true, petVoice: true, petMuted: false, personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
   bgmVolume: 0.35, bgmLoopMode: 'list', bgmTrackId: '', bgmSourceId: '', soundtrackDir: packLoader.DEFAULT_SOUNDTRACK_DIR,
   quotaBubble: true, shade: '',
+  ttsEndpoint: '', voiceHotkey: true, voiceAccelerator: 'Alt+Shift+V',
 };
 try { Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8').replace(/^\uFEFF/, ''))); } catch {}
 
@@ -106,6 +109,7 @@ const cfg = () => ({
   bgmLoopMode: settings.bgmLoopMode || 'list',
   bgmTrackId: settings.bgmTrackId || '',
   bgmSourceId: settings.bgmSourceId || '',
+  ttsEndpoint: typeof settings.ttsEndpoint === 'string' ? settings.ttsEndpoint : '',
   canvasW: artW(),
   canvasH: artH(),
 });
@@ -228,6 +232,85 @@ ipcMain.on('pet-mute', (e, v) => {
     if (bgmWindow) bgmWindow.pushToPanel();
   }
 });
+
+const DEFAULT_LOCAL_TTS = 'http://127.0.0.1:9880/tts';
+
+function callLocalBridge(reqPath, payload, timeoutMs = 95000) {
+  return new Promise((resolve) => {
+    const meshPort = +process.env.AME_MESH_BRIDGE_PORT || 3941;
+    const tokFile = path.join(os.homedir(), '.ametyping', `mesh-token-${meshPort}`);
+    let info = null;
+    try { info = JSON.parse(fs.readFileSync(tokFile, 'utf8')); } catch {}
+    if (!info || !info.token) {
+      return resolve({ ok: false, msg: '未检测到本机 AmeTyping Agent（请先启动 Agent 以连接 NAS Clippy）' });
+    }
+    const raw = Buffer.from(JSON.stringify(payload || {}), 'utf8');
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: +info.port || meshPort,
+      path: reqPath,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': raw.length,
+        'x-ame-mesh': info.token,
+      },
+      timeout: timeoutMs,
+    }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(buf || '{}')); }
+        catch { resolve({ ok: false, msg: '本地 Agent 返回非 JSON 响应' }); }
+      });
+    });
+    req.on('timeout', () => { try { req.destroy(); } catch {} resolve({ ok: false, msg: 'Clippy 语音响应超时' }); });
+    req.on('error', (e) => resolve({ ok: false, msg: `无法连接本机 Agent：${(e && e.message) || 'error'}` }));
+    req.end(raw);
+  });
+}
+
+function postLocalTtsControl(subPath) {
+  return new Promise((resolve) => {
+    const ep = (settings.ttsEndpoint || DEFAULT_LOCAL_TTS).trim();
+    let u;
+    try { u = new URL(ep); } catch { return resolve({ ok: false, msg: '无效的 ttsEndpoint' }); }
+    const req = http.request({
+      hostname: u.hostname,
+      port: +u.port || 80,
+      path: subPath,
+      method: 'POST',
+      timeout: 5000,
+    }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(buf || '{"ok":true}')); }
+        catch { resolve({ ok: res.statusCode >= 200 && res.statusCode < 300 }); }
+      });
+    });
+    req.on('timeout', () => { try { req.destroy(); } catch {} resolve({ ok: false, msg: '本地语音服务未响应' }); });
+    req.on('error', () => resolve({ ok: false, msg: '本地语音服务未启动' }));
+    req.end();
+  });
+}
+
+function syncVoiceHotkey() {
+  try { globalShortcut.unregisterAll(); } catch {}
+  if (settings.voiceHotkey === false) return;
+  const accel = (typeof settings.voiceAccelerator === 'string' && settings.voiceAccelerator.trim()) || 'Alt+Shift+V';
+  try {
+    globalShortcut.register(accel, () => {
+      if (win && !win.isDestroyed()) win.webContents.send('pet-voice-toggle');
+    });
+  } catch {}
+}
+
+ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
+ipcMain.handle('pet-tts-unload', () => postLocalTtsControl('/unload'));
+ipcMain.on('open-web-hash', (_e, h) => openWebHash(typeof h === 'string' ? h : ''));
 
 function applyAlwaysOnTop(bringFront = false) {
   const on = settings.alwaysOnTop !== false;
@@ -435,6 +518,39 @@ function buildMenuTemplate() {
     },
     { label: '🎵 留声机 · 酒吧原声音乐', click: () => { if (bgmWindow) bgmWindow.toggle(); } },
     {
+      label: '🎙️ 梵梵语音联动（× Clippy）',
+      submenu: [
+        {
+          label: `开始 / 结束对梵梵说话（${settings.voiceAccelerator || 'Alt+Shift+V'}）`,
+          click: () => { if (win && !win.isDestroyed()) win.webContents.send('pet-voice-toggle'); },
+        },
+        {
+          label: `启用全局语音热键（${settings.voiceAccelerator || 'Alt+Shift+V'}）`,
+          type: 'checkbox',
+          checked: settings.voiceHotkey !== false,
+          click: (m) => { settings.voiceHotkey = m.checked; save(); syncVoiceHotkey(); buildMenu(); },
+        },
+        { type: 'separator' },
+        {
+          label: '连接本机语音服务（127.0.0.1:9880）',
+          type: 'checkbox',
+          checked: Boolean(settings.ttsEndpoint && settings.ttsEndpoint.trim()),
+          click: (m) => {
+            settings.ttsEndpoint = m.checked ? DEFAULT_LOCAL_TTS : '';
+            save();
+            buildMenu();
+            if (win) win.webContents.send('config', cfg());
+          },
+        },
+        {
+          label: '立即释放本机语音显存（打游戏前）',
+          click: () => { postLocalTtsControl('/unload').catch(() => {}); },
+        },
+        { type: 'separator' },
+        { label: '🐰 打开网页端 Clippy 兔子', click: () => openWebHash('#research') },
+      ],
+    },
+    {
       label: '提醒与音效',
       submenu: [
         {
@@ -635,6 +751,7 @@ app.whenReady().then(() => {
   tray.setToolTip('Windose 桌宠 · Femme Soule（左键单击唤到最前）');
   tray.on('click', () => bringPetToFront());
   buildMenu();
+  syncVoiceHotkey();
 
   // Keep screen-saver topmost Z-order alive on Windows after Win+D / display changes / resume (only when enabled)
   screen.on('display-metrics-changed', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
@@ -692,5 +809,5 @@ setInterval(() => {
   win.webContents.send('mouse', { x: (p.x - b.x) / settings.scale + VX, y: (p.y - b.y) / settings.scale });
 }, 50);
 
-app.on('will-quit', () => { bridge.stop(); });
+app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} bridge.stop(); });
 app.on('window-all-closed', () => app.quit());

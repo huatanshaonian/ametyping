@@ -358,6 +358,7 @@ function handleServerMessage(socket, raw, isBinary) {
   if (d.t === 'report-note' && typeof d.date === 'string') return void petClient.petCall('POST', '/control/report', d);
   if (d.t === 'quota-alert') return quotaNotices.add(d.notice);
   if (d.t === 'mail-alert' && d.alert && typeof d.alert.id === 'string') return void petClient.petCall('POST', '/control/mail', d.alert);
+  if (d.t === 'pet-reminder' && d.reminder && typeof d.reminder.id === 'string') return void petClient.petCall('POST', '/control/reminder', d.reminder);
   if (d.t === 'title' && d.machine === NAME && typeof d.id === 'string' && typeof d.title === 'string') {
     return void petClient.petCall('POST', '/control/title', { id: d.id, title: d.title });
   }
@@ -379,6 +380,7 @@ function handleServerMessage(socket, raw, isBinary) {
     return;
   }
   if (d.t === 'mesh-res' && typeof d.rid === 'string') return meshBridge.onMeshRes(d);
+  if (d.t === 'clippy-voice-res' && typeof d.rid === 'string') return meshBridge.onClippyVoiceRes(d);
   if ((d.t === 'mcp-res' || d.t === 'mcp-chunk') && typeof d.rid === 'string') return meshBridge.mcpFromServer(d);
   if (d.t === 'mesh-triggers' && Array.isArray(d.triggers)) return meshBridge.updateMeshFolderTriggers(d.triggers);
   if (d.t === 'mesh-master-guard' && Array.isArray(d.rules)) return writeMasterGuardRules(d.rules);
