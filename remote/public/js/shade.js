@@ -13,9 +13,14 @@ import { isNightAt, sunTimes, CITIES } from './sun.js';
 export const SHADES = {
   windose: [['', '浅色（原样）'], ['night', '深夜'], ['plum', '梅子']],
   win98: [['', '标准（白底）'], ['desert', '沙漠'], ['green', '豆沙绿']],
-  gothic: [['', '暗夜酒馆（默认）'], ['crimson', '绯红深渊（Level 4）'], ['parchment', '古羊皮卷（浅色）']],
+  gothic: [
+    ['', '酒馆彩窗（浅）'],
+    ['berry', '霓虹微醺（深）'],
+    ['rose', '玫瑰昼窗（粉）'],
+    ['velvet', '黑丝绒玫瑰（黑）'],
+  ],
 };
-const NIGHT_DEFAULT = { windose: 'night', win98: 'desert', gothic: 'crimson' };
+const NIGHT_DEFAULT = { windose: 'night', win98: 'desert', gothic: 'berry' };
 export const AUTOS = [['off', '关闭'], ['sun', '按日出日落'], ['clock', '固定时间']];
 export const LIGHTS = [['off', '关闭'], ['on', '一直开'], ['night', '只在夜间']];
 

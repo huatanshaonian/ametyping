@@ -108,21 +108,26 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
       await evalJs("[...document.querySelectorAll('#icons .dicon img')].map(i => i.getAttribute('src'))"));
     await shot('gothic-04-win98-icons.png');
 
-    // 5. Switch back to gothic icons + Crimson (Level 4) shade + Red Window wallpaper
-    await evalJs("(async () => { const t = await import('/js/theme.js'); const s = await import('/js/shade.js'); const w = await import('/js/wallpaper.js'); const u = await import('/js/util.js'); t.setIconPack('auto'); s.set({ day: 'crimson' }); u.prefs.set('wall', 'gothic-glass'); w.apply(); })()"); await sleep(700);
-    chk('crimson shade applied', await evalJs("document.documentElement.dataset.shade === 'crimson'"), 0);
-    await shot('gothic-05-crimson.png');
+    // 5. Switch back to gothic icons + Berry (dark) shade with 2 windows open to inspect active/inactive taskbar tabs
+    await evalJs("(async () => { const t = await import('/js/theme.js'); const s = await import('/js/shade.js'); const w = await import('/js/wallpaper.js'); const u = await import('/js/util.js'); const c = await import('/js/apps/control.js'); t.setIconPack('auto'); s.set({ day: 'berry' }); u.prefs.set('wall', 'gothic-bar'); w.apply(); c.open('display'); })()"); await sleep(800);
+    await evalJs("(() => { const ws = [...document.querySelectorAll('.win')]; if (ws[0]) { ws[0].style.left='170px'; ws[0].style.top='24px'; ws[0].style.width='680px'; ws[0].style.height='520px'; } if (ws[1]) { ws[1].style.left='340px'; ws[1].style.top='110px'; ws[1].style.width='620px'; ws[1].style.height='470px'; } })()"); await sleep(350);
+    chk('berry shade applied', await evalJs("document.documentElement.dataset.shade === 'berry'"), 0);
+    await shot('gothic-05-berry-dark.png');
 
-    // 6. Parchment light shade + Sketch Bar wallpaper
-    await evalJs("(async () => { const s = await import('/js/shade.js'); const w = await import('/js/wallpaper.js'); const u = await import('/js/util.js'); s.set({ day: 'parchment' }); u.prefs.set('wall', 'gothic-sketch'); w.apply(); })()"); await sleep(700);
-    chk('parchment shade applied', await evalJs("document.documentElement.dataset.shade === 'parchment'"), 0);
-    await shot('gothic-06-parchment.png');
+    // 6. Rose day shade + Velvet dark shade
+    await evalJs("(async () => { const s = await import('/js/shade.js'); s.set({ day: 'rose' }); })()"); await sleep(500);
+    chk('rose shade applied', await evalJs("document.documentElement.dataset.shade === 'rose'"), 0);
+    await shot('gothic-06-rose-light.png');
 
-    // 7. Phone viewport in default dark gothic shade
+    await evalJs("(async () => { const s = await import('/js/shade.js'); s.set({ day: 'velvet' }); })()"); await sleep(500);
+    chk('velvet shade applied', await evalJs("document.documentElement.dataset.shade === 'velvet'"), 0);
+    await shot('gothic-07-velvet-dark.png');
+
+    // 7. Phone viewport in default light B shade
     await evalJs("(async () => { const s = await import('/js/shade.js'); const w = await import('/js/wallpaper.js'); const u = await import('/js/util.js'); s.set({ day: '' }); u.prefs.set('wall', 'gothic-bar'); w.apply(); })()"); await sleep(300);
     await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await call('Page.reload'); await sleep(3000);
-    await shot('gothic-07-phone.png');
+    await shot('gothic-08-phone.png');
 
     console.log(res.join('\n'));
     ws.close();
