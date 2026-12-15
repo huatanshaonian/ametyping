@@ -189,6 +189,46 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       assert.ok(rOmni.conversation && rOmni.conversation.id);
       const savedConv = conversations.get(rOmni.conversation.id);
       assert.ok(savedConv && savedConv.turns.length === 1);
+
+      // 4) Defaults to gemini-4-hydrogen, honors ai-settings.json clippyVoice slot, and falls back to gemini-2.5-flash on 400
+      const triedModels = [];
+      const keyWithHydrogen = {
+        get: () => 'AIzaFakeKey12345678901234567890',
+        models: () => [{ model: 'gemini-2.5-flash' }, { model: 'gemini-4-hydrogen' }, { model: 'gemini-3.8-flash' }],
+      };
+      const vDefault = createClippyVoice({
+        dataDir: tmp,
+        googleKey: keyWithHydrogen,
+        runAi: async ({ model }) => {
+          triedModels.push(model);
+          if (model === 'gemini-4-hydrogen') {
+            const err = new Error('HTTP 400 unsupported audio mime');
+            err.status = 400;
+            throw err;
+          }
+          return { transcript: '你好', route: 'chat', emotion: 'welcome', spoken_zh: '亲爱的你好呀！' };
+        },
+      });
+      const rFb = await vDefault.handleVoice({ audioBase64: 'UklGRg==', mimeType: 'audio/wav' });
+      assert.equal(rFb.ok, true);
+      assert.deepEqual(triedModels, ['gemini-4-hydrogen', 'gemini-2.5-flash']);
+      assert.equal(rFb.model, 'gemini-2.5-flash');
+
+      // Explicit panel selection in ai-settings.json overrides default
+      fs.writeFileSync(path.join(tmp, 'ai-settings.json'), JSON.stringify({ clippyVoice: { model: 'google:gemini-3.8-flash' } }));
+      let pickedSlotModel = '';
+      const vSlot = createClippyVoice({
+        dataDir: tmp,
+        googleKey: keyWithHydrogen,
+        runAi: async ({ model }) => {
+          pickedSlotModel = model;
+          return { transcript: '静音', route: 'pet_action', emotion: 'accept', spoken_zh: '好呀，静音了。', pet_actions: [{ type: 'mute' }] };
+        },
+      });
+      const rSlot = await vSlot.handleVoice({ audioBase64: 'UklGRg==', mimeType: 'audio/wav' });
+      assert.equal(rSlot.ok, true);
+      assert.equal(pickedSlotModel, 'gemini-3.8-flash');
+      assert.equal(rSlot.model, 'gemini-3.8-flash');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

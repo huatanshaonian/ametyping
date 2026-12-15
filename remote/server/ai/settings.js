@@ -46,7 +46,7 @@ const isClaude = (slug) => /^(claude-|opus$|sonnet$|haiku$|fable$)/.test(slug);
 // claudeApis: the NAS's local cc-environments profiles; machine is retained for injected test providers.
 function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex'), claudeHome = path.join(os.homedir(), '.claude'), fallbackModel = 'gpt-6-luna', claudeApis = null, machine = 'nas', magpie = null, googleAi = null, deepseekAi = null }) {
   const file = path.join(dataDir, 'ai-settings.json');
-  let st = { default: { model: '', effort: '' }, backup: { model: '', effort: '' }, clippy: { model: '' }, l3Judge: { model: '' }, hpcDiag: { model: '' }, tasks: {} };
+  let st = { default: { model: '', effort: '' }, backup: { model: '', effort: '' }, clippy: { model: '' }, clippyVoice: { model: '' }, l3Judge: { model: '' }, hpcDiag: { model: '' }, tasks: {} };
   const loaded = readJsonSafe(file);
   if (loaded && typeof loaded === 'object') st = { ...st, ...loaded };
   const save = () => writeJsonAtomic(file, st, { indent: 1, mode: 0o600 });
@@ -141,6 +141,7 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
       return { model: /^[A-Za-z0-9._/:+-]{0,160}$/.test(rawM) ? rawM : '' };
     };
     if (d.clippy && typeof d.clippy === 'object') st.clippy = cleanPure(d.clippy);
+    if (d.clippyVoice && typeof d.clippyVoice === 'object') st.clippyVoice = cleanPure(d.clippyVoice);
     if (d.l3Judge && typeof d.l3Judge === 'object') st.l3Judge = cleanPure(d.l3Judge);
     if (d.hpcDiag && typeof d.hpcDiag === 'object') st.hpcDiag = cleanPure(d.hpcDiag);
     if (d.tasks) for (const t of TASKS) if (d.tasks[t.id]) {
@@ -168,6 +169,7 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
     default: st.default,
     backup: st.backup || { model: '', effort: '' },
     clippy: pureSlotView('clippy'),
+    clippyVoice: pureSlotView('clippyVoice'),
     l3Judge: pureSlotView('l3Judge'),
     hpcDiag: pureSlotView('hpcDiag'),
     fallbackModel,

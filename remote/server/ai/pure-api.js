@@ -53,6 +53,7 @@ function describePureSlot(slot, raw = '') {
   const parsed = parsePureModelSpec(raw);
   if (parsed.provider === 'auto') {
     if (slot === 'clippy') return 'antigravity/gemini-4-hydrogen';
+    if (slot === 'clippyVoice') return 'Google AI Studio · gemini-4-hydrogen';
     return '自动快模型（Google Flash → Magpie → 规则兜底）';
   }
   if (parsed.provider === 'rule-only') return '仅确定性规则（不调用大模型）';

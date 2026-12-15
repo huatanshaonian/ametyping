@@ -6,6 +6,7 @@
 //   4) Handle short in-character companion chat directly
 'use strict';
 const { runGoogleAi } = require('../ai/google-ai-api');
+const { readPureSlot } = require('../ai/pure-api');
 
 const ALLOWED_ACTION_TYPES = new Set([
   'mute',
@@ -139,17 +140,24 @@ function moodToEmotion(mood) {
   return 'chat';
 }
 
-function pickVoiceGeminiModel(googleKey) {
+function pickVoiceGeminiModel(googleKey, dataDir = '') {
+  const slot = dataDir ? readPureSlot(dataDir, 'clippyVoice') : { provider: 'auto', model: '' };
+  if (slot.provider === 'google' && slot.model) {
+    return slot.model;
+  }
   const models = googleKey && typeof googleKey.models === 'function' ? googleKey.models() : [];
-  const ids = models.map((m) => String(m && m.model || '')).filter(Boolean);
-  const preferred = ids.find((id) => /^gemini-2\.5-flash$/i.test(id))
+  const ids = models.map((m) => String((m && m.model) || '')).filter(Boolean);
+  const preferred = ids.find((id) => /^gemini-4-hydrogen$/i.test(id))
+    || ids.find((id) => /gemini-4-hydrogen/i.test(id))
+    || ids.find((id) => /^gemini-3\.8-flash$/i.test(id))
+    || ids.find((id) => /^gemini-2\.5-flash$/i.test(id))
     || ids.find((id) => /gemini-2\.5-flash/i.test(id))
-    || ids.find((id) => /gemini-2\.0-flash/i.test(id))
     || ids.find((id) => /flash/i.test(id));
-  return preferred || 'gemini-2.5-flash';
+  return preferred || 'gemini-4-hydrogen';
 }
 
 function createClippyVoice({
+  dataDir = '',
   googleKey,
   egress = null,
   directories,
@@ -189,18 +197,40 @@ function createClippyVoice({
       cleanText ? `用户说（文本）：${cleanText}` : '请直接听取附带的音频并按要求返回路由 JSON。',
     ].filter(Boolean);
 
-    const model = pickVoiceGeminiModel(googleKey);
-    const routed = await runAi({
-      key: apiKey,
-      model,
-      effort: 'low',
-      system: VOICE_SYSTEM_PROMPT,
-      prompt: promptLines.join('\n'),
-      schema: VOICE_ROUTER_SCHEMA,
-      audio: cleanAudio ? { mimeType, dataBase64: cleanAudio } : null,
-      egress,
-      timeoutMs: 45000,
-    });
+    let model = pickVoiceGeminiModel(googleKey, dataDir);
+    let routed;
+    try {
+      routed = await runAi({
+        key: apiKey,
+        model,
+        effort: 'low',
+        system: VOICE_SYSTEM_PROMPT,
+        prompt: promptLines.join('\n'),
+        schema: VOICE_ROUTER_SCHEMA,
+        audio: cleanAudio ? { mimeType, dataBase64: cleanAudio } : null,
+        egress,
+        timeoutMs: 45000,
+      });
+    } catch (e) {
+      // If selected model does not accept audio inlineData or returns 400/404, fall back cleanly to gemini-2.5-flash
+      const fallbackModel = 'gemini-2.5-flash';
+      if (model !== fallbackModel && (e.status === 400 || e.status === 404 || /unsupported|not found|audio|mime/i.test(String(e.message || '')))) {
+        model = fallbackModel;
+        routed = await runAi({
+          key: apiKey,
+          model,
+          effort: 'low',
+          system: VOICE_SYSTEM_PROMPT,
+          prompt: promptLines.join('\n'),
+          schema: VOICE_ROUTER_SCHEMA,
+          audio: cleanAudio ? { mimeType, dataBase64: cleanAudio } : null,
+          egress,
+          timeoutMs: 45000,
+        });
+      } else {
+        throw e;
+      }
+    }
 
     const transcript = cleanSpokenText(routed.transcript || cleanText, 300);
     const route = ALLOWED_ROUTES.has(routed.route) ? routed.route : 'chat';
@@ -212,6 +242,7 @@ function createClippyVoice({
       const spokenZh = cleanSpokenText(routed.spoken_zh) || '好呀，已经按你说的调好啦。';
       return {
         ok: true,
+        model,
         route,
         transcript,
         emotion,
@@ -309,6 +340,7 @@ function createClippyVoice({
       const spokenZh = cleanSpokenText(rawHeadline, 140) || '已经帮你查好了，点开 Clippy 可以看完整结果哦。';
       return {
         ok: true,
+        model,
         route: 'clippy_omni',
         transcript,
         emotion: moodToEmotion(item && item.mood),
@@ -325,6 +357,7 @@ function createClippyVoice({
     const spokenZh = cleanSpokenText(routed.spoken_zh) || '嗯哼，我在听呢，亲爱的。';
     return {
       ok: true,
+      model,
       route: 'chat',
       transcript,
       emotion,

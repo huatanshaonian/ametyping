@@ -27,7 +27,7 @@ function createResearch({ vault, dataDir = '', config = {}, getProject = () => n
   const conversations=createClippyConversations({dir:path.join(path.dirname(vault.file),'clippy-conversations')});
   const reminders=createClippyReminders({dataDir:resolvedDataDir,onFire:onReminderFire,autoStart:control});
   const gKey=googleKey||createGoogleAiKey({dataDir:resolvedDataDir});
-  const voice=createClippyVoice({googleKey:gKey,egress,directories,conversations,reminders,...(voiceAiCall?{runAi:voiceAiCall}:{})});
+  const voice=createClippyVoice({dataDir:resolvedDataDir,googleKey:gKey,egress,directories,conversations,reminders,...(voiceAiCall?{runAi:voiceAiCall}:{})});
   const settingsFile = path.join(path.dirname(vault.file),'research-api.json');
   const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile,'utf8')); } catch(e) { if(e.code==='ENOENT')return {};throw Error('NAS DeepSeek 专用配置无法读取'); } };
   const credentials = resolve || (() => resolveDeepseek({...config,...readSettings()}));

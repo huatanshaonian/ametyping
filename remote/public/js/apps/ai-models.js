@@ -110,9 +110,11 @@ export function panel(opts = {}) {
     return out;
   }
 
-  function makePureRow({ slot, title, note, defaultLabel, allowRuleOnly = false, iconSrc = '' }) {
+  function makePureRow({ slot, title, note, defaultLabel, allowRuleOnly = false, iconSrc = '', googleOnly = false }) {
     const slotData = (view && view[slot]) || { model: '', resolved: '' };
-    const groups = buildPureGroups();
+    const groups = googleOnly
+      ? buildPureGroups().filter(([label]) => label.includes('Google AI Studio'))
+      : buildPureGroups();
     const knownValues = new Set(['', ...(allowRuleOnly ? ['rule-only'] : []), ...groups.flatMap(([, items]) => items.map((i) => i.value))]);
     const curVal = slotData.model || '';
 
@@ -153,7 +155,7 @@ export function panel(opts = {}) {
   function focusSec(sec) {
     if (!sec) return;
     pendingSec = sec;
-    if (sec === 'clippy' || sec === 'l3Judge' || sec === 'hpcDiag') {
+    if (sec === 'clippy' || sec === 'clippyVoice' || sec === 'l3Judge' || sec === 'hpcDiag') {
       requestAnimationFrame(() => {
         try { clippyHead.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {}
         const sel = clippyBox.querySelector(`select[data-pure-slot="${sec}"]`) || clippyBox.querySelector('select');
@@ -187,6 +189,14 @@ export function panel(opts = {}) {
         iconSrc: '/icons/clippy-rest.webp',
       }),
       makePureRow({
+        slot: 'clippyVoice',
+        title: '梵梵语音入口（原生音频路由）',
+        note: '桌面梵梵按住说话的原生音频理解、桌宠动作与定时提醒路由（需 Google AI Studio 音频模型，不支持时自动回退 gemini-2.5-flash）',
+        defaultLabel: '默认（Google AI Studio · gemini-4-hydrogen）',
+        allowRuleOnly: false,
+        googleOnly: true,
+      }),
+      makePureRow({
         slot: 'l3Judge',
         title: 'L3 自动续推独立裁判',
         note: 'AmeMesh L3 全自动门禁空闲时的 CONTINUE / DONE / ESCALATE 裁决（含硬上限防死循环）',
@@ -203,7 +213,7 @@ export function panel(opts = {}) {
     );
 
     clippyBox.replaceChildren(
-      h('p', { class: 'ghint', text: '以下三项均走低延迟纯 HTTP 结构化 JSON 接口（不拉起 CLI 进程），支持 Magpie、Google AI Studio、DeepSeek API、Claude 官方 API 及 NAS API 别名；首选配额受限或网络异常时自动回退备用通道或确定性规则。' }),
+      h('p', { class: 'ghint', text: '以下四项均走低延迟纯 HTTP 结构化 JSON 接口（不拉起 CLI 进程），支持 Magpie、Google AI Studio、DeepSeek API、Claude 官方 API 及 NAS API 别名；首选配额受限或网络异常时自动回退备用通道或确定性规则。' }),
       pureTable
     );
 
