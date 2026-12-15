@@ -107,7 +107,25 @@ html[data-theme="gothic"] .dicon img {
   box-shadow: 0 3px 8px rgba(8, 2, 10, .48), inset 0 0 0 1px var(--g-ico-inset);
   image-rendering: auto;
   filter: none;
-  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
+  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease, background .14s ease;
+}
+/* Independent desktop icon plaque tone control (matches wallpaper brightness independently of window shade) */
+html[data-theme="gothic"][data-desk-icon="dark"] .dicon img {
+  background: rgba(24, 10, 26, .82);
+  border-color: rgba(232, 190, 114, .65);
+  box-shadow: 0 3px 10px rgba(6, 2, 10, .74), inset 0 0 0 1px rgba(242, 122, 180, .18);
+}
+html[data-theme="gothic"][data-desk-icon="light"] .dicon img {
+  background: rgba(255, 246, 250, .84);
+  border-color: rgba(156, 26, 92, .48);
+  box-shadow: 0 3px 8px rgba(24, 6, 16, .38), inset 0 0 0 1px rgba(255, 255, 255, .74);
+}
+html[data-theme="gothic"][data-desk-icon="none"] .dicon img {
+  padding: 2px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 3px 6px rgba(6, 2, 10, .86)) drop-shadow(0 0 3px rgba(242, 198, 130, .34));
 }
 html[data-theme="gothic"] .dicon[data-id="dashboard"] img { padding: 2px; }
 html[data-theme="gothic"][data-icon-pack="win98"] .dicon img {

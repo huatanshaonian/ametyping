@@ -91,7 +91,7 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
 
     // 2. Reload -> verify pre-paint persistence + clean desktop + Dashboard
     await call('Page.reload'); await sleep(3200);
-    chk('gothic kept after reload', await evalJs("document.documentElement.dataset.theme === 'gothic' && document.documentElement.dataset.iconPack === 'gothic'"), 0);
+    chk('gothic kept after reload', await evalJs("document.documentElement.dataset.theme === 'gothic' && document.documentElement.dataset.iconPack === 'gothic' && document.documentElement.dataset.deskIcon === 'dark'"), 0);
     await evalJs("(async () => { const wm = await import('/js/wm.js'); wm.minimize('dashboard'); })()"); await sleep(400);
     chk('clippy becomes gothic bunny in gothic theme', await evalJs("getComputedStyle(document.querySelector('.clippy-sprite')).content.includes('gothic_bunny.webp')"),
       await evalJs("getComputedStyle(document.querySelector('.clippy-sprite')).content"));

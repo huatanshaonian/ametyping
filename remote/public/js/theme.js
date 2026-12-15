@@ -15,6 +15,12 @@ export const ICON_PACKS = [
   ['gothic', '哥特像素'],
   ['win98', 'Win98 经典'],
 ];
+export const DESK_ICON_TONES = [
+  ['dark', '暗色底托（深壁纸）'],
+  ['light', '亮色底托（浅壁纸）'],
+  ['none', '透明无底'],
+  ['auto', '跟随色调'],
+];
 // the wallpaper that goes with each scheme, used when switching while the other scheme's default is on
 const WALL = { windose: 'pc', win98: 'teal', gothic: 'gothic-bar' };
 
@@ -30,6 +36,19 @@ function notifyIcons() {
 
 export const current = () => prefs.get('theme', 'windose');
 export const currentIconPack = () => prefs.get('iconPack', 'auto');
+export const currentDeskIconTone = () => prefs.get('deskIconTone', 'dark');
+
+export function applyDeskIconTone() {
+  const v = DESK_ICON_TONES.some((x) => x[0] === currentDeskIconTone()) ? currentDeskIconTone() : 'dark';
+  document.documentElement.dataset.deskIcon = v;
+  return v;
+}
+
+export function setDeskIconTone(tone) {
+  const v = DESK_ICON_TONES.some((x) => x[0] === tone) ? tone : 'dark';
+  prefs.set('deskIconTone', v);
+  document.documentElement.dataset.deskIcon = v;
+}
 
 export function set(theme, onWall) {
   const prev = current();
@@ -63,6 +82,13 @@ export function iconPackPicker() {
   const sel = h('select', { class: 'field', title: '图标风格（哥特像素或经典 Win98）' },
     ...ICON_PACKS.map(([v, l]) => h('option', { value: v, text: l, selected: currentIconPack() === v })));
   sel.addEventListener('change', () => setIconPack(sel.value));
+  return sel;
+}
+
+export function deskIconTonePicker() {
+  const sel = h('select', { class: 'field', title: '桌面图标底托亮暗（独立于窗口色调，按壁纸深浅自由选择）' },
+    ...DESK_ICON_TONES.map(([v, l]) => h('option', { value: v, text: l, selected: currentDeskIconTone() === v })));
+  sel.addEventListener('change', () => setDeskIconTone(sel.value));
   return sel;
 }
 

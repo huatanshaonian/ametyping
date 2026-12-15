@@ -167,6 +167,7 @@ export function settingsPanel() {
   const look = theme.picker(() => { apply(); render(); });
   look.addEventListener('change', () => shades.render());
   const iconPick = theme.iconPackPicker();
+  const deskTonePick = theme.deskIconTonePicker();
   const extraBar = h('div', { class: 'wallbar', style: 'border-top:0;border-bottom:1px dotted var(--edge)' },
     h('span', { text: '桌面额外显示图标：' }),
     ...EXTRA_ICONS.map(([id, label]) => {
@@ -183,6 +184,7 @@ export function settingsPanel() {
     h('div', { class: 'wallbar', style: 'border-top:0;border-bottom:1px dotted var(--edge)' },
       h('span', { text: '配色方案：' }), look,
       h('span', { text: '图标风格：' }), iconPick,
+      h('span', { text: '桌面图标：' }), deskTonePick,
       h('span', { text: '界面大小：' }), theme.scalePicker(), h('span', { text: '显示方式：' }), mode,
       h('span', { style: 'font-size:12px;opacity:.65', text: '填充：铺满不留边（裁掉多余部分）；适应：完整显示' })),
     shades.root,

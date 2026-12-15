@@ -178,6 +178,7 @@ initDesktopClippy();
 wm.onChange((list) => backnav.level('windows', list.filter((w) => !w.minimized).length));
 backnav.step(() => { const l = wm.list().filter((w) => !w.minimized); const w = l.find((x) => x.active) || l[l.length - 1]; if (!w) return false; wm.minimize(w.id); return true; }, 0);
 shade.start();                                   // 色调 / 夜灯: in force now, looked at again as the day goes
+theme.applyDeskIconTone();
 swapLiveIcons();
 net.connect();
 openDashboard();
