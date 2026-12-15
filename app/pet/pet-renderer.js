@@ -12,11 +12,8 @@
   const fx = window.PetParticlesAndMascot.createParticlesAndMascot();
   const audio = window.PetAudioEngine.createAudioEngine();
   const bgm = window.PetBgmPlayer ? window.PetBgmPlayer.createBgmPlayer() : null;
-  if (bgm) {
-    bgm.onChange((st) => {
-      if (window.pet && window.pet.reportBgmState) window.pet.reportBgmState(st);
-    });
-  }
+  let voiceAssistant = null;
+  if (bgm) bgm.onChange((st) => window.pet && window.pet.reportBgmState && window.pet.reportBgmState(st));
 
   let manifest = null;
   let packId = 'femme-soule';
@@ -54,7 +51,7 @@
   let lastHitSent = null;
   let lastShapeAt = 0;
   let dragState = null; // { pointerId, startX, startY, moved, isTouch, isResize }
-  let fakeHour = null;
+  let fakeHour = null, demoVoicePhase = '';
   let lastBreakNagAt = Date.now(), focusUntil = 0;
   let lastFrameAt = performance.now();
   // Radial hypnosis reveal transition when ringing the handbell (1:1 <-> 16:9)
@@ -293,6 +290,11 @@
       applyAudio('coin');
       return true;
     }
+    if (ph === 'voice') {
+      if (voiceAssistant) voiceAssistant.toggleRecording();
+      else sm.showBubble('语音模块未就绪', now, 2600);
+      return true;
+    }
     if (ph === 'gramophone') {
       if (window.pet && window.pet.toggleBgmPanel) window.pet.toggleBgmPanel();
       applyAudio('click');
@@ -433,34 +435,22 @@
       if (!inWin) { fx.setMascotHover(false); hoverGlass = -1; propHover = ''; }
     });
 
-    if (window.pet.onBgmCmd && bgm) {
-      window.pet.onBgmCmd((msg) => bgm.handleCommand(msg));
-    }
-
-    const voiceAssistant = window.PetVoiceAssistant
-      ? window.PetVoiceAssistant.createPetVoiceAssistant({
-          sm,
-          audio,
-          bgm,
-          props,
-          applyAudio,
-          getStateSnapshot: () => ({
-            petMuted: audio.isMuted ? audio.isMuted() : false,
-            volume: audio.getVolume ? audio.getVolume() : 0.65,
-            personaMode: sm.state.personaMode || 'auto',
-            drunk: sm.state.drunk || 0,
-            drunkTier: sm.drunkTier ? sm.drunkTier() : 'A',
-            bgmPlaying: Boolean(bgm && bgm.getState && bgm.getState().playing),
-            bgmVolume: bgm && bgm.getState ? bgm.getState().volume : 0.35,
-          }),
-        })
-      : null;
-
-    if (voiceAssistant && window.pet.onVoiceToggle) {
-      window.pet.onVoiceToggle(() => voiceAssistant.toggleRecording());
-    }
-    if (voiceAssistant && window.pet.onReminder) {
-      window.pet.onReminder((rem) => voiceAssistant.handleReminder(rem));
+    if (window.pet.onBgmCmd && bgm) window.pet.onBgmCmd((msg) => bgm.handleCommand(msg));
+    if (window.PetVoiceAssistant) {
+      voiceAssistant = window.PetVoiceAssistant.createPetVoiceAssistant({
+        sm, audio, bgm, props, applyAudio,
+        getStateSnapshot: () => ({
+          petMuted: audio.isMuted ? audio.isMuted() : false,
+          volume: audio.getVolume ? audio.getVolume() : 0.65,
+          personaMode: sm.state.personaMode || 'auto',
+          drunk: sm.state.drunk || 0,
+          drunkTier: sm.drunkTier ? sm.drunkTier() : 'A',
+          bgmPlaying: Boolean(bgm && bgm.getState && bgm.getState().playing),
+          bgmVolume: bgm && bgm.getState ? bgm.getState().volume : 0.35,
+        }),
+      });
+      if (window.pet.onVoiceToggle) window.pet.onVoiceToggle(() => voiceAssistant.toggleRecording());
+      if (window.pet.onReminder) window.pet.onReminder((rem) => voiceAssistant.handleReminder(rem));
     }
 
     if (window.pet.onPetAction) {
@@ -476,33 +466,22 @@
           const r = sm.triggerCoinToss(now, { overlay: false, silentBubble: true });
           if (props) props.flipCoin(r.yes);
           applyAudio('coin');
-        } else if (act.type === 'sound-test') {
-          applyAudio(act.event || 'cheers', { syncVoice: true, now });
-        }
+        } else if (act.type === 'sound-test') applyAudio(act.event || 'cheers', { syncVoice: true, now });
       });
     }
   }
 
-  // ---- Main render loop ----
   function drawDebugOverlay(w, h, visual) {
     if (!cfg.debug) return;
-    ctx.save();
-    ctx.fillStyle = 'rgba(17,12,18,0.75)';
-    ctx.fillRect(6, h - 42, w - 12, 36);
-    ctx.fillStyle = '#CE7EAA';
-    ctx.font = '10px Consolas, monospace';
+    ctx.save(); ctx.fillStyle = 'rgba(17,12,18,0.75)'; ctx.fillRect(6, h - 42, w - 12, 36);
+    ctx.fillStyle = '#CE7EAA'; ctx.font = '10px Consolas, monospace';
     ctx.fillText(`anim:${visual.animId} mood:${visual.moodTag} drunk:${visual.drunk}(${visual.drunkTier}) mute:${audio.isMuted()}`, 10, h - 26);
     ctx.fillText(`pack:${stage.isPlaceholder() ? 'builtin' : packId} spirit:${visual.spiritTier} fold:${visual.panel.collapsed}`, 10, h - 12);
     ctx.restore();
   }
 
-  // Crawl state for standby_c_01 (game's CurveVector_FamAnim_Idle_C_01: glides along the bar tabletop)
   let crawlStartedAt = 0, lastAnimForCrawl = '';
-  const computeHeadCrawl = (w, _h, barMode, tNow) => (
-    window.PetBarDecor && window.PetBarDecor.computeHeadCrawl
-      ? window.PetBarDecor.computeHeadCrawl(w, barMode, Math.max(0, (tNow - crawlStartedAt) / 1000))
-      : { offsetX: 0, offsetY: 0, flipX: false }
-  );
+  const computeHeadCrawl = (w, _h, barMode, tNow) => (window.PetBarDecor && window.PetBarDecor.computeHeadCrawl ? window.PetBarDecor.computeHeadCrawl(w, barMode, Math.max(0, (tNow - crawlStartedAt) / 1000)) : { offsetX: 0, offsetY: 0, flipX: false });
 
   function renderOnce(tNow) {
     const dt = Math.min(0.05, Math.max(0.001, (tNow - lastFrameAt) / 1000));
@@ -624,13 +603,10 @@
       const visRightX = barMode === 'full' ? w : Math.min(w, Math.round(w / 2 + h * 0.5));
       const pointerNearGrip = lastPointer.inWindow && (visRightX - pxL >= -8) && (visRightX - pxL <= 36) && (h - pyL <= 36);
       const pr = props.draw(ctx, w, h, bm, visual, tSec, propHover, {
-        muted: audio.isMuted(),
-        bgmPlaying: bgm ? bgm.isPlaying() : false,
+        muted: audio.isMuted(), bgmPlaying: bgm ? bgm.isPlaying() : false,
+        voicePhase: demoVoicePhase || (voiceAssistant ? voiceAssistant.getPhase() : 'idle'),
         focusRemainSec: focusUntil > nowWall ? (focusUntil - nowWall) / 1000 : 0,
-        alwaysOnTop: cfg.alwaysOnTop !== false,
-        barMode,
-        reveal: revealSpec,
-        pointerNearGrip,
+        alwaysOnTop: cfg.alwaysOnTop !== false, barMode, reveal: revealSpec, pointerNearGrip,
       });
       if (pr && pr.coinLanded !== null) sm.reactCoinLanded(pr.coinLanded, nowWall);
     }
@@ -796,6 +772,7 @@
       return { mode, animId: v.animId, placeholder: stage.isPlaceholder(), barMode: cfg.barMode };
     },
     isReady: () => stage.isReadyForShot(),
+    setVoicePhase: (p) => { demoVoicePhase = p || ''; },
     getState: () => ({
       packId,
       placeholder: stage.isPlaceholder(),

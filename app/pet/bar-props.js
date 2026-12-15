@@ -635,6 +635,9 @@
 
         // ---- Center core props (fixed center-relative offsets -> zero jump between 16:9 & 1:1!) ----
         if (dMod) {
+          if (dMod.drawVoiceSpirit) {
+            rects.voice = dMod.drawVoiceSpirit(ctx, item, cx - h * 0.365, m.backY - h * 0.24, h * 0.138, tSec, hover === 'voice', opts.voicePhase || 'idle');
+          }
           rects.candle = dMod.drawCandle(ctx, candleImg, cx - h * 0.325, m.backY + m.counterH * 0.32, h * 0.095, tSec, 0.4, {
             lit: alwaysOnTop,
             hover: candleHover,
@@ -708,7 +711,7 @@
         const i = spellFanRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         return i >= 0 ? `spell:${spellFanRects[i].id}` : 'spell-outside';
       }
-      const order = ['grip', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone'];
+      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone'];
       for (const k of order) {
         const r = rects[k];
         if (r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return k;

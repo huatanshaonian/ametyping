@@ -384,5 +384,90 @@
     return { offsetX: goingLeft ? (limit - 2 * limit * eased) : (-limit + 2 * limit * eased), offsetY: bobY, flipX: !goingLeft };
   }
 
-  root.PetBarDecor = { SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl, drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState };
+  // Floating gothic Voice Spirit (original Item_Spirits_* art):
+  // clickable trigger for Femme <-> NAS Clippy voice input in BOTH 16:9 and 1:1 modes.
+  // Phase visuals: idle (violet-blue spirit_base) | recording (crimson spirit_specialtrick080 + sound waves)
+  //                thinking (cyan spirit_passivenormal + gold orbit) | speaking (gold spirit_specialtrick090 + glow)
+  function drawVoiceSpirit(ctx, itemFn, cx, cy, sizePx, tSec, hover, phase = 'idle') {
+    const ph = phase || 'idle';
+    const spriteId = ph === 'recording' ? 'spirit_specialtrick080'
+      : ph === 'thinking' ? 'spirit_passivenormal'
+      : ph === 'speaking' ? 'spirit_specialtrick090'
+      : 'spirit_base';
+    const glowRgb = ph === 'recording' ? '238, 62, 114'
+      : ph === 'thinking' ? '92, 224, 232'
+      : ph === 'speaking' ? '242, 198, 108'
+      : '132, 152, 245';
+
+    const bob = Math.sin(tSec * (ph === 'recording' ? 5.2 : 2.5)) * (ph === 'recording' ? 2.5 : 3.6);
+    const y = cy + bob;
+    const scale = (hover ? 1.12 : 1.0) * (ph === 'recording' ? (1.03 + 0.05 * Math.sin(tSec * 8)) : 1.0);
+    const im = itemFn(spriteId) || itemFn('spirit_base');
+
+    ctx.save();
+    // 1. Soft atmospheric spirit halo
+    const haloR = sizePx * (ph === 'idle' ? 0.62 : 0.85);
+    const halo = ctx.createRadialGradient(cx, y, 2, cx, y, haloR);
+    halo.addColorStop(0, `rgba(${glowRgb}, ${ph === 'idle' ? (hover ? 0.42 : 0.24) : 0.48})`);
+    halo.addColorStop(0.6, `rgba(${glowRgb}, ${ph === 'idle' ? 0.08 : 0.16})`);
+    halo.addColorStop(1, `rgba(${glowRgb}, 0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, y, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Phase-specific acoustic / arcane cues
+    if (ph === 'recording') {
+      for (let i = 0; i < 2; i++) {
+        const p = (tSec * 1.15 + i * 0.5) % 1;
+        const r = sizePx * (0.34 + p * 0.58);
+        ctx.strokeStyle = `rgba(248, 92, 146, ${((1 - p) * 0.82).toFixed(3)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(cx, y, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (ph === 'thinking') {
+      ctx.save();
+      ctx.translate(cx, y);
+      ctx.rotate(tSec * 1.6);
+      ctx.strokeStyle = 'rgba(232, 194, 118, 0.72)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, sizePx * 0.52, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (ph === 'speaking') {
+      const pulse = 0.5 + 0.5 * Math.sin(tSec * 7.5);
+      ctx.strokeStyle = `rgba(246, 214, 134, ${(0.35 + pulse * 0.45).toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, y, sizePx * (0.44 + pulse * 0.14), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 3. Spirit sprite itself
+    const drawH = sizePx * scale;
+    const drawW = im ? (drawH * im.naturalWidth) / Math.max(1, im.naturalHeight) : drawH * 0.82;
+    if (hover || ph !== 'idle') {
+      ctx.shadowColor = `rgba(${glowRgb}, 0.82)`;
+      ctx.shadowBlur = hover ? 12 : 8;
+      if (hover) ctx.filter = 'brightness(1.14)';
+    }
+    if (im) {
+      ctx.drawImage(im, cx - drawW / 2, y - drawH / 2, drawW, drawH);
+    } else {
+      ctx.fillStyle = `rgb(${glowRgb})`;
+      ctx.beginPath();
+      ctx.arc(cx, y, sizePx * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    const hitR = Math.max(sizePx * 0.54, 22);
+    return { x: cx - hitR, y: y - hitR, w: hitR * 2, h: hitR * 2 };
+  }
+
+  root.PetBarDecor = { SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl, drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState, drawVoiceSpirit };
 })(window);

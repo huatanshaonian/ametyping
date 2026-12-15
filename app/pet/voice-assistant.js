@@ -207,7 +207,7 @@
         };
         phase = 'recording';
         recorder.start();
-        sm.showBubble('🎙️ 正在听你说…（再按一次 Alt+Space 发送）', Date.now(), 26000);
+        sm.showBubble('🎙️ 正在听你说…（再点魂火或按快捷键发送）', Date.now(), 26000);
         autoStopTimer = setTimeout(() => {
           if (phase === 'recording' && recorder && recorder.state === 'recording') {
             try { recorder.stop(); } catch {}
