@@ -1,0 +1,660 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.PetStateMachine = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  'use strict';
+
+  // Official Simplified-Chinese names from DA_LocalizeTextData_Drink, with balanced drunk deltas.
+  // strong: true plays the game's Drink.Strong animation (drink_*_02); false plays Drink.Weak (drink_*_01).
+  const DRINK_CATALOG = {
+    bottle_water: { name: '水', delta: -100, strong: false, line: '清醒一下…哼，真扫兴呢，亲爱的。' },
+    bottle_hellmouth: { name: '地狱味美思', delta: 14, strong: false, line: '来一杯地狱味美思，干杯♪' },
+    bottle_hellquila: { name: '地狱龙舌兰', delta: 18, strong: false, line: '一口闷掉才够味！' },
+    bottle_belphemead: { name: '贝尔芬格蜂蜜酒', delta: 20, strong: false, line: '甜甜的…让人想赖在你桌面不走呢。' },
+    bottle_asmoretto: { name: '阿斯莫德杏仁酒', delta: 22, strong: false, line: '亲爱的，今晚可别想早睡哦♥' },
+    bottle_mamontreau: { name: '玛门君度', delta: 22, strong: false, line: '把你的注意力全都交给我吧♪' },
+    bottle_leviavit: { name: '利维坦阿夸维特', delta: 24, strong: false, line: '你刚才在看别的窗口吗？' },
+    bottle_beelzebourbon: { name: '别西卜波本', delta: 28, strong: true, line: '再来一杯！根本不够喝！' },
+    bottle_lucifabsinthe: { name: '路西法苦艾酒', delta: 30, strong: true, line: '能陪我喝到最后的只有你哦。' },
+    bottle_satavodka: { name: '撒旦伏特加', delta: 34, strong: true, line: '烈到烧喉咙…哈哈，好爽！' },
+    bottle_astarquila: { name: '阿斯塔龙舌兰', delta: 36, strong: true, line: '这一杯可是赌上灵魂的！' },
+    bottle_hellspiritus: { name: '地狱生命之水', delta: 45, strong: true, line: '96度直冲天灵盖——要晕啦！' },
+  };
+
+  // Balanced shot roulette alcohol gain (1° / 3° / 9°): 4-6 rounds per session instead of 2-shot bust.
+  const SHOT_DRUNK_GAIN = { 1: 6, 3: 14, 9: 24 };
+
+  // Three keys map directly to the three tavern persona modes (matching game's Level 1-3 vs Level 4).
+  const KEY_TO_PERSONA = {
+    key_silver: 'normal',
+    key_gold: 'auto',
+    key_goddess: 'yami',
+  };
+  const PERSONA_TO_KEY = {
+    normal: 'key_silver',
+    auto: 'key_gold',
+    yami: 'key_goddess',
+  };
+
+  const SLEEP_IDLE_MS = 20 * 60 * 1000;
+  const POKE_WINDOW_MS = 3000;
+  const POKE_THRESHOLD = 5;
+  const WORK_DRUNK_STEP_MS = 3 * 60 * 1000;      // +1 drunk per 3 min continuous screen activity
+  const LATE_WORK_DRUNK_STEP_MS = 2 * 60 * 1000; // +1 drunk per 2 min after 23:00
+  const REST_SOBER_IDLE_SEC = 300;               // start sobering after 5 min away from keyboard
+  const REST_SOBER_STEP_MS = 60 * 1000;          // -3 drunk per rest minute
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function drunkTierOf(drunk) {
+    if (drunk >= 80) return 'C';
+    if (drunk >= 40) return 'B';
+    return 'A';
+  }
+
+  function createStateMachine(opts = {}) {
+    const rand = typeof opts.random === 'function' ? opts.random : Math.random;
+    const onDrunkChange = typeof opts.onDrunkChange === 'function' ? opts.onDrunkChange : () => {};
+    let manifest = opts.manifest || null;
+
+    const initPersona = PERSONA_TO_KEY[opts.personaMode] ? opts.personaMode : 'auto';
+    const state = {
+      host: 'welcome',          // welcome | idle | thinking | waiting | done | done-partial
+      drunk: clamp(Number(opts.drunk) || 0, 0, 100),
+      dragging: false,
+      sleeping: false,
+      panel: { collapsed: false, unread: 0, waiting: false, n: 0, slots: [] },
+      lastActiveAt: opts.now || Date.now(),
+      thinkingSince: 0,
+      idleVariantIdx: 0,
+      nextIdleSwitchAt: (opts.now || Date.now()) + 7000,
+      override: null,           // { animId, loop, until, kind, queue, audioEvent }
+      overlay: null,            // { animId, until }
+      bubble: null,             // { text, until }
+      pokes: [],
+      pendingPukeReset: false,
+      pendingSouls: 0,
+      soulsCollected: 0,
+      personaMode: initPersona,
+      activeKey: PERSONA_TO_KEY[initPersona],
+      tempYamiUntil: 0,
+      activeAccumMs: 0,
+      restAccumMs: 0,
+      lastActivityAt: opts.now || Date.now(),
+      shot: null,
+    };
+
+    function bindings() {
+      return (manifest && manifest.bindings) || {};
+    }
+
+    function hasAnim(id) {
+      return Boolean(id && manifest && manifest.anims && manifest.anims[id]);
+    }
+
+    function pickList(key, fallback = []) {
+      const val = bindings()[key];
+      const list = Array.isArray(val) ? val : (val ? [val] : fallback);
+      const valid = list.filter(hasAnim);
+      return valid.length ? valid : list;
+    }
+
+    function pickOne(key, idx) {
+      const list = pickList(key);
+      if (!list.length) return '';
+      if (typeof idx === 'number') return list[idx % list.length];
+      return list[Math.floor(rand() * list.length)];
+    }
+
+    function animDuration(id, fallbackMs = 1500) {
+      const a = manifest && manifest.anims && manifest.anims[id];
+      return a && a.durationMs > 100 ? a.durationMs : fallbackMs;
+    }
+
+    function setBubble(text, now, ms = 3800) {
+      if (!text) return;
+      state.bubble = { text: String(text), until: now + ms };
+    }
+
+    // Sync bubble text with the exact official Chinese translation of the voice clip just played.
+    function syncVoiceLine(zhText, now = Date.now(), ms = 4200) {
+      const clean = String(zhText || '').trim();
+      if (!clean) return;
+      setBubble(clean, now, ms);
+    }
+
+    function setOverride(animId, now, { durationMs, loop = false, kind = 'temp', audioEvent = '', queue = [] } = {}) {
+      const dur = durationMs || animDuration(animId, 1600);
+      state.override = { animId, loop, until: now + dur, kind, audioEvent, queue };
+    }
+
+    function setManifest(m) {
+      manifest = m || null;
+    }
+
+    function setDrunk(v, emit = true) {
+      const next = clamp(Math.round(Number(v) || 0), 0, 100);
+      if (next !== state.drunk) {
+        state.drunk = next;
+        if (emit) onDrunkChange(next);
+      }
+      return state.drunk;
+    }
+
+    function drinkNameOf(bottleId) {
+      const loc = manifest && manifest.texts && manifest.texts.drinks && manifest.texts.drinks[bottleId];
+      if (loc && loc.zh) return loc.zh;
+      const d = DRINK_CATALOG[bottleId];
+      return d ? d.name : '地狱特调';
+    }
+
+    function keyInfoOf(keyId) {
+      const defaults = {
+        key_silver: { zh: '白银之钥', modeLabel: '正常形态', descZh: '明亮元气待机 · 常规酒馆氛围' },
+        key_gold: { zh: '黄金之钥', modeLabel: '自动形态', descZh: '随深夜、醉意与情绪自动切入 Level 4' },
+        key_goddess: { zh: '女神碎片', modeLabel: 'Level 4 暗影', descZh: '黑化病娇待机 · 暗影压光氛围' },
+      };
+      const loc = manifest && manifest.texts && manifest.texts.keys && manifest.texts.keys[keyId];
+      const base = defaults[keyId] || { zh: keyId, modeLabel: '', descZh: '' };
+      return {
+        zh: (loc && loc.zh) || base.zh,
+        modeLabel: base.modeLabel,
+        descZh: base.descZh || (loc && loc.descZh) || '',
+      };
+    }
+
+    function hourOf(now, hourFloat) {
+      return typeof hourFloat === 'number'
+        ? hourFloat
+        : (new Date(now).getHours() + new Date(now).getMinutes() / 60);
+    }
+
+    function isYamiActive(now = Date.now(), hourFloat = null) {
+      if (state.personaMode === 'yami') return true;
+      if (state.personaMode === 'normal') return false;
+      const h = hourOf(now, hourFloat);
+      const isLate = h >= 22.0 || h < 5.0;
+      return now < state.tempYamiUntil || isLate || state.drunk >= 80;
+    }
+
+    function setPersonaMode(mode, now = Date.now(), { announce = false } = {}) {
+      const m = PERSONA_TO_KEY[mode] ? mode : 'auto';
+      state.personaMode = m;
+      state.activeKey = PERSONA_TO_KEY[m];
+      if (m === 'normal') state.tempYamiUntil = 0;
+      if (announce) {
+        const info = keyInfoOf(state.activeKey);
+        setBubble(`${info.zh} · ${info.modeLabel}（${info.descZh}）`, now, 3800);
+      }
+      return { personaMode: state.personaMode, activeKey: state.activeKey };
+    }
+
+    // Gentle hybrid alcohol meter: rises subtly with continuous work / late-night fatigue,
+    // and sobers down automatically when the user steps away from the PC to rest.
+    function onSystemActivity(idleSec, now = Date.now(), hourFloat = null) {
+      const dt = clamp(now - (state.lastActivityAt || now), 0, 15_000);
+      state.lastActivityAt = now;
+      if (dt <= 0) return { drunk: state.drunk, changed: false };
+      const prev = state.drunk;
+      const h = hourOf(now, hourFloat);
+      const late = h >= 23.0 || h < 5.0;
+
+      if (idleSec < 60) {
+        state.restAccumMs = 0;
+        state.activeAccumMs += dt;
+        const step = late ? LATE_WORK_DRUNK_STEP_MS : WORK_DRUNK_STEP_MS;
+        if (state.activeAccumMs >= step) {
+          const ticks = Math.floor(state.activeAccumMs / step);
+          state.activeAccumMs -= ticks * step;
+          if (state.drunk < 95) setDrunk(Math.min(95, state.drunk + ticks));
+        }
+      } else if (idleSec >= REST_SOBER_IDLE_SEC) {
+        state.activeAccumMs = 0;
+        state.restAccumMs += dt;
+        if (state.restAccumMs >= REST_SOBER_STEP_MS) {
+          const ticks = Math.floor(state.restAccumMs / REST_SOBER_STEP_MS);
+          state.restAccumMs -= ticks * REST_SOBER_STEP_MS;
+          if (state.drunk > 0) setDrunk(Math.max(0, state.drunk - ticks * 3));
+          if (state.drunk < 35) state.tempYamiUntil = 0;
+        }
+      }
+      return { drunk: state.drunk, changed: state.drunk !== prev };
+    }
+
+    function pickDrinkAnim(tier, isStrong) {
+      const specific = pickOne(`drink${isStrong ? 'Strong' : 'Weak'}${tier}`, 0);
+      if (specific) return specific;
+      // Backward compatibility with v1 manifests
+      const legacy = pickList(`drink${tier}`);
+      if (legacy.length >= 3) return isStrong ? legacy[2] : legacy[1];
+      return legacy[1] || legacy[0] || 'drink_a_01';
+    }
+
+    function pickCheersAnim(tier) {
+      const specific = pickOne(`cheers${tier}`, 0);
+      if (specific) return specific;
+      const legacy = pickList(`drink${tier}`);
+      return legacy[0] || 'cheers_a';
+    }
+
+    function triggerPukeSequence(now, bubbleLine) {
+      const pukeSeq = pickList('puke');
+      const first = pukeSeq[0] || 'puke_03';
+      const rest = pukeSeq.slice(1).map((id) => ({ animId: id, durationMs: animDuration(id, 1800), kind: 'puke' }));
+      state.pendingPukeReset = true;
+      state.pendingSouls = 4;
+      setOverride(first, now, { durationMs: animDuration(first, 1500), kind: 'puke', audioEvent: 'puke', queue: rest });
+      if (bubbleLine) setBubble(bubbleLine, now, 4500);
+    }
+
+    function startWelcome(now = Date.now()) {
+      const welcomeAnim = pickOne('welcome', 0) || 'bow';
+      state.host = 'idle';
+      state.lastActiveAt = now;
+      state.sleeping = false;
+      setOverride(welcomeAnim, now, { durationMs: animDuration(welcomeAnim, 1500), kind: 'welcome', audioEvent: 'welcome' });
+      setBubble('欢迎回来，亲爱的♪ 今晚也陪我喝一杯吗？', now, 4000);
+      return { audioEvent: 'welcome', syncVoice: true };
+    }
+
+    function onClaude(event, now = Date.now()) {
+      state.lastActiveAt = now;
+      state.sleeping = false;
+      const ev = String(event || 'idle');
+
+      if (ev === 'thinking' || ev === 'reading' || ev === 'message') {
+        const wasThinking = state.host === 'thinking';
+        state.host = 'thinking';
+        if (!wasThinking) {
+          state.thinkingSince = now;
+          const opener = pickOne('thinking', 0);
+          if (opener === 'shuffle_b') {
+            setOverride(opener, now, { durationMs: animDuration(opener, 1000), kind: 'shuffle', audioEvent: 'shuffle' });
+            return { audioEvent: 'shuffle' };
+          }
+        }
+        return { audioEvent: '' };
+      }
+
+      if (ev === 'waiting') {
+        state.host = 'waiting';
+        state.override = null;
+        setBubble('亲爱的，轮到你签契约啦！', now, 4200);
+        return { audioEvent: 'proposal', syncVoice: false };
+      }
+
+      if (ev === 'approved') {
+        const tier = drunkTierOf(state.drunk);
+        const tierIdx = tier === 'C' ? 2 : tier === 'B' ? 1 : 0;
+        const aid = pickOne('approved', tierIdx) || pickOne('approved') || 'cheers_a';
+        setOverride(aid, now, { durationMs: Math.max(1400, animDuration(aid, 1400)), kind: 'approved', audioEvent: 'accept' });
+        setBubble('好耶，就该这样听话嘛♥', now, 2800);
+        if (state.host === 'waiting') state.host = 'thinking';
+        return { audioEvent: 'accept', syncVoice: true };
+      }
+
+      if (ev === 'denied') {
+        const aid = pickOne('denied') || 'standby_a_10';
+        setOverride(aid, now, { durationMs: 2400, loop: true, kind: 'denied', audioEvent: 'reject' });
+        setBubble('诶……居然拒绝我吗，亲爱的？', now, 3200);
+        if (state.drunk < 96) setDrunk(Math.min(96, state.drunk + 8));
+        if (state.personaMode === 'auto') state.tempYamiUntil = Math.max(state.tempYamiUntil, now + 120_000);
+        if (state.host === 'waiting') state.host = 'idle';
+        return { audioEvent: 'reject', syncVoice: true };
+      }
+
+      if (ev === 'done') {
+        state.host = 'idle';
+        state.thinkingSince = 0;
+        if (state.drunk < 96) setDrunk(Math.min(96, state.drunk + 6));
+        const aid = pickOne('done', 0) || 'victory_b';
+        setOverride(aid, now, { durationMs: 3200, loop: true, kind: 'done', audioEvent: 'victory' });
+        setBubble('搞定啦！干杯庆祝一下吧♪', now, 3800);
+        return { audioEvent: 'victory', burst: 'celebrate', syncVoice: true };
+      }
+
+      if (ev === 'done-partial') {
+        state.host = 'idle';
+        if (state.drunk < 96) setDrunk(Math.min(96, state.drunk + 3));
+        const tier = drunkTierOf(state.drunk);
+        const tierIdx = tier === 'C' ? 2 : tier === 'B' ? 1 : 0;
+        const aid = pickOne('donePartial', tierIdx) || 'result_a_02';
+        setOverride(aid, now, { durationMs: 2200, kind: 'done-partial', audioEvent: 'cheers' });
+        setBubble('先完成一小段啦，还有别的在忙呢。', now, 3000);
+        return { audioEvent: 'cheers', syncVoice: false };
+      }
+
+      // idle / error / paused fallback
+      state.host = 'idle';
+      state.thinkingSince = 0;
+      return { audioEvent: '' };
+    }
+
+    function onPanel(panelState) {
+      if (!panelState || typeof panelState !== 'object') return;
+      state.panel = {
+        collapsed: !!panelState.collapsed,
+        unread: Math.max(0, Number(panelState.unread) || 0),
+        waiting: !!panelState.waiting,
+        n: Math.max(0, Number(panelState.n) || 0),
+        slots: Array.isArray(panelState.slots)
+          ? panelState.slots.slice(0, 3).map((s) => ({
+              id: String(s.id || ''),
+              label: String(s.label || '').slice(0, 40),
+              state: String(s.state || 'idle'),
+            }))
+          : [],
+      };
+    }
+
+    function setDragging(isDragging, now = Date.now()) {
+      state.dragging = !!isDragging;
+      if (isDragging) {
+        state.lastActiveAt = now;
+        state.sleeping = false;
+      }
+    }
+
+    function feedDrink(bottleId, now = Date.now()) {
+      const drink = DRINK_CATALOG[bottleId] || { name: drinkNameOf(bottleId), delta: 22, strong: false, line: '干杯，亲爱的♪' };
+      const labelName = drinkNameOf(bottleId);
+      state.lastActiveAt = now;
+      state.sleeping = false;
+
+      if (drink.delta < 0) {
+        setDrunk(0);
+        state.tempYamiUntil = 0;
+        state.activeAccumMs = 0;
+        const aid = pickCheersAnim('A');
+        setOverride(aid, now, { durationMs: animDuration(aid, 1200), kind: 'water', audioEvent: 'cheers' });
+        setBubble(drink.line, now, 3200);
+        return { audioEvent: 'cheers', puke: false, drunk: state.drunk, syncVoice: false };
+      }
+
+      const prevTier = drunkTierOf(state.drunk);
+      const nextDrunk = setDrunk(state.drunk + drink.delta);
+      setBubble(`${labelName} — ${drink.line}`, now, 3800);
+
+      if (nextDrunk >= 100) {
+        triggerPukeSequence(now, '呜呃——喝太多了，灵魂要溢出来啦！！');
+        return { audioEvent: 'puke', puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true };
+      }
+
+      if (drink.strong && nextDrunk >= 60 && state.personaMode === 'auto') {
+        state.tempYamiUntil = Math.max(state.tempYamiUntil, now + 180_000);
+      }
+
+      // Game behavior: Cheer -> Drink.Weak (low proof) or Drink.Strong (high proof)
+      const cheersId = pickCheersAnim(prevTier);
+      const drinkId = pickDrinkAnim(prevTier, !!drink.strong);
+      const q = drinkId && drinkId !== cheersId
+        ? [{ animId: drinkId, durationMs: animDuration(drinkId, 2600), kind: 'drink', audioEvent: 'drink' }]
+        : [];
+      setOverride(cheersId, now, { durationMs: animDuration(cheersId, 1100), kind: 'cheers', audioEvent: 'cheers', queue: q });
+      return { audioEvent: 'cheers', puke: false, drunk: state.drunk, syncVoice: true };
+    }
+
+    // Coin toss: on the bar counter we use silentBubble=true & overlay=false so only the real spinning coin
+    // sprite speaks for itself (no text prompt bubble), while Fam reacts with a subtle expression.
+    function triggerCoinToss(now = Date.now(), { deferBubble = false, overlay = true, silentBubble = false } = {}) {
+      state.lastActiveAt = now;
+      state.sleeping = false;
+      const yes = rand() >= 0.5;
+      const overlayId = pickOne('coinToss', 0) || 'player_coin_toss';
+      if (overlay) state.overlay = { animId: overlayId, until: now + Math.max(1300, animDuration(overlayId, 1300)) };
+      const line = yes ? '硬币结果：YES — 放手去做吧 Darling！' : '硬币结果：NO — 要不再想想看？';
+      if (!deferBubble && !silentBubble) setBubble(line, now, 4200);
+      return { yes, line: silentBubble ? '' : line, audioEvent: 'coin', overlayAnimId: overlayId };
+    }
+
+    function reactCoinLanded(yes, now = Date.now()) {
+      const aid = yes
+        ? (pickOne('poke', 1) || 'standby_a_05')
+        : (pickOne('poke', 3) || 'standby_a_02');
+      if (aid && !state.override) {
+        setOverride(aid, now, { durationMs: 1800, loop: true, kind: 'coin-react' });
+      }
+    }
+
+    function selectKey(keyId, now = Date.now()) {
+      const nextKey = KEY_TO_PERSONA[keyId] ? keyId : 'key_silver';
+      state.activeKey = nextKey;
+      state.personaMode = KEY_TO_PERSONA[nextKey];
+      if (state.personaMode === 'normal') state.tempYamiUntil = 0;
+      state.lastActiveAt = now;
+      state.sleeping = false;
+      const info = keyInfoOf(state.activeKey);
+      const keyAnim = pickOne('drinkKey', 0);
+      if (keyAnim) {
+        setOverride(keyAnim, now, { durationMs: animDuration(keyAnim, 2400), kind: 'key', audioEvent: 'accept' });
+      }
+      const line = info.modeLabel ? `${info.zh} · ${info.modeLabel}（${info.descZh}）` : info.zh;
+      setBubble(line, now, 3800);
+      return { keyId: state.activeKey, personaMode: state.personaMode, info, audioEvent: 'click' };
+    }
+
+    function showBubble(text, now = Date.now(), ms = 3600) {
+      setBubble(text, now, ms);
+    }
+
+    function onClick(now = Date.now()) {
+      state.lastActiveAt = now;
+      state.sleeping = false;
+      state.pokes = state.pokes.filter((t) => now - t <= POKE_WINDOW_MS);
+      state.pokes.push(now);
+
+      if (state.pokes.length >= POKE_THRESHOLD) {
+        state.pokes = [];
+        const aid = pickOne('annoyed') || pickOne('denied') || 'standby_a_10';
+        setOverride(aid, now, { durationMs: 2600, loop: true, kind: 'annoyed', audioEvent: 'reject' });
+        if (state.personaMode === 'auto') state.tempYamiUntil = Math.max(state.tempYamiUntil, now + 90_000);
+        setBubble('喂……再戳我就要灌醉你咯，亲爱的。', now, 3200);
+        return { audioEvent: 'reject', annoyed: true, syncVoice: true };
+      }
+
+      const tier = drunkTierOf(state.drunk);
+      const poolKey = tier === 'C' ? 'idleC' : tier === 'B' ? 'idleB' : 'poke';
+      const aid = pickOne(poolKey) || pickOne('idleA') || 'standby_a_05';
+      setOverride(aid, now, { durationMs: 2200, loop: true, kind: 'poke', audioEvent: 'chat' });
+      const lines = [
+        '叫我吗，亲爱的？',
+        '今晚也陪我喝两杯吧♪',
+        '别光顾着忙，偶尔歇口气嘛。',
+      ];
+      setBubble(lines[Math.floor(rand() * lines.length)], now, 3200);
+      return { audioEvent: 'chat', annoyed: false, syncVoice: true };
+    }
+
+    function collectSoul(now = Date.now()) {
+      state.soulsCollected += 1;
+      setBubble(`收集到 1 团魂火！（累计 ${state.soulsCollected} 团）`, now, 2200);
+      return { audioEvent: 'accept', total: state.soulsCollected };
+    }
+
+    function tick(now = Date.now(), hourFloat = null) {
+      let triggeredAudio = '';
+      if (state.bubble && now >= state.bubble.until) state.bubble = null;
+      if (state.overlay && now >= state.overlay.until) state.overlay = null;
+
+      if (state.override && now >= state.override.until) {
+        const q = state.override.queue || [];
+        if (q.length) {
+          const next = q[0];
+          triggeredAudio = next.audioEvent || '';
+          setOverride(next.animId, now, {
+            durationMs: next.durationMs,
+            loop: !!next.loop,
+            kind: next.kind || 'temp',
+            audioEvent: next.audioEvent || '',
+            queue: q.slice(1),
+          });
+        } else {
+          const wasPuke = state.override.kind === 'puke';
+          state.override = null;
+          if (wasPuke && state.pendingPukeReset) {
+            state.pendingPukeReset = false;
+            setDrunk(0);
+          }
+        }
+      }
+
+      // Auto sleep when idle long enough or late night (00:30 ~ 05:00)
+      const h = typeof hourFloat === 'number' ? hourFloat : (new Date(now).getHours() + new Date(now).getMinutes() / 60);
+      const isLateNight = h >= 0.5 && h < 5.0;
+      if (state.host === 'idle' && !state.dragging && !state.override) {
+        if (now - state.lastActiveAt >= SLEEP_IDLE_MS || (isLateNight && now - state.lastActiveAt >= 60 * 1000)) {
+          state.sleeping = true;
+        }
+      }
+
+      if (now >= state.nextIdleSwitchAt) {
+        const tier = drunkTierOf(state.drunk);
+        const yami = isYamiActive(now, hourFloat);
+        const key = tier === 'C' ? 'idleC' : (yami && tier === 'A' ? 'idleYami' : (tier === 'B' ? 'idleB' : 'idleA'));
+        const list = pickList(key);
+        if (list.length > 1) {
+          state.idleVariantIdx = rand() < 0.65 ? 0 : Math.floor(rand() * list.length);
+        }
+        state.nextIdleSwitchAt = now + 7000 + Math.floor(rand() * 7000);
+      }
+
+      return { audioEvent: triggeredAudio };
+    }
+
+    function resolveVisual(now = Date.now(), hourFloat = null) {
+      const tier = drunkTierOf(state.drunk);
+      const yamiMode = isYamiActive(now, hourFloat);
+      let animId = '';
+      let loop = true;
+      let moodTag = state.host;
+      let badgeKind = '';
+      let spiritTier = 0;
+
+      if (state.dragging) {
+        animId = pickOne('drag', 0) || 'standby_a_14';
+        loop = true;
+        moodTag = 'drag';
+      } else if (state.override) {
+        animId = state.override.animId;
+        loop = !!state.override.loop;
+        moodTag = state.override.kind;
+      } else if (state.host === 'waiting') {
+        const waitIdx = tier === 'C' ? 2 : tier === 'B' ? 1 : 0;
+        animId = pickOne('waiting', waitIdx) || 'proposal_a';
+        loop = true;
+        moodTag = 'waiting';
+        badgeKind = 'waiting';
+      } else if (state.host === 'thinking') {
+        const elapsedSec = state.thinkingSince ? Math.max(0, (now - state.thinkingSince) / 1000) : 0;
+        spiritTier = clamp(1 + Math.floor(elapsedSec / 18), 1, 7);
+        const thinkList = pickList('thinking').filter((id) => id !== 'shuffle_b');
+        animId = thinkList.length ? thinkList[Math.floor(elapsedSec / 14) % thinkList.length] : 'standby_a_11';
+        loop = true;
+        moodTag = 'thinking';
+      } else if (state.sleeping) {
+        const sleepIdx = state.drunk >= 60 ? 1 : 0;
+        animId = pickOne('sleep', sleepIdx) || pickOne('sleep', 0) || 'standby_a_closed';
+        loop = true;
+        moodTag = 'sleep';
+      } else if (yamiMode && tier !== 'C') {
+        animId = pickOne('idleYami', state.idleVariantIdx) || pickOne('denied', 0) || 'standby_a_12';
+        loop = true;
+        moodTag = 'idle_yami';
+      } else {
+        const key = tier === 'C' ? 'idleC' : tier === 'B' ? 'idleB' : 'idleA';
+        animId = pickOne(key, state.idleVariantIdx) || 'standby_a_blink';
+        loop = true;
+        moodTag = `idle_${tier.toLowerCase()}`;
+      }
+
+      if (state.panel.waiting) badgeKind = 'waiting';
+      else if (state.panel.unread > 0) badgeKind = 'unread';
+
+      const pendingSouls = state.pendingSouls;
+      state.pendingSouls = 0;
+
+      return {
+        animId,
+        loop,
+        overlayAnimId: state.overlay ? state.overlay.animId : '',
+        moodTag,
+        drunk: state.drunk,
+        drunkTier: tier,
+        yamiMode,
+        personaMode: state.personaMode,
+        spiritTier,
+        badgeKind,
+        isSleeping: state.sleeping,
+        bubbleText: state.bubble ? state.bubble.text : '',
+        spawnSouls: pendingSouls,
+        panel: state.panel,
+        activeKey: state.activeKey,
+        shot: state.shot && now < state.shot.until ? state.shot : null,
+      };
+    }
+
+    // Shot roulette (the game's three-glass rule): three hidden strengths (1°/3°/9°), you pick one,
+    // Femme drinks one of the other two. Balanced gain + game's Weak/Strong drink animation split.
+    function pickShot(idx, now = Date.now()) {
+      const values = [1, 3, 9];
+      for (let i = values.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [values[i], values[j]] = [values[j], values[i]];
+      }
+      const others = [0, 1, 2].filter((i) => i !== idx);
+      const femmePick = others[rand() < 0.5 ? 0 : 1];
+      const mine = values[idx];
+      const hers = values[femmePick];
+      const gain = SHOT_DRUNK_GAIN[hers] || (hers * 3);
+      state.lastActiveAt = now;
+      state.sleeping = false;
+      state.shot = { values, picked: idx, femmePick, gain, until: now + 4200 };
+
+      const prevTier = drunkTierOf(state.drunk);
+      setDrunk(state.drunk + gain);
+      if (state.drunk >= 100) {
+        triggerPukeSequence(now, `她喝下了 ${hers}° 那杯……灵魂要溢出来啦！`);
+        return { mine, hers, gain, puke: true, audioEvent: 'puke', syncVoice: true };
+      }
+      const drinkId = pickDrinkAnim(prevTier, hers >= 9);
+      const resultId = pickOne('donePartial', prevTier === 'C' ? 2 : prevTier === 'B' ? 1 : 0);
+      const q = resultId ? [{ animId: resultId, durationMs: animDuration(resultId, 700), kind: 'result' }] : [];
+      setOverride(drinkId, now, { durationMs: animDuration(drinkId, 2400), kind: 'drink', audioEvent: 'drink', queue: q });
+      const verdict = mine < hers ? '你赢了这一轮' : mine > hers ? '你喝到烈的了' : '平手';
+      setBubble(`你 ${mine}° · 她 ${hers}° —— ${verdict}`, now, 4200);
+      return { mine, hers, gain, puke: false, audioEvent: mine < hers ? 'victory' : 'drink', syncVoice: false };
+    }
+
+    return {
+      DRINK_CATALOG,
+      SHOT_DRUNK_GAIN,
+      state,
+      setManifest,
+      setDrunk,
+      drinkNameOf,
+      keyInfoOf,
+      startWelcome,
+      onClaude,
+      onPanel,
+      setDragging,
+      feedDrink,
+      triggerCoinToss,
+      reactCoinLanded,
+      selectKey,
+      setPersonaMode,
+      isYamiActive,
+      onSystemActivity,
+      onClick,
+      collectSoul,
+      pickShot,
+      showBubble,
+      syncVoiceLine,
+      tick,
+      resolveVisual,
+    };
+  }
+
+  return { createStateMachine, DRINK_CATALOG, SHOT_DRUNK_GAIN, KEY_TO_PERSONA, PERSONA_TO_KEY, drunkTierOf };
+});

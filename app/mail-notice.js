@@ -38,7 +38,7 @@ function createMailNotice({ BrowserWindow, ipcMain, screen, anchor, enabled, das
     if (!win) {
       win = new BrowserWindow({ width: W, height: H, transparent: true, frame: false, resizable: false, hasShadow: false, skipTaskbar: true,
         alwaysOnTop: true, show: false, webPreferences: { preload: path.join(__dirname, 'mail-notice-preload.js') } });
-      win.setAlwaysOnTop(true, 'floating');
+      win.setAlwaysOnTop(true, 'screen-saver', 1);
       win.loadFile('mail-notice.html');
       win.on('closed', () => { win = null; });
       win.webContents.once('did-finish-load', () => { win.webContents.send('mail-notice', payload()); place(); win.showInactive(); });

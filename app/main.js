@@ -1,11 +1,18 @@
-// Ame typing pet — main process orchestrator.
-// Global keyboard hook -> renderer. Only keycodes are forwarded; nothing is logged or stored.
+// Windose desktop pet — main process orchestrator (pure JS, no native keyboard hook).
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, nativeImage, screen, ipcMain, shell, dialog } = require('electron');
+// Guard against EPIPE when launched from a detached shell / closed stdio pipe on Windows
+for (const stream of [process.stdout, process.stderr]) {
+  if (stream && typeof stream.on === 'function') {
+    stream.on('error', (err) => {
+      if (err && (err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED')) return;
+    });
+  }
+}
+
+const { app, BrowserWindow, Tray, Menu, nativeImage, screen, ipcMain, shell, dialog, protocol, net, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { uIOhook } = require('uiohook-napi');
 const bridge = require('./bridge');
 const { createMorning } = require('./morning');
 const { createMailNotice } = require('./mail-notice');
@@ -16,45 +23,95 @@ const { update } = require('./update');
 const { createPanelAndGestures } = require('./main-gestures');
 const { createSessionRuntime } = require('./main-sessions');
 const { createDemoRunner } = require('./main-demo');
+const { createBgmWindow } = require('./bgm-window');
+const packLoader = require('./pet/pack-loader');
 
-const VX = 190, ART_W = 1060;
-const artH = () => (settings.legs === false ? 1080 : 1190);
-const SCALES = { 小: 0.28, 中: 0.36, 大: 0.46 };
+// Must register custom scheme before app is ready for streaming <video> Range support.
+packLoader.registerScheme(protocol);
 
+const VX = 0;
+const SCALES = { '小 (75%)': 0.75, '中 (100%)': 1.0, '大 (125%)': 1.25, '特大 (150%)': 1.5 };
+const BAR_MODES = [
+  ['full', '完整酒吧场景（酒柜 + 计分板 + 吧台）'],
+  ['counter', '透明背景 + 吧台（不遮挡桌面）'],
+  ['none', '纯人物透明（无吧台）'],
+];
+const ASPECTS = {
+  '16:9': { ratio: 16 / 9, label: '16:9 宽屏（完整酒吧推荐）' },
+  '1:1': { ratio: 1, label: '1:1 方形（透明陪伴推荐）' },
+  '4:3': { ratio: 4 / 3, label: '4:3' },
+};
 let win = null, tray = null;
 if (process.env.AME_PROFILE) app.setPath('userData', process.env.AME_PROFILE);
 const PORT = +process.env.AME_PORT || 3940;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 const settings = {
-  scale: 0.36, x: null, y: null, clickThrough: false, debug: false,
-  facing: 'her', panelMode: 'popup', remoteControl: false,
-  dashboardUrl: 'https://win98.huatan.org', petSound: true, kangel: false,
+  scale: 1.0, petScaleV2: true, x: null, y: null, clickThrough: false, alwaysOnTop: true, debug: false,
+  panelMode: 'popup', remoteControl: false,
+  dashboardUrl: 'https://win98.huatan.org',
+  petSound: true, petBarSfx: true, petVoice: true, petMuted: false, personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
+  bgmVolume: 0.35, bgmLoopMode: 'list', bgmTrackId: '', bgmSourceId: '', soundtrackDir: packLoader.DEFAULT_SOUNDTRACK_DIR,
   quotaBubble: true, shade: '',
 };
 try { Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8').replace(/^\uFEFF/, ''))); } catch {}
+
 const save = () => {
-  if (process.env.AME_DEMO_PANEL || process.env.AME_DEMO_PCHAN) return;
+  if (process.env.AME_DEMO || process.env.AME_DEMO_PANEL || process.env.AME_DEMO_PCHAN) return;
   try { fs.writeFileSync(settingsFile(), JSON.stringify(settings)); } catch {}
 };
 
-const cfg = () => ({
-  scale: settings.scale,
-  debug: settings.debug,
-  facing: settings.facing,
-  kbTheme: settings.kbTheme || 'ngo',
-  breakNag: settings.breakNag !== false,
-  kangel: !!settings.kangel,
-  legs: settings.legs !== false,
-  touchMode: !!settings.touchMode,
-});
-
-function winSize() {
-  return { width: Math.round(ART_W * settings.scale), height: Math.round(artH() * settings.scale) };
+// Migrate legacy scale (e.g. old 0.36 on 1060x1190 art) to V2 canvas (320x320, 1.0 default)
+if (!settings.petScaleV2 || !(Number(settings.scale) >= 0.6)) {
+  settings.scale = 1.0;
+  settings.petScaleV2 = true;
+  save();
+}
+settings.drunk = Math.max(0, Math.min(100, Math.round(Number(settings.drunk) || 0)));
+// Keep 1:1 transparent counter hosted on the fixed 16:9 transparent canvas so bell reveal never calls setBounds (zero flicker)
+if (settings.barMode === 'counter' && settings.aspect === '1:1' && !process.env.AME_DEMO) {
+  const prevW = Math.round(360 * settings.scale);
+  const nextW = Math.round(640 * settings.scale);
+  if (typeof settings.x === 'number') settings.x = Math.round(settings.x - (nextW - prevW) / 2);
+  settings.aspect = '16:9';
+  save();
 }
 
+let activeManifest = packLoader.loadPackManifest(settings.packId);
+const baseCanvas = () => (activeManifest && activeManifest.canvas) || { width: 360, height: 360, padTopRatio: 0.12, padSideRatio: 0.10 };
+// The scene height is fixed by the pack; the width follows the chosen crop (1:1 / 4:3 / 16:9).
+const artH = () => baseCanvas().height;
+const artW = () => Math.round(artH() * (ASPECTS[settings.aspect] || ASPECTS['1:1']).ratio);
+
+function winSize() {
+  return { width: Math.round(artW() * settings.scale), height: Math.round(artH() * settings.scale) };
+}
+
+const cfg = () => ({
+  scale: settings.scale,
+  debug: !!settings.debug,
+  breakNag: settings.breakNag !== false,
+  touchMode: !!settings.touchMode,
+  petSound: settings.petSound !== false,
+  petBarSfx: settings.petBarSfx !== false,
+  petVoice: settings.petVoice !== false,
+  petMuted: !!settings.petMuted,
+  alwaysOnTop: settings.alwaysOnTop !== false,
+  personaMode: ['normal', 'auto', 'yami'].includes(settings.personaMode) ? settings.personaMode : 'auto',
+  packId: settings.packId || 'femme-soule',
+  barMode: settings.barMode || 'full',
+  aspect: ASPECTS[settings.aspect] ? settings.aspect : '16:9',
+  drunk: settings.drunk || 0,
+  bgmVolume: typeof settings.bgmVolume === 'number' ? settings.bgmVolume : 0.35,
+  bgmLoopMode: settings.bgmLoopMode || 'list',
+  bgmTrackId: settings.bgmTrackId || '',
+  bgmSourceId: settings.bgmSourceId || '',
+  canvasW: artW(),
+  canvasH: artH(),
+});
+
 let runtime = null;
-let morning = null, mailNotice = null, quotaNotice = null;
+let morning = null, mailNotice = null, quotaNotice = null, bgmWindow = null;
 
 const ui = createPanelAndGestures({
   app,
@@ -63,9 +120,9 @@ const ui = createPanelAndGestures({
   screen,
   settings,
   save,
-  ART_W,
+  ART_W: artW,
   winSize,
-  setScale: (s, commit) => setScale(s, commit),
+  setScale: (s, commit, anchor) => setScale(s, commit, anchor),
   buildMenu: () => buildMenu(),
   bridge,
   getWin: () => win,
@@ -114,29 +171,166 @@ quotaNotice = createQuotaNotice({
   dashboardUrl: () => settings.dashboardUrl,
   openExternal: (u) => shell.openExternal(u),
 });
+bgmWindow = createBgmWindow({
+  screen,
+  ipcMain,
+  getPetWin: () => win,
+  settings,
+  save,
+  onPetMuteToggle: () => {
+    settings.petMuted = !settings.petMuted;
+    save();
+    buildMenu();
+    if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+  },
+});
 
 const touchOn = () => !!settings.touchMode && !settings.clickThrough;
 function applyClickThrough() {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   if (touchOn()) win.setIgnoreMouseEvents(false);
   else { win.setShape([]); win.setIgnoreMouseEvents(true, { forward: true }); }
 }
 
 ipcMain.on('hit', (_e, v) => {
-  if (win && !settings.clickThrough && !touchOn()) win.setIgnoreMouseEvents(!v, { forward: true });
+  if (win && !win.isDestroyed() && !settings.clickThrough && !touchOn()) win.setIgnoreMouseEvents(!v, { forward: true });
 });
 ipcMain.on('shape', (e, rects) => {
-  if (!win || e.sender !== win.webContents) return;
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
   const ok = touchOn() && Array.isArray(rects) && rects.length <= 800 && rects.every((r) => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite));
   win.setShape(ok ? rects.map(([x, y, width, height]) => ({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) })) : []);
 });
 
-function setScale(s, commit = true) {
-  settings.scale = s;
+ipcMain.handle('pet-pack-info', (_e, requestedPackId) => {
+  const pid = typeof requestedPackId === 'string' && requestedPackId ? requestedPackId : settings.packId;
+  const manifest = packLoader.loadPackManifest(pid);
+  if (pid === settings.packId) activeManifest = manifest;
+  const soundtrack = packLoader.loadSoundtrack(settings.soundtrackDir || packLoader.DEFAULT_SOUNDTRACK_DIR);
+  return { packId: pid, manifest, soundtrack, available: packLoader.listPacks() };
+});
+
+ipcMain.on('pet-drunk', (e, v) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const next = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  if (settings.drunk !== next) {
+    settings.drunk = next;
+    save();
+  }
+});
+
+ipcMain.on('pet-mute', (e, v) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const next = !!v;
+  if (!!settings.petMuted !== next) {
+    settings.petMuted = next;
+    save();
+    buildMenu();
+    if (bgmWindow) bgmWindow.pushToPanel();
+  }
+});
+
+function applyAlwaysOnTop(bringFront = false) {
+  const on = settings.alwaysOnTop !== false;
+  if (win && !win.isDestroyed()) {
+    win.setAlwaysOnTop(on, on ? 'screen-saver' : 'normal', 0);
+    if (bringFront) {
+      win.showInactive();
+      win.moveTop();
+    }
+  }
+  // Rabbit panel always sits one relative level above the pet when visible
+  const bw = ui.getBubbleWin();
+  if (bw && !bw.isDestroyed()) {
+    bw.setAlwaysOnTop(on, on ? 'screen-saver' : 'normal', on ? 1 : 0);
+    if (bw.isVisible()) bw.moveTop();
+  }
+  if (bgmWindow) bgmWindow.applyZOrder();
+}
+
+function bringPetToFront() {
+  if (!win || win.isDestroyed()) return;
+  win.showInactive();
+  if (settings.alwaysOnTop !== false) win.setAlwaysOnTop(true, 'screen-saver', 0);
+  win.moveTop();
+  const bw = ui.getBubbleWin();
+  if (bw && !bw.isDestroyed() && bw.isVisible()) {
+    if (settings.alwaysOnTop !== false) bw.setAlwaysOnTop(true, 'screen-saver', 1);
+    bw.moveTop();
+  }
+  if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
+}
+
+ipcMain.on('pet-always-on-top', (e, v) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const next = !!v;
+  if ((settings.alwaysOnTop !== false) !== next) {
+    settings.alwaysOnTop = next;
+    save();
+    applyAlwaysOnTop(next);
+    buildMenu();
+  }
+});
+
+ipcMain.on('pet-persona', (e, mode) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const next = ['normal', 'auto', 'yami'].includes(mode) ? mode : 'auto';
+  if (settings.personaMode !== next) {
+    settings.personaMode = next;
+    save();
+    buildMenu();
+  }
+});
+
+function applyStagePreset(aspect, barMode) {
+  // Keep physical window at 16:9 for both golden presets (full bar & 1:1 transparent counter)
+  // so toggling between them never calls win.setBounds or rebuilds the Windows DWM SwapChain (zero flicker).
+  const targetAspect = (aspect === '1:1' && barMode === 'counter') ? '16:9' : aspect;
+  const aspectChanged = settings.aspect !== targetAspect;
+  settings.aspect = targetAspect;
+  settings.barMode = barMode;
+  if (aspectChanged) {
+    setScale(settings.scale, true, 'center');
+  } else {
+    save();
+    buildMenu();
+    if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+  }
+}
+
+ipcMain.on('pet-toggle-stage', (e) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  if (settings.barMode === 'full') applyStagePreset('1:1', 'counter');
+  else applyStagePreset('16:9', 'full');
+});
+
+ipcMain.on('pet-set-stage', (e, aspect, barMode) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const b = ['full', 'counter', 'none'].includes(barMode) ? barMode : 'full';
+  const a = ASPECTS[aspect] ? aspect : '16:9';
+  applyStagePreset(a, b);
+});
+
+function setPack(nextPackId) {
+  settings.packId = nextPackId || 'builtin';
+  activeManifest = packLoader.loadPackManifest(settings.packId);
+  save();
+  if (win && !win.isDestroyed()) {
+    setScale(settings.scale, false);
+    win.webContents.send('config', cfg());
+  }
+  buildMenu();
+}
+
+// anchor 'corner': keep top-left (resize grip); 'right': keep bottom-right (toggling 16:9 <-> 1:1);
+// otherwise keep bottom-center so the bar stays anchored on the taskbar.
+function setScale(s, commit = true, anchor = 'center') {
+  settings.scale = Math.max(0.55, Math.min(1.8, Number(s) || 1.0));
   if (!win || win.isDestroyed()) return;
   const { width, height } = winSize();
   const b = win.getBounds();
-  const c = ui.clampToScreen(b.x, b.y, width, height);
+  const nextX = anchor === 'corner' ? b.x : (anchor === 'right' ? b.x + (b.width - width) : b.x + Math.round((b.width - width) / 2));
+  const nextY = anchor === 'corner' ? b.y : b.y + (b.height - height);
+  const c = ui.clampToScreen(nextX, nextY, width, height);
   win.setBounds({ x: c.x, y: c.y, width, height });
   win.webContents.send('config', cfg());
   if (commit) { save(); buildMenu(); }
@@ -151,9 +345,7 @@ function openWebHash(hash = '') {
   const base = u.replace(/#.*$/, '');
   shell.openExternal(cleanHash ? base.replace(/\/?$/, '/') + cleanHash : base);
 }
-function openDashboard() {
-  openWebHash('');
-}
+function openDashboard() { openWebHash(''); }
 ipcMain.on('open-dashboard', (e) => { if (win && e.sender === win.webContents) openDashboard(); });
 ipcMain.on('bubble-open-web', (e, hash) => {
   const bw = ui.getBubbleWin();
@@ -167,10 +359,10 @@ function createWindow() {
   win = new BrowserWindow({
     width, height, x: c0.x, y: c0.y,
     transparent: true, frame: false, resizable: false, thickFrame: false,
-    hasShadow: false, skipTaskbar: true, alwaysOnTop: true,
+    hasShadow: false, skipTaskbar: true, alwaysOnTop: settings.alwaysOnTop !== false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
-  win.setAlwaysOnTop(true, 'floating');
+  applyAlwaysOnTop(false);
   win.loadFile('index.html');
   win.webContents.on('console-message', (_e, level, message, line, source) => {
     if (level < 2) return;
@@ -186,6 +378,8 @@ function createWindow() {
   });
   win.on('move', () => ui.placeBubble());
   win.on('resize', () => ui.placeBubble());
+  win.on('focus', () => ui.keepAmeOnTop());
+  win.on('blur', () => ui.endGesture());
   win.on('moved', () => { const [px, py] = win.getPosition(); settings.x = px; settings.y = py; save(); });
   applyClickThrough();
 }
@@ -193,83 +387,217 @@ function createWindow() {
 let updating = false;
 async function runUpdate() {
   if (updating) return;
-  updating = true; buildMenu(); tray.setToolTip('糖糖敲键盘 · 正在更新…');
+  updating = true; buildMenu(); tray.setToolTip('Windose 桌宠 · 正在更新…');
   let r;
   try { r = await update(path.resolve(__dirname, '..')); } catch (e) { r = { ok: false, msg: '更新出错', detail: String((e && e.message) || e) }; }
-  updating = false; buildMenu(); tray.setToolTip('糖糖敲键盘');
+  updating = false; buildMenu(); tray.setToolTip('Windose 桌宠 · Femme Soule');
   if (!r.ok || !r.changed) {
-    return void dialog.showMessageBox({ type: r.ok ? 'info' : 'warning', title: '糖糖 · 检查更新', message: r.msg, detail: r.detail || '', buttons: ['好'] });
+    return void dialog.showMessageBox({ type: r.ok ? 'info' : 'warning', title: 'Windose 桌宠 · 检查更新', message: r.msg, detail: r.detail || '', buttons: ['好'] });
   }
-  await dialog.showMessageBox({ type: 'info', title: '糖糖 · 检查更新', message: r.msg + '，现在重启糖糖', detail: (r.detail ? r.detail + '\n\n' : '') + '（正在等你确认的权限卡片会回到终端里问）', buttons: ['重启'] });
+  await dialog.showMessageBox({ type: 'info', title: 'Windose 桌宠 · 检查更新', message: r.msg + '，现在重启桌宠', detail: (r.detail ? r.detail + '\n\n' : '') + '（正在等你确认的权限卡片会回到终端里问）', buttons: ['重启'] });
   app.relaunch();
   app.exit(0);
 }
 
-function buildMenu() {
-  if (!tray) return;
-  const menu = Menu.buildFromTemplate([
-    // 1. 网页工作台快捷入口（修复鼠标穿透开启后无法打开网页桌面的死锁）
+function buildMenuTemplate() {
+  const packs = packLoader.listPacks();
+  const packItems = [
+    ...packs.map((p) => ({
+      label: `${p.name}（本地包 · ${p.animCount} 动作）`,
+      type: 'radio',
+      checked: settings.packId === p.id,
+      click: () => setPack(p.id),
+    })),
+    {
+      label: '内置占位（无版权矢量默认皮）',
+      type: 'radio',
+      checked: settings.packId === 'builtin' || !packs.some((p) => p.id === settings.packId),
+      click: () => setPack('builtin'),
+    },
+  ];
+
+  return [
     { label: '🌐 打开 Windose 桌面', click: () => openWebHash('') },
-    { label: '💬 打开糖糖看板', click: () => openWebHash('#dashboard') },
+    { label: '💬 打开 AI 看板', click: () => openWebHash('#dashboard') },
     { label: '📊 查看 AI 额度', click: () => openWebHash('#magpie') },
     { type: 'separator' },
 
-    // 2. 面板与提醒
-    { label: '面板模式', submenu: [['popup', '弹出进度（有动静时弹出）'], ['chat', '常驻对话（完整对话 + 回复）'], ['pchan', 'P 酱（收成 P 酱，有动静它会跳，点它看面板）'], ['off', '关闭（不弹出面板）']].map(([v, l]) => ({
-      label: l, type: 'radio', checked: settings.panelMode === v, click: () => ui.setPanelMode(v) })) },
-    { label: '提醒与音效', submenu: [
-      { label: '提示音', type: 'checkbox', checked: settings.petSound !== false,
-        click: (m) => { settings.petSound = m.checked; save(); runtime.pushBubble(null); } },
-      { label: '早安日报（每天第一次打字时说昨天做了什么）', type: 'checkbox', checked: settings.morningBubble !== false,
-        click: (m) => { settings.morningBubble = m.checked; save(); if (!m.checked) morning.hide(); } },
-      { label: '邮件提醒气泡（要办的通知、推荐文献）', type: 'checkbox', checked: settings.mailBubble !== false,
-        click: (m) => { settings.mailBubble = m.checked; save(); if (!m.checked) mailNotice.hide(); } },
-      { label: '额度预警气泡（低余量与到期消化提醒）', type: 'checkbox', checked: settings.quotaBubble !== false,
-        click: (m) => { settings.quotaBubble = m.checked; save(); if (!m.checked && quotaNotice && quotaNotice.hide) quotaNotice.hide(); } },
-      { label: '久坐休息提醒', type: 'checkbox', checked: settings.breakNag !== false,
-        click: (m) => { settings.breakNag = m.checked; save(); win.webContents.send('config', cfg()); } },
-    ] },
+    {
+      label: '面板模式',
+      submenu: [
+        ['popup', '弹出进度（有动静时弹出）'],
+        ['chat', '常驻对话（完整对话 + 回复）'],
+        ['pchan', '兔子玩偶（收成右下角小兔，有动静它会跳，点它看面板）'],
+        ['off', '关闭（不弹出面板）'],
+      ].map(([v, l]) => ({
+        label: l, type: 'radio', checked: settings.panelMode === v, click: () => ui.setPanelMode(v),
+      })),
+    },
+    { label: '🎵 留声机 · 酒吧原声音乐', click: () => { if (bgmWindow) bgmWindow.toggle(); } },
+    {
+      label: '提醒与音效',
+      submenu: [
+        {
+          label: '全部静音（桌宠语音与互动音效）', type: 'checkbox', checked: !!settings.petMuted,
+          click: (m) => { settings.petMuted = m.checked; save(); buildMenu(); if (bgmWindow) bgmWindow.pushToPanel(); if (win) win.webContents.send('config', cfg()); },
+        },
+        {
+          label: '吧台互动音效（摇铃、硬币、倒酒、抽牌）', type: 'checkbox', checked: settings.petBarSfx !== false,
+          click: (m) => { settings.petBarSfx = m.checked; save(); if (win) win.webContents.send('config', cfg()); },
+        },
+        {
+          label: 'AI 通知提示音（面板与任务提示，开网页可关）', type: 'checkbox', checked: settings.petSound !== false,
+          click: (m) => { settings.petSound = m.checked; save(); runtime.pushBubble(null); if (win) win.webContents.send('config', cfg()); },
+        },
+        {
+          label: '角色语音（Voice）', type: 'checkbox', checked: settings.petVoice !== false,
+          click: (m) => { settings.petVoice = m.checked; save(); if (win) win.webContents.send('config', cfg()); },
+        },
+        { type: 'separator' },
+        {
+          label: '早安日报（每天活跃时播报昨日摘要）', type: 'checkbox', checked: settings.morningBubble !== false,
+          click: (m) => { settings.morningBubble = m.checked; save(); if (!m.checked) morning.hide(); },
+        },
+        {
+          label: '邮件提醒气泡（要办的通知、推荐文献）', type: 'checkbox', checked: settings.mailBubble !== false,
+          click: (m) => { settings.mailBubble = m.checked; save(); if (!m.checked) mailNotice.hide(); },
+        },
+        {
+          label: '额度预警气泡（低余量与到期消化提醒）', type: 'checkbox', checked: settings.quotaBubble !== false,
+          click: (m) => { settings.quotaBubble = m.checked; save(); if (!m.checked && quotaNotice && quotaNotice.hide) quotaNotice.hide(); },
+        },
+        {
+          label: '久坐休息提醒', type: 'checkbox', checked: settings.breakNag !== false,
+          click: (m) => { settings.breakNag = m.checked; save(); if (win) win.webContents.send('config', cfg()); },
+        },
+      ],
+    },
     { type: 'separator' },
 
-    // 3. 外观与交互
-    { label: '外观装扮', submenu: [
-      { label: '大小', submenu: Object.entries(SCALES).map(([k, v]) => ({
-        label: k, type: 'radio', checked: Math.abs(settings.scale - v) < 1e-3, click: () => setScale(v) })) },
-      { label: '键盘朝向', submenu: [['her', '朝她（真实对坐）'], ['you', '朝你（布局和你的键盘一样）']].map(([v, l]) => ({
-        label: l, type: 'radio', checked: settings.facing === v,
-        click: () => { settings.facing = v; save(); win.webContents.send('config', cfg()); } })) },
-      { label: '键帽主题', submenu: [['ngo', 'NGO 主题'], ['default', '默认']].map(([v, l]) => ({
-        label: l, type: 'radio', checked: (settings.kbTheme || 'ngo') === v,
-        click: () => { settings.kbTheme = v; save(); win.webContents.send('config', cfg()); } })) },
-      { type: 'separator' },
-      { label: '显示腿部（跪坐全身）', type: 'checkbox', checked: settings.legs !== false,
-        click: (m) => { settings.legs = m.checked; setScale(settings.scale); } },
-      { label: '天使模式（常驻）', type: 'checkbox', checked: !!settings.kangel,
-        enabled: fs.existsSync(path.join(__dirname, 'assets', 'rig', 'kangel', 'kangel.js')),
-        click: (m) => { settings.kangel = m.checked; save(); win.webContents.send('config', cfg()); } },
-    ] },
-    { label: '鼠标穿透', type: 'checkbox', checked: settings.clickThrough,
-      click: (m) => { settings.clickThrough = m.checked; save(); applyClickThrough(); } },
-    { label: '触屏模式（手指能直接拖她、点她）', type: 'checkbox', checked: !!settings.touchMode,
-      click: (m) => { settings.touchMode = m.checked; save(); applyClickThrough(); win.webContents.send('config', cfg()); } },
-    { label: '回到右下角', click: () => {
-      const wa = screen.getPrimaryDisplay().workArea, { width, height } = winSize();
-      win.setPosition(wa.x + wa.width - width - 24, wa.y + wa.height - height); } },
+    {
+      label: '外观与形态',
+      submenu: [
+        {
+          label: '🎭 16:9 完整酒吧（沉浸观赏）',
+          type: 'radio',
+          checked: settings.barMode === 'full',
+          click: () => applyStagePreset('16:9', 'full'),
+        },
+        {
+          label: '🌙 1:1 透明吧台（轻量陪伴）',
+          type: 'radio',
+          checked: settings.barMode === 'counter',
+          click: () => applyStagePreset('1:1', 'counter'),
+        },
+        { type: 'separator' },
+        {
+          label: '人格与氛围（也可点吧台钥匙切换）',
+          submenu: [
+            ['normal', '白银之钥 · 正常元气'],
+            ['auto', '黄金之钥 · 自动（深夜/高醉/拒审切 Level 4）'],
+            ['yami', '女神碎片 · Level 4 暗影病娇'],
+          ].map(([v, label]) => ({
+            label,
+            type: 'radio',
+            checked: (settings.personaMode || 'auto') === v,
+            click: () => {
+              settings.personaMode = v;
+              save();
+              buildMenu();
+              if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+            },
+          })),
+        },
+        { type: 'separator' },
+        { label: '皮肤包切换', submenu: packItems },
+        {
+          label: '吧台场景（自定义）',
+          submenu: BAR_MODES.map(([v, label]) => ({
+            label,
+            type: 'radio',
+            checked: (settings.barMode || 'full') === v,
+            click: () => {
+              settings.barMode = v;
+              save();
+              buildMenu();
+              if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+            },
+          })),
+        },
+        {
+          label: '画面比例（自定义）',
+          submenu: Object.entries(ASPECTS).map(([v, a]) => ({
+            label: a.label,
+            type: 'radio',
+            checked: (settings.aspect || '16:9') === v,
+            click: () => { settings.aspect = v; setScale(settings.scale, true); },
+          })),
+        },
+        {
+          label: '大小（也可拖右下角边缘）',
+          submenu: Object.entries(SCALES).map(([k, v]) => ({
+            label: k, type: 'radio', checked: Math.abs(settings.scale - v) < 0.02, click: () => setScale(v),
+          })),
+        },
+      ],
+    },
+    {
+      label: '始终浮在顶层（也可点吧台蜡烛切换）', type: 'checkbox', checked: settings.alwaysOnTop !== false,
+      click: (m) => {
+        settings.alwaysOnTop = m.checked;
+        save();
+        applyAlwaysOnTop(m.checked);
+        buildMenu();
+        if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+      },
+    },
+    {
+      label: '鼠标穿透', type: 'checkbox', checked: !!settings.clickThrough,
+      click: (m) => { settings.clickThrough = m.checked; save(); applyClickThrough(); },
+    },
+    {
+      label: '触屏模式（手指直接拖/点）', type: 'checkbox', checked: !!settings.touchMode,
+      click: (m) => { settings.touchMode = m.checked; save(); applyClickThrough(); if (win) win.webContents.send('config', cfg()); },
+    },
+    {
+      label: '回到右下角',
+      click: () => {
+        if (!win || win.isDestroyed()) return;
+        const wa = screen.getPrimaryDisplay().workArea, { width, height } = winSize();
+        win.setPosition(wa.x + wa.width - width - 24, wa.y + wa.height - height);
+        bringPetToFront();
+      },
+    },
     { type: 'separator' },
 
-    // 4. 系统与连接
-    { label: '允许远程控制（看板回复 / 审批）', type: 'checkbox', checked: !!settings.remoteControl,
-      click: (m) => { settings.remoteControl = m.checked; save(); } },
-    { label: '开机自动启动', type: 'checkbox', checked: app.getLoginItemSettings({ path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath }).openAtLogin,
+    {
+      label: '允许远程控制（看板回复 / 审批）', type: 'checkbox', checked: !!settings.remoteControl,
+      click: (m) => { settings.remoteControl = m.checked; save(); },
+    },
+    {
+      label: '开机自动启动', type: 'checkbox',
+      checked: app.getLoginItemSettings({ path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath }).openAtLogin,
       enabled: app.isPackaged,
-      click: (m) => app.setLoginItemSettings({ openAtLogin: m.checked, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath }) },
-    { label: '调试信息', type: 'checkbox', checked: settings.debug,
-      click: (m) => { settings.debug = m.checked; save(); win.webContents.send('config', cfg()); } },
+      click: (m) => app.setLoginItemSettings({ openAtLogin: m.checked, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath }),
+    },
+    {
+      label: '调试信息', type: 'checkbox', checked: !!settings.debug,
+      click: (m) => { settings.debug = m.checked; save(); if (win) win.webContents.send('config', cfg()); },
+    },
     { label: updating ? '正在更新…' : '检查更新（拉取最新代码并重启）', enabled: !app.isPackaged && !updating, click: runUpdate },
     { label: '退出', click: () => app.quit() },
-  ]);
-  tray.setContextMenu(menu);
+  ];
 }
+
+function buildMenu() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate(buildMenuTemplate()));
+}
+
+ipcMain.on('pet-context-menu', (e) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  Menu.buildFromTemplate(buildMenuTemplate()).popup({ window: win });
+});
 
 const runDemo = createDemoRunner({
   app,
@@ -277,6 +605,9 @@ const runDemo = createDemoRunner({
   ipcMain,
   getWin: () => win,
   getBubbleWin: ui.getBubbleWin,
+  morning: () => morning,
+  mailNotice: () => mailNotice,
+  quotaNotice: () => quotaNotice,
   settings,
   cfg,
   VX,
@@ -290,11 +621,36 @@ const runDemo = createDemoRunner({
 if (!process.env.AME_DEMO && !app.requestSingleInstanceLock()) app.quit();
 
 app.whenReady().then(() => {
+  packLoader.registerProtocol(protocol, net, packLoader.defaultPacksDir(), () => settings.soundtrackDir || packLoader.DEFAULT_SOUNDTRACK_DIR);
   createWindow();
   const bubbleWin = ui.createBubble();
-  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png')));
-  tray.setToolTip('糖糖敲键盘');
+
+  // Prefer local pack mascot pixel icon if available; fallback cleanly to bundled tray.png
+  let trayIconPath = path.join(__dirname, 'assets', 'tray.png');
+  if (activeManifest && activeManifest.mascotIcon) {
+    const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), settings.packId, activeManifest.mascotIcon);
+    if (absIcon && fs.existsSync(absIcon)) trayIconPath = absIcon;
+  }
+  tray = new Tray(nativeImage.createFromPath(trayIconPath));
+  tray.setToolTip('Windose 桌宠 · Femme Soule（左键单击唤到最前）');
+  tray.on('click', () => bringPetToFront());
   buildMenu();
+
+  // Keep screen-saver topmost Z-order alive on Windows after Win+D / display changes / resume (only when enabled)
+  screen.on('display-metrics-changed', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
+  powerMonitor.on('resume', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
+  setInterval(() => {
+    if (settings.alwaysOnTop !== false && win && !win.isDestroyed()) {
+      win.setAlwaysOnTop(true, 'screen-saver', 0);
+      const bw = ui.getBubbleWin();
+      if (bw && !bw.isDestroyed() && bw.isVisible()) {
+        bw.setAlwaysOnTop(true, 'screen-saver', 1);
+        bw.moveTop();
+      }
+      if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
+    }
+  }, 6000);
+
   if (ui.chatMode()) {
     bridge.start();
     bubbleWin.webContents.once('did-finish-load', () => {
@@ -305,6 +661,7 @@ app.whenReady().then(() => {
   }
 
   if (process.env.AME_DEMO) return runDemo(process.env.AME_DEMO);
+
   setTimeout(() => adoptRunning({
     sessions: runtime.sessions,
     bridge,
@@ -314,18 +671,26 @@ app.whenReady().then(() => {
     onChange: () => runtime.pushBubble(null),
   }).catch((e) => console.error('adopt:', e.message)), 1500);
 
-  uIOhook.on('keydown', (e) => { if (win) win.webContents.send('key', { code: e.keycode, down: true }); morning.onKey(); mailNotice.onKey(); });
-  uIOhook.on('keyup', (e) => win && win.webContents.send('key', { code: e.keycode, down: false }));
-  uIOhook.on('mouseup', () => { if (!ui.isTouchGestureActive()) ui.endGesture(); ui.endPanelResize(); });
-  uIOhook.start();
+  // Replace uiohook-napi keydown trigger with native Electron powerMonitor idle polling (every 2s)
+  setInterval(() => {
+    if (!win || win.isDestroyed()) return;
+    try {
+      const idleSec = powerMonitor.getSystemIdleTime();
+      win.webContents.send('idle-sec', idleSec);
+      if (idleSec < 3) {
+        morning.onKey();
+        mailNotice.onKey();
+      }
+    } catch {}
+  }, 2000);
 });
 
-// Cursor position for her gaze, in art-space units relative to the window
+// Cursor position for subtle parallax, in logical canvas units relative to the window
 setInterval(() => {
   if (!win || win.isDestroyed()) return;
   const p = screen.getCursorScreenPoint(), b = win.getBounds();
   win.webContents.send('mouse', { x: (p.x - b.x) / settings.scale + VX, y: (p.y - b.y) / settings.scale });
 }, 50);
 
-app.on('will-quit', () => { try { uIOhook.stop(); } catch {} bridge.stop(); });
+app.on('will-quit', () => { bridge.stop(); });
 app.on('window-all-closed', () => app.quit());

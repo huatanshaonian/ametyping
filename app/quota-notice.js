@@ -24,6 +24,7 @@ function createQuotaNotice({ app, BrowserWindow, ipcMain, screen, anchor, dashbo
       transparent: true, frame: false, resizable: false, hasShadow: false, skipTaskbar: true, alwaysOnTop: true, show: false,
       webPreferences: { preload: path.join(__dirname, 'quota-notice-preload.js'), contextIsolation: true, nodeIntegration: false } });
     const current = win;
+    current.setAlwaysOnTop(true, 'screen-saver', 1);
     current.loadFile(path.join(__dirname, 'quota-notice.html'));
     current.webContents.once('did-finish-load', () => {
       if (current.isDestroyed() || win !== current) return;

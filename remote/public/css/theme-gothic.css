@@ -1,0 +1,306 @@
+/* 配色方案「万魔殿（哥特）」: Matte Gothic Ledger theme matching the Femme Soule desktop pet.
+   Zero border-radius, zero neon glow — crisp ink-black outer borders, matte charcoal surfaces,
+   antique gold hairlines (#A98B60), dusty wine-burgundy accents (#73394D), and warm ivory ink (#E6DFD5). */
+
+html[data-theme="gothic"] {
+  --border: #a98b60; --border-d: #866b44;
+  --title: #1e1821; --title-2: #2b1d28; --title-hi: #342130;
+  --body: #141215; --surface: #1b171d; --panel: #18141a; --head-bg: #201a23;
+  --gamepink: #151217; --press: #2c222e;
+  --cyan: #7faac2; --cyan-d: #5a839b; --pink: #c79aa8; --pink-d: #9a6679;
+  --ink: #e6dfd5; --muted: #a69c97; --faint: #756b69;
+  --edge: rgba(169, 139, 96, .30);
+  --tint: rgba(230, 223, 213, .06); --tint-soft: rgba(230, 223, 213, .035);
+  --hover: rgba(230, 223, 213, .07);
+  --accent-muted: rgba(169, 139, 96, .52); --accent-wash: rgba(169, 139, 96, .12);
+  --quote-bg: rgba(169, 139, 96, .08);
+  --fill: #73394d; --fill-d: #5c2c3e; --on-fill: #f5efe6;
+  --hi: rgba(230, 223, 213, .16); --lo: rgba(9, 7, 10, .82);
+  --mine: #2a1e28; --note-bg: rgba(169, 139, 96, .13);
+  --deep: #0e0c10; --veil: rgba(7, 5, 9, .62); --halo: #09070a;
+  --wall-veil: rgba(12, 9, 15, .26);
+  --band-top: #5c2c3e;
+  --wt: 28px; --wr: 4px; --wb: 4px; --wl: 4px;
+  --font-ui: "Noto Serif SC", "STZhongsong", "Songti SC", "Microsoft YaHei UI", serif;
+  --raised: inset 0 0 0 1px rgba(169, 139, 96, .28);
+  --raised-outer: inset 0 0 0 1px #6a515d, inset 0 0 0 2px #141215;
+  --pressed: inset 1px 1px 0 rgba(9, 7, 10, .85), inset -1px -1px 0 rgba(169, 139, 96, .24);
+  --sunken: inset 1px 1px 0 rgba(9, 7, 10, .85), inset -1px -1px 0 rgba(169, 139, 96, .20);
+  --shadow-c: rgba(0, 0, 0, .55); --shadow-pop: 4px 4px 0 rgba(6, 4, 8, .72); --shadow-pop-sm: 2px 2px 0 rgba(6, 4, 8, .55);
+  --g-outer: #09070a; --g-frame-hi: #6e545f; --g-gold-dim: rgba(169, 139, 96, .35);
+  --g-title-fg: #e8dcc8; --g-title-muted: #8a7f7d;
+  color-scheme: dark;
+}
+
+html[data-theme="gothic"] body { background: var(--deep); font-weight: 500; }
+html[data-theme="gothic"] a { color: #d6b685; }
+html[data-theme="gothic"] ::selection { background: var(--fill); color: var(--on-fill); }
+
+/* ---------- scrollbars ---------- */
+html[data-theme="gothic"] ::-webkit-scrollbar,
+html[data-theme="gothic"] .win .content::-webkit-scrollbar,
+html[data-theme="gothic"] .dash .list::-webkit-scrollbar,
+html[data-theme="gothic"] .dash .conv::-webkit-scrollbar { width: 8px; height: 8px; }
+html[data-theme="gothic"] ::-webkit-scrollbar-track,
+html[data-theme="gothic"] .win .content::-webkit-scrollbar-track { background: #100e12; }
+html[data-theme="gothic"] ::-webkit-scrollbar-thumb,
+html[data-theme="gothic"] .win .content::-webkit-scrollbar-thumb,
+html[data-theme="gothic"] .dash .list::-webkit-scrollbar-thumb,
+html[data-theme="gothic"] .dash .conv::-webkit-scrollbar-thumb {
+  background: #46353d; border: 1px solid #100e12;
+}
+html[data-theme="gothic"] ::-webkit-scrollbar-thumb:hover,
+html[data-theme="gothic"] .win .content::-webkit-scrollbar-thumb:hover { background: var(--border); }
+html[data-theme="gothic"] ::-webkit-scrollbar-corner { background: #100e12; }
+
+/* ---------- desktop & icons ---------- */
+html[data-theme="gothic"] .dicon { border-radius: 0; }
+html[data-theme="gothic"] .dicon:hover:not(.sel) { background: rgba(20, 16, 22, .45); border-color: rgba(169, 139, 96, .38); }
+html[data-theme="gothic"] .dicon span,
+html[data-theme="gothic"] #mark {
+  color: #f0e8dc;
+  font-weight: 600;
+  text-shadow: 0 1px 2px #09070a, 1px 1px 0 #09070a, -1px -1px 0 #09070a, 1px -1px 0 #09070a, -1px 1px 0 #09070a;
+}
+html[data-theme="gothic"] .dicon.sel { background: rgba(115, 57, 77, .35); border: 1px solid var(--border); }
+html[data-theme="gothic"] .dicon.sel span { background: var(--fill); color: var(--on-fill); text-shadow: none; }
+html[data-theme="gothic"] .dicon.sel img { filter: drop-shadow(0 0 2px rgba(169, 139, 96, .75)); }
+
+/* ---------- windows: crisp matte ink-black + plum-gold double ledger frame ---------- */
+html[data-theme="gothic"] .win {
+  background: var(--body);
+  filter: none;
+  border-image: none;
+  border-color: var(--g-outer);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .62), 0 0 0 1px var(--g-outer), inset 0 0 0 1px var(--g-frame-hi);
+}
+html[data-theme="gothic"] .win.inactive {
+  border-image: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .44), 0 0 0 1px var(--g-outer), inset 0 0 0 1px #3a2d34;
+}
+html[data-theme="gothic"] .win .titlebar {
+  top: calc(2px - var(--wt)); left: calc(2px - var(--wl)); right: calc(2px - var(--wr)); height: calc(var(--wt) - 2px);
+  padding: 0 78px 0 9px; gap: 6px;
+  background: linear-gradient(90deg, var(--title) 0%, var(--title-2) 100%);
+  border-bottom: 1px solid var(--g-gold-dim);
+}
+html[data-theme="gothic"] .win.inactive .titlebar {
+  background: #171419;
+  border-bottom-color: rgba(169, 139, 96, .16);
+}
+html[data-theme="gothic"] .win .title {
+  color: var(--g-title-fg);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+html[data-theme="gothic"] .win.inactive .title { color: var(--g-title-muted); }
+html[data-theme="gothic"] .win .tbtns {
+  top: calc(2px - var(--wt)); right: calc(4px - var(--wr)); height: calc(var(--wt) - 2px); gap: 3px; padding: 0;
+}
+html[data-theme="gothic"] .win .tbtn {
+  width: 21px; height: 19px;
+  border: 1px solid #4c3a43;
+  background: #231d26; color: var(--ink);
+  font: 600 12px/1 var(--font-ui);
+}
+html[data-theme="gothic"] .win .tbtn:hover { border-color: var(--border); background: #2f2532; color: #f6efe4; }
+html[data-theme="gothic"] .win .tbtn:active { transform: translate(1px, 1px); }
+html[data-theme="gothic"] .win .tbtn.close { background: #381d29; border-color: #7a4255; color: #f4dce4; }
+html[data-theme="gothic"] .win .tbtn.close:hover { background: var(--fill); border-color: var(--border); color: #fff; }
+html[data-theme="gothic"] .win .content { background: var(--body); }
+html[data-theme="gothic"] .win .resize {
+  right: calc(1px - var(--wr)); bottom: calc(1px - var(--wb)); width: 12px; height: 12px; z-index: 4;
+  background: linear-gradient(135deg, transparent 0 54%, var(--border) 54% 62%, transparent 62% 74%, var(--border) 74% 82%, transparent 82%);
+  opacity: .75;
+}
+
+/* ---------- network neighbourhood ---------- */
+html[data-theme="gothic"] #netpanel {
+  background: var(--body);
+  border-left: 2px solid var(--g-outer);
+  box-shadow: inset 1px 0 0 var(--g-frame-hi);
+}
+html[data-theme="gothic"] #netpanel .ptitle {
+  color: var(--g-title-fg);
+  background: linear-gradient(90deg, var(--title), var(--title-2));
+  border-bottom: 1px solid var(--g-gold-dim);
+  font-weight: 600;
+}
+html[data-theme="gothic"] #netpanel .ptitle .padd {
+  border: 1px solid #4c3a43; background: #231d26; color: var(--ink); padding: 0 6px; line-height: 17px;
+}
+html[data-theme="gothic"] #netpanel .ptitle .padd:hover { border-color: var(--border); background: var(--fill); color: var(--on-fill); }
+html[data-theme="gothic"] .mach .mn { color: var(--ink); font-weight: 600; }
+html[data-theme="gothic"] .mach:hover { background: var(--hover); border-color: var(--g-gold-dim); }
+html[data-theme="gothic"] .mach.sel { background: var(--fill); border-color: var(--border); }
+
+/* ---------- taskbar ---------- */
+html[data-theme="gothic"] #taskbar {
+  background: #141117;
+  border-top: 2px solid var(--g-outer);
+  box-shadow: inset 0 1px 0 var(--g-gold-dim);
+}
+html[data-theme="gothic"] #startbtn {
+  margin: 4px 4px 4px 5px; padding: 0 10px 0 7px;
+  color: var(--g-title-fg);
+  background: linear-gradient(180deg, #271d29 0%, #1b141e 100%);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 0 0 1px rgba(9, 7, 10, .6);
+  letter-spacing: 0.05em;
+}
+html[data-theme="gothic"] #startbtn:hover { background: #332230; }
+html[data-theme="gothic"] #startbtn.on,
+html[data-theme="gothic"] #startbtn:active { background: var(--fill); color: var(--on-fill); border-color: #d4b483; }
+html[data-theme="gothic"] .tb-sep { width: 1px; background: var(--g-gold-dim); margin: 8px 3px; }
+html[data-theme="gothic"] .dockbtn {
+  border: 1px solid #44343d;
+  background: #1c1820; color: var(--ink); font-weight: 500; box-shadow: none;
+}
+html[data-theme="gothic"] .dockbtn:hover { border-color: var(--border); background: #26202b; }
+html[data-theme="gothic"] .dockbtn.active {
+  background: #2b1f29; border-color: var(--border); color: #f6efe4; font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--border);
+}
+html[data-theme="gothic"] #tray {
+  margin: 4px 4px; padding: 0 10px;
+  border-left: 1px solid var(--g-gold-dim);
+  color: var(--ink); font-weight: 500;
+}
+html[data-theme="gothic"] #volpop {
+  background: var(--surface); border: 2px solid var(--g-outer);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--g-frame-hi);
+}
+html[data-theme="gothic"] #volpop .vt { color: var(--border); }
+html[data-theme="gothic"] #volpop .vgroove { border-color: #09070a #4a3942 #4a3942 #09070a; background: #0e0c10; }
+html[data-theme="gothic"] #volpop .vticks { background: repeating-linear-gradient(180deg, rgba(169, 139, 96, .55) 0 1px, transparent 1px 12px); }
+html[data-theme="gothic"] #volpop .vthumb { background: var(--border); border: 1px solid #09070a; }
+
+/* ---------- start menu ---------- */
+html[data-theme="gothic"] #startmenu {
+  background: var(--body);
+  border: 2px solid var(--g-outer);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--g-frame-hi);
+}
+html[data-theme="gothic"] #startmenu .band {
+  background: linear-gradient(0deg, #1b111a 0%, #522439 60%, #73394d 100%);
+  border-right: 1px solid var(--g-gold-dim);
+}
+html[data-theme="gothic"] #startmenu .band span {
+  font-family: "Cinzel", var(--font-ui);
+  letter-spacing: 0.14em;
+  color: #e8dcc8;
+}
+html[data-theme="gothic"] .smi { color: var(--ink); }
+html[data-theme="gothic"] .smi:hover:not(:disabled) { background: var(--fill); color: var(--on-fill); }
+html[data-theme="gothic"] .smsep { height: 1px; background: var(--g-gold-dim); }
+html[data-theme="gothic"] #startmenu .msub {
+  background: var(--body); border: 2px solid var(--g-outer);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--g-frame-hi);
+}
+
+/* ---------- controls & dialogs ---------- */
+html[data-theme="gothic"] .btn {
+  border: 1px solid #57434d; background: #231e26; color: var(--ink);
+  box-shadow: none; padding: 4px 12px;
+}
+html[data-theme="gothic"] .btn:hover:not(:disabled) { border-color: var(--border); background: #2e2531; color: #f7f0e6; }
+html[data-theme="gothic"] .btn:active:not(:disabled) { transform: translate(1px, 1px); }
+html[data-theme="gothic"] .btn.go { background: var(--fill); border-color: var(--border); color: var(--on-fill); font-weight: 600; }
+html[data-theme="gothic"] .btn.go:hover:not(:disabled) { background: #87435a; }
+html[data-theme="gothic"] .btn.no { background: #311922; border-color: #8b4256; color: #f0b9c5; }
+html[data-theme="gothic"] .btn:disabled { opacity: .45; }
+html[data-theme="gothic"] .field {
+  border: 1px solid #4c3a43; background: #100e13; color: var(--ink); box-shadow: none; padding: 5px 7px;
+}
+html[data-theme="gothic"] .field:focus { outline: 1px solid var(--border); border-color: var(--border); }
+
+html[data-theme="gothic"] #gate form {
+  background: var(--body); border: 2px solid var(--g-outer);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--g-frame-hi);
+}
+html[data-theme="gothic"] #gate .gt {
+  color: var(--g-title-fg); background: linear-gradient(90deg, var(--title), var(--title-2));
+  border-bottom: 1px solid var(--g-gold-dim);
+}
+html[data-theme="gothic"] #gate input { background: #100e13; border: 1px solid #57434d; color: var(--ink); }
+
+/* ---------- apps (dashboard, lists, settings, overlays) ---------- */
+html[data-theme="gothic"] .dash .side { background: #17141a; border-right: 1px solid #3c2f36; }
+html[data-theme="gothic"] .dash .ltool { background: #1c1820; border-bottom: 1px solid #3c2f36; }
+html[data-theme="gothic"] .dash .seg { border: 1px solid #4c3a43; background: #221d26; color: var(--muted); box-shadow: none; }
+html[data-theme="gothic"] .dash .seg.on { background: var(--fill); border-color: var(--border); color: var(--on-fill); box-shadow: none; }
+html[data-theme="gothic"] .dash .lsearch { border: 1px solid #4c3a43; background: #100e13; color: var(--ink); box-shadow: none; }
+html[data-theme="gothic"] .dash .card { border-bottom-color: rgba(230, 223, 213, .08); }
+html[data-theme="gothic"] .dash .card .nm { color: var(--ink); }
+html[data-theme="gothic"] .dash .card.sel { background: #261d27; box-shadow: inset 2px 0 0 var(--border); }
+html[data-theme="gothic"] .dash .card.sel .nm { color: #f6efe4; }
+html[data-theme="gothic"] .dash .compose { border-top: 1px solid #3c2f36; background: #18141b; }
+html[data-theme="gothic"] .dash .say { border: 1px solid #4c3a43; background: #100e13; color: var(--ink); box-shadow: none; }
+html[data-theme="gothic"] .dash .m.user { background: var(--mine); border-color: #5c404e; }
+html[data-theme="gothic"] .dash .m.assistant { background: #1a161d; border-color: #3d3138; }
+html[data-theme="gothic"] .xlist th { background: #1f1a23; color: var(--border); border-bottom: 1px solid var(--g-gold-dim); }
+html[data-theme="gothic"] .xlist tr.sel,
+html[data-theme="gothic"] .xlist tr.sel:hover { background: var(--fill); color: var(--on-fill); }
+html[data-theme="gothic"] .wall { border-color: #46353d; background: #18141a; }
+html[data-theme="gothic"] .wall.sel { border-color: var(--border); box-shadow: inset 0 0 0 1px var(--border); }
+html[data-theme="gothic"] .dash .slash,
+html[data-theme="gothic"] .dash .btwpop { background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-pop-sm); }
+html[data-theme="gothic"] .dash .slash .sl.on { background: var(--fill); color: var(--on-fill); }
+
+/* ---------- gothic shades ---------- */
+/* 绯红深渊 (Level 4 darkened aura) */
+html[data-theme="gothic"][data-shade="crimson"] {
+  --border: #d0788f; --border-d: #a34d64;
+  --title: #260f1a; --title-2: #411528; --title-hi: #541a32;
+  --body: #110b0f; --surface: #191016; --panel: #150d13; --head-bg: #22121c;
+  --gamepink: #120c10; --press: #351827;
+  --fill: #8f2847; --fill-d: #6e1c36;
+  --mine: #321625; --deep: #0a0609; --wall-veil: rgba(24, 6, 14, .38);
+  --g-frame-hi: #803c52; --g-gold-dim: rgba(208, 120, 143, .36);
+}
+
+/* 古羊皮卷 (warm antique parchment light mode for daytime readability) */
+html[data-theme="gothic"][data-shade="parchment"] {
+  --border: #7c5630; --border-d: #5c3d1e;
+  --title: #e4d6c4; --title-2: #d6c3ad; --title-hi: #cbb49a;
+  --body: #f3ece2; --surface: #faf6ef; --panel: #ede3d5; --head-bg: #e7dbc9;
+  --gamepink: #eae0d1; --press: #dcd0be;
+  --ink: #251a1f; --muted: #65565a; --faint: #8c7d80;
+  --edge: rgba(124, 86, 48, .32);
+  --tint: rgba(115, 57, 77, .07); --tint-soft: rgba(115, 57, 77, .04);
+  --hover: rgba(115, 57, 77, .08);
+  --fill: #73394d; --fill-d: #5c2c3e; --on-fill: #faf5ee;
+  --mine: #eadde2; --note-bg: #f6ecd2;
+  --deep: #d9cbb8; --veil: rgba(36, 22, 28, .35); --halo: #faf5ee;
+  --wall-veil: rgba(243, 236, 226, .16);
+  --g-outer: #2c2026; --g-frame-hi: #a98b60; --g-gold-dim: rgba(124, 86, 48, .38);
+  --g-title-fg: #2c1b22; --g-title-muted: #766569;
+  color-scheme: light;
+}
+html[data-theme="gothic"][data-shade="parchment"] a { color: #73394d; }
+html[data-theme="gothic"][data-shade="parchment"] .win.inactive .titlebar { background: #dfd3c3; }
+html[data-theme="gothic"][data-shade="parchment"] .win .tbtn,
+html[data-theme="gothic"][data-shade="parchment"] #netpanel .ptitle .padd { background: #efe6d8; border-color: #9e866c; color: #2c1b22; }
+html[data-theme="gothic"][data-shade="parchment"] .win .tbtn.close { background: #73394d; border-color: #5c2c3e; color: #faf5ee; }
+html[data-theme="gothic"][data-shade="parchment"] #taskbar { background: #e6dac9; }
+html[data-theme="gothic"][data-shade="parchment"] #startbtn { background: linear-gradient(180deg, #f3eadc, #dfd0bc); color: #2c1b22; }
+html[data-theme="gothic"][data-shade="parchment"] .dockbtn { background: #efe5d6; border-color: #a98b60; color: #2c1b22; }
+html[data-theme="gothic"][data-shade="parchment"] .dockbtn.active { background: #faf6ef; color: #5c2c3e; }
+html[data-theme="gothic"][data-shade="parchment"] .btn { background: #efe5d6; border-color: #a98b60; color: #251a1f; }
+html[data-theme="gothic"][data-shade="parchment"] .btn.go { background: #73394d; color: #faf5ee; border-color: #5c2c3e; }
+html[data-theme="gothic"][data-shade="parchment"] .field,
+html[data-theme="gothic"][data-shade="parchment"] .dash .lsearch,
+html[data-theme="gothic"][data-shade="parchment"] .dash .say { background: #faf6ef; border-color: #b49a7c; color: #251a1f; }
+html[data-theme="gothic"][data-shade="parchment"] .dash .side { background: #ede3d5; border-right-color: #cbbba6; }
+html[data-theme="gothic"][data-shade="parchment"] .dash .ltool,
+html[data-theme="gothic"][data-shade="parchment"] .dash .compose { background: #e7dbc9; border-color: #cbbba6; }
+html[data-theme="gothic"][data-shade="parchment"] .dash .seg { background: #f3ece2; border-color: #b49a7c; color: #5b494e; }
+html[data-theme="gothic"][data-shade="parchment"] .dash .card.sel { background: #e3d4c4; }
+html[data-theme="gothic"][data-shade="parchment"] .dash .card.sel .nm { color: #2c1b22; }
+html[data-theme="gothic"][data-shade="parchment"] .dash .m.assistant { background: #faf6ef; border-color: #cbbba6; }
+html[data-theme="gothic"][data-shade="parchment"] .xlist th { background: #e5d8c6; color: #5c3d1e; }
+html[data-theme="gothic"][data-shade="parchment"] .wall { background: #ede3d5; border-color: #b49a7c; }
+html[data-theme="gothic"][data-shade="parchment"] ::-webkit-scrollbar-track,
+html[data-theme="gothic"][data-shade="parchment"] .win .content::-webkit-scrollbar-track { background: #e5d9c8; }
+html[data-theme="gothic"][data-shade="parchment"] ::-webkit-scrollbar-thumb,
+html[data-theme="gothic"][data-shade="parchment"] .win .content::-webkit-scrollbar-thumb { background: #a98b60; border-color: #e5d9c8; }

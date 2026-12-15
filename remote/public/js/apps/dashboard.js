@@ -1,7 +1,7 @@
 // 糖糖看板 as a desktop window: every computer's sessions (newest first, the current computer on top), the chosen
 // session's conversation, its permission cards, navigation keys for the terminal's menus, and the reply box.
 // Where the machine allows it, replies / keys / decisions are carried out by the pet (or headless service) there.
-import { $, h, esc, hhmm, prefs, ctxLeft, CTX_LOW, aiMark } from '../util.js';
+import { $, h, esc, hhmm, prefs, ctxLeft, CTX_LOW, aiMark, icon } from '../util.js';
 import * as net from '../net.js';
 import * as mesh from '../mesh.js';
 import * as projects from './projects.js';
@@ -48,7 +48,7 @@ let app = null;                                              // the open instanc
 export function open(current) {
   if (app) { app.setCurrent(current); wm.open({ id: 'dashboard' }); return; }
   app = mount(current);
-  wm.open({ id: 'dashboard', title: '糖糖看板', icon: '/asset/icon256.png', content: app.root, width: 900, height: 560,
+  wm.open({ id: 'dashboard', title: '糖糖看板', icon: icon('dashboard', true), content: app.root, width: 900, height: 560,
     onClose: () => { app.destroy(); app = null; } });
 }
 export function setCurrent(current) { if (app) app.setCurrent(current); }

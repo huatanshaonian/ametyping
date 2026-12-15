@@ -45,8 +45,11 @@ function createPanelAndGestures({
 
   function clampToScreen(x, y, w, h) {
     const d = screen.getDisplayMatching({ x, y, width: w, height: h }).workArea;
+    // In transparent 1:1 mode on a fixed 16:9 transparent canvas, allow the invisible side wings to overhang
+    // screen edges so the visible 1:1 counter can still snap flush to monitor edges.
+    const wing = (settings.barMode !== 'full' && w > h) ? Math.round((w - h) / 2) : 0;
     return {
-      x: Math.round(Math.max(d.x, Math.min(d.x + d.width - w, x))),
+      x: Math.round(Math.max(d.x - wing, Math.min(d.x + d.width - w + wing, x))),
       y: Math.round(Math.max(d.y, Math.min(d.y + d.height - h, y))),
     };
   }
@@ -55,20 +58,26 @@ function createPanelAndGestures({
   const minPanelDY = () => 6 - bubH;
   const clampDY = (dy) => Math.max(minPanelDY(), Math.min(0, dy || 0));
 
+  // Keep the expanded rabbit companion panel ABOVE the desktop pet so the pet never covers it.
   function keepAmeOnTop() {
-    const win = getWin();
-    if (win && !win.isDestroyed() && bubbleWin && bubbleWin.isVisible()) win.moveTop();
+    if (bubbleWin && !bubbleWin.isDestroyed() && bubbleWin.isVisible()) {
+      const on = settings.alwaysOnTop !== false;
+      bubbleWin.setAlwaysOnTop(on, on ? 'screen-saver' : 'normal', on ? 1 : 0);
+      bubbleWin.moveTop();
+    }
   }
 
   function sendPanel() {
     const win = getWin();
     if (!win || win.isDestroyed()) return;
     const all = [...getSessions().values()];
+    const recent = all.filter((s) => s.state !== 'ended').sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 3);
     win.webContents.send('panel', {
       collapsed: folded(),
       unread: all.length ? panelUnread : 0,
       waiting: all.some((s) => s.state === 'waiting'),
       n: all.length,
+      slots: recent.map((s) => ({ id: s.id, label: s.title || s.project || s.provider || 'AI', state: s.state })),
     });
   }
 
@@ -101,10 +110,11 @@ function createPanelAndGestures({
     if (panelPeek) { panelPeek = false; sendFolded(); }
   }
 
-  function expandPanel() {
+  // sessionId: open the panel on this session (a click on its glass)
+  function expandPanel(sessionId) {
     if ((!getSessions().size && !chatMode()) || !bubbleWin || bubbleWin.isDestroyed()) return;
     if (pchanMode()) { panelPeek = true; sendFolded(); }
-    onPushBubble(null);
+    onPushBubble(typeof sessionId === 'string' && getSessions().has(sessionId) ? sessionId : null);
     placeBubble();
     bubbleWin.showInactive();
     keepAmeOnTop();
@@ -126,15 +136,17 @@ function createPanelAndGestures({
   }
 
   function createBubble() {
+    const on = settings.alwaysOnTop !== false;
     bubbleWin = new BrowserWindow({
       width: bubW, height: bubH, transparent: true, frame: false, resizable: false, thickFrame: false,
-      hasShadow: false, skipTaskbar: true, alwaysOnTop: true, show: false,
+      hasShadow: false, skipTaskbar: true, alwaysOnTop: on, show: false,
       webPreferences: { preload: path.join(__dirname, 'bubble-preload.js'), backgroundThrottling: false },
     });
-    bubbleWin.setAlwaysOnTop(true, 'floating');
+    bubbleWin.setAlwaysOnTop(on, on ? 'screen-saver' : 'normal', on ? 1 : 0);
     bubbleWin.loadFile('bubble.html');
     bubbleWin.webContents.on('did-finish-load', () => { onPushBubble(null); sendFolded(); });
     bubbleWin.on('focus', keepAmeOnTop);
+    bubbleWin.on('blur', () => endPanelResize());
     bubbleWin.webContents.on('console-message', (_e, level, message, line, source) => {
       if (level < 1) return;
       try {
@@ -172,7 +184,7 @@ function createPanelAndGestures({
     else if (!pchanMode()) setPanelMode('pchan');
     else hideBubble();
   });
-  ipcMain.on('panel-expand', () => expandPanel());
+  ipcMain.on('panel-expand', (_e, sessionId) => expandPanel(sessionId));
   ipcMain.on('bubble-unread', (_e, n) => { panelUnread = n | 0; sendPanel(); });
   ipcMain.on('bubble-size', () => {});
 
@@ -243,8 +255,9 @@ function createPanelAndGestures({
         win.setBounds({ x: c.x, y: c.y, width: gest.w, height: gest.h });
       }
     } else {
-      const s = Math.max(0.16, Math.min(0.9, (gest.w + p.x - gest.x0) / ART_W));
-      if (Math.abs(s - settings.scale) > 0.002) setScale(s, false);
+      const baseW = typeof ART_W === 'function' ? ART_W() : ART_W;
+      const s = Math.max(0.5, Math.min(2.0, (gest.w + p.x - gest.x0) / Math.max(120, baseW)));
+      if (Math.abs(s - settings.scale) > 0.005) setScale(s, false, 'corner');
     }
   }
 
@@ -260,7 +273,7 @@ function createPanelAndGestures({
       const [x, y] = win.getPosition();
       settings.x = x; settings.y = y; save();
     } else {
-      setScale(settings.scale, true);
+      setScale(settings.scale, true, 'corner');
     }
   }
 
@@ -276,7 +289,7 @@ function createPanelAndGestures({
       const sz = winSize();
       gest = { kind: kind === 'drag-start' ? 'drag' : 'resize', dx: p.x - b.x, dy: p.y - b.y, x0: p.x, w: sz.width, h: sz.height, lx: b.x, ly: b.y, touch, at: p };
       gestTimer = setInterval(stepGesture, 8);
-    } else if (kind === 'drag-end' || kind === 'resize-end') {
+    } else if (kind === 'drag-end' || kind === 'resize-end' || kind === 'end') {
       endGesture();
     }
   });

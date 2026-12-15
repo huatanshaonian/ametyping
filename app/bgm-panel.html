@@ -1,0 +1,144 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' pet-pack: data:">
+<link rel="stylesheet" href="pet/dialog-theme.css">
+<style>
+  #box { padding: 0; }
+  #title { cursor: grab; gap: 6px; }
+  #title:active { cursor: grabbing; }
+  .brand { font-family: var(--font-display); font-size: 11px; letter-spacing: 0.09em; color: var(--pd-gold); font-weight: 700; flex: none; }
+  .src-pill { font: inherit; font-size: 10.5px; color: var(--pd-text-muted); border: 1px solid var(--pd-border); padding: 0 5px; height: 19px; line-height: 17px; background: var(--pd-bg); flex: none; white-space: nowrap; cursor: pointer; }
+  .src-pill:hover { color: var(--pd-gold); border-color: var(--pd-gold); background: var(--pd-elevated); }
+  .spacer { flex: 1; min-width: 4px; }
+  .tbtn { flex: none; height: 20px; padding: 0 6px; font: inherit; font-size: 11px; color: var(--pd-text-muted); background: var(--pd-elevated); border: 1px solid var(--pd-border); border-radius: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .tbtn:hover { color: var(--pd-text); border-color: var(--pd-gold); }
+  .tbtn.muted { color: var(--bad-fg); border-color: #6B3945; background: rgba(115, 57, 77, 0.22); }
+  .tbtn.close { width: 20px; padding: 0; justify-content: center; font-size: 13px; }
+
+  #body { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 4px 4px 4px; background: var(--bg-window); }
+
+  /* Now Playing header */
+  #now { padding: 10px 12px 9px; border-bottom: 1px solid var(--pd-border); background: linear-gradient(180deg, #1E1921 0%, #161318 100%); }
+  .np-top { display: flex; align-items: center; gap: 11px; }
+
+  /* Spinning antique vinyl emblem */
+  .disc-wrap { position: relative; width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 1px solid #4A3942; background: #0E0C10; }
+  .disc { width: 34px; height: 34px; border-radius: 50%; background:
+    radial-gradient(circle at center, #0F0D10 0 3px, #A98B60 3.5px 5.5px, #5C2C3E 6px 9px, #1B171D 9.5px 11.5px, #2A232C 12px 13px, #17141A 13.5px 15.5px, #332A34 16px 17px);
+    box-shadow: inset 0 0 0 1px rgba(169, 139, 96, 0.35);
+    position: relative;
+  }
+  .disc::after { content: ""; position: absolute; left: 50%; top: 3px; width: 2px; height: 7px; background: rgba(230, 223, 213, 0.55); transform: translateX(-50%); }
+  @keyframes spinVinyl { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .disc.spin { animation: spinVinyl 5.2s linear infinite; }
+
+  .np-meta { flex: 1; min-width: 0; }
+  .np-title { font-size: 13.5px; font-weight: 600; color: var(--pd-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 19px; }
+  .np-sub { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11px; color: var(--pd-text-muted); }
+  .grp-tag { padding: 0 5px; border: 1px solid rgba(169, 139, 96, 0.38); color: var(--pd-gold); font-size: 10px; line-height: 15px; background: rgba(169, 139, 96, 0.08); }
+  .np-time { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--pd-text-muted); }
+
+  /* Progress scrubber */
+  .prog-row { margin-top: 9px; padding: 3px 0; cursor: pointer; }
+  .prog-track { position: relative; height: 4px; background: #0E0C10; border: 1px solid #3D2E36; }
+  .prog-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--pd-gold); }
+
+  /* Transport controls */
+  .ctrl-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .cbtn { height: 24px; min-width: 26px; padding: 0 7px; font: inherit; font-size: 11.5px; color: var(--pd-text); background: var(--pd-elevated); border: 1px solid #523F49; border-radius: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .cbtn:hover { border-color: var(--pd-gold); background: #2D2530; }
+  .cbtn:active { transform: translate(1px, 1px); }
+  .cbtn.play { min-width: 34px; border-color: var(--pd-gold); background: rgba(115, 57, 77, 0.45); color: #F7EFE4; font-weight: 600; }
+  .cbtn.play:hover { background: var(--pd-accent-strong); }
+  .cbtn.mode { font-size: 11px; color: var(--pd-text-muted); padding: 0 6px; }
+  .cbtn.mode:hover { color: var(--pd-text); }
+
+  .vol-box { margin-left: auto; display: flex; align-items: center; gap: 5px; }
+  .vol-lbl { font-family: var(--font-mono); font-size: 10.5px; color: var(--pd-text-muted); width: 28px; text-align: right; }
+  input[type="range"].vol {
+    -webkit-appearance: none; appearance: none;
+    width: 68px; height: 4px; background: #0E0C10; border: 1px solid #4A3942; outline: none; cursor: pointer;
+  }
+  input[type="range"].vol::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 8px; height: 12px; background: var(--pd-gold); border: 1px solid #09070A; border-radius: 0; cursor: pointer;
+  }
+
+  /* Group filter tabs */
+  #tabs { flex: none; display: flex; border-bottom: 1px solid var(--pd-border); background: #151217; }
+  .tab { flex: 1; height: 25px; font: inherit; font-size: 11px; color: var(--pd-text-muted); background: transparent; border: none; border-right: 1px solid var(--line-soft); cursor: pointer; }
+  .tab:last-child { border-right: none; }
+  .tab:hover { color: var(--pd-text); background: var(--hover); }
+  .tab.on { color: var(--pd-gold); background: var(--pd-elevated); box-shadow: inset 0 -2px 0 var(--pd-gold); font-weight: 600; }
+
+  /* Tracklist */
+  #tracks { flex: 1; min-height: 0; overflow-y: auto; background: var(--bg-list); }
+  .tr { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); cursor: pointer; font-size: 12px; }
+  .tr:hover { background: var(--hover); }
+  .tr.active { background: var(--pd-elevated); box-shadow: inset 2px 0 0 var(--pd-gold); }
+  .tr-idx { width: 18px; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); text-align: right; flex: none; }
+  .tr.active .tr-idx { color: var(--pd-gold); font-weight: 700; }
+  .tr-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--pd-text); }
+  .tr.active .tr-name { color: #F7EFE4; font-weight: 600; }
+  .tr-dur { font-family: var(--font-mono); font-size: 10.5px; color: var(--pd-text-muted); flex: none; }
+
+  #tracks::-webkit-scrollbar { width: 5px; }
+  #tracks::-webkit-scrollbar-track { background: #121014; }
+  #tracks::-webkit-scrollbar-thumb { background: #46353D; }
+  #tracks::-webkit-scrollbar-thumb:hover { background: var(--pd-gold); }
+</style>
+</head>
+<body>
+<div id="box" class="pd-frame">
+  <div id="title" class="pd-titlebar">
+    <span class="brand">GRAMOPHONE</span>
+    <button id="src-pill" class="src-pill" type="button" title="点击切换音源（原声大碟 / 游戏内循环）">原声大碟</button>
+    <span class="spacer"></span>
+    <button id="btn-pet-mute" class="tbtn" title="切换桌宠语音与互动音效静音">桌宠音:开</button>
+    <button id="btn-close" class="tbtn close" title="收起留声机">×</button>
+  </div>
+
+  <div id="body">
+    <div id="now">
+      <div class="np-top">
+        <div class="disc-wrap"><div id="disc" class="disc"></div></div>
+        <div class="np-meta">
+          <div id="np-title" class="np-title">万魔殿吧台 · 序夜</div>
+          <div class="np-sub">
+            <span id="np-grp" class="grp-tag">吧台氛围</span>
+            <span id="np-time" class="np-time">00:00 / 00:00</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="prog-row" class="prog-row" title="点击跳转进度">
+        <div class="prog-track"><div id="prog-fill" class="prog-fill"></div></div>
+      </div>
+
+      <div class="ctrl-row">
+        <button id="btn-loop" class="cbtn mode" title="切换循环模式">顺序</button>
+        <button id="btn-prev" class="cbtn" title="上一曲"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="1.5" y="2" width="1.8" height="8"/><polygon points="10.5,2 4.2,6 10.5,10"/></svg></button>
+        <button id="btn-play" class="cbtn play" title="播放 / 暂停"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg></button>
+        <button id="btn-next" class="cbtn" title="下一曲"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="1.5,2 7.8,6 1.5,10"/><rect x="8.7" y="2" width="1.8" height="8"/></svg></button>
+        <div class="vol-box">
+          <input id="vol" class="vol" type="range" min="0" max="100" value="35" title="BGM 音量">
+          <span id="vol-lbl" class="vol-lbl">35%</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="tabs">
+      <button class="tab on" data-g="all">全部</button>
+      <button class="tab" data-g="bar">吧台</button>
+      <button class="tab" data-g="battle">对酌</button>
+      <button class="tab" data-g="story">秘闻</button>
+    </div>
+
+    <div id="tracks"></div>
+  </div>
+</div>
+<script src="bgm-panel.js"></script>
+</body>
+</html>

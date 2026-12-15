@@ -1,0 +1,202 @@
+/* Matte Gothic Ledger theme for all 4 desktop companion dialogs:
+   bubble.html, morning.html, mail-notice.html, quota-notice.html.
+   Zero border-radius, zero neon glow — inspired by the game artbook's crisp black-ink
+   gothic frames (P46/P47) and matte tavern parchment-on-charcoal contrast. */
+
+:root {
+  --pd-bg: #141215;
+  --pd-surface: #1A171C;
+  --pd-elevated: #231E25;
+  --pd-border: #46353D;
+  --pd-border-outer: #09070A;
+  --pd-gold: #A98B60;
+  --pd-accent: #C79AA8;
+  --pd-accent-strong: #73394D;
+  --pd-accent-deep: #5C2C3E;
+  --pd-spirit: #8E95B0;
+  --pd-spirit-deep: #4A556E;
+  --pd-text: #E6DFD5;
+  --pd-text-muted: #9C928E;
+
+  /* Compatibility aliases consumed by bubble.html & companion dialogs */
+  --ink: var(--pd-text);
+  --muted: var(--pd-text-muted);
+  --faint: #6E6563;
+  --line-strong: #6A4D58;
+  --line: rgba(169, 139, 96, 0.28);
+  --line-soft: rgba(230, 223, 213, 0.09);
+  --title: #1E1920;
+  --bg-window: var(--pd-bg);
+  --bg-raised: var(--pd-surface);
+  --bg-well: #100E12;
+  --bg-tint: rgba(230, 223, 213, 0.06);
+  --bg-list: #171419;
+  --hover: rgba(230, 223, 213, 0.07);
+  --mine: #291E26;
+  --note-bg: rgba(169, 139, 96, 0.11);
+  --on-fill: #F5EFE6;
+  --fill: var(--pd-accent-strong);
+  --unread: #C4566C;
+  --ok-fg: #82B397;
+  --warn-fg: #D2A76A;
+  --warn-bg: rgba(169, 139, 96, 0.12);
+  --warn-line: #8C704A;
+  --bad-fg: #CC6B7D;
+  --info-fg: #8BAAC7;
+  --idle-fg: #847B7A;
+  --blue: var(--pd-accent);
+  --pink: var(--pd-elevated);
+
+  --font-ui: "Noto Serif SC", "STZhongsong", "Songti SC", "Microsoft YaHei UI", serif;
+  --font-display: "Cinzel", "Noto Serif SC", "STZhongsong", "Songti SC", Georgia, serif;
+  --font-mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+  --fs-xs: 10.5px;
+  --fs-meta: 11.5px;
+  --fs-ui: 12.5px;
+  --fs-body: 13px;
+  color-scheme: dark;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  color: var(--pd-text);
+  font-family: var(--font-ui);
+}
+
+/* Crisp matte gothic frame: 0px radius, ink-black outer stroke + fine antique hairline + subtle corner ticks */
+.pd-frame {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--pd-bg);
+  border: 2px solid var(--pd-border-outer);
+  border-radius: 0;
+  box-shadow:
+    inset 0 0 0 1px #6E545F,
+    inset 0 0 0 3px var(--pd-bg),
+    inset 0 0 0 4px rgba(169, 139, 96, 0.24);
+  overflow: hidden;
+  color: var(--pd-text);
+  font-family: var(--font-ui);
+  font-weight: 500;
+  font-size: var(--fs-body);
+  line-height: 19px;
+}
+
+/* Four subtle antique corner ornaments echoing the artbook P46/P47 frame */
+.pd-frame::before,
+.pd-frame::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 6px;
+  pointer-events: none;
+  z-index: 6;
+  background:
+    linear-gradient(var(--pd-gold), var(--pd-gold)) left top / 6px 1px no-repeat,
+    linear-gradient(var(--pd-gold), var(--pd-gold)) left top / 1px 6px no-repeat,
+    linear-gradient(var(--pd-gold), var(--pd-gold)) right top / 6px 1px no-repeat,
+    linear-gradient(var(--pd-gold), var(--pd-gold)) right top / 1px 6px no-repeat;
+  opacity: 0.65;
+}
+.pd-frame::before { top: 4px; }
+.pd-frame::after {
+  bottom: 4px;
+  transform: scaleY(-1);
+}
+
+.pd-titlebar {
+  flex: none;
+  height: 29px;
+  margin: 4px 4px 0 4px;
+  padding: 0 7px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #1D181E;
+  border-bottom: 1px solid #4A3941;
+  color: var(--pd-text);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.pd-titlebar::before {
+  content: "◆";
+  color: var(--pd-gold);
+  font-size: 8px;
+  flex: none;
+  opacity: 0.85;
+}
+
+.pd-winbtn {
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  padding: 0;
+  text-align: center;
+  border: 1px solid #57434D;
+  border-radius: 0;
+  background: #231D25;
+  color: var(--pd-text);
+  cursor: pointer;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  flex: none;
+  transition: background 0.1s, border-color 0.1s;
+}
+
+.pd-winbtn:hover {
+  background: var(--pd-accent-strong);
+  border-color: var(--pd-gold);
+  color: var(--on-fill);
+}
+
+.pd-winbtn:active {
+  transform: translate(1px, 1px);
+}
+
+.pd-body-compact {
+  flex: 1;
+  min-height: 0;
+  margin: 0 4px 4px 4px;
+  padding: 7px 11px 8px;
+  box-sizing: border-box;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pd-hint {
+  margin-top: auto;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-well);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #44353D;
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #6B4D59;
+}

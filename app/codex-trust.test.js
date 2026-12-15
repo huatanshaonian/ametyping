@@ -67,9 +67,11 @@ test('prepareCodexTrust persists regular git repo root + subdir, skips ephemeral
     const res = codexTrust.prepareCodexTrust(sub, { codexHome, tmpDir: path.join(base, 'fake-tmp') });
     assert.equal(res.keys.length, 2);
     assert.equal(res.persisted.length, 2);
-    assert.equal(res.cliArgs.length, 4);
+    // every key goes into ONE inline table: `-c projects={'<a>'={trust_level='trusted'},'<b>'={...}}`
+    assert.equal(res.cliArgs.length, 2);
     assert.equal(res.cliArgs[0], '-c');
-    assert.match(res.cliArgs[1], /^projects\..+\.trust_level='trusted'$/);
+    assert.match(res.cliArgs[1], /^projects=\{.+\}$/);
+    for (const k of res.keys) assert.ok(res.cliArgs[1].includes(`${codexTrust.formatTomlKey(k)}={trust_level='trusted'}`), res.cliArgs[1]);
 
     const saved = fs.readFileSync(cfgFile, 'utf8');
     for (const k of res.keys) {
@@ -89,6 +91,8 @@ test('prepareCodexTrust persists regular git repo root + subdir, skips ephemeral
     const cmdArgs = codexTrust.buildCodexTrustArgs(['d:\\r&d\\proj', 'd:\\clean\\proj'], { cmdSafe: true });
     assert.equal(cmdArgs.length, 2);
     assert.ok(cmdArgs[1].includes('d:\\clean\\proj'));
+    assert.ok(!cmdArgs[1].includes('r&d'));
+    assert.deepEqual(codexTrust.buildCodexTrustArgs(['d:\\r&d\\proj'], { cmdSafe: true }), []);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -142,11 +146,11 @@ test('Windows remote-control launch and Linux buildTail include Codex trust -c a
     codex: true,
     model: 'gpt-6.2-sol',
     prompt: 'hi',
-    trustArgs: ['-c', "projects.'/work/repo'.trust_level='trusted'"],
+    trustArgs: ['-c', "projects={'/work/repo'={trust_level='trusted'}}"],
   });
   assert.equal(
     tail,
-    " -c check_for_update_on_startup=false '-c' 'projects.'\\''/work/repo'\\''.trust_level='\\''trusted'\\''' --model 'gpt-6.2-sol' 'hi'",
+    " -c check_for_update_on_startup=false '-c' 'projects={'\\''/work/repo'\\''={trust_level='\\''trusted'\\''}}' --model 'gpt-6.2-sol' 'hi'",
   );
 
   if (process.platform !== 'win32') return;
@@ -182,13 +186,56 @@ test('Windows remote-control launch and Linux buildTail include Codex trust -c a
       assert.ok(encIdx >= 0);
       const decoded = Buffer.from(launchedArgs[encIdx + 1], 'base64').toString('utf16le');
       assert.ok(decoded.includes('check_for_update_on_startup=false'), decoded);
-      assert.match(decoded, /projects\..+\.trust_level=''trusted''/, decoded);
+      assert.match(decoded, /projects=\{''.+''=\{trust_level=''trusted''\}\}/, decoded);
     } else {
       assert.ok(launchedArgs.includes('check_for_update_on_startup=false'));
-      assert.ok(launchedArgs.some((a) => /^projects\..+\.trust_level='trusted'$/.test(a)));
+      assert.ok(launchedArgs.some((a) => /^projects=\{.+=\{trust_level='trusted'\}\}$/.test(a)));
     }
   } finally {
     process.env.PATH = oldPath;
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+// codex-cli 0.177.1 splits `-c projects.'<path>'.trust_level=...` at every "." even inside the quotes, so a folder with
+// a dotted part (.ame-worktrees) died at startup: "unknown configuration field `projects.*.ame-worktrees\...'`"
+test('trust args never use the dotted projects.<path>.trust_level form (dotted folders crashed codex at startup)', () => {
+  for (const dir of ['d:\\ametyping\\.ame-worktrees\\pet-femme-soule', '/home/u/.claude/worktrees/x', 'd:\\my.proj\\v1.2']) {
+    const args = codexTrust.buildCodexTrustArgs([dir]);
+    assert.equal(args.length, 2);
+    assert.equal(args[0], '-c');
+    assert.match(args[1], /^projects=\{.+\}$/);
+    assert.ok(!/^projects\./.test(args[1]), args[1]);
+    assert.ok(!/\s/.test(args[1]), 'no spaces: it must stay one argument through PowerShell / cmd.exe');
+  }
+  // an apostrophe in the path falls back to a JSON-quoted TOML key
+  assert.equal(codexTrust.buildCodexTrustArgs(["/home/it's/.wt"])[1], 'projects={"/home/it\'s/.wt"={trust_level=\'trusted\'}}');
+});
+
+// the real CLI, if this computer has one: `codex features list` loads the config like a launch does, offline
+function nativeCodex() {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  if (process.platform !== 'win32') {
+    for (const d of dirs) { const f = path.join(d, 'codex'); if (fs.existsSync(f)) return f; }
+    return null;
+  }
+  for (const d of dirs) {
+    if (!fs.existsSync(path.join(d, 'codex.cmd'))) continue;
+    const vendor = path.join(d, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', 'codex-win32-x64', 'vendor');
+    try {
+      for (const t of fs.readdirSync(vendor)) { const f = path.join(vendor, t, 'bin', 'codex.exe'); if (fs.existsSync(f)) return f; }
+    } catch {}
+  }
+  return null;
+}
+test('the real codex CLI accepts the trust args for a folder under .ame-worktrees (and the old form is what failed)', { skip: !nativeCodex() }, () => {
+  const { spawnSync } = require('child_process');
+  const exe = nativeCodex();
+  const dir = process.platform === 'win32' ? 'd:\\ametyping\\.ame-worktrees\\pet-femme-soule' : '/home/u/.ame-worktrees/pet-femme-soule';
+  const run = (...a) => spawnSync(exe, ['-c', 'check_for_update_on_startup=false', ...a, 'features', 'list'], { encoding: 'utf8', timeout: 90000 });
+  const good = run(...codexTrust.buildCodexTrustArgs([dir, path.dirname(dir)]));
+  assert.equal(good.status, 0, (good.stderr || '') + (good.stdout || ''));
+  const old = run('-c', `projects.${codexTrust.formatTomlKey(dir)}.trust_level='trusted'`);
+  if (old.status === 0) return;   // a codex that accepts the dotted form again: nothing to prove here
+  assert.match((old.stderr || '') + (old.stdout || ''), /unknown configuration field/);
 });

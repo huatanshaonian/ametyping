@@ -75,13 +75,22 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
       const tag = crypto.randomBytes(3).toString('hex');
       const name = `opencode-${path.basename(cwd).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'dir'}-${tag}`;
       const first = String(prompt || '').trim();
-      const args = [...oc.args, ...(ocThread ? ['-s', ocThread] : [...(cleanMod && cleanMod.includes('/') ? ['-m', cleanMod] : []), ...(first ? ['--prompt', first] : [])])];
       const meshPrefix = mEnv ? `export ${Object.entries(mEnv).map(([k, v]) => `${k}=${q(v)}`).join(' ')}; ` : '';
-      const cmd = `${meshPrefix}exec ${q(oc.exe)}${args.map((a) => ' ' + q(a)).join('')}`;
-      newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {
-        if (err) return resolve({ ok: false, msg: '启动失败：' + String(stderr || err.message).trim().slice(0, 150) });
-        resolve({ ok: true, msg: ocThread ? `已在 tmux 会话「${name}」里接着这个 OpenCode 对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动 OpenCode（ssh 上去 tmux attach -t ${name} 可接手）` });
-      });
+      // The TUI has no --model flag (-m makes it print its usage and exit, so the tmux session vanishes at once). A
+      // chosen model goes in by creating the session first, with that model, through the background service, then
+      // opening it with -s (opencode.createSession); if that fails the TUI starts with its default model.
+      const start = (presetSid, modelNote) => {
+        const args = [...oc.args, ...(ocThread ? ['-s', ocThread] : [...(presetSid ? ['-s', presetSid] : []), ...(first ? ['--prompt', first] : [])])];
+        const cmd = `${meshPrefix}exec ${q(oc.exe)}${args.map((a) => ' ' + q(a)).join('')}`;
+        newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {
+          if (err) return resolve({ ok: false, msg: '启动失败：' + String(stderr || err.message).trim().slice(0, 150) });
+          resolve({ ok: true, msg: (ocThread ? `已在 tmux 会话「${name}」里接着这个 OpenCode 对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动 OpenCode（ssh 上去 tmux attach -t ${name} 可接手）`) + modelNote });
+        });
+      };
+      if (!ocThread && cleanMod.includes('/')) {
+        opencode.createSession({ cwd, model: cleanMod, env: { ...process.env, ...(env || {}) } })
+          .then((made) => start(made.ok ? made.id : '', made.ok ? '' : `（没能预设模型 ${cleanMod}：${made.msg}，用的是默认模型）`));
+      } else start('', '');
       return;
     }
     const codex = !!thread || (!resume && tool === 'codex');

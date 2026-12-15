@@ -280,9 +280,17 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     if (!st.isDirectory()) return { ok: false, msg: '这不是文件夹' };
     if (openMode) {
       // OpenCode's TUI in a new console window: -s <session> continues one, --prompt <text> starts with a message
-      const spec = opencode.launchSpec({ resume: ocThread, prompt });
+      // The TUI has no --model flag (passing -m makes it print its usage and exit: the window flashes and is gone). A
+      // chosen model goes in by creating the session first, with that model, through the background service, then
+      // opening it with -s (opencode.createSession). If that fails the TUI starts with its default model instead.
+      let presetSid = '';
+      let modelNote = '';
+      if (!ocThread && model && model.includes('/')) {
+        const made = await opencode.createSession({ cwd, model, env: process.env });
+        if (made.ok) presetSid = made.id; else modelNote = `（没能预设模型 ${model}：${made.msg}，用的是默认模型）`;
+      }
+      const spec = opencode.launchSpec({ resume: ocThread, session: presetSid, prompt });
       if (!spec) return { ok: false, msg: '找不到 opencode' };
-      if (!ocThread && model && model.includes('/')) spec.args = [...spec.args, '-m', model];
       let pid;
       if (mEnv) {
         const cmd = `${meshPsPrefix(mEnv)}& ${ps(spec.exe)}${spec.args.length ? ' ' + spec.args.map(ps).join(' ') : ''}`;
@@ -290,7 +298,8 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
       } else pid = await bridge.launch(spec.exe, spec.args, cwd);
       if (!pid) return { ok: false, msg: '启动失败' };
       if (ocThread) adoptOpenCode(resume, cwd).catch(() => {});
-      return { ok: true, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个 OpenCode 会话（第一次有动静后出现在列表里）' : '已在这台电脑上打开一个新的命令行窗口启动 OpenCode' };
+      else if (presetSid) adoptOpenCode(opencode.nsId(presetSid), cwd).catch(() => {});
+      return { ok: true, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个 OpenCode 会话（第一次有动静后出现在列表里）' : '已在这台电脑上打开一个新的命令行窗口启动 OpenCode' + modelNote };
     }
     const codex = !!thread || (!resume && tool === 'codex');
     const agy = !!agyThread || (!resume && tool === 'agy');
