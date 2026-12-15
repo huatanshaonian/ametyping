@@ -1,6 +1,6 @@
 // Desktop boot: connection, wallpaper, 11 core desktop icons (+ optional extra icons), 4-section cascading start menu,
 // network neighbourhood, sticky widgets, global #hash router, and the dashboard window.
-import { h, icon, prefs, swapLiveIcons } from './util.js';
+import { h, icon, prefs, swapLiveIcons, dashboardLabel } from './util.js';
 import * as net from './net.js';
 import * as wm from './wm.js';
 import * as taskbar from './taskbar.js';
@@ -49,7 +49,7 @@ function openMyComputer(targetMachine = current) {
 
 // 11 curated core desktop icons (IA 4-A)
 const buildCoreApps = () => [
-  { id: 'dashboard', label: '糖糖看板', icon: icon('dashboard'), open: openDashboard, hint: '实时会话监控、审批与回复' },
+  { id: 'dashboard', label: dashboardLabel(), icon: icon('dashboard'), open: openDashboard, hint: '实时会话监控、审批与回复' },
   { id: 'projects', label: '项目管理', icon: icon('projects'), open: () => projects.open(), hint: '跨机协同拓扑、目标契约与跨机目录结构树' },
   { id: 'infra', label: '设备与算力', icon: icon('network_three_pcs'), open: () => infra.open(), hint: '网络拓扑监控、Mini-Slurm 算力作业、Fleet 升级与设备令牌' },
   { id: 'magpie', label: 'AI 与额度', icon: icon('chip_ramdrive'), open: () => aiHub.open(), hint: 'Magpie 实时额度、全局模型池、Skill 与角色库、MCP 与客户端配置' },
@@ -89,51 +89,55 @@ async function logout() {
 }
 
 // 4-section cascading Start Menu (IA 4-A.B)
-taskbar.setMenu([
-  // Section 1: 高频工作台
-  { icon: icon('dashboard', true), label: '糖糖看板', action: openDashboard },
-  { icon: icon('projects'), label: '项目管理', action: () => projects.open() },
-  { icon: icon('catalog'), label: '文献', action: () => literature.open() },
-  { icon: icon('memory'), label: '记忆与存档', action: () => knowledge.open() },
-  { icon: icon('history'), label: '工作日报', action: () => reports.open() },
-  'sep',
-  // Section 2: 算力与 AI 底座
-  { icon: icon('chip_ramdrive'), label: 'AI 与额度', action: () => aiHub.open() },
-  { icon: icon('network_three_pcs'), label: '设备与算力', action: () => infra.open() },
-  { icon: icon('computer_explorer'), label: '我的电脑', action: () => openMyComputer() },
-  { icon: icon('network_normal_two_pcs'), label: '网上邻居', action: () => netpanel.toggle(true) },
-  'sep',
-  // Section 3: 日常与办公级联菜单
-  {
-    icon: icon('calendar'),
-    label: '日历与计划',
-    sub: [
-      { icon: icon('calendar'), label: '日历', action: () => calendar.open() },
-      { icon: icon('sched_task'), label: '重要计划', action: () => todo.open() },
-    ],
-  },
-  { icon: icon('outlook_express'), label: '邮件', action: () => mail.open() },
-  {
-    icon: icon('directory_open_cool'),
-    label: '办公与附件',
-    sub: [
-      { icon: icon('directory_open_cool'), label: 'Office 文档', action: () => officeApps.open('office', () => current) },
-      ...Object.entries(officeApps.APPS).map(([k, a]) => ({ icon: icon(k), label: a.label, action: () => officeApps.open(k, () => current), hint: a.hint })),
-      'sep',
-      { icon: icon('notepad'), label: '记事本', action: notepad.open },
-      { icon: icon('paint'), label: '画板', action: board.open },
-    ],
-  },
-  {
-    icon: icon('directory_control_panel'),
-    label: '控制面板',
-    action: () => control.open(),
-    sub: control.items().map((it) => ({ icon: icon(it.icon), label: it.label, action: () => control.open(it.id), hint: it.note })),
-  },
-  'sep',
-  // Section 4: 注销
-  { icon: icon('key_win'), label: '注销', action: logout },
-]);
+function syncStartMenu() {
+  taskbar.setMenu([
+    // Section 1: 高频工作台
+    { icon: icon('dashboard', true), label: dashboardLabel(), action: openDashboard },
+    { icon: icon('projects'), label: '项目管理', action: () => projects.open() },
+    { icon: icon('catalog'), label: '文献', action: () => literature.open() },
+    { icon: icon('memory'), label: '记忆与存档', action: () => knowledge.open() },
+    { icon: icon('history'), label: '工作日报', action: () => reports.open() },
+    'sep',
+    // Section 2: 算力与 AI 底座
+    { icon: icon('chip_ramdrive'), label: 'AI 与额度', action: () => aiHub.open() },
+    { icon: icon('network_three_pcs'), label: '设备与算力', action: () => infra.open() },
+    { icon: icon('computer_explorer'), label: '我的电脑', action: () => openMyComputer() },
+    { icon: icon('network_normal_two_pcs'), label: '网上邻居', action: () => netpanel.toggle(true) },
+    'sep',
+    // Section 3: 日常与办公级联菜单
+    {
+      icon: icon('calendar'),
+      label: '日历与计划',
+      sub: [
+        { icon: icon('calendar'), label: '日历', action: () => calendar.open() },
+        { icon: icon('sched_task'), label: '重要计划', action: () => todo.open() },
+      ],
+    },
+    { icon: icon('outlook_express'), label: '邮件', action: () => mail.open() },
+    {
+      icon: icon('directory_open_cool'),
+      label: '办公与附件',
+      sub: [
+        { icon: icon('directory_open_cool'), label: 'Office 文档', action: () => officeApps.open('office', () => current) },
+        ...Object.entries(officeApps.APPS).map(([k, a]) => ({ icon: icon(k), label: a.label, action: () => officeApps.open(k, () => current), hint: a.hint })),
+        'sep',
+        { icon: icon('notepad'), label: '记事本', action: notepad.open },
+        { icon: icon('paint'), label: '画板', action: board.open },
+      ],
+    },
+    {
+      icon: icon('directory_control_panel'),
+      label: '控制面板',
+      action: () => control.open(),
+      sub: control.items().map((it) => ({ icon: icon(it.icon), label: it.label, action: () => control.open(it.id), hint: it.note })),
+    },
+    'sep',
+    // Section 4: 注销
+    { icon: icon('key_win'), label: '注销', action: logout },
+  ]);
+}
+syncStartMenu();
+theme.onIconPackChange(syncStartMenu);
 
 function selectMachine(name) {
   current = name; prefs.set('machine', name);

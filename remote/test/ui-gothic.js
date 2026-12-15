@@ -83,8 +83,10 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     await evalJs("(() => { const s = document.querySelector('select[title=\"配色方案\"]'); s.value = 'gothic'; s.dispatchEvent(new Event('change')); })()"); await sleep(800);
     chk('gothic theme active', await evalJs("document.documentElement.dataset.theme === 'gothic'"), 0);
     chk('default gothic wall applied', await evalJs("JSON.parse(localStorage.getItem('ame.wall')) === 'gothic-bar'"), await evalJs("localStorage.getItem('ame.wall')"));
-    chk('gothic pixel icons loaded on desktop', await evalJs("[...document.querySelectorAll('#icons .dicon img')].every(i => i.getAttribute('src').startsWith('/icons-gothic/') && i.complete && i.naturalWidth === 32)"),
+    chk('gothic pixel icons loaded on desktop', await evalJs("[...document.querySelectorAll('#icons .dicon img')].every(i => i.getAttribute('src').startsWith('/icons-gothic/') && i.complete && i.naturalWidth >= 32)"),
       await evalJs("[...document.querySelectorAll('#icons .dicon img')].map(i => [i.getAttribute('src'), i.naturalWidth])"));
+    chk('dashboard renamed to 樊樊看板 in gothic theme', await evalJs("document.querySelector('#icons .dicon[data-id=\"dashboard\"] span').textContent === '樊樊看板' && document.querySelector('.win .title').textContent.includes('樊樊看板')"),
+      await evalJs("[document.querySelector('#icons .dicon[data-id=\"dashboard\"] span').textContent, document.querySelector('.win .title').textContent]"));
     await shot('gothic-01-settings.png');
 
     // 2. Reload -> verify pre-paint persistence + clean desktop + Dashboard

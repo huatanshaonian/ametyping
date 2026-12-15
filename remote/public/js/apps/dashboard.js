@@ -1,7 +1,8 @@
 // 糖糖看板 as a desktop window: every computer's sessions (newest first, the current computer on top), the chosen
 // session's conversation, its permission cards, navigation keys for the terminal's menus, and the reply box.
 // Where the machine allows it, replies / keys / decisions are carried out by the pet (or headless service) there.
-import { $, h, esc, hhmm, prefs, ctxLeft, CTX_LOW, aiMark, icon } from '../util.js';
+import { $, h, esc, hhmm, prefs, ctxLeft, CTX_LOW, aiMark, icon, dashboardLabel } from '../util.js';
+import * as theme from '../theme.js';
 import * as net from '../net.js';
 import * as mesh from '../mesh.js';
 import * as projects from './projects.js';
@@ -44,12 +45,17 @@ const ENTER_GRACE = 600;           // a card must have been on screen this long 
 const coarse = matchMedia('(pointer: coarse)').matches;      // phones: Enter is a newline, the button sends
 
 let app = null;                                              // the open instance
+let dashWin = null;
+
+theme.onIconPackChange(() => {
+  if (dashWin) dashWin.setTitle(dashboardLabel());
+});
 
 export function open(current) {
   if (app) { app.setCurrent(current); wm.open({ id: 'dashboard' }); return; }
   app = mount(current);
-  wm.open({ id: 'dashboard', title: '糖糖看板', icon: icon('dashboard', true), content: app.root, width: 900, height: 560,
-    onClose: () => { app.destroy(); app = null; } });
+  dashWin = wm.open({ id: 'dashboard', title: dashboardLabel(), icon: icon('dashboard', true), content: app.root, width: 900, height: 560,
+    onClose: () => { app.destroy(); app = null; dashWin = null; } });
 }
 export function setCurrent(current) { if (app) app.setCurrent(current); }
 // open the window on one session (from the daily report or a decision context link)

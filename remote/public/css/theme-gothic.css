@@ -85,13 +85,45 @@ html[data-theme="gothic"] ::-webkit-scrollbar-thumb:hover,
 html[data-theme="gothic"] .win .content::-webkit-scrollbar-thumb:hover { background: var(--g-orn); }
 html[data-theme="gothic"] ::-webkit-scrollbar-corner { background: var(--g-scroll-track); }
 
-/* ---------- 3. Desktop & icons ---------- */
-html[data-theme="gothic"] .dicon { border-radius: 0; border-style: solid; border-color: transparent; }
-html[data-theme="gothic"] .dicon:hover:not(.sel) {
-  background: rgba(24, 8, 18, .42);
-  border-color: rgba(226, 182, 104, .48);
+/* ---------- 3. Desktop & enlarged luminous gothic icons (48px icon, unchanged label font size) ---------- */
+html[data-theme="gothic"] #icons {
+  grid-template-rows: repeat(auto-fill, 94px);
+  grid-auto-columns: 92px;
+  gap: 8px 8px;
 }
-html[data-theme="gothic"] .dicon span,
+html[data-theme="gothic"] .dicon {
+  gap: 5px;
+  padding: 5px 2px;
+  border-radius: 0;
+  border: 1px solid transparent;
+}
+html[data-theme="gothic"] .dicon img {
+  width: 48px;
+  height: 48px;
+  image-rendering: auto;
+  filter: drop-shadow(0 3px 6px rgba(6, 2, 10, .86)) drop-shadow(0 0 3px rgba(242, 198, 130, .34));
+  transition: transform .14s ease, filter .14s ease;
+}
+html[data-theme="gothic"][data-icon-pack="win98"] .dicon img {
+  image-rendering: pixelated;
+  filter: drop-shadow(0 2px 5px rgba(6, 2, 10, .85)) drop-shadow(0 0 4px rgba(255, 224, 190, .42));
+}
+html[data-theme="gothic"] .dicon:hover:not(.sel) {
+  background: rgba(24, 8, 18, .48);
+  border-color: rgba(226, 182, 104, .58);
+}
+html[data-theme="gothic"] .dicon:hover:not(.sel) img {
+  transform: translateY(-2px);
+  filter: drop-shadow(0 5px 10px rgba(6, 2, 10, .90)) drop-shadow(0 0 8px rgba(244, 178, 212, .65));
+}
+html[data-theme="gothic"] .dicon span {
+  padding: 1px 5px;
+  background: rgba(16, 6, 15, .58);
+  border: 1px solid rgba(226, 182, 104, .18);
+  color: #fff6fb;
+  font-weight: 600;
+  text-shadow: 0 1px 2px #09030a;
+}
 html[data-theme="gothic"] #mark {
   color: #fff5fa;
   font-weight: 600;
@@ -101,8 +133,8 @@ html[data-theme="gothic"] .dicon.sel {
   background: rgba(156, 26, 92, .42);
   border: 1px solid var(--g-orn);
 }
-html[data-theme="gothic"] .dicon.sel span { background: var(--fill); color: var(--on-fill); text-shadow: none; }
-html[data-theme="gothic"] .dicon.sel img { filter: drop-shadow(0 0 2px rgba(226, 182, 104, .85)); }
+html[data-theme="gothic"] .dicon.sel span { background: var(--fill); border-color: var(--g-orn); color: var(--on-fill); text-shadow: none; }
+html[data-theme="gothic"] .dicon.sel img { filter: drop-shadow(0 0 7px rgba(245, 210, 138, .85)) drop-shadow(0 3px 6px rgba(6, 2, 10, .85)); }
 
 /* ---------- 4. Ornate gothic windows (delicate hairlines + 4-corner gold filigree + stained-glass header) ---------- */
 html[data-theme="gothic"] .win {
@@ -581,25 +613,44 @@ html[data-theme="gothic"][data-shade="velvet"] .win.inactive .titlebar { backgro
 }
 html[data-theme="gothic"] .clippy-sprite {
   content: url(/img/gothic_bunny.webp);
-  width: 82px;
-  height: 82px;
+  width: 84px;
+  height: 84px;
   object-fit: contain;
   image-rendering: auto;
-  filter: drop-shadow(0 4px 8px rgba(8, 2, 10, .65));
+  filter: drop-shadow(0 4px 8px rgba(8, 2, 10, .68)) drop-shadow(0 0 3px rgba(242, 182, 104, .24));
   animation: gothicBunnyFloat 3.6s ease-in-out infinite;
   transform-origin: center bottom;
   transition: filter .15s;
 }
 html[data-theme="gothic"] .clippy-char:hover .clippy-sprite {
-  filter: drop-shadow(0 0 8px rgba(242, 182, 104, .65)) drop-shadow(0 4px 8px rgba(8, 2, 10, .65));
-  animation: gothicBunnyHop 0.72s ease-in-out infinite;
+  content: url(/img/gothic_bunny_wave.webp);
+  filter: drop-shadow(0 0 9px rgba(242, 182, 104, .68)) drop-shadow(0 4px 8px rgba(8, 2, 10, .68));
+  animation: gothicBunnyHop 0.78s ease-in-out infinite;
+}
+html[data-theme="gothic"] .clippy-sprite[src*="wave"],
+html[data-theme="gothic"] .clippy-sprite[src*="greeting"],
+html[data-theme="gothic"] .clippy-sprite[src*="tap"],
+html[data-theme="gothic"] .clippy-sprite[src*="eyebrow"] {
+  content: url(/img/gothic_bunny_wave.webp);
+  animation: gothicBunnyHop 0.9s ease-in-out infinite;
 }
 html[data-theme="gothic"] .clippy-sprite[src*="searching"],
 html[data-theme="gothic"] .clippy-sprite[src*="thinking"],
 html[data-theme="gothic"] .clippy-sprite[src*="processing"],
-html[data-theme="gothic"] .clippy-sprite[src*="wave"],
-html[data-theme="gothic"] .clippy-sprite[src*="alert"] {
-  animation: gothicBunnyHop 0.85s ease-in-out infinite;
+html[data-theme="gothic"] .clippy-sprite[src*="writing"],
+html[data-theme="gothic"] .clippy-sprite[src*="scratch"] {
+  content: url(/img/gothic_bunny_think.webp);
+  animation: gothicBunnyFloat 1.4s ease-in-out infinite;
+}
+html[data-theme="gothic"] .clippy-sprite[src*="congratulate"],
+html[data-theme="gothic"] .clippy-sprite[src*="explain"] {
+  content: url(/img/gothic_bunny_happy.webp);
+  animation: gothicBunnyHop 0.82s ease-in-out infinite;
+}
+html[data-theme="gothic"] .clippy-sprite[src*="alert"],
+html[data-theme="gothic"] .clippy-sprite[src*="attention"] {
+  content: url(/img/gothic_bunny_alert.webp);
+  animation: gothicBunnyHop 0.65s ease-in-out infinite;
 }
 html[data-theme="gothic"] .clippy-balloon {
   border-radius: 0;
