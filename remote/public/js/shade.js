@@ -13,12 +13,16 @@ import { isNightAt, sunTimes, CITIES } from './sun.js';
 export const SHADES = {
   windose: [['', '浅色（原样）'], ['night', '深夜'], ['plum', '梅子']],
   win98: [['', '标准（白底）'], ['desert', '沙漠'], ['green', '豆沙绿']],
+  gothic: [['', '暗夜酒馆（默认）'], ['crimson', '绯红深渊（Level 4）'], ['parchment', '古羊皮卷（浅色）']],
 };
-const NIGHT_DEFAULT = { windose: 'night', win98: 'desert' };
+const NIGHT_DEFAULT = { windose: 'night', win98: 'desert', gothic: 'crimson' };
 export const AUTOS = [['off', '关闭'], ['sun', '按日出日落'], ['clock', '固定时间']];
 export const LIGHTS = [['off', '关闭'], ['on', '一直开'], ['night', '只在夜间']];
 
-const look = () => (prefs.get('theme', 'windose') === 'win98' ? 'win98' : 'windose');
+const look = () => {
+  const t = prefs.get('theme', 'windose');
+  return SHADES[t] ? t : 'windose';
+};
 const known = (l, v) => (SHADES[l].some((s) => s[0] === v) ? v : null);
 export const get = () => {
   const l = look(), day = prefs.get('shade.day', {}), night = prefs.get('shade.night', {});

@@ -11,6 +11,12 @@
   let propHover = '';
   const fx = window.PetParticlesAndMascot.createParticlesAndMascot();
   const audio = window.PetAudioEngine.createAudioEngine();
+  const bgm = window.PetBgmPlayer ? window.PetBgmPlayer.createBgmPlayer() : null;
+  if (bgm) {
+    bgm.onChange((st) => {
+      if (window.pet && window.pet.reportBgmState) window.pet.reportBgmState(st);
+    });
+  }
 
   let manifest = null;
   let packId = 'femme-soule';
@@ -108,6 +114,20 @@
       voice: cfg.petVoice !== false,
       mute: !!cfg.petMuted,
     });
+    if (bgm) {
+      bgm.configure({
+        packId: manifest ? packId : '',
+        manifest,
+        volume: typeof cfg.bgmVolume === 'number' ? cfg.bgmVolume : 0.35,
+        loopMode: cfg.bgmLoopMode || 'list',
+        trackId: cfg.bgmTrackId || '',
+      });
+      if (info && info.soundtrack && Array.isArray(info.soundtrack.tracks) && info.soundtrack.tracks.length) {
+        bgm.registerSource(info.soundtrack);
+        bgm.setSource(cfg.bgmSourceId || 'steam-ost');
+        if (cfg.bgmTrackId) bgm.configure({ trackId: cfg.bgmTrackId });
+      }
+    }
     syncCanvasSize();
   }
 
@@ -120,6 +140,9 @@
     const yamiMode = sm.isYamiActive(now, fakeHour);
     const cd = typeof cooldownMs === 'number' ? cooldownMs : (FAST_COOLDOWN[ev] ?? 900);
     const res = audio.playEvent(ev, { cooldownMs: cd, drunkTier: tier, yamiMode });
+    if (res && res.kind === 'voice' && bgm) {
+      bgm.duck(Math.max(1600, res.durationMs || 2400));
+    }
     if (res && syncVoice && res.zh) {
       sm.syncVoiceLine(res.zh, now, Math.max(3600, (res.durationMs || 0) + 900));
     }
@@ -254,10 +277,8 @@
       return true;
     }
     if (ph === 'gramophone') {
-      const nowMuted = audio.toggleMute();
-      cfg.petMuted = nowMuted;
-      if (window.pet && window.pet.setMuted) window.pet.setMuted(nowMuted);
-      if (!nowMuted) applyAudio('click');
+      if (window.pet && window.pet.toggleBgmPanel) window.pet.toggleBgmPanel();
+      applyAudio('click');
       return true;
     }
     if (ph === 'candle' || ph === 'candle_r') {
@@ -393,6 +414,10 @@
       lastPointer = { x: m.x / w, y: m.y / h, inWindow: inWin };
       if (!inWin) { fx.setMascotHover(false); hoverGlass = -1; propHover = ''; }
     });
+
+    if (window.pet.onBgmCmd && bgm) {
+      window.pet.onBgmCmd((msg) => bgm.handleCommand(msg));
+    }
 
     if (window.pet.onPetAction) {
       window.pet.onPetAction((act) => {
@@ -567,6 +592,7 @@
       const pointerNearGrip = lastPointer.inWindow && (visRightX - pxL >= -8) && (visRightX - pxL <= 36) && (h - pyL <= 36);
       const pr = props.draw(ctx, w, h, bm, visual, tSec, propHover, {
         muted: audio.isMuted(),
+        bgmPlaying: bgm ? bgm.isPlaying() : false,
         alwaysOnTop: cfg.alwaysOnTop !== false,
         barMode,
         reveal: revealSpec,

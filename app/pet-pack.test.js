@@ -411,3 +411,102 @@ test('audio-engine splits barSfx from AI notify sound and applies trimStartMs + 
   assert.equal(playedAudio.length, 1);
   assert.equal(playedAudio[0].currentTime, 3.28);
 });
+
+test('bgm-player handles game BGM playback, loop modes, voice ducking, and extensible sources', () => {
+  const { createBgmPlayer } = require('./pet/bgm-player');
+  const fakeAudios = [];
+  const player = createBgmPlayer({
+    createAudio: () => {
+      const listeners = {};
+      const a = {
+        src: '',
+        volume: 1,
+        muted: false,
+        loop: false,
+        currentTime: 0,
+        duration: 100,
+        paused: true,
+        addEventListener(ev, fn) { listeners[ev] = fn; },
+        play() { this.paused = false; return Promise.resolve(); },
+        pause() { this.paused = true; },
+        _emit(ev) { if (listeners[ev]) listeners[ev](); },
+      };
+      fakeAudios.push(a);
+      return a;
+    },
+  });
+
+  player.configure({
+    packId: 'femme-soule',
+    volume: 0.4,
+    loopMode: 'list',
+    manifest: {
+      bgmTracks: [
+        { id: 'bgm_bgm070', file: 'audio/bgm_bgm070.ogg', title: '万魔殿吧台 · 序夜', group: 'bar', durationMs: 104700 },
+        { id: 'bgm_bgm080', file: 'audio/bgm_bgm080.ogg', title: '万魔殿吧台 · 渐深', group: 'bar', durationMs: 104700 },
+      ],
+    },
+  });
+
+  assert.equal(player.isPlaying(), false);
+  assert.equal(player.getState().track.id, 'bgm_bgm070');
+
+  player.play();
+  assert.equal(player.isPlaying(), true);
+  assert.equal(fakeAudios[0].src, 'pet-pack://femme-soule/audio/bgm_bgm070.ogg');
+  assert.ok(Math.abs(fakeAudios[0].volume - 0.4) < 1e-6);
+
+  // Voice ducking lowers BGM volume smoothly
+  player.duck(1500);
+  assert.ok(fakeAudios[0].volume < 0.2);
+
+  // Auto-advance on track ended in list mode
+  fakeAudios[0]._emit('ended');
+  assert.equal(player.getState().track.id, 'bgm_bgm080');
+
+  // Prev restarts current track if >4s elapsed
+  fakeAudios[0].currentTime = 12;
+  player.prev();
+  assert.equal(fakeAudios[0].currentTime, 0);
+  assert.equal(player.getState().track.id, 'bgm_bgm080');
+
+  // Extensible provider registration (future local/Navidrome source)
+  player.registerSource({
+    id: 'local-folder',
+    label: '本地唱片',
+    tracks: [{ id: 'loc_1', title: 'Test FLAC', group: 'bar', url: 'file:///music/a.flac', durationMs: 60000 }],
+  });
+  assert.equal(player.setSource('local-folder'), true);
+  assert.equal(player.getState().sourceId, 'local-folder');
+  assert.equal(player.getState().track.id, 'loc_1');
+  assert.equal(player.cycleSource(), true);
+  assert.equal(player.getState().sourceId, 'game-bgm');
+  player.destroy();
+});
+
+test('pack-loader loads official soundtrack folder preferring FLAC and blocks traversal', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ost-test-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'flac'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'mp3'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'flac', "001_DEMON'S_SHOT.flac"), 'fake');
+    fs.writeFileSync(path.join(tmp, 'flac', '008_VELVET_WAKE.flac'), 'fake');
+    fs.writeFileSync(path.join(tmp, 'mp3', "001_DEMON'S_SHOT.mp3"), 'fake');
+
+    const ost = packLoader.loadSoundtrack(tmp);
+    assert.ok(ost);
+    assert.equal(ost.id, 'steam-ost');
+    assert.equal(ost.format, 'FLAC');
+    assert.equal(ost.tracks.length, 2);
+    assert.ok(ost.tracks[0].title.includes("DEMON'S SHOT"));
+    assert.equal(ost.tracks[1].group, 'bar');
+    assert.ok(ost.tracks[0].url.startsWith('pet-pack://__ost__/flac/'));
+
+    // Safe resolution & traversal blocking
+    assert.ok(packLoader.resolveSoundtrackFile(tmp, "flac/001_DEMON'S_SHOT.flac"));
+    assert.equal(packLoader.resolveSoundtrackFile(tmp, '../secret.flac'), null);
+    assert.equal(packLoader.resolveSoundtrackFile(tmp, 'flac/notes.txt'), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

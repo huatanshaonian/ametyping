@@ -96,7 +96,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.zip': 'application/zip' };
 // the desktop's own files (after login): one level under these folders, plain names only; and the blank documents
 // 新建 in Word / Excel / PowerPoint starts from (public/tpl)
-const STATIC = /^\/(?:(css|js|js\/apps|icons|img|wall|vendor|sounds)\/[A-Za-z0-9][A-Za-z0-9._-]*\.(js|css|png|webp|jpg|svg|wav|mp3)|tpl\/blank\.(docx|xlsx|pptx)|downloads\/(opencode-magpie\.json|opencode-magpie-usage\.(zip|json)))$/;
+const STATIC = /^\/(?:(css|js|js\/apps|icons|icons-gothic|img|wall|vendor|sounds)\/[A-Za-z0-9][A-Za-z0-9._-]*\.(js|css|png|webp|jpg|svg|wav|mp3)|tpl\/blank\.(docx|xlsx|pptx)|downloads\/(opencode-magpie\.json|opencode-magpie-usage\.(zip|json)))$/;
 
 // Behind the proxy, the client IP is the LAST X-Forwarded-For entry -- the one the proxy itself appended.
 // Anything to its left came from the client and could be forged to dodge the per-IP lockout.
@@ -586,7 +586,7 @@ const server = http.createServer(async (req, res) => {
   if (office && /^\/api\/office(\/|$)/.test(p) && await office.handle(req, res, url, ip, json, send)) return;
   if (!office && req.method === 'GET' && p === '/api/office') return json(res, 200, { on: false });   // (not set up: no 编辑)
   if (req.method === 'GET' && p === '/manifest.webmanifest') return serveFile(req, res, 'manifest.webmanifest', 'no-cache');
-  if (req.method === 'GET' && STATIC.test(p)) return serveFile(req, res, p.slice(1), /^\/(icons|img|wall|sounds)\//.test(p) ? 'max-age=86400' : 'no-cache');
+  if (req.method === 'GET' && STATIC.test(p)) return serveFile(req, res, p.slice(1), /^\/(icons|icons-gothic|img|wall|sounds)\//.test(p) ? 'max-age=86400' : 'no-cache');
   if (serveVendor(req, res, p, send)) return;                                   // pdf.js (its modules, character maps, fonts)
   if (req.method === 'GET' && p.startsWith('/asset/')) return serveAsset(res, p.slice('/asset/'.length));
   if (req.method === 'GET' && p === '/api/sessions') return json(res, 200, { data: snapshot() });

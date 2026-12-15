@@ -23,6 +23,7 @@ const { update } = require('./update');
 const { createPanelAndGestures } = require('./main-gestures');
 const { createSessionRuntime } = require('./main-sessions');
 const { createDemoRunner } = require('./main-demo');
+const { createBgmWindow } = require('./bgm-window');
 const packLoader = require('./pet/pack-loader');
 
 // Must register custom scheme before app is ready for streaming <video> Range support.
@@ -50,6 +51,7 @@ const settings = {
   panelMode: 'popup', remoteControl: false,
   dashboardUrl: 'https://win98.huatan.org',
   petSound: true, petBarSfx: true, petVoice: true, petMuted: false, personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
+  bgmVolume: 0.35, bgmLoopMode: 'list', bgmTrackId: '', bgmSourceId: '', soundtrackDir: packLoader.DEFAULT_SOUNDTRACK_DIR,
   quotaBubble: true, shade: '',
 };
 try { Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8').replace(/^\uFEFF/, ''))); } catch {}
@@ -100,12 +102,16 @@ const cfg = () => ({
   barMode: settings.barMode || 'full',
   aspect: ASPECTS[settings.aspect] ? settings.aspect : '16:9',
   drunk: settings.drunk || 0,
+  bgmVolume: typeof settings.bgmVolume === 'number' ? settings.bgmVolume : 0.35,
+  bgmLoopMode: settings.bgmLoopMode || 'list',
+  bgmTrackId: settings.bgmTrackId || '',
+  bgmSourceId: settings.bgmSourceId || '',
   canvasW: artW(),
   canvasH: artH(),
 });
 
 let runtime = null;
-let morning = null, mailNotice = null, quotaNotice = null;
+let morning = null, mailNotice = null, quotaNotice = null, bgmWindow = null;
 
 const ui = createPanelAndGestures({
   app,
@@ -165,6 +171,19 @@ quotaNotice = createQuotaNotice({
   dashboardUrl: () => settings.dashboardUrl,
   openExternal: (u) => shell.openExternal(u),
 });
+bgmWindow = createBgmWindow({
+  screen,
+  ipcMain,
+  getPetWin: () => win,
+  settings,
+  save,
+  onPetMuteToggle: () => {
+    settings.petMuted = !settings.petMuted;
+    save();
+    buildMenu();
+    if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+  },
+});
 
 const touchOn = () => !!settings.touchMode && !settings.clickThrough;
 function applyClickThrough() {
@@ -186,7 +205,8 @@ ipcMain.handle('pet-pack-info', (_e, requestedPackId) => {
   const pid = typeof requestedPackId === 'string' && requestedPackId ? requestedPackId : settings.packId;
   const manifest = packLoader.loadPackManifest(pid);
   if (pid === settings.packId) activeManifest = manifest;
-  return { packId: pid, manifest, available: packLoader.listPacks() };
+  const soundtrack = packLoader.loadSoundtrack(settings.soundtrackDir || packLoader.DEFAULT_SOUNDTRACK_DIR);
+  return { packId: pid, manifest, soundtrack, available: packLoader.listPacks() };
 });
 
 ipcMain.on('pet-drunk', (e, v) => {
@@ -205,6 +225,7 @@ ipcMain.on('pet-mute', (e, v) => {
     settings.petMuted = next;
     save();
     buildMenu();
+    if (bgmWindow) bgmWindow.pushToPanel();
   }
 });
 
@@ -223,6 +244,7 @@ function applyAlwaysOnTop(bringFront = false) {
     bw.setAlwaysOnTop(on, on ? 'screen-saver' : 'normal', on ? 1 : 0);
     if (bw.isVisible()) bw.moveTop();
   }
+  if (bgmWindow) bgmWindow.applyZOrder();
 }
 
 function bringPetToFront() {
@@ -235,6 +257,7 @@ function bringPetToFront() {
     if (settings.alwaysOnTop !== false) bw.setAlwaysOnTop(true, 'screen-saver', 1);
     bw.moveTop();
   }
+  if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
 }
 
 ipcMain.on('pet-always-on-top', (e, v) => {
@@ -410,12 +433,13 @@ function buildMenuTemplate() {
         label: l, type: 'radio', checked: settings.panelMode === v, click: () => ui.setPanelMode(v),
       })),
     },
+    { label: '🎵 留声机 · 酒吧原声音乐', click: () => { if (bgmWindow) bgmWindow.toggle(); } },
     {
       label: '提醒与音效',
       submenu: [
         {
-          label: '全部静音（也可点吧台留声机切换）', type: 'checkbox', checked: !!settings.petMuted,
-          click: (m) => { settings.petMuted = m.checked; save(); buildMenu(); if (win) win.webContents.send('config', cfg()); },
+          label: '全部静音（桌宠语音与互动音效）', type: 'checkbox', checked: !!settings.petMuted,
+          click: (m) => { settings.petMuted = m.checked; save(); buildMenu(); if (bgmWindow) bgmWindow.pushToPanel(); if (win) win.webContents.send('config', cfg()); },
         },
         {
           label: '吧台互动音效（摇铃、硬币、倒酒、抽牌）', type: 'checkbox', checked: settings.petBarSfx !== false,
@@ -597,7 +621,7 @@ const runDemo = createDemoRunner({
 if (!process.env.AME_DEMO && !app.requestSingleInstanceLock()) app.quit();
 
 app.whenReady().then(() => {
-  packLoader.registerProtocol(protocol, net);
+  packLoader.registerProtocol(protocol, net, packLoader.defaultPacksDir(), () => settings.soundtrackDir || packLoader.DEFAULT_SOUNDTRACK_DIR);
   createWindow();
   const bubbleWin = ui.createBubble();
 
@@ -623,6 +647,7 @@ app.whenReady().then(() => {
         bw.setAlwaysOnTop(true, 'screen-saver', 1);
         bw.moveTop();
       }
+      if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
     }
   }, 6000);
 

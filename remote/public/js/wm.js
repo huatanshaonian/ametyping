@@ -1,7 +1,7 @@
 // Window manager for the desktop: the game's window frame, drag by the title bar, resize from the corner,
 // minimize / maximize / close, focus order. Windows live in #windows (the area left of the network panel and
 // above the taskbar). On narrow screens every window is maximized. Ported from amedesktop's launcher.
-import { $, h, narrow, zoom } from './util.js';
+import { $, h, narrow, zoom, remapIconUrl } from './util.js';
 
 const layer = $('#windows');
 const ICONS_W = 108;                     // new windows open right of the desktop icon column
@@ -12,7 +12,7 @@ const listeners = new Set();
 export function onChange(fn) { listeners.add(fn); fn(list()); }
 function changed() { const l = list(); for (const fn of listeners) fn(l); }
 export function list() {
-  return [...wins.values()].map((w) => ({ id: w.id, title: w.title, icon: w.icon, minimized: w.minimized, active: w.id === activeId && !w.minimized }));
+  return [...wins.values()].map((w) => ({ id: w.id, title: w.title, icon: remapIconUrl(w.icon, true), minimized: w.minimized, active: w.id === activeId && !w.minimized }));
 }
 export const has = (id) => wins.has(id);
 export const get = (id) => wins.get(id);

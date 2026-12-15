@@ -69,7 +69,7 @@ html[data-theme="win98"] .mach.sel .mn { color: #fff; }
 html[data-theme="win98"] #taskbar { background: #c0c0c0; border-top: 0; box-shadow: inset 0 1px #dfdfdf, inset 0 2px #fff; padding-top: 2px; }
 html[data-theme="win98"] #startbtn { margin: 4px 3px; padding: 0 6px 0 4px; color: #000; background: #c0c0c0; border: 0; box-shadow: var(--raised); }
 html[data-theme="win98"] #startbtn.on, html[data-theme="win98"] #startbtn:active { background: #c0c0c0; box-shadow: var(--pressed); }
-html[data-theme="win98"] #startbtn img { content: url(/icons/windows-16.png); height: 16px; }
+html[data-theme="win98"]:not([data-icon-pack="gothic"]) #startbtn img { content: url(/icons/windows-16.png); height: 16px; }
 html[data-theme="win98"] .tb-sep { width: 0; background: none; margin: 6px 2px; border-left: 1px solid #808080; border-right: 1px solid #fff; }
 html[data-theme="win98"] .dockbtn { border: 0; background: #c0c0c0; color: #000; font-weight: normal; box-shadow: var(--raised); }
 html[data-theme="win98"] .dockbtn.active { background: var(--dither); box-shadow: var(--pressed); font-weight: bold; }

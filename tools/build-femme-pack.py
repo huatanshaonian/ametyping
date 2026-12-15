@@ -416,6 +416,71 @@ def copy_items_and_icons(artbook_dir: Path, out_items: Path, out_icons: Path) ->
     return items_manifest, icons_manifest
 
 
+BGM_CATALOG: list[tuple[str, str, str]] = [
+    # Bar ambience (default front of list for desktop companionship)
+    ("bgm_bgm070", "万魔殿吧台 · 序夜", "bar"),
+    ("bgm_bgm080", "万魔殿吧台 · 渐深", "bar"),
+    ("bgm_bgm090", "万魔殿吧台 · 微醺", "bar"),
+    ("bgm_bgm100", "万魔殿吧台 · 暗面", "bar"),
+    ("bgm_bgm140", "万魔殿吧台 · 终幕", "bar"),
+    ("bgm_bgm120", "吧台闲谈 · 轻语", "bar"),
+    ("bgm_bgm010", "主标题 · 酒鬼女神的酒诡", "story"),
+    # Battle drinking phases (Level 1-5 x sober/tipsy/drunk)
+    ("bgm_bgm020-1", "第一夜对酌 · 清醒", "battle"),
+    ("bgm_bgm020-2", "第一夜对酌 · 微醺", "battle"),
+    ("bgm_bgm020-4", "第一夜对酌 · 沉醉", "battle"),
+    ("bgm_bgm030-1", "第二夜对酌 · 清醒", "battle"),
+    ("bgm_bgm030-2", "第二夜对酌 · 微醺", "battle"),
+    ("bgm_bgm030-4", "第二夜对酌 · 沉醉", "battle"),
+    ("bgm_bgm040-1", "第三夜对酌 · 清醒", "battle"),
+    ("bgm_bgm040-2", "第三夜对酌 · 微醺", "battle"),
+    ("bgm_bgm040-4", "第三夜对酌 · 沉醉", "battle"),
+    ("bgm_bgm050-1", "第四夜对酌 · 清醒", "battle"),
+    ("bgm_bgm050-2", "第四夜对酌 · 微醺", "battle"),
+    ("bgm_bgm050-4", "第四夜对酌 · 沉醉", "battle"),
+    ("bgm_bgm060_1", "第五夜对酌 · 清醒", "battle"),
+    ("bgm_bgm060_2", "第五夜对酌 · 微醺", "battle"),
+    ("bgm_bgm060_4", "第五夜对酌 · 沉醉", "battle"),
+    # Story, gallery & endings
+    ("bgm_bgm110", "画廊与梵的房间", "story"),
+    ("bgm_bgm130", "胜负落定 · 凯旋", "story"),
+    ("bgm_bgm150_2", "醉意失足 · 余波", "story"),
+    ("bgm_bgm160", "幽廊秘闻", "story"),
+    ("bgm_bgm170", "终局挑战", "story"),
+    ("bgm_bgm180", "夜谈 · 秘密", "story"),
+    ("bgm_bgm190", "深渊前夜", "story"),
+    ("bgm_bgm200", "终幕余韵", "story"),
+    ("bgm_bgm210", "真结局 · 尾声", "story"),
+]
+
+
+def build_bgm_tracks(audio: dict[str, Any]) -> list[dict[str, Any]]:
+    tracks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for aid, title, group in BGM_CATALOG:
+        e = audio.get(aid)
+        if not e or e.get("kind") != "bgm":
+            continue
+        seen.add(aid)
+        tracks.append({
+            "id": aid,
+            "file": e["file"],
+            "title": title,
+            "group": group,
+            "durationMs": e.get("durationMs", 0),
+        })
+    for aid, e in sorted(audio.items()):
+        if e.get("kind") == "bgm" and aid not in seen:
+            tracks.append({
+                "id": aid,
+                "file": e["file"],
+                "title": aid.replace("bgm_", "").upper(),
+                "group": "story",
+                "durationMs": e.get("durationMs", 0),
+            })
+    return tracks
+
+
 def build_bindings(anims: dict[str, Any], audio: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     def has_a(*ids: str) -> list[str]:
         return [i for i in ids if i in anims]
@@ -569,14 +634,14 @@ def main() -> int:
             for path, uid in reader.files.items():
                 if not path.endswith(".ubulk"):
                     continue
-                for folder, kind in (("/Audio/SE/", "se"), ("/Audio/ME/", "me"), ("/Audio/Voice/", "voice")):
+                for folder, kind in (("/Audio/SE/", "se"), ("/Audio/ME/", "me"), ("/Audio/Voice/", "voice"), ("/Audio/BGM/", "bgm")):
                     if folder in path:
                         uasset_path = path[:-6] + ".uasset"
                         if uasset_path in reader.files:
                             pairs.append((kind, path.split(folder, 1)[1][:-6], reader.files[uasset_path], uid))
                         break
             pairs.sort()
-            print(f"[audio] Found {len(pairs)} SE/ME/Voice UEBA assets; decoding with {args.workers} workers...")
+            print(f"[audio] Found {len(pairs)} SE/ME/Voice/BGM UEBA assets; decoding with {args.workers} workers...")
             jobs = [(decode_one_audio, reader, k, s, ua, ub, out_audio, vgmstream, ffmpeg, ffprobe, args.force) for k, s, ua, ub in pairs]
             results = _run_parallel(args.workers, jobs, "audio", 100)
             audio_manifest = dict(sorted((r for r in results if r), key=lambda kv: kv[0]))
@@ -596,6 +661,7 @@ def main() -> int:
 
     # 5. manifest.json
     bindings, audio_bindings = build_bindings(anims_manifest, audio_manifest)
+    bgm_tracks = build_bgm_tracks(audio_manifest)
     manifest = {
         "schemaVersion": 2,
         "id": "femme-soule",
@@ -610,6 +676,7 @@ def main() -> int:
         "theme": THEME,
         "anims": anims_manifest,
         "audio": audio_manifest,
+        "bgmTracks": bgm_tracks,
         "items": items_manifest,
         "icons": icons_manifest,
         "bindings": bindings,

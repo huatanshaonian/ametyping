@@ -1,14 +1,35 @@
 // Appearance, picked in 显示属性 and remembered per browser (js/theme-boot.js applies both before the first paint):
-//   colour scheme  Windose（粉, default) or Windows 标准 (css/theme-win98.css); each has shades of its own (js/shade.js)
+//   colour scheme  Windose（粉, default), Windows 标准 (css/theme-win98.css), or 万魔殿（哥特） (css/theme-gothic.css)
+//   icon pack      跟随配色方案 (auto), 哥特像素 (gothic), or Win98 经典 (win98)
 //   size           five steps of zoom over the whole page; 小 is the original size, 中 the default (小 on phones)
-import { h, prefs } from './util.js';
+import { h, prefs, swapLiveIcons } from './util.js';
 import * as shade from './shade.js';
 
-export const THEMES = [['windose', 'Windose（粉）'], ['win98', 'Windows 标准']];
+export const THEMES = [
+  ['windose', 'Windose（粉）'],
+  ['win98', 'Windows 标准'],
+  ['gothic', '万魔殿（哥特）'],
+];
+export const ICON_PACKS = [
+  ['auto', '跟随配色方案'],
+  ['gothic', '哥特像素'],
+  ['win98', 'Win98 经典'],
+];
 // the wallpaper that goes with each scheme, used when switching while the other scheme's default is on
-const WALL = { windose: 'pc', win98: 'teal' };
+const WALL = { windose: 'pc', win98: 'teal', gothic: 'gothic-bar' };
+
+const iconListeners = new Set();
+export function onIconPackChange(fn) {
+  iconListeners.add(fn);
+  return () => iconListeners.delete(fn);
+}
+function notifyIcons() {
+  swapLiveIcons();
+  for (const fn of iconListeners) { try { fn(); } catch {} }
+}
 
 export const current = () => prefs.get('theme', 'windose');
+export const currentIconPack = () => prefs.get('iconPack', 'auto');
 
 export function set(theme, onWall) {
   const prev = current();
@@ -16,8 +37,18 @@ export function set(theme, onWall) {
   if (theme === 'windose') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
   shade.apply();                               // each look has its own shades (js/shade.js)
+  notifyIcons();
   const wall = prefs.get('wall', 'pc');
-  if (wall === WALL[prev] || (theme === 'win98' && wall === 'plain')) { prefs.set('wall', WALL[theme]); onWall && onWall(); }
+  if (wall === WALL[prev] || (theme === 'win98' && wall === 'plain') || (theme === 'gothic' && (wall === 'plain' || wall === 'teal'))) {
+    prefs.set('wall', WALL[theme]);
+    onWall && onWall();
+  }
+}
+
+export function setIconPack(pack) {
+  const v = ICON_PACKS.some((x) => x[0] === pack) ? pack : 'auto';
+  prefs.set('iconPack', v);
+  notifyIcons();
 }
 
 // the <select> for the settings window; onWall runs when the wallpaper changed along with the scheme
@@ -25,6 +56,13 @@ export function picker(onWall) {
   const sel = h('select', { class: 'field', title: '配色方案' },
     ...THEMES.map(([v, l]) => h('option', { value: v, text: l, selected: current() === v })));
   sel.addEventListener('change', () => set(sel.value, onWall));
+  return sel;
+}
+
+export function iconPackPicker() {
+  const sel = h('select', { class: 'field', title: '图标风格（哥特像素或经典 Win98）' },
+    ...ICON_PACKS.map(([v, l]) => h('option', { value: v, text: l, selected: currentIconPack() === v })));
+  sel.addEventListener('change', () => setIconPack(sel.value));
   return sel;
 }
 

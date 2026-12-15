@@ -121,3 +121,29 @@ html[data-theme="win98"][data-shade="green"] {
 html[data-theme="win98"][data-shade="desert"] {
   --ok-bg: #dce6c4; --warn-bg: #f2dcac; --bad-bg: #f0d0c4; --info-bg: #d4dcec; --idle-bg: #dccfb0; --hl-bg: #f7f0c6; --amber-bg: #f2e2b4; --line-soft: #c8b896;
 }
+
+/* ---------- 万魔殿（哥特）: matte low-saturation status families for dark & parchment shades ---------- */
+html[data-theme="gothic"] {
+  --ok-fg: #88c09e;   --ok-bg: #1b2c24;   --ok-line: #4c8768;   --ok-solid: #2c6148;
+  --warn-fg: #ddb272; --warn-bg: #30251a; --warn-line: #a98b60; --warn-solid: #8c6635;
+  --bad-fg: #da7b8d;  --bad-bg: #321a22;  --bad-line: #9d485c;  --bad-solid: #853147;
+  --info-fg: #8bb6cf; --info-bg: #1a2732; --info-line: #54829e; --info-solid: #325d78;
+  --idle-fg: #a39a9e; --idle-bg: #221e25; --idle-line: #584b55; --idle-solid: #473c46;
+  --hl-fg: #ebd08c;   --hl-bg: #332a1a;   --hl-line: #a98b60;
+  --amber-fg: #e2b878; --amber-bg: #312519; --amber-line: #a6773c;
+  --ok: var(--ok-line); --ok-text: var(--ok-fg); --warn: var(--warn-fg); --bad: var(--bad-fg); --off: var(--idle-line);
+  --viz-1: #c79aa8; --viz-2: #8bb6cf; --viz-3: #d294a6; --viz-4: #ddb272; --viz-5: #88c09e; --viz-6: #a39a9e;
+  --term-bg: #0c0a0e; --term-fg: #e6dfd5; --link: #d6b685; --accent: #c79aa8;
+  --bg-desk: #141215; --line-soft: rgba(230, 223, 213, .09);
+}
+html[data-theme="gothic"][data-shade="parchment"] {
+  --ok-fg: #265f44;   --ok-bg: #dcebe2;   --ok-line: #3e8564;   --ok-solid: #2b6b4c;
+  --warn-fg: #7c4d14; --warn-bg: #f3e6ce; --warn-line: #a67432; --warn-solid: #8b5a1c;
+  --bad-fg: #8b2842;  --bad-bg: #f2dce2;  --bad-line: #a64059;  --bad-solid: #8b2842;
+  --info-fg: #245573; --info-bg: #dce8f0; --info-line: #447a99; --info-solid: #285d7c;
+  --idle-fg: #5e5356; --idle-bg: #e7ddd1; --idle-line: #9a8b84; --idle-solid: #6b5e61;
+  --hl-fg: #66490c;   --hl-bg: #f5eccd;   --hl-line: #a98b60;
+  --amber-fg: #754612; --amber-bg: #f2e4cc; --amber-line: #a6702e;
+  --term-bg: #1c161d; --term-fg: #ede4d8; --link: #73394d; --accent: #73394d;
+  --bg-desk: #e5d8c6; --line-soft: rgba(68, 46, 52, .14);
+}

@@ -213,5 +213,59 @@
     ctx.restore();
   }
 
-  root.PetBarDecor = { TAROT_CARDS, drawCandle, drawCardDeck, drawConfuseWave };
+  // Vintage gramophone acoustic animation: antique-gold drifting notes when BGM plays,
+  // or a subtle mute badge when pet audio is muted & BGM is paused.
+  function drawGramophoneState(ctx, r, muted, tSec, bgmPlaying) {
+    if (!r) return;
+    ctx.save();
+    if (bgmPlaying) {
+      // Soft antique-gold brass horn resonance glow
+      const hx = r.x + r.w * 0.34;
+      const hy = r.y + r.h * 0.25;
+      const pulse = 0.72 + 0.28 * Math.sin(tSec * 3.8);
+      const glow = ctx.createRadialGradient(hx, hy, 2, hx, hy, r.w * 0.42);
+      glow.addColorStop(0, `rgba(218, 178, 108, ${(0.24 * pulse).toFixed(3)})`);
+      glow.addColorStop(1, 'rgba(218, 178, 108, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(hx, hy, r.w * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Three staggered antique-gold notes rising from the brass horn
+      const glyphs = ['♪', '♫', '♪'];
+      ctx.fillStyle = '#DFC08A';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < 3; i++) {
+        const phase = (tSec * 0.42 + i * 0.333) % 1;
+        const sway = Math.sin(phase * Math.PI * 2 + i * 1.9) * (r.w * 0.08);
+        const nx = r.x + r.w * (0.28 + phase * 0.24) + sway;
+        const ny = r.y + r.h * (0.24 - phase * 0.30);
+        const sz = Math.round(10 + (i % 2) * 2.5);
+        ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.78;
+        ctx.font = `${sz}px Georgia, serif`;
+        ctx.fillText(glyphs[i], nx, ny);
+      }
+    } else if (muted) {
+      const bx = r.x + r.w * 0.72;
+      const by = r.y + r.h * 0.28;
+      const rad = Math.max(7, r.w * 0.14);
+      ctx.fillStyle = 'rgba(18, 8, 14, 0.82)';
+      ctx.strokeStyle = 'rgba(206, 126, 170, 0.75)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(bx, by, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#F5EAF0';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(bx - rad * 0.45, by - rad * 0.45);
+      ctx.lineTo(bx + rad * 0.45, by + rad * 0.45);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  root.PetBarDecor = { TAROT_CARDS, drawCandle, drawCardDeck, drawConfuseWave, drawGramophoneState };
 })(window);

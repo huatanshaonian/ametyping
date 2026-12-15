@@ -148,6 +148,8 @@ def classify_audio(kind: str, stem: str) -> str:
     s = stem.upper()
     if kind == "me":
         return "victory"
+    if kind == "bgm":
+        return "bgm"
     if kind == "se":
         if any(k in s for k in ("DOORBELL", "TRICK_BELL", "MADNESSBELL")):
             return "bell"
@@ -250,7 +252,7 @@ def decode_one_audio(
         info = ffprobe_json(ffprobe, out_ogg)
         dur_ms = int(round(float(info["format"].get("duration", 0)) * 1000))
         trim_ms = 0
-        if kind != "se":
+        if kind not in ("se", "bgm"):
             lead_ms = measure_leading_silence_ms(ffmpeg, out_ogg, -46.0)
             if lead_ms >= 180.0 and lead_ms < dur_ms - 120.0:
                 trim_ms = int(round(max(0.0, lead_ms - 60.0)))
@@ -288,6 +290,9 @@ def decode_one_audio(
                 cut_sec = max(0.0, (lead_ms - 12.0) / 1000.0)
                 cmd += ["-ss", f"{cut_sec:.4f}"]
                 af.append("afade=t=in:d=0.005")
+        elif kind == "bgm":
+            # Preserve exact seamless loop boundaries for game BGM tracks.
+            pass
         else:
             # Keep raw voice/ME bytes untouched (preserves TTS training corpus),
             # but record trimStartMs in manifest when cutscene silence >= 180ms.
@@ -297,7 +302,8 @@ def decode_one_audio(
         cmd += ["-i", str(wp)]
         if af:
             cmd += ["-af", ",".join(af)]
-        cmd += ["-c:a", "libvorbis", "-q:a", "4", str(op)]
+        q = "5" if kind == "bgm" else "4"
+        cmd += ["-c:a", "libvorbis", "-q:a", q, str(op)]
         subprocess.run(cmd, check=True)
         shutil.move(str(op), str(out_ogg))
 

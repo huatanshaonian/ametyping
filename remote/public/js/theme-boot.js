@@ -3,6 +3,9 @@
 try {
   const t = JSON.parse(localStorage.getItem('ame.theme'));
   if (t && t !== 'windose') document.documentElement.dataset.theme = t;
+  const ip = JSON.parse(localStorage.getItem('ame.iconPack')) || 'auto';
+  const eff = ip === 'gothic' || (ip === 'auto' && t === 'gothic') ? 'gothic' : 'win98';
+  document.documentElement.dataset.iconPack = eff;
 } catch {}
 // the shade and the night light as they were last in force (js/shade.js looks again once the page runs)
 try {

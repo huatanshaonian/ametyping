@@ -22,6 +22,12 @@ const BUILTIN = [
   { id: 'tate', name: 'たて（@eight_illust）', url: '/wall/tate_eight_illust.png', color: '#3a262a',
     sides: ['#d3a1a1 8%,#865e66 25%,#915355 42%,#5b2323 58%,#3a262a 75%,#877d7d 92%',
       '#a25051 8%,#808f7f 25%,#6f9075 42%,#657264 58%,#3e383b 75%,#733a3a 92%'] },
+  { id: 'gothic-bar', name: '万魔殿 · 彩绘酒馆', url: '/wall/gothic_bar.webp', color: '#141016', pos: 'center center' },
+  { id: 'gothic-sketch', name: '万魔殿 · 黑白手稿', url: '/wall/gothic_sketch.webp', color: '#1a171c', pos: 'center center' },
+  { id: 'gothic-glass', name: '酒馆红窗 · 梵', url: '/wall/gothic_glass.webp', color: '#1a0e16', pos: 'center center' },
+  { id: 'gothic-soul', name: '幽蓝魂火 · 梵', url: '/wall/gothic_soul.webp', color: '#140c16', pos: 'center center' },
+  { id: 'gothic-profile', name: '暮光侧影 · 梵', url: '/wall/gothic_profile.webp', color: '#1d1218', pos: 'center center' },
+  { id: 'gothic-plain', name: '暗夜炭黑', url: null, color: '#141215' },
   { id: 'plain', name: '纯色', url: null, color: '#f7e1fb' },
   { id: 'teal', name: 'Windows 青色', url: null, color: '#008080' },
 ];
@@ -63,7 +69,11 @@ async function loadCustom() {
 }
 
 function catalog() {
-  const out = BUILTIN.slice();
+  const isGothic = theme.current() === 'gothic';
+  const base = isGothic
+    ? [...BUILTIN.filter((w) => w.id.startsWith('gothic-')), ...BUILTIN.filter((w) => !w.id.startsWith('gothic-'))]
+    : BUILTIN.slice();
+  const out = base;
   if (customUrl) out.push({ id: 'custom', name: '我的图片', url: customUrl, color: '#222' });
   for (const s of server) out.push({ id: 'srv:' + s.name, name: s.name.replace(/^(\d{4})(\d{2})(\d{2})-.*/, '网络 $2-$3'), url: s.url, color: '#241640', server: s.name });
   return out;
@@ -149,6 +159,7 @@ export function settingsPanel() {
   const shades = shadePanel();
   const look = theme.picker(() => { apply(); render(); });
   look.addEventListener('change', () => shades.render());
+  const iconPick = theme.iconPackPicker();
   const extraBar = h('div', { class: 'wallbar', style: 'border-top:0;border-bottom:1px dotted var(--edge)' },
     h('span', { text: '桌面额外显示图标：' }),
     ...EXTRA_ICONS.map(([id, label]) => {
@@ -164,6 +175,7 @@ export function settingsPanel() {
   const content = h('div', {},
     h('div', { class: 'wallbar', style: 'border-top:0;border-bottom:1px dotted var(--edge)' },
       h('span', { text: '配色方案：' }), look,
+      h('span', { text: '图标风格：' }), iconPick,
       h('span', { text: '界面大小：' }), theme.scalePicker(), h('span', { text: '显示方式：' }), mode,
       h('span', { style: 'font-size:12px;opacity:.65', text: '填充：铺满不留边（裁掉多余部分）；适应：完整显示' })),
     shades.root,

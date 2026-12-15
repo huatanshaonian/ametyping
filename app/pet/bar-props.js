@@ -550,45 +550,11 @@
       ctx.restore();
     }
 
-    // Subtle acoustic wave / mute indicator on the gramophone
-    function drawGramophoneState(ctx, r, muted, tSec) {
-      if (!r) return;
-      ctx.save();
-      if (muted) {
-        const bx = r.x + r.w * 0.72;
-        const by = r.y + r.h * 0.28;
-        const rad = Math.max(7, r.w * 0.14);
-        ctx.fillStyle = 'rgba(18, 8, 14, 0.82)';
-        ctx.strokeStyle = 'rgba(206, 126, 170, 0.75)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(bx, by, rad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        // Diagonal mute slash
-        ctx.strokeStyle = '#F5EAF0';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.moveTo(bx - rad * 0.45, by - rad * 0.45);
-        ctx.lineTo(bx + rad * 0.45, by + rad * 0.45);
-        ctx.stroke();
-      } else {
-        // Gentle floating musical shimmer near horn mouth when unmuted
-        const phase = (tSec * 0.65) % 1;
-        const nx = r.x + r.w * (0.28 + phase * 0.14);
-        const ny = r.y + r.h * (0.22 - phase * 0.16);
-        ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.55;
-        ctx.fillStyle = '#E8C58E';
-        ctx.font = '11px Georgia, serif';
-        ctx.fillText('♪', nx, ny);
-      }
-      ctx.restore();
-    }
-
     function draw(ctx, w, h, m, visual, tSec, hover, opts = {}) {
       rects = {};
       const tNow = performance.now();
       const muted = !!opts.muted;
+      const bgmPlaying = !!opts.bgmPlaying;
       const alwaysOnTop = opts.alwaysOnTop !== false;
       const pointerNearGrip = !!opts.pointerNearGrip;
       const fullMode = opts.barMode === 'full';
@@ -624,10 +590,10 @@
             rects.gramophone = stand(ctx, gim, cx - h * 0.48, m.backY + h * 0.04, gH, {
               alignRight: true,
               hover: hover === 'gramophone',
-              filter: muted ? 'saturate(0.25) brightness(0.68)' : '',
+              filter: bgmPlaying ? 'brightness(1.06) saturate(1.08)' : (muted ? 'saturate(0.32) brightness(0.72)' : ''),
               reflect: false,
             });
-            drawGramophoneState(ctx, rects.gramophone, muted, tSec);
+            if (dMod && dMod.drawGramophoneState) dMod.drawGramophoneState(ctx, rects.gramophone, muted, tSec, bgmPlaying);
           }
 
           const rose = stage().props && stage().props.rose_dome;

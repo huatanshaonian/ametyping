@@ -87,7 +87,67 @@ export function codeBlock(title, text, btnText = '复制') {
   } });
   return h('div', { class: 'ocg-code' }, h('div', { class: 'ocg-code-head' }, h('b', { text: title }), copy, status), pre);
 }
-export const icon = (name, small) => `/icons/${name}${small ? '-16' : ''}.png`;
+const GOTHIC_ICONS = new Set([
+  'dashboard', 'start', 'projects', 'network_three_pcs', 'chip_ramdrive',
+  'catalog', 'memory', 'history', 'calendar', 'outlook_express',
+  'computer_explorer', 'directory_control_panel', 'sched_task', 'directory_open_cool',
+  'notepad', 'paint', 'network_normal_two_pcs', 'key_win', 'computer_2',
+  'loudspeaker_rays', 'loudspeaker_muted', 'msg_information', 'word', 'excel', 'ppt',
+]);
+
+const GOTHIC_ICON_ALIAS = {
+  display_properties: 'paint',
+  mixer_sound: 'loudspeaker_rays',
+  key_world: 'key_win',
+};
+
+export function effectiveIconPack() {
+  const pref = prefs.get('iconPack', 'auto');
+  if (pref === 'gothic' || pref === 'win98') return pref;
+  return prefs.get('theme', 'windose') === 'gothic' ? 'gothic' : 'win98';
+}
+
+export const icon = (name, small) => {
+  const mapped = GOTHIC_ICON_ALIAS[name] || name;
+  const gothic = effectiveIconPack() === 'gothic' && GOTHIC_ICONS.has(mapped);
+  if (name === 'dashboard') return gothic ? `/icons-gothic/dashboard${small ? '-16' : ''}.png` : '/asset/icon256.png';
+  if (name === 'start') return gothic ? '/icons-gothic/start-16.png' : '/img/start_logo.png';
+  return gothic ? `/icons-gothic/${mapped}${small ? '-16' : ''}.png` : `/icons/${name}${small ? '-16' : ''}.png`;
+};
+
+export function remapIconUrl(raw, smallHint = false) {
+  if (!raw || typeof raw !== 'string') return raw;
+  const isGothic = effectiveIconPack() === 'gothic';
+  if (raw === '/asset/icon256.png' || raw === '/icons-gothic/dashboard.png' || raw === '/icons-gothic/dashboard-16.png') {
+    const small = smallHint || raw.endsWith('-16.png');
+    return icon('dashboard', small);
+  }
+  if (raw === '/img/start_logo.png' || raw === '/icons-gothic/start-16.png') {
+    return icon('start', true);
+  }
+  const m = /^\/(icons|icons-gothic)\/([a-z0-9_]+?)(-16)?\.png$/i.exec(raw);
+  if (m) {
+    const orig = m[2];
+    const mapped = GOTHIC_ICON_ALIAS[orig] || orig;
+    if (isGothic && GOTHIC_ICONS.has(mapped)) return `/icons-gothic/${mapped}${m[3] || ''}.png`;
+    if (!isGothic && m[1] === 'icons-gothic') return `/icons/${orig}${m[3] || ''}.png`;
+  }
+  return raw;
+}
+
+export function swapLiveIcons() {
+  const eff = effectiveIconPack();
+  document.documentElement.dataset.iconPack = eff;
+  for (const img of document.querySelectorAll('img')) {
+    const raw = img.getAttribute('src') || '';
+    const smallHint = !!img.closest('.titlebar, .dockbtn, #startmenu');
+    const next = remapIconUrl(raw, smallHint);
+    if (next && next !== raw) img.setAttribute('src', next);
+  }
+  const band = document.querySelector('#startmenu .band span');
+  if (band) band.textContent = prefs.get('theme', 'windose') === 'gothic' ? 'PANDEMONIUM' : 'Windose 98';
+}
+
 export const narrow = () => matchMedia('(max-width: 700px)').matches;
 // the page zoom set by the size setting (js/theme.js): pointer movements are in screen pixels, layout in page pixels
 export const zoom = () => parseFloat(document.documentElement.style.zoom) || 1;

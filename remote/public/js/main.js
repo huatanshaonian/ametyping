@@ -1,12 +1,13 @@
 // Desktop boot: connection, wallpaper, 11 core desktop icons (+ optional extra icons), 4-section cascading start menu,
 // network neighbourhood, sticky widgets, global #hash router, and the dashboard window.
-import { h, icon, prefs } from './util.js';
+import { h, icon, prefs, swapLiveIcons } from './util.js';
 import * as net from './net.js';
 import * as wm from './wm.js';
 import * as taskbar from './taskbar.js';
 import * as desktop from './desktop.js';
 import * as netpanel from './netpanel.js';
 import * as wallpaper from './wallpaper.js';
+import * as theme from './theme.js';
 import * as dashboard from './apps/dashboard.js';
 import * as explorer from './apps/explorer.js';
 import * as projects from './apps/projects.js';
@@ -47,8 +48,8 @@ function openMyComputer(targetMachine = current) {
 }
 
 // 11 curated core desktop icons (IA 4-A)
-const CORE_APPS = [
-  { id: 'dashboard', label: '糖糖看板', icon: '/asset/icon256.png', open: openDashboard, hint: '实时会话监控、审批与回复' },
+const buildCoreApps = () => [
+  { id: 'dashboard', label: '糖糖看板', icon: icon('dashboard'), open: openDashboard, hint: '实时会话监控、审批与回复' },
   { id: 'projects', label: '项目管理', icon: icon('projects'), open: () => projects.open(), hint: '跨机协同拓扑、目标契约与跨机目录结构树' },
   { id: 'infra', label: '设备与算力', icon: icon('network_three_pcs'), open: () => infra.open(), hint: '网络拓扑监控、Mini-Slurm 算力作业、Fleet 升级与设备令牌' },
   { id: 'magpie', label: 'AI 与额度', icon: icon('chip_ramdrive'), open: () => aiHub.open(), hint: 'Magpie 实时额度、全局模型池、Skill 与角色库、MCP 与客户端配置' },
@@ -61,23 +62,25 @@ const CORE_APPS = [
   { id: 'control', label: '控制面板', icon: icon('directory_control_panel'), open: () => control.open(), hint: '显示属性、声音、通知、Google 账户、邮箱与文献推送设置' },
 ];
 
-const EXTRA_APP_DEFS = {
+const buildExtraAppDefs = () => ({
   todo: { id: 'todo', label: '重要计划', icon: icon('sched_task'), open: () => todo.open(), hint: '计划分类，每个计划下面一条条具体条目' },
   office: { id: 'office', label: 'Office 文档', icon: icon('directory_open_cool'), open: () => officeApps.open('office', () => current), hint: '新建或打开 Word / Excel / PowerPoint 在线文档' },
   notepad: { id: 'notepad', label: '记事本', icon: icon('notepad'), open: notepad.open, hint: '存在群晖上的笔记' },
   board: { id: 'board', label: '画板', icon: icon('paint'), open: board.open, hint: '手写、画图（支持笔的压感），交给 AI 誊清成整齐的页面' },
-};
+});
 
 function syncDesktopIcons() {
   const extra = wallpaper.getExtraIcons();
-  const list = [...CORE_APPS];
+  const extras = buildExtraAppDefs();
+  const list = [...buildCoreApps()];
   for (const [key] of wallpaper.EXTRA_ICONS) {
-    if (extra[key] && EXTRA_APP_DEFS[key]) list.push(EXTRA_APP_DEFS[key]);
+    if (extra[key] && extras[key]) list.push(extras[key]);
   }
   desktop.setIcons(list);
 }
 syncDesktopIcons();
 wallpaper.onExtraIconsChange(syncDesktopIcons);
+theme.onIconPackChange(syncDesktopIcons);
 
 // 注销: the shut-down sound first (at most a few seconds), then log out
 async function logout() {
@@ -88,7 +91,7 @@ async function logout() {
 // 4-section cascading Start Menu (IA 4-A.B)
 taskbar.setMenu([
   // Section 1: 高频工作台
-  { icon: '/asset/icon256.png', label: '糖糖看板', action: openDashboard },
+  { icon: icon('dashboard', true), label: '糖糖看板', action: openDashboard },
   { icon: icon('projects'), label: '项目管理', action: () => projects.open() },
   { icon: icon('catalog'), label: '文献', action: () => literature.open() },
   { icon: icon('memory'), label: '记忆与存档', action: () => knowledge.open() },
@@ -171,6 +174,7 @@ initDesktopClippy();
 wm.onChange((list) => backnav.level('windows', list.filter((w) => !w.minimized).length));
 backnav.step(() => { const l = wm.list().filter((w) => !w.minimized); const w = l.find((x) => x.active) || l[l.length - 1]; if (!w) return false; wm.minimize(w.id); return true; }, 0);
 shade.start();                                   // 色调 / 夜灯: in force now, looked at again as the day goes
+swapLiveIcons();
 net.connect();
 openDashboard();
 // Global #hash deep-link router + Service Worker push notification routing
