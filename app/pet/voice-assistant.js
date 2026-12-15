@@ -100,11 +100,31 @@
       }
     }
 
+    const THINKING_LINES = [
+      '🍸 正在偷喝一口味美思顺便想一想…',
+      '🐇 正在悄悄问吧台下的小兔子…',
+      '🕯️ 正在借着烛火翻小本本…',
+      '🔮 正在摇晃魂火占卜答案…',
+      '🃏 正在抽一张塔罗牌看看怎么说…',
+      '🍷 正在抿着苦艾酒整理思绪…',
+      '✨ 正在把你的话酿成微醺回音…',
+      '🔔 正在摇铃问后台的小兔子…',
+    ];
+    let lastThinkingIdx = -1;
+    function pickThinkingLine() {
+      let idx = Math.floor(Math.random() * THINKING_LINES.length);
+      if (idx === lastThinkingIdx && THINKING_LINES.length > 1) {
+        idx = (idx + 1) % THINKING_LINES.length;
+      }
+      lastThinkingIdx = idx;
+      return THINKING_LINES[idx];
+    }
+
     async function submitAudioBlob(blob, mimeType) {
       const myGen = ++reqGen;
       phase = 'thinking';
       const now = Date.now();
-      sm.showBubble('🐇 正在转交给 Clippy 思考…', now, 60000);
+      sm.showBubble(pickThinkingLine(), now, 60000);
       try {
         const audioBase64 = await blobToBase64(blob);
         if (myGen !== reqGen) return;
