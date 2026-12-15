@@ -89,12 +89,13 @@
     if (target === loadingPackId) return;
     loadingPackId = target;
     packId = target;
+    let packInfo = null;
     if (packId === 'builtin' || !window.pet || !window.pet.getPackInfo) {
       manifest = null;
     } else {
       try {
-        const res = await window.pet.getPackInfo(packId);
-        manifest = res && res.manifest ? res.manifest : null;
+        packInfo = await window.pet.getPackInfo(packId);
+        manifest = packInfo && packInfo.manifest ? packInfo.manifest : null;
       } catch {
         manifest = null;
       }
@@ -122,8 +123,8 @@
         loopMode: cfg.bgmLoopMode || 'list',
         trackId: cfg.bgmTrackId || '',
       });
-      if (info && info.soundtrack && Array.isArray(info.soundtrack.tracks) && info.soundtrack.tracks.length) {
-        bgm.registerSource(info.soundtrack);
+      if (packInfo && packInfo.soundtrack && Array.isArray(packInfo.soundtrack.tracks) && packInfo.soundtrack.tracks.length) {
+        bgm.registerSource(packInfo.soundtrack);
         bgm.setSource(cfg.bgmSourceId || 'steam-ost');
         if (cfg.bgmTrackId) bgm.configure({ trackId: cfg.bgmTrackId });
       }

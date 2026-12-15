@@ -39,7 +39,11 @@ const OST_CATALOG = {
   22: { group: 'story',  sub: '真结局尾声', durMs: 139800 },
 };
 
+const DEFAULT_D_PACKS_DIR = 'D:\\ametyping-pet-packs';
+
 function defaultPacksDir(homeDir) {
+  if (!homeDir && process.env.AME_PET_PACKS_DIR) return process.env.AME_PET_PACKS_DIR;
+  if (!homeDir && process.platform === 'win32' && fs.existsSync(DEFAULT_D_PACKS_DIR)) return DEFAULT_D_PACKS_DIR;
   return path.join(homeDir || os.homedir(), '.ametyping', 'pet-packs');
 }
 
