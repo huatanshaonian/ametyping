@@ -74,6 +74,7 @@ export const reviewNode = (projectId, nodeId, action = 'approve', note = '', clo
 // Standardized handoff to a fresh session (worker, or a Master — the server only accepts a Master handoff from the UI).
 export const handoffNode = (projectId, nodeId, d = {}) => post('review', { projectId, nodeId, action: 'handoff', ...d });
 export const flushInbox = (projectId, nodeId) => post('flush', { projectId, nodeId });
+export const cancelTimer = (projectId, timerId) => post('timer', { projectId, op: 'cancel', timerId });
 export const resumeNode = (projectId, nodeId = '') => post('resume', { projectId, nodeId });
 export const requestTransfer = (d) => post('transfer', d);
 export const confirmTransfer = (projectId, transferId, opts = {}) => post('transfer-confirm', { projectId, transferId, ...opts });

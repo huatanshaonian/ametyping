@@ -608,7 +608,7 @@ function createWatchdog({
         }
 
         // W1: 干完忘了汇报 (仅适用于非主控执行节点)
-        const hasInboxWork = node.inbox && node.inbox.some((m) => !m.needsManualWake);
+        const hasInboxWork = (node.inbox && node.inbox.some((m) => !m.needsManualWake)) || (proj.timers || []).some((t) => t && t.nodeId === node.id); // a timer = waiting on purpose
         if (node.role !== 'master' && isIdle && !hasInboxWork) {
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
@@ -682,7 +682,7 @@ function createWatchdog({
       }
 
       // W8: 全组停滞 (存在未完成任务，但全部未归档的非主控节点均处于 idle/waiting/ended)
-      const hasPendingTasks = Array.isArray(proj.tasks) && proj.tasks.some((t) => t && t.status !== 'done');
+      const hasPendingTasks = !(proj.timers || []).length && Array.isArray(proj.tasks) && proj.tasks.some((t) => t && t.status !== 'done'); // pending timer: waiting on a clock, not stalled
       const nonMasterNodes = [...(proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master'),
         ...activeFederationNodes(projects, proj)];
       let pt = projTrack.get(proj.id);

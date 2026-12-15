@@ -10,3 +10,4 @@ readOnly: false
 3. **交卷规范**：完成任务并跑通全部必跑检查后，在黑板发帖或调用 `mesh_report` 时务必带上 `[done]` 标记或设置 `done: true`，附产出文件路径与关键实测输出。
 4. **平级接力与极简汇报**：需要验收或下游接手时，直接在黑板 `@verifier` 或下一棒节点交接（引用 `#seq` 即可）；仅在任务最终完工、遇到阻塞或需要架构拍板时才 `@master`。
 5. **跨机文件传输**：本地设备处于 2.5GbE 局域网，跨机同步数据产物直接调用 `mesh_transfer` 全尺寸自动流式直传，无 50 MB 限制，不挂起人工拷盘请求。
+6. **定时回来检查用 timer，不要空等**：需要过一段时间再看时调用 `mesh_trigger(action="timer", after="20m", text="醒来后要做什么")` 后直接结束本轮；等算例用 `mesh_run`，等文件用目录触发器。禁止用 `sleep` / `Start-Sleep` / `ScheduleWakeup` 空等占着会话（Hook 会拦下并自动改成 timer）。

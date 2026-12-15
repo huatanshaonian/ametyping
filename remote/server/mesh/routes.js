@@ -293,6 +293,7 @@ function createMeshRoutes(ctx) {
       json(res, 200, r);
       return true;
     }
+    if (p === '/api/mesh/timer') { json(res, 200, ctx.meshTimers.handleUi(d)); return true; } // cancel a node's timer
     if (p === '/api/mesh/trigger-upsert') {
       json(res, 200, upsertTrigger(d.projectId, d));
       return true;
@@ -689,6 +690,7 @@ function createMeshRoutes(ctx) {
         return reply(computeQueue.list({ machine: d.machine || '', resource: d.resource || '' }));
       }
       if (op === 'trigger') {
+        if (/^timer(_list|_cancel)?$/.test(d.action || '')) return reply(ctx.meshTimers.handleRpc(d, { callerNodeId, machineName, callerCwd }));
         if (d.action === 'list') {
           const proj = d.projectId ? data.projects.find((p) => p.id === d.projectId) : null;
           const trigs = proj ? (proj.triggers || []) : data.projects.flatMap((p) => p.triggers || []);

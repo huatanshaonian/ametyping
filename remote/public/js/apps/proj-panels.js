@@ -25,6 +25,13 @@ export async function toggleProjectPause(proj, say = () => {}) {
   return r;
 }
 
+// 「14:05（还有 12 分钟）」：定时唤醒的到点时间
+function timerWhen(dueAt) {
+  const d = new Date(dueAt), left = Math.max(0, Math.round((dueAt - Date.now()) / 60e3));
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${hm}（${left >= 60 ? `还有 ${Math.floor(left / 60)} 小时 ${left % 60} 分钟` : left ? `还有 ${left} 分钟` : '即将'}）`;
+}
+
 // 节点详情卡片里的静态连线：每条出/入边一个小 × 用于断开
 function nodeEdgeRow(proj, n, { say }) {
   const nodes = proj.nodes || [];
@@ -99,6 +106,12 @@ export function renderNodeCard(proj, n, { say, openSendDialog }) {
         say(r.msg || (r.ok ? '已投递' : '投递失败'));
       } })
     ) : null,
+    ...(proj.timers || []).filter((t) => t && t.nodeId === n.id).map((t) => h('div', { class: 'pm-node-inbox' },
+      h('span', { title: `定时器 ${t.id}${t.source === 'hook' ? '（由纯 sleep 等待自动转换）' : ''}`, text: `⏰ ${timerWhen(t.dueAt)} 定时唤醒：${String(t.text || '').slice(0, 80)}${proj.paused ? '（项目已暂停，到点存入收件箱）' : ''}` }),
+      h('button', { class: 'btn xact', type: 'button', text: '取消定时', onclick: async () => {
+        const r = await mesh.cancelTimer(proj.id, t.id);
+        say((r && r.msg) || (r && r.ok ? '已取消定时唤醒' : '取消失败'));
+      } }))),
     nodeEdgeRow(proj, n, { say }),
     h('div', { class: 'pm-node-btns' },
       h('button', { class: 'btn go', type: 'button', text: '下发指令 / 改契约', onclick: () => openSendDialog(proj, n) }),

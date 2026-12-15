@@ -41,7 +41,7 @@ const NAS_EXCLUDE = ['remote/node_modules', 'remote/server/data', 'remote/server
 const HOOKS = ['hook-relay.js', 'permission-hook.js', 'master-guard-hook.js', 'codex-hook.js', 'install-codex-hooks.js',
   'agy-hook.js', 'install-agy-hooks.js', 'kiro-hook.js', 'install-kiro-hooks.js',
   'install-mesh-mcp.js', 'tools/ame-mesh.js', 'remote/mcp/client.js',
-  'remote/agent/hook-common.js', 'remote/agent/hook-installer-common.js', 'remote/agent/master-guard.js',
+  'remote/agent/hook-common.js', 'remote/agent/hook-installer-common.js', 'remote/agent/master-guard.js', 'remote/agent/wake-guard.js',
   'remote/agent/update-guard.js', 'install-opencode-plugin.js', 'opencode-plugin/package.json', 'opencode-plugin/protocol.js', 'opencode-plugin/index.js',
   'app/console-bridge.ps1'];
 

@@ -11,6 +11,7 @@ const { repairProject } = require('./mesh-repair');
 const { createRoleStore } = require('./mesh-roles');
 const { createModelRouter } = require('./mesh-model-router');
 const { createModelCatalog } = require('./mesh-model-catalog');
+const { createMeshTimers } = require('./mesh-timers');
 const { idGen, isSubPath, formatEnvelope } = require('./mesh/helpers');
 const { createMeshStores } = require('./mesh/stores');
 const { createMeshHpc } = require('./mesh/hpc');
@@ -206,6 +207,11 @@ function createMesh({
   const catalogTimer = setInterval(catalogTick, 30 * 60e3);
   if (catalogTimer.unref) catalogTimer.unref();
 
+  // Sanctioned "wake me in N minutes" (mesh_trigger action=timer, or a pure sleep converted by the wake-guard hook).
+  ctx.meshTimers = createMeshTimers(ctx);
+  const timerTimer = setInterval(() => { ctx.meshTimers.tick().catch((e) => console.error('定时唤醒失败：' + e.message)); }, 15000);
+  if (timerTimer.unref) timerTimer.unref();
+
   Object.assign(ctx, createMeshRoutes(ctx));
 
   return {
@@ -246,6 +252,7 @@ function createMesh({
     onLocalQuota: ctx.onLocalQuota,
     onModelCatalog: (machine, d) => ctx.modelCatalog.onAgentCatalog(machine, d),
     modelCatalog: ctx.modelCatalog,
+    meshTimers: ctx.meshTimers,
     listLocalQuotas: ctx.listLocalQuotas,
     onColabStatus: ctx.onColabStatus,
     onSugonStatus: ctx.onSugonStatus,

@@ -4,6 +4,7 @@
 const path = require('path');
 const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
+const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
 
 function mapHook(p, eventAt = Date.now()) {
   if (!p || typeof p.session_id !== 'string' || !p.session_id) return null;
@@ -97,6 +98,13 @@ function run() {
             decision: 'block',
             reason: guard.reason,
           });
+        }
+        // Mesh nodes: a pure timed sleep becomes an AmeMesh timer (if the hook budget runs out, deny with the manual way).
+        const wake = detectWake({ toolName: p.tool_name || '', toolInput: p.tool_input || {} });
+        if (wake) {
+          const out = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason }, decision: 'block', reason });
+          ctx.setGuardTimeout(3500, out(fallbackReason(wake)));
+          return ctx.finish(out(await takeOverWake(wake, { sessionId: p.session_id, cwd: p.cwd || '' }).catch(() => fallbackReason(wake))));
         }
       }
       const mapped = mapHook(p, ctx.eventAt);

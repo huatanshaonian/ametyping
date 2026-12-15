@@ -72,6 +72,11 @@ const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS '
   check('resume lifts the pause',p2.paused===false&&p2.watchdogPaused===false&&p2.status==='active');
   check('toolbar is back to ⏸ 暂停项目',await js(`return ${btnText}.includes('⏸ 暂停项目');`));
 
+  // Node card with timers: rendered by the real renderNodeCard (no agent in this fixture can register one over RPC).
+  await js(`const {renderNodeCard}=await import('/js/apps/proj-panels.js');const ps=(await (await fetch('/api/mesh/projects')).json()).projects;const p=ps.find(x=>x.id===${JSON.stringify(proj.id)});const w=p.nodes.find(n=>n.role==='worker');p.timers=[{id:'tmr_demo1',nodeId:w.id,dueAt:Date.now()+12*60e3,text:'回来看一下 MoM 远场单测的结果',source:'hook'},{id:'tmr_demo2',nodeId:w.id,dueAt:Date.now()+95*60e3,text:'检查 FEKO 扫频输出',source:'mesh'}];const box=document.createElement('div');box.id='timer-demo';box.style.cssText='position:fixed;left:380px;top:250px;width:560px;z-index:99999;background:var(--surface,#fff);padding:8px;border:2px solid #888';box.append(renderNodeCard(p,w,{say:()=>{},openSendDialog:()=>{}}));document.body.append(box);`);await sleep(300);
+  check('node card lists each timer with its due time and a cancel button',await js(`const b=document.getElementById('timer-demo');return b.textContent.includes('定时唤醒：回来看一下 MoM')&&b.textContent.includes('还有 1 小时')&&[...b.querySelectorAll('button')].filter(x=>x.textContent==='取消定时').length===2;`));
+  await shot('pause-07-node-timers.png');
+  await js(`document.getElementById('timer-demo').remove();`);
   await post('/api/mesh/project-status',{projectId:proj.id,status:'paused'});await sleep(400);
   await js(`document.documentElement.dataset.theme='win98';`);await openTab(proj.id,'events');
   await shot('pause-06-paused-events-win98.png');

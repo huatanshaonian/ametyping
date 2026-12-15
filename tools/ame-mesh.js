@@ -572,11 +572,15 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_trigger',
-    description: '管理项目的文件夹外部事件触发器（监听指定文件夹内新生成的仿真结果文件，文件写入稳定后自动唤醒节点处理；进程退出监听请使用 mesh_run 或 CLI watch-pid），以及由 Master 管理项目生命周期与看门狗（watchdog_pause/resume/status、project_complete 结项归档并自动生成复盘画像、project_reopen 重新打开）。',
+    description: '管理项目的文件夹外部事件触发器（监听指定文件夹内新生成的仿真结果文件，文件写入稳定后自动唤醒节点处理；进程退出监听请使用 mesh_run 或 CLI watch-pid）；定时唤醒（timer：过 after 时长后唤醒自己，Master 可用 toNodeId 指定节点；协同节点需要「过一段时间再回来看」时必须用它，不要用 sleep / Start-Sleep / ScheduleWakeup 空等——登记后直接结束本轮回复，项目被用户暂停时唤醒自动推迟；timer_list 列出、timer_cancel 取消）；以及由 Master 管理项目生命周期与看门狗（watchdog_pause/resume/status、project_complete 结项归档并自动生成复盘画像、project_reopen 重新打开）。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['add', 'list', 'remove', 'pause', 'resume', 'watchdog_pause', 'watchdog_resume', 'watchdog_status', 'project_complete', 'project_reopen'], description: '触发器、看门狗或项目生命周期操作（watchdog_pause/resume、project_complete/reopen 仅 Master 可调用）' },
+        action: { type: 'string', enum: ['add', 'list', 'remove', 'pause', 'resume', 'timer', 'timer_list', 'timer_cancel', 'watchdog_pause', 'watchdog_resume', 'watchdog_status', 'project_complete', 'project_reopen'], description: '触发器、定时唤醒、看门狗或项目生命周期操作（watchdog_pause/resume、project_complete/reopen 仅 Master 可调用）' },
+        after: { type: 'string', description: 'timer 时必填：多久后唤醒，如 "20m"、"1h30m"、"900s"（60 秒～7 天）' },
+        text: { type: 'string', description: 'timer 时填写：醒来后要做什么（会原样出现在唤醒消息里）' },
+        toNodeId: { type: 'string', description: 'timer 可选：要唤醒的节点（仅 Master 可指定他人，默认唤醒自己）' },
+        timerId: { type: 'string', description: 'timer_cancel 时必填：定时器 ID' },
         projectId: { type: 'string', description: '项目 ID（watchdog_* / project_* 可省略，自动按当前会话/目录解析）' },
         triggerId: { type: 'string', description: '触发器 ID（remove/pause/resume 时必填）' },
         reason: { type: 'string', description: '可选，暂停、恢复或重开的原因说明' },

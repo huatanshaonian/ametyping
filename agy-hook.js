@@ -8,6 +8,7 @@ const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
 const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
+const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
 
 const short = (s, n = 50) => cut(s, n, true);
 const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
@@ -295,6 +296,9 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
             { decision: 'deny', permissionDecision: 'deny', reason: guard.reason, message: guard.reason, permissionDecisionReason: guard.reason }
           );
         }
+        // Mesh nodes: a pure timed sleep becomes an AmeMesh timer; registering is async, so onPayload finishes it.
+        const wake = isSub ? null : detectWake({ toolName: name, toolInput: args });
+        if (wake) return { wake, session: base.session, cwd: base.cwd || '' };
       }
       const perm = buildPermissionPayload(base, ev, name, args);
       if (perm) {
@@ -398,6 +402,13 @@ function run() {
     onPayload: async (d, ctx) => {
       const mapped = handleEvent(d, argEvent, ctx.eventAt);
       if (!mapped) return ctx.finish();
+      if (mapped.wake) {
+        const out = (reason) => ({ decision: 'deny', permissionDecision: 'deny', reason, message: reason, permissionDecisionReason: reason });
+        ctx.setGuardTimeout(3500, out(fallbackReason(mapped.wake)));
+        const sid = String(mapped.session || '');
+        return ctx.finish(out(await takeOverWake(mapped.wake, { sessionId: sid.startsWith('agy:') ? sid : `agy:${sid}`, cwd: mapped.cwd })
+          .catch(() => fallbackReason(mapped.wake))));
+      }
       if (mapped.permission) {
         ctx.setGuardTimeout(ctx.permissionTimeoutMs);
         const res = await postLoopbackJson({
