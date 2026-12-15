@@ -275,11 +275,14 @@ export function panel(initialArg='memory'){
       if(!ok)tierPick.value=tier;
     });
     const suspectInfo=isSuspect?parseSuspect(m):{reason:'',fix:''};
+    const verifyAsk=m.enabled?h('input',{class:'field knowledge-verify-ask',maxlength:'1000',placeholder:'核实要点（可选，回车开始）',title:'留空按默认要点核实（模棱两可/疑似过时的表述）；填写后作为本次只读 Agent 的核查重点','aria-label':'核实要点'}):null;
     const verifyBtn=m.enabled?button('🔍 核实',async()=>{
-      verifyBtn.disabled=true;verifyBtn.textContent='核实中…';
+      if(verifyBtn.disabled)return;
+      const question=verifyAsk.value.trim();
+      verifyBtn.disabled=true;verifyAsk.disabled=true;verifyBtn.textContent='核实中…';
       try{
-        say(`正在对应目录启动只读 Agent 核实「${m.name}」（复用 AmeTeam fast-coder 模型池）…`);
-        const r=await net.post('/api/knowledge/verify',{id:m.id});
+        say(`正在对应目录启动只读 Agent 核实「${m.name}」${question?'（自定义要点）':''}（复用 AmeTeam fast-coder 模型池）…`);
+        const r=await net.post('/api/knowledge/verify',question?{id:m.id,question}:{id:m.id});
         if(dead)return;
         if(!r.ok)throw Error(r.msg||'核实失败');
         const it=r.item||{};
@@ -289,8 +292,9 @@ export function panel(initialArg='memory'){
         else if(it.changed){await load();say(`只读核实完成（${it.harness}/${it.model} @ ${it.machine}）：${it.summary||'已生成带证据修订提案'}，请在「对齐与智能整理」查看`);}
         else{say(`只读核实完成（${it.harness}/${it.model} @ ${it.machine}）：${it.summary||'与当前目录现状一致，无需修改'}`);}
       }catch(e){if(!dead)say(e.message||'只读核实失败',true);}
-      finally{if(!dead){verifyBtn.disabled=false;verifyBtn.textContent='🔍 核实';}}
+      finally{if(!dead){verifyBtn.disabled=false;verifyAsk.disabled=false;verifyBtn.textContent='🔍 核实';}}
     }):null;
+    verifyAsk?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();verifyBtn.click();}});
     const actions=h('div',{class:'capi-btns knowledge-card-actions'},
       ...(isSuspect?[
         button(suspectInfo.fix?'查看对比 / 应用修订':'核对并修订',()=>editor(m),'go'),
@@ -298,7 +302,6 @@ export function panel(initialArg='memory'){
       ]:[
         button('编辑',()=>editor(m))
       ]),
-      ...(verifyBtn?[verifyBtn]:[]),
       button(m.enabled?'停用':'启用',()=>post('save',{...m,enabled:!m.enabled})),
       button('修订历史',()=>showHistory(m)),
       tierPick);
@@ -332,7 +335,8 @@ export function panel(initialArg='memory'){
       suspectNote,
       bodyBox,
       toggleBtn,
-      actions);
+      actions,
+      verifyBtn?h('div',{class:'knowledge-verify-row'},verifyAsk,verifyBtn):null);
   }
 
   async function draw(){
