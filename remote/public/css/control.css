@@ -212,6 +212,9 @@
 .knowledge-history-fold { margin-top: 10px; }
 .knowledge-history-fold > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .knowledge-tier-pick { width: auto; min-width: 86px; padding: 1px 4px; font-size: var(--fs-meta); height: auto; }
+.knowledge-verify-row { display: flex; gap: 6px; align-items: stretch; margin: 2px 0 4px; }
+.knowledge-verify-ask { flex: 1 1 auto; min-width: 0; width: auto; padding: 1px 6px; font-size: var(--fs-meta); height: auto; }
+.knowledge-verify-row .btn { flex: none; }
 .knowledge-unflag-btn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); }
 @media (max-width: 780px) {
   .knowledge-kpis { grid-template-columns: repeat(2, 1fr); }

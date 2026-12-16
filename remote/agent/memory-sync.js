@@ -2,6 +2,7 @@
 'use strict';
 const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto');
 const {walk}=require('./native-archive');
+const {stripProvenance}=require('./memory-provenance');
 const {execFile}=require('child_process');
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 const git=(dir,args)=>new Promise(res=>execFile('git',['-C',dir,...args],{timeout:10000,windowsHide:true,maxBuffer:1024*1024},(e,out)=>res(e?null:String(out))));
@@ -119,7 +120,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     if(items.length)send({t:'memory-observe',items});
   }
   function render(items){
-    return items.map(x=>`## ${{global:'共享全局',machine:'本机',project:'项目'}[x.scope]||'记忆'} · ${x.name}${x.suspect===1?' [⚠️ 疑似过时]':''}\n\n${x.body.trim()}\n`).join('\n');
+    return items.map(x=>`## ${{global:'共享全局',machine:'本机',project:'项目'}[x.scope]||'记忆'} · ${x.name}${x.suspect===1?' [⚠️ 疑似过时]':''}\n\n${stripProvenance(x.body).trim()}\n`).join('\n');
   }
   const GLOBAL_ROUTING_AXIOM=[
     '## 共享全局 · MCP 路由速查表与实测压倒记忆公理',
@@ -208,7 +209,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         const exportDir=path.join(root,'exports',targetKey);
         const files=t.items.map(x=>{
           if(!/^[A-Za-z0-9-]{1,80}$/.test(x.id)||typeof x.body!=='string')throw Error('记忆条目无效');
-          const file=path.join(exportDir,x.id+'.md');atomic(file,'# '+x.name+(x.suspect===1?' [⚠️ 疑似过时]':'')+'\n\n'+x.body+'\n');return {file,item:x};
+          const file=path.join(exportDir,x.id+'.md');atomic(file,'# '+x.name+(x.suspect===1?' [⚠️ 疑似过时]':'')+'\n\n'+stripProvenance(x.body)+'\n');return {file,item:x};
         });
         const indexFile=path.join(exportDir,'INDEX.md');
         atomic(indexFile,'# NAS 统一记忆\n\n'+files.map(x=>'- '+x.item.name+(x.item.suspect===1?' [⚠️ 疑似过时]':'')+': '+x.file.replace(/\\/g,'/')).join('\n')+'\n');

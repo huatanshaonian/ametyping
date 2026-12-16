@@ -897,7 +897,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     if(activeVerifies.has(mid))return {ok:true,skipped:true,reason:'verifying',id:mid,name:row.name};
     activeVerifies.add(mid);
     try{
-      const v=await verifier.verifyMemory(row,{question,machine,cwd});
+      const v=await verifier.verifyMemory(row,{question:String(question||'').trim().slice(0,1000),machine,cwd});
       if(closed)return {ok:false,skipped:true,reason:'closed',id:mid};
       if(!v||!v.ok){
         return {ok:false,skipped:Boolean(v&&v.skipped),id:mid,name:row.name,code:v?.code||'failed',msg:v?.msg||'只读核实失败'};
