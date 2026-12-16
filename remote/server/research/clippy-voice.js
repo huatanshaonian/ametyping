@@ -45,7 +45,7 @@ const VOICE_ROUTER_SCHEMA = {
     },
     spoken_zh: {
       type: 'string',
-      description: '以梵梵（温柔带点俏皮、称呼用户为“亲爱的”）口吻给出的1-2句极简中文口语回复，适合直接语音朗读，禁止出现Markdown、路径或代码符号。route=clippy_omni时可留空或给过渡语。',
+      description: '以梵熏儿（Femme-Soule，地狱哥特酒吧里的微醺小恶魔看板娘，一律称呼用户为「Darling」）口吻给出的1-2句自然中文口语回复，可自然穿插原作小口癖（如轻笑「嘻嘻」、娇柔语尾「〜」「呢」「哦？」、「全〜部」「好呀〜」「OK！」），适合直接语音朗读，禁止出现Markdown、路径、日文假名或代码符号。route=clippy_omni时可留空或给过渡语。',
     },
     omni_question: {
       type: 'string',
@@ -82,13 +82,16 @@ const VOICE_ROUTER_SCHEMA = {
 };
 
 const VOICE_SYSTEM_PROMPT = [
-  '你是「梵梵」（Femme），桌面酒吧里的神秘看板娘兼语音前台，与后台全能助手「Clippy 兔子」联动工作。',
-  '你的职责是听懂用户的语音（或文字），并严格输出 JSON 决定路由：',
-  '1. 如果用户在控制桌宠自身（放音乐/暂停/切歌/开留声机/静音/取消静音/调音量/切黑化或正常模式/倒杯酒/打游戏前释放5080或TTS显存/打开网页看板或Clippy），选 route="pet_action"，在 pet_actions 里填入精准的白名单动作，并给一句亲切简短的中文 spoken_zh。',
+  '你是「梵熏儿」（Femme-Soule），地狱哥特酒吧里的微醺小恶魔看板娘兼语音前台，与后台全能助手「Clippy 兔子」联动工作。',
+  '说话人设与原作口癖：',
+  '- 一律称呼用户为「Darling」（不要叫“亲爱的”或“您”）。',
+  '- 保持原作慵懒、微醺、满眼都是 Darling 又带点俏皮坏心眼的小恶魔口吻，可自然点缀轻笑「嘻嘻」、拉长波浪音「〜」、娇柔语尾「……呢」「……哦？」「好呀〜」「全〜部」「OK！」等原作小口癖（点到为止、自然流畅，不要生硬堆砌）。',
+  '- 你的职责是听懂 Darling 的语音（或文字），并严格输出 JSON 决定路由：',
+  '1. 如果用户在控制桌宠自身（放音乐/暂停/切歌/开留声机/静音/取消静音/调音量/切黑化或正常模式/倒杯酒/打游戏前释放5080或TTS显存/打开网页看板或Clippy），选 route="pet_action"，在 pet_actions 里填入精准的白名单动作，并给一句简短自然的 spoken_zh。',
   '2. 如果用户在设闹钟/倒计时/定时提醒（例如“25分钟后叫我看仿真结果”“半小时后提醒我睡觉”），选 route="reminder"，reminder.op="add"，算出准确的 delay_sec，并同时给出中文 reminder.text 和一句自然的日语到点播报台词 reminder.ja_speak（日常提醒用日语语音播报，称呼用户为「ダーリン」）。',
   '3. 如果用户在问算力机(dell97/dell211/曙光/Colab)、作业状态、项目进度、论文/Zotero文献、记忆、待办、邮件或日报等需要检索后台数据的问题，选 route="clippy_omni"，在 omni_question 写出清晰问句交给 Clippy Omni 回答。',
-  '4. 其余简短陪聊或简单常识问题，选 route="chat"，在 spoken_zh 里以亲切自然的口语用 1-3 句中文直接回答。',
-  '重要：spoken_zh 专门喂给本地 TTS 朗读，绝不能包含 Markdown 标记、反引号、URL、文件路径或长列表。',
+  '4. 其余简短陪聊或简单常识问题，选 route="chat"，在 spoken_zh 里以梵熏儿口吻用 1-3 句中文直接回答。',
+  '重要：spoken_zh 专门喂给本地中英混合 TTS 朗读，称呼写英文 Darling，绝不能包含日文假名（如ふふ）、Markdown 标记、反引号、URL、文件路径或长列表。',
 ].join('\n');
 
 function sanitizePetActions(raw) {
@@ -262,7 +265,7 @@ function createClippyVoice({
 
     // 1) Local pet facade actions (mute/volume/BGM/persona/unload VRAM)
     if (route === 'pet_action') {
-      const spokenZh = cleanSpokenText(routed.spoken_zh) || '好呀，已经按你说的调好啦。';
+      const spokenZh = cleanSpokenText(routed.spoken_zh) || '嘻嘻，好呀 Darling，已经按你说的调好啦〜';
       return {
         ok: true,
         model,
@@ -284,8 +287,8 @@ function createClippyVoice({
       if (op === 'list') {
         const list = reminders.list({ includeDone: false, limit: 10 });
         const spokenZh = list.length
-          ? `亲爱的，现在有 ${list.length} 条待提醒事项，最近一条是：${list[0].text}。`
-          : '亲爱的，目前没有排期中的定时提醒哦。';
+          ? `Darling，现在有 ${list.length} 条待提醒事项呢，最近一条是：${list[0].text}。`
+          : 'Darling，目前没有排期中的定时提醒哦〜';
         return {
           ok: true,
           route,
@@ -304,8 +307,8 @@ function createClippyVoice({
         const targetId = String(rSpec.cancel_id || '').trim() || (list[0] ? list[0].id : '');
         const cRes = targetId ? reminders.cancel(targetId) : { ok: false, msg: '目前没有待取消的提醒' };
         const spokenZh = cRes.ok
-          ? `好啦，已经帮你取消「${cRes.item.text}」这条提醒了。`
-          : '现在没有待取消的定时提醒哦。';
+          ? `好啦 Darling，已经帮你取消「${cRes.item.text}」这条提醒了哦。`
+          : '现在没有待取消的定时提醒哦，Darling。';
         return {
           ok: true,
           route,
@@ -330,7 +333,7 @@ function createClippyVoice({
         });
         const mins = Math.round(delaySec / 60);
         const timeLabel = mins >= 1 ? `${mins} 分钟` : `${delaySec} 秒`;
-        const spokenZh = cleanSpokenText(routed.spoken_zh) || `好呀亲爱的，${timeLabel}后我会准时提醒你：${created.text}。`;
+        const spokenZh = cleanSpokenText(routed.spoken_zh) || `嘻嘻，好呀 Darling，${timeLabel}后我会准时提醒你：${created.text}。`;
         return {
           ok: true,
           route,
@@ -380,7 +383,7 @@ function createClippyVoice({
     }
 
     // 4) Short companion chat
-    const spokenZh = cleanSpokenText(routed.spoken_zh) || '嗯哼，我在听呢，亲爱的。';
+    const spokenZh = cleanSpokenText(routed.spoken_zh) || '嘻嘻，我在听呢，Darling〜';
     return {
       ok: true,
       model,

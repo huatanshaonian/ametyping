@@ -36,7 +36,8 @@
     yami: 'key_goddess',
   };
 
-  const SLEEP_IDLE_MS = 20 * 60 * 1000;
+  const SLEEP_IDLE_MS = 3 * 60 * 1000;           // 3 min idle -> nodding doze (sleep[0])
+  const DEEP_SLEEP_IDLE_MS = 8 * 60 * 1000;      // 8 min idle (or tipsy >=50) -> arm-pillow table nap (sleep[1])
   const POKE_WINDOW_MS = 3000;
   const POKE_THRESHOLD = 5;
   const WORK_DRUNK_STEP_MS = 3 * 60 * 1000;      // +1 drunk per 3 min continuous screen activity
@@ -560,7 +561,8 @@
         loop = true;
         moodTag = 'thinking';
       } else if (state.sleeping) {
-        const sleepIdx = state.drunk >= 60 ? 1 : 0;
+        const idleDur = Math.max(0, now - (state.lastActiveAt || now));
+        const sleepIdx = (idleDur >= DEEP_SLEEP_IDLE_MS || state.drunk >= 50) ? 1 : 0;
         animId = pickOne('sleep', sleepIdx) || pickOne('sleep', 0) || 'standby_a_closed';
         loop = true;
         moodTag = 'sleep';

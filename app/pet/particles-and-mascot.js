@@ -443,6 +443,34 @@
         ctx.restore();
       }
 
+      if (visual && visual.isSleeping) {
+        ctx.save();
+        const baseY = visual.animId === 'doze_table' ? h * 0.54 : h * 0.28;
+        const baseX = w * 0.5 + h * 0.22;
+        const glyphs = [
+          { ch: 'z', sz: 12, off: 0, phase: 0.0 },
+          { ch: 'Z', sz: 15, off: 10, phase: 0.36 },
+          { ch: 'z', sz: 18, off: -4, phase: 0.72 },
+        ];
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const g of glyphs) {
+          const p = (tSec * 0.38 + g.phase) % 1;
+          const alpha = Math.sin(p * Math.PI) * 0.85;
+          if (alpha <= 0.04) continue;
+          const x = baseX + g.off + p * 22 + Math.sin(p * 6) * 4;
+          const y = baseY - p * 36;
+          ctx.font = `italic 600 ${g.sz}px Georgia, "Times New Roman", serif`;
+          ctx.globalAlpha = alpha * 0.75;
+          ctx.fillStyle = '#180816';
+          ctx.fillText(g.ch, x + 1, y + 1);
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = '#F6D6E8';
+          ctx.fillText(g.ch, x, y);
+        }
+        ctx.restore();
+      }
+
       drawMascot(ctx, w, h, visual.panel, tSec, surfaceY, barMode);
       drawBubble(ctx, w, h, visual.bubbleText, tSec);
     }

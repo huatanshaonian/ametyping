@@ -571,13 +571,14 @@
     fx.drawBack(ctx, w, h, visual, tSec);
     // 3. Femme behind the counter (0.665 leaves safe headroom above horns for the gothic dialogue ribbon)
     const isMeltedBlob = visual.animId === 'standby_c_07';
+    const isTableDoze = visual.animId === 'doze_table';
     const isHeadCrawl = visual.animId === 'standby_c_01';
     if (isHeadCrawl && lastAnimForCrawl !== 'standby_c_01') crawlStartedAt = tNow;
     lastAnimForCrawl = visual.animId || '';
 
     const charFloorY = bm.enabled ? bm.charFloorY : h;
     const charScale = bm.enabled ? 0.665 : 0.86;
-    if (!isMeltedBlob) {
+    if (!isMeltedBlob && !isTableDoze) {
       let extraX = 0, extraY = 0, flipX = false;
       if (isHeadCrawl) {
         const cr = computeHeadCrawl(w, h, barMode, tNow);
@@ -597,6 +598,7 @@
     }
     // 4. Counter wood, contact shadow, mat, shot glasses, bar props
     if (bar) bar.drawFront(ctx, w, h, barMode, visual, tSec, revealSpec);
+    if (isTableDoze) stage.drawCharacter(ctx, w, h, visual, tSec, { parallaxX: spring.px * 0.25, parallaxY: spring.py * 0.15, tiltRad: 0, floorY: bm.enabled ? bm.backY + Math.round(bm.counterH * 0.22) : h, charScale });
     if (glasses) glasses.draw(ctx, w, h, bm, visual, tSec, hoverGlass);
     if (props) {
       const pxL = lastPointer.inWindow ? lastPointer.x * w : -999;
