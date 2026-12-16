@@ -317,3 +317,120 @@ test('verifyAmbiguousBatch processes all ambiguous memories without cap at concu
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const { buildVerifyPrompt } = require('../agent/memory-verify');
+const PROV = '来源：nas:nightly/2026-12-11/811dd56240c6（日报）。依据类型：用户要求。';
+
+test('opencode is refused for verification because `opencode run` cannot be forced read-only', () => {
+  assert.throws(() => buildReadonlyCommand('opencode', '/usr/bin/opencode', 'magpie/group/opus-main', 'x'), /不支持/);
+});
+
+test('verify prompt classifies claims, separates provenance, and forbids audit-log prose', () => {
+  const p = buildVerifyPrompt({ memory: { name: 'n', scope: 'project', owner: 'ametyping', body: PROV + '\n\n- 已合入 main，并部署到 NAS 和 Fleet。' }, cwd: 'D:/x' });
+  assert.match(p, /A 目录可查/);
+  assert.match(p, /B 目录外的运行状态/);
+  assert.match(p, /C 记录类/);
+  assert.match(p, /discrepancies/);
+  const bodyPart = p.slice(p.indexOf('【记忆正文】'));
+  assert.ok(!bodyPart.includes('811dd56240c6'), 'provenance must not be in the body section');
+  assert.ok(bodyPart.includes('已合入 main'));
+  assert.ok(p.includes('【来源说明'));
+});
+
+test('agent verifier re-attaches provenance, keeps discrepancies, and drops bodies for unverifiable', async () => {
+  const dir = tmpDir('ame-mv-prov-');
+  try {
+    const fakeHarness = { find: () => '/fake/claude', proxyFor: () => '', childEnv: () => ({}) };
+    let out = {};
+    const exec = async () => ({ ok: true, code: 0, out: JSON.stringify(out), err: '', timedOut: false });
+    const v = createAgentMemoryVerifier({ harness: fakeHarness, control: true, exec });
+    const memory = { name: 'a', body: PROV + '\n\n- 规则正文。\n- 已部署到 NAS。' };
+    out = { verdict: 'confirmed', summary: 's', evidence: ['a.js:1'], discrepancies: ['b.js:2 仍禁止提交'], unverifiable: ['已部署到 NAS'], suggestedBody: '- 规则正文。', lowRisk: true };
+    const r1 = await v.verify({ cwd: dir, harness: 'claude', memory });
+    assert.equal(r1.result.suggestedBody, PROV + '\n\n- 规则正文。');
+    assert.deepEqual(r1.result.discrepancies, ['b.js:2 仍禁止提交']);
+    assert.deepEqual(r1.result.unverifiable, ['已部署到 NAS']);
+    out = { verdict: 'unverifiable', summary: 's', evidence: [], suggestedBody: '- 可能已部署，待确认。', lowRisk: true };
+    const r2 = await v.verify({ cwd: dir, harness: 'claude', memory });
+    assert.equal(r2.result.suggestedBody, '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('server verifier skips non-read-only harnesses from the pool', async () => {
+  const dir = tmpDir('ame-mv-ro-');
+  const vault = openVault(dir);
+  const memory = createMemory(vault, { linked: () => [] });
+  try {
+    memory.project({ id: 'p', name: 'P', paths: [{ machine: 'pc1', path: dir }] });
+    const m = memory.save({ scope: 'project', owner: 'p', name: 'x', body: '是否部署还需实际查看', enabled: true, source: 'test' });
+    const pool = [{ harness: 'opencode', model: 'magpie/group/opus-main' }, { harness: 'codex', model: 'gpt-6.1-terra' }];
+    const router = { selectCandidate(_p, { exclude = [], availableHarnesses } = {}) {
+      const ex = new Set(exclude);
+      const c = pool.find((x) => !ex.has(x.harness) && !ex.has(`${x.harness}|${x.model}`) && (!availableHarnesses || availableHarnesses.includes(x.harness)));
+      return c ? { ok: true, candidate: c } : { ok: false };
+    } };
+    const sent = [];
+    let ref;
+    const sock = { readyState: 1, memoryAllowed: true, send(raw) {
+      const msg = JSON.parse(raw); sent.push(msg);
+      setImmediate(() => ref.handleMessage('pc1', { t: 'memory-verify-result', rid: msg.rid, ok: true, harness: msg.harness, model: msg.model, result: { verdict: 'confirmed', summary: 'ok', evidence: [], suggestedBody: '', lowRisk: true } }));
+    } };
+    const machines = new Map([['pc1', { name: 'pc1', online: true, sockets: [sock], harnesses: [{ id: 'opencode', installed: true }, { id: 'codex', installed: true }] }]]);
+    ref = createMemoryVerifier({ machines, memory, getModelRouter: () => router, log: null });
+    const r = await ref.verifyMemory(m);
+    assert.equal(r.ok, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].harness, 'codex');
+    assert.match(sent[0].question, /是否部署/);
+    ref.close();
+  } finally {
+    vault.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('batch verification skips memories with a pending verify proposal or recently verified unchanged', async () => {
+  const dir = tmpDir('ame-mv-dedupe-');
+  const vault = openVault(dir);
+  const memory = createMemory(vault, { linked: () => [] });
+  try {
+    memory.project({ id: 'p', name: 'P', paths: [{ machine: 'pc1', path: 'D:/p' }] });
+    const changing = memory.save({ scope: 'project', owner: 'p', name: '改动', body: PROV + '\n\n功能是否部署还需实际查看。', enabled: true, source: 'test' });
+    const stable = memory.save({ scope: 'project', owner: 'p', name: '稳定', body: '规则是否同步还需核对。', enabled: true, source: 'test' });
+    const calls = [];
+    const fakeVerifier = {
+      detectAmbiguous: () => memory.list().filter((m) => m.enabled).map((m) => ({ id: m.id, name: m.name, matched: '是否', target: { machine: 'pc1', cwd: 'D:/p' } })),
+      async verifyMemory(row, opts) {
+        calls.push({ name: row.name, question: opts.question });
+        const changed = row.id === changing.id;
+        return { ok: true, machine: 'pc1', cwd: 'D:/p', harness: 'claude', model: 'sonnet', result: {
+          verdict: changed ? 'outdated' : 'confirmed', summary: 's', evidence: ['x.js:1'],
+          discrepancies: changed ? ['y.js:2 与规则不一致'] : [], unverifiable: [],
+          suggestedBody: changed ? '功能代码位于 remote/x.js。' : '', lowRisk: true } };
+      },
+    };
+    const review = createReview({ vault, memory, ask: async () => ({ summary: '', groups: [] }), machines: () => ['pc1'], verifier: fakeVerifier });
+    const b1 = await review.verifyAmbiguousBatch({ autoApprove: false });
+    assert.equal(b1.verified, 2);
+    assert.equal(b1.queued, 1);
+    assert.equal(calls[0].question, '', 'batch relies on the default question from the verifier');
+    const proposal = vault.db.prepare("SELECT result FROM memory_reviews WHERE kind='verify'").get();
+    const op = JSON.parse(proposal.result).groups[0];
+    assert.equal(op.operations[0].body, PROV + '\n\n功能代码位于 remote/x.js。', 'server re-attaches provenance');
+    assert.match(op.reason, /规则与代码落实不一致.*y\.js:2/);
+    const b2 = await review.verifyAmbiguousBatch({ autoApprove: false });
+    assert.equal(b2.actionable, 0);
+    assert.equal(b2.skippedDuplicate, 2);
+    assert.equal(calls.length, 2);
+    // A manual verify (e.g. with a custom question) is never deduplicated.
+    const manual = await review.verifyMemory({ id: stable.id, question: '看一下' });
+    assert.equal(manual.ok, true);
+    assert.equal(calls.length, 3);
+    review.close();
+  } finally {
+    vault.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

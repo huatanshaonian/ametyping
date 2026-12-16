@@ -17,15 +17,30 @@ function sentences(text){
   return out;
 }
 
-function stripProvenance(body){
+// 拆成 {provenance, body}：provenance 为首段中的来源类句子，body 为其余正文。
+// 只有来源、没有正文时不拆（provenance 为空，body 为原文），与 stripProvenance 的「不导出空条目」一致。
+function splitProvenance(body){
   const raw=String(body??'');
   const text=raw.replace(/^\s+/,'');
-  if(!LEAD.test(text))return raw;
+  if(!LEAD.test(text))return {provenance:'',body:raw};
   const gap=text.search(/\n[ \t]*\n/);
   const first=gap<0?text:text.slice(0,gap),rest=gap<0?'':text.slice(gap).replace(/^\s+/,'');
-  const kept=sentences(first).filter(s=>!LEAD.test(s.trim())).join('').trim();
+  const parts=sentences(first);
+  const provenance=parts.filter(s=>LEAD.test(s.trim())).join('').trim();
+  const kept=parts.filter(s=>!LEAD.test(s.trim())).join('').trim();
   const out=kept&&rest?kept+'\n\n'+rest:kept||rest;
-  return out.trim()?out:raw;
+  return out.trim()?{provenance,body:out}:{provenance:'',body:raw};
 }
 
-module.exports={stripProvenance};
+function stripProvenance(body){
+  return splitProvenance(body).body;
+}
+
+// 把来源段接回正文开头；正文已自带来源开头（旧版核实 Agent 会原样保留）时不重复添加。
+function joinProvenance(provenance,body){
+  const p=String(provenance||'').trim(),b=String(body||'').trim();
+  if(!p||!b||LEAD.test(b))return b;
+  return p+'\n\n'+b;
+}
+
+module.exports={stripProvenance,splitProvenance,joinProvenance};

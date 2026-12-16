@@ -548,9 +548,11 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           const r = await send('verify/auto', {});
           if (!dead) {
             if (r.skipped) {
-              notify(r.reason === 'running' ? '已有只读核实任务在后台运行，请稍候…' : `扫描完成：共 ${r.scanned || 0} 条模糊记忆，暂无可定位到在线机器目录的待核实项`);
+              const dup = r.skippedDuplicate ? `，其中 ${r.skippedDuplicate} 条已有待审核实修订或 7 天内核实过且未改动，已跳过` : '';
+              notify(r.reason === 'running' ? '已有只读核实任务在后台运行，请稍候…' : `扫描完成：共 ${r.scanned || 0} 条模糊记忆${dup}，暂无需要核实的条目`);
             } else {
-              notify(`已启动只读 Agent 核实 ${r.actionable || 0} 条模糊记忆（使用 AmeTeam fast-coder 模型池；低风险项将自动审批放行）…`);
+              const dup = r.skippedDuplicate ? `（另有 ${r.skippedDuplicate} 条已有待审修订或 7 天内核实过，已跳过）` : '';
+              notify(`已启动只读 Agent 核实 ${r.actionable || 0} 条模糊记忆${dup}（使用 AmeTeam fast-coder 模型池；低风险项将自动审批放行）…`);
             }
             await loadQueue({ force: true });
           }

@@ -200,13 +200,13 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
           }else if(review.isVerifying()){
             result={skipped:true,reason:'running'};
           }else{
-            const detected=verifier.detectAmbiguous();
-            const actionable=detected.filter(c=>c.target);
+            const plan=review.planVerifyBatch();
+            const detected=plan.candidates,actionable=plan.actionable,skippedDuplicate=plan.skippedDuplicate.length;
             if(!actionable.length){
-              result={ok:true,skipped:true,reason:'no-ambiguous',scanned:detected.length,actionable:0};
+              result={ok:true,skipped:true,reason:'no-ambiguous',scanned:detected.length,actionable:0,skippedDuplicate};
             }else{
               setImmediate(()=>{review.verifyAmbiguousBatch({limit:d.limit||0,concurrency:d.concurrency||3,autoApprove:d.autoApprove!==false}).then(r=>{if(r&&r.autoApproved>0)publishAll();}).catch(()=>{});});
-              result={ok:true,status:'running',async:true,scanned:detected.length,actionable:actionable.length};
+              result={ok:true,status:'running',async:true,scanned:detected.length,actionable:actionable.length,skippedDuplicate};
             }
           }
         }

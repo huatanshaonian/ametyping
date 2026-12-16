@@ -11,6 +11,9 @@ const DEFAULT_FALLBACK_CANDIDATES = [
   { harness: 'codex', model: 'gpt-6.1-terra' },
 ];
 const RPC_TIMEOUT_MS = 150e3;
+// 只用能强制只读的 harness（claude: plan + 只读工具白名单；codex: --sandbox read-only；agy: plan 审批模式）。
+// OpenCode 的 run 没有只读参数，不参与核实。
+const READONLY_HARNESSES = ['claude', 'codex', 'agy'];
 
 // Heuristic detector for ambiguous / uncertain / unverified memory phrasing.
 const AMBIGUOUS_PATTERNS = [
@@ -27,6 +30,14 @@ function findAmbiguousMatch(text) {
     if (m) return m[0];
   }
   return '';
+}
+
+// 默认核查重点：点出触发核实的原句，其余规则（A/B/C 分类、正文写法）由 Agent 端提示词统一规定。
+function defaultVerifyQuestion(mem) {
+  const hit = findAmbiguousMatch(mem && mem.body) || findAmbiguousMatch(mem && mem.name);
+  return hit
+    ? `原文「${hit}」一类的说法需要核对：目录可查的按现状改正，目录外的运行状态从正文删去，正文写成当前事实`
+    : '逐条核对目录可查的说法，清理目录外的状态断言，把正文写成当前事实';
 }
 
 function isAmbiguousMemory(mem) {
@@ -152,17 +163,21 @@ function createMemoryVerifier({
   function pickNextCandidate(exclude, machineName) {
     const router = typeof getModelRouter === 'function' ? getModelRouter() : null;
     const mObj = machines && machines.get(machineName);
-    const availableHarnesses = Array.isArray(mObj && mObj.harnesses)
+    const installed = Array.isArray(mObj && mObj.harnesses)
       ? mObj.harnesses.filter((h) => h && h.installed && h.id).map((h) => h.id)
       : null;
+    const availableHarnesses = (installed || READONLY_HARNESSES).filter((h) => READONLY_HARNESSES.includes(h));
+    if (installed && !availableHarnesses.length) return null;
 
     if (router && typeof router.selectCandidate === 'function') {
-      const sel = router.selectCandidate(poolName, {
-        exclude,
-        ...(availableHarnesses && availableHarnesses.length ? { availableHarnesses } : {}),
-      });
-      if (sel && sel.ok && sel.candidate) {
-        return { harness: sel.candidate.harness, model: sel.candidate.model, fromPool: poolName };
+      const ex = [...exclude];
+      for (let i = 0; i < 8; i++) {
+        const sel = router.selectCandidate(poolName, { exclude: ex, availableHarnesses });
+        if (!(sel && sel.ok && sel.candidate)) break;
+        if (READONLY_HARNESSES.includes(sel.candidate.harness)) {
+          return { harness: sel.candidate.harness, model: sel.candidate.model, fromPool: poolName };
+        }
+        ex.push(sel.candidate.harness);
       }
     }
 
@@ -170,7 +185,7 @@ function createMemoryVerifier({
     for (const c of DEFAULT_FALLBACK_CANDIDATES) {
       const key = `${c.harness}|${c.model}`;
       if (exSet.has(key) || exSet.has(c.harness)) continue;
-      if (availableHarnesses && availableHarnesses.length && !availableHarnesses.includes(c.harness)) continue;
+      if (!availableHarnesses.includes(c.harness)) continue;
       return { ...c, fromPool: 'fallback' };
     }
     return null;
@@ -209,7 +224,7 @@ function createMemoryVerifier({
           owner: mem.owner,
           body: mem.body,
         },
-        question: question || `核实记忆中模棱两可或疑似过时的表述（重点：${findAmbiguousMatch(mem.body) || '确认当前代码/配置/部署真实状态'}）`,
+        question: question || defaultVerifyQuestion(mem),
       });
 
       if (res && res.ok && res.result) {
@@ -279,4 +294,6 @@ module.exports = {
   resolveVerifyTarget,
   detectAmbiguousMemories,
   VERIFY_POOL,
+  READONLY_HARNESSES,
+  defaultVerifyQuestion,
 };

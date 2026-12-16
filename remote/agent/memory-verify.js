@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { splitProvenance, joinProvenance } = require('./memory-provenance');
 
 const DEFAULT_TIMEOUT_MS = 120e3;
 const MAX_TIMEOUT_MS = 180e3;
@@ -31,23 +32,48 @@ function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
     : memory.scope === 'machine'
       ? `机器 ${memory.owner || ''}`
       : '共享全局';
+  const { provenance, body } = splitProvenance(memory.body);
   return [
-    '你是严格只读的「记忆事实核查员」。你的任务是在当前工作目录中，通过阅读代码、配置文件和 git 历史，核实下面这条长期记忆里模棱两可或疑似过时的表述，并给出准确的修订正文。',
+    '你是只读的「记忆核查员」。在当前目录里查代码、配置和 git 历史，判断下面这条长期记忆与现状是否相符，给出一版更准确、更简洁的正文。',
     '',
-    '【硬性约束】',
-    '1. 严格只读：禁止修改、创建、删除任何文件，禁止执行写入型命令、git commit/push、部署或重启服务。',
-    '2. 证据优先：所有结论必须基于你在当前目录中实际查到的文件行号、配置项或 git commit，严禁凭空猜测。',
-    '3. 若当前目录确实找不到相关依据，verdict 返回 "unverifiable"，不要编造。',
-    '4. suggestedBody 必须消除「是否部署还需实际查看」「待确认」「待核实」等模棱两可的表述，替换为带实测依据和日期的准确事实，同时保留原记忆中依然有效的其他规则与约束。',
-    '5. 最终回复只输出一个合法 JSON 对象（不要附加多余解释），字段严格如下：',
-    '{"verdict":"confirmed|outdated|false|unverifiable","summary":"一句话核实结论","evidence":["文件:行号 或 git commit 实测依据"],"suggestedBody":"修订后的完整 Markdown 正文（若无需修改或无法核实可留空字符串）","lowRisk":true}',
+    '【只读】不修改、创建、删除任何文件，不执行写入型命令、git commit/push、部署或重启服务。',
+    '',
+    '【第一步：给正文里的每个说法分类】',
+    'A 目录可查：代码、配置、文件路径、命令、脚本行为，以及某提交是否存在、是否已合入某分支（用 git 查）等，能在当前目录直接核对。逐条去查。',
+    'B 目录外的运行状态：NAS 或各设备上实际运行的版本、「已部署/已同步/已上线」、定时任务是否真的在跑、远端仓库、其他机器上的文件。当前目录查不到，不要猜。',
+    'C 记录类：用户的决定、偏好和规则（「用户要求…」「以后默认…」「L1 允许…」），以及一次性实测结果（测得的数字、当时的结论）。这些是记录，不是待核对的现状。',
+    '',
+    '【第二步：写 suggestedBody】',
+    '- 写成「现在是什么」的陈述句，给下一个会话直接使用，不写核查经过。',
+    '- A 类：与现状不符的直接改正，已不存在的删掉；查不到依据的保留原文。',
+    '- B 类：从正文中删去对当前状态的断言，被删的说法列进 unverifiable。',
+    '- C 类：原样保留，前后都不追加任何说明（包括「注意与代码不一致」之类的提醒）。规则与代码落实不一致时（例如规则允许、代码里的提示仍然禁止），不改规则，只把不一致写进 discrepancies。',
+    '- discrepancies 只放「C 类规则与代码落实不一致」；A 类说法的更正直接改进正文，写进 summary，不放进 discrepancies。',
+    '- 文件行号、提交号等证据只写进 evidence，不写进正文。正文里的日期只保留事实本身需要的（版本、「自某日起」等）。',
+    '- 正文中不要出现：「截至某日核查」「本次核查未读取…」「不能作为…的证据」「之前…，现在可能…」「仍需进一步确认」。',
+    '- 通常比原文更短。无需修改时 suggestedBody 留空字符串。',
+    '',
+    '【verdict 与 lowRisk】',
+    '- confirmed：A 类说法与现状相符（可能只删了 B 类断言或理顺了措辞）。',
+    '- outdated：有 A 类说法已过时，已在正文中更新。',
+    '- false：有 A 类说法与现状矛盾，已改正。',
+    '- unverifiable：正文没有 A 类说法，或当前目录找不到任何相关依据；此时 suggestedBody 留空。',
+    '- lowRisk：只改正或删除了 A/B 类说法、没有改动 C 类内容时为 true，否则为 false。',
+    '',
+    '【例子】',
+    '差（不要写进正文）：「**仓库核查（2026-12-16，HEAD c99390b3）：**……本次核查未读取 NAS 或 Fleet 设备的运行版本，因此这些仓库文件不能作为设备已部署的证据。」',
+    '好：正文只保留规则本身；discrepancies：["tools/ame-mesh.js:808 的 MCP 初始化说明仍写「严禁擅自 git commit」，与 L1 允许验证后提交不一致"]；unverifiable：["两份 Skill 是否已同步到各设备"]。',
+    '',
+    '【输出】最后只输出一个 JSON 对象，不要附加解释：',
+    '{"verdict":"confirmed|outdated|false|unverifiable","summary":"一句话结论","evidence":["文件:行号 或 提交号：说明"],"discrepancies":["规则与代码落实不一致之处"],"unverifiable":["从正文删去或目录里无法核对的说法"],"suggestedBody":"修订后的正文（不含来源段）","lowRisk":true}',
     '',
     `当前目录：${cwd}`,
     `记忆名称：${memory.name || '未命名'}（${scopeDesc}）`,
-    `核查重点：${question || '核实记忆中不确定的、模棱两可的或疑似过时的状态描述，确认真实情况'}`,
+    `核查重点：${question || '逐条核对 A 类说法，清理 B 类状态断言，把正文写成当前事实'}`,
+    ...(provenance ? ['', '【来源说明（只用来判断时间背景；不要改写，也不要放进 suggestedBody）】', provenance.slice(0, 2000)] : []),
     '',
-    '【原记忆正文】',
-    String(memory.body || '').slice(0, 12000),
+    '【记忆正文】',
+    String(body || '').slice(0, 12000),
   ].join('\n');
 }
 
@@ -76,12 +102,7 @@ function buildReadonlyCommand(harnessId, bin, model, prompt) {
     if (m) args.push('--model', m);
     return { bin, args, stdin: prompt };
   }
-  if (h === 'opencode') {
-    const args = ['run'];
-    if (m) args.push('--model', m);
-    args.push(prompt);
-    return { bin, args, stdin: null };
-  }
+  // OpenCode 的 `run` 没有只读/沙箱参数（v2.5.1 实测），无法保证只读，不用于核实。
   throw Error(`不支持的只读核查 harness：${h}`);
 }
 
@@ -137,14 +158,18 @@ function normalizeVerifyResult(obj) {
   const verdict = String(obj.verdict || '').trim().toLowerCase();
   if (!VALID_VERDICTS.has(verdict)) return null;
   const summary = String(obj.summary || '').trim().slice(0, 1000);
-  const evidence = (Array.isArray(obj.evidence) ? obj.evidence : [])
+  const list = (v) => (Array.isArray(v) ? v : [])
     .map((x) => (typeof x === 'string' ? x.trim() : JSON.stringify(x)))
     .filter(Boolean)
     .slice(0, 12)
     .map((x) => x.slice(0, 400));
-  const suggestedBody = typeof obj.suggestedBody === 'string' ? obj.suggestedBody.trim().slice(0, 20000) : '';
+  const evidence = list(obj.evidence);
+  const discrepancies = list(obj.discrepancies);
+  const unverifiable = list(obj.unverifiable);
+  // unverifiable 结论不带修订正文，避免「查不到」也改写记忆。
+  const suggestedBody = verdict !== 'unverifiable' && typeof obj.suggestedBody === 'string' ? obj.suggestedBody.trim().slice(0, 20000) : '';
   const lowRisk = obj.lowRisk !== false;
-  return { verdict, summary, evidence, suggestedBody, lowRisk };
+  return { verdict, summary, evidence, discrepancies, unverifiable, suggestedBody, lowRisk };
 }
 
 function isQuotaError(text) {
@@ -273,6 +298,10 @@ function createAgentMemoryVerifier({
       };
     }
 
+    // 提示词只给 Agent 正文，来源段在这里原样接回，避免被模型改写或丢失。
+    if (parsed.suggestedBody) {
+      parsed.suggestedBody = joinProvenance(splitProvenance(req.memory && req.memory.body).provenance, parsed.suggestedBody);
+    }
     return {
       ok: true,
       harness: harnessId,

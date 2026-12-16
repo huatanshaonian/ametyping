@@ -4,6 +4,7 @@
 // entries, producing a 'ready' proposal that always requires manual confirmation/editing before applying.
 'use strict';
 const crypto=require('crypto');
+const {splitProvenance,joinProvenance}=require('../../agent/memory-provenance');
 const normalize=s=>String(s).normalize('NFC').replace(/\s+/g,' ').trim();
 const PROJECT_ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const NEW_PROJECT_PREFIX='需要确认新项目：';
@@ -888,6 +889,25 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   // Spawn a read-only agent in the target machine/directory (via AmeTeam fast-coder pool) to verify
   // ambiguous or uncertain memory claims against real code/git state, then draft an evidence-backed
   // revision proposal (auto-approved via Maker-Checker if low-risk auto-approve is enabled).
+  // 同一条记忆的核实记录：{rev,at,verdict}，供批量核实去重。
+  const VERIFY_RECHECK_MS=7*24*3600e3;
+  const verifyStateKey=id=>'verify_state:'+id;
+  function lastVerify(id){try{return JSON.parse(db.prepare('SELECT value FROM vault_meta WHERE key=?').get(verifyStateKey(id))?.value||'null');}catch{return null;}}
+  function recordVerify(row,verdict){db.prepare('INSERT OR REPLACE INTO vault_meta VALUES(?,?)').run(verifyStateKey(row.id),JSON.stringify({rev:row.revision,at:Date.now(),verdict}));}
+  function pendingVerifyReview(id){
+    for(const r of db.prepare("SELECT snapshot FROM memory_reviews WHERE kind='verify' AND status='ready'").all()){
+      try{if((JSON.parse(r.snapshot).items||[]).some(x=>x&&(x.ref?.id||x.id)===id))return true;}catch{}
+    }
+    return false;
+  }
+  // 批量核实跳过：已有待审的核实修订；或自上次核实后记忆未改动且不足 7 天。
+  function batchSkipReason(row){
+    if(pendingVerifyReview(row.id))return 'pending-review';
+    const last=lastVerify(row.id);
+    if(last&&last.rev===row.revision&&Date.now()-last.at<VERIFY_RECHECK_MS)return 'recently-verified';
+    return '';
+  }
+
   async function verifyMemory({id,question='',machine='',cwd='',autoApprove=true}={}){
     if(closed)throw Error('服务已停止');
     if(!verifier||typeof verifier.verifyMemory!=='function')throw Error('只读核查器未启用');
@@ -903,19 +923,27 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         return {ok:false,skipped:Boolean(v&&v.skipped),id:mid,name:row.name,code:v?.code||'failed',msg:v?.msg||'只读核实失败'};
       }
       const res=v.result;
+      recordVerify(row,res.verdict);
+      const discrepancies=Array.isArray(res.discrepancies)?res.discrepancies:[];
+      const unverifiable=Array.isArray(res.unverifiable)?res.unverifiable:[];
+      const extra={discrepancies,unverifiable};
       const evidenceText=res.evidence&&res.evidence.length?`实测依据：${res.evidence.join('；')}`:'';
+      const discText=discrepancies.length?`规则与代码落实不一致（需改代码或另行处理，未写入记忆）：${discrepancies.join('；')}`:'';
+      const unverText=unverifiable.length?`目录内无法核对（已从正文删去或保持原样）：${unverifiable.join('；')}`:'';
       const metaTag=`[只读核实 · ${v.machine}${v.cwd?':'+v.cwd:''} · ${v.harness}/${v.model}${v.pool?' ('+v.pool+')':''}]`;
+      const withDisc=(text)=>discrepancies.length?`${text}；另有 ${discrepancies.length} 处规则与代码不一致：${discrepancies.join('；')}`:text;
       if(res.verdict==='unverifiable'){
-        return {ok:true,id:mid,name:row.name,verdict:'unverifiable',changed:false,summary:res.summary||'当前目录未找到足够证据',evidence:res.evidence||[],machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+        return {ok:true,id:mid,name:row.name,verdict:'unverifiable',changed:false,summary:withDisc(res.summary||'当前目录未找到足够证据'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
       }
-      const nextBody=String(res.suggestedBody||'').trim();
+      // 来源段由 Agent 接回；旧版 Agent 若丢了来源，这里再接一次（已带来源开头时不重复）。
+      const nextBody=joinProvenance(splitProvenance(row.body).provenance,String(res.suggestedBody||'').trim());
       const hasBodyChange=Boolean(nextBody&&normalize(nextBody)!==normalize(row.body));
       if(!hasBodyChange){
-        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,summary:res.summary||'已现场核实准确，无需修改',evidence:res.evidence||[],machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,summary:withDisc(res.summary||'已现场核实准确，无需修改'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
       }
       const freshItems=snapshot([{kind:'memory',id:row.id,revision:row.revision}]);
       const targetLabel=freshItems[0].label;
-      const reason=[`${metaTag} ${res.summary||'基于目标目录只读实测修正模棱两可/过时表述'}`,evidenceText].filter(Boolean).join('\n');
+      const reason=[`${metaTag} ${res.summary||'基于目标目录只读实测修正模棱两可/过时表述'}`,evidenceText,discText,unverText].filter(Boolean).join('\n');
       const proposalResult={
         summary:`【只读核实】${row.name}：${res.summary||res.verdict}`,
         groups:[{
@@ -934,7 +962,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       };
       validate(proposalResult,freshItems);
       const reviewId=crypto.randomUUID(),now=Date.now();
-      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict:res.verdict,evidence:res.evidence||[]}};
+      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict:res.verdict,evidence:res.evidence||[],discrepancies,unverifiable}};
       db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(reviewId,'ready','verify',JSON.stringify(snap),JSON.stringify(proposalResult),'',now,now);
 
       let autoApproved=false,approvalNote='';
@@ -962,8 +990,9 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         changed:true,
         autoApproved,
         approvalNote,
-        summary:res.summary,
+        summary:withDisc(res.summary||''),
         evidence:res.evidence||[],
+        ...extra,
         machine:v.machine,
         cwd:v.cwd,
         harness:v.harness,
@@ -974,17 +1003,29 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
   }
 
+  // 批量核实的候选：模糊记忆中能定位到在线目录、且未被去重规则跳过的条目。
+  function planVerifyBatch(){
+    const candidates=verifier&&typeof verifier.detectAmbiguous==='function'?verifier.detectAmbiguous():[];
+    const located=candidates.filter(c=>c.target);
+    const skippedDuplicate=[];
+    const actionable=located.filter(c=>{
+      const row=db.prepare('SELECT id,revision FROM memory WHERE id=?').get(c.id);
+      const why=row?batchSkipReason(row):'missing';
+      if(why)skippedDuplicate.push({id:c.id,name:c.name,reason:why});
+      return !why;
+    });
+    return {candidates,actionable,skippedOffline:candidates.length-located.length,skippedDuplicate};
+  }
+
   async function verifyAmbiguousBatch({limit=0,concurrency=3,autoApprove=true}={}){
     if(closed)return {ok:false,skipped:true,reason:'closed'};
     if(!verifier||typeof verifier.detectAmbiguous!=='function')return {ok:false,skipped:true,reason:'no-verifier'};
     if(batchVerifying)return {ok:true,skipped:true,reason:'running'};
     batchVerifying=true;
     try{
-      const candidates=verifier.detectAmbiguous();
-      const allActionable=candidates.filter(c=>c.target);
+      const {candidates,actionable:allActionable,skippedOffline,skippedDuplicate}=planVerifyBatch();
       const maxCount=Number(limit)>0?Math.trunc(Number(limit)):0;
       const actionable=maxCount>0?allActionable.slice(0,maxCount):allActionable;
-      const skippedOffline=candidates.length-allActionable.length;
       const workers=Math.max(1,Math.min(Math.trunc(Number(concurrency)||3),actionable.length||1));
       const items=new Array(actionable.length);
       let verified=0,autoApproved=0,queued=0,unchanged=0,failed=0,nextIdx=0,poolExhausted=false;
@@ -996,7 +1037,6 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
           try{
             const r=await verifyMemory({
               id:c.id,
-              question:`核实记忆中模棱两可的表述「${c.matched}」，确认当前代码/配置/部署的真实情况并修正为准确结论`,
               machine:c.target.machine,
               cwd:c.target.cwd,
               autoApprove,
@@ -1018,7 +1058,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         }
       };
       await Promise.all(Array.from({length:workers},()=>runWorker()));
-      return {ok:true,scanned:candidates.length,actionable:actionable.length,skippedOffline,verified,autoApproved,queued,unchanged,failed,poolExhausted,items:items.filter(Boolean)};
+      return {ok:true,scanned:candidates.length,actionable:actionable.length,skippedOffline,skippedDuplicate:skippedDuplicate.length,verified,autoApproved,queued,unchanged,failed,poolExhausted,items:items.filter(Boolean)};
     }finally{
       batchVerifying=false;
     }
@@ -1027,7 +1067,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   return {alignment,alignmentWithSemantic,semanticDuplicates,start,apply,ignoreGroup,manual,autoReview,monthlyReview,read,pendingObserved,
     listPendingProposals,rebaseGroup,onMemoryChanged,
     getAutoApproveEnabled,setAutoApproveEnabled,isLowRiskCandidate,autoApproveProposal,sweepAutoApprove,listAutoApprovals,rollbackAutoApproval,draftSuspectFix,
-    verifyMemory,verifyAmbiguousBatch,
+    verifyMemory,verifyAmbiguousBatch,planVerifyBatch,
     isSweeping:()=>sweeping,
     isVerifying:()=>batchVerifying||activeVerifies.size>0,
     pendingReviewsCount:()=>listPendingProposals().proposals.length,
