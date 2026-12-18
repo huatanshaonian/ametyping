@@ -395,7 +395,14 @@ ipcMain.handle('pet-ncm-action', async (_e, action) => {
     if (action.type === 'ncm_seek') return ncmPanelApi.control('seek', action.value);
     if (action.type === 'ncm_clear_queue') return ncmPanelApi.control('clearQueue');
   }
-  return ncmBridge.executeAction(action);
+  const r = await ncmBridge.executeAction(action);
+  if (isWin && r && r.ok) {
+    if (r.track && r.track.coverUrl) {
+      pushMediaArtToPet({ ok: true, playing: true, track: { title: r.track.name || r.track.title || '', artist: r.track.artist || r.track.artists || '', coverUrl: r.track.coverUrl } });
+    }
+    scheduleMediaRefresh();
+  }
+  return r;
 });
 ipcMain.handle('ncm-ui-call', (_e, req) => ncmPanelApi.dispatch(req));
 ipcMain.on('open-web-hash', (_e, h) => openWebHash(typeof h === 'string' ? h : ''));

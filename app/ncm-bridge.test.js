@@ -273,4 +273,31 @@ describe('app/ncm-bridge.js (@music163/ncm-cli v0.1.7)', () => {
 
     assert.deepEqual(seen.map((a) => a[0]), ['pause', 'resume', 'next', 'prev']);
   });
+
+  it('preferWinClient playQuery plays visible:false VIP tracks, ranks artist matches, and queues multiple songs via orpheus://', async () => {
+    const opened = [];
+    const bridge = createNcmBridge({
+      preferWinClient: true,
+      openExternal: async (u) => { opened.push(u); return true; },
+      execCli: async () => okJson({
+        code: 200,
+        data: [
+          { name: 'Oasis', visible: false, artists: [{ name: 'Selira Morn' }], originalId: '999', id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+          { name: 'Live Forever', visible: false, artists: [{ name: 'Oasis' }], originalId: '17822787', id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+          { name: 'Wonderwall', visible: false, artists: [{ name: 'Oasis' }], originalId: '4226257', id: 'cccccccccccccccccccccccccccccccc' },
+          { name: 'Supersonic', visible: false, artists: [{ name: 'Oasis' }], originalId: '17822820', id: 'dddddddddddddddddddddddddddddddd' },
+        ],
+      }),
+    });
+
+    const r = await bridge.executeAction({ type: 'ncm_play_query', query: 'Oasis' });
+    assert.equal(r.ok, true);
+    assert.equal(r.track.name, 'Live Forever');
+    assert.equal(r.queuedCount, 2);
+    await new Promise((res) => setTimeout(res, 650));
+    assert.equal(opened.length, 2);
+    const dec = (u) => JSON.parse(Buffer.from(u.slice('orpheus://'.length), 'base64').toString('utf8'));
+    assert.deepEqual(dec(opened[0]), { type: 'song', id: '17822787', cmd: 'play' });
+    assert.deepEqual(dec(opened[1]), { cmd: 'playingList', type: 'addToNext', value: ['4226257', '17822820'] });
+  });
 });

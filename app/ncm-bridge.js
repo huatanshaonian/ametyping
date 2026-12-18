@@ -513,28 +513,29 @@ function createNcmBridge({
     }
 
     const { all, playable } = extractTracks(searchRes.parsed, searchRes.res.stdout);
-    if (!playable.length) {
-      if (all.length) {
-        return { ok: false, msg: `搜到了「${cleanKw}」，但网易云暂时没有可播放版权曲目哦 Darling〜` };
-      }
+    const pool = preferWinClient ? (playable.length ? playable : all) : playable;
+    if (!pool.length) {
+      if (all.length) return { ok: false, msg: `搜到了「${cleanKw}」，但网易云暂时没有可播放版权曲目哦 Darling〜` };
       return { ok: false, msg: `网易云里没搜到「${cleanKw}」相关歌曲呢 Darling〜` };
     }
-
-    const track = playable[0];
+    const kwLow = cleanKw.toLowerCase();
+    const artistHits = pool.filter((t) => String(t.artist || t.artists || '').toLowerCase().includes(kwLow));
+    const ranked = (preferWinClient && artistHits.length >= 2) ? artistHits : pool;
+    const track = ranked[0];
     if (await tryWinOrpheus('song', track.originalId)) {
-      return { ok: true, track, backend: 'win-client', msg: `正在网易云桌面端为你播放${formatTrackLabel(track)}〜` };
+      const restIds = ranked.slice(1, 8).map((t) => t.originalId).filter(Boolean);
+      if (restIds.length) {
+        const qUrl = buildOrpheusQueueNextUrl(restIds);
+        setTimeout(() => { try { openExternal(qUrl); } catch {} }, 550);
+      }
+      const tail = restIds.length ? `，并已把其余 ${restIds.length} 首加入下一首队列` : '';
+      return { ok: true, track, queuedCount: restIds.length, backend: 'win-client', msg: `正在网易云桌面端为你播放${formatTrackLabel(track)}${tail}〜` };
     }
     const playRes = await invoke(buildPlaySongArgs(track));
     const playBlocked = guardResult(playRes);
     if (playBlocked) return { ...playBlocked, track };
-    if (playRes.failed) {
-      return { ok: false, track, msg: `播放${formatTrackLabel(track)}失败：${playRes.errMsg || '请检查本地 mpv/播放器配置'}` };
-    }
-    return {
-      ok: true,
-      track,
-      msg: `正在为你播放${formatTrackLabel(track)}〜`,
-    };
+    if (playRes.failed) return { ok: false, track, msg: `播放${formatTrackLabel(track)}失败：${playRes.errMsg || '请检查本地 mpv/播放器配置'}` };
+    return { ok: true, track, msg: `正在为你播放${formatTrackLabel(track)}〜` };
   }
 
   async function playDaily() {
@@ -569,8 +570,9 @@ function createNcmBridge({
       return { ok: false, msg: `获取每日推荐失败：${(dailyRes && dailyRes.errMsg) || '未知错误'}` };
     }
 
-    const { playable } = extractTracks(dailyRes.parsed, dailyRes.res.stdout);
-    if (!playable.length) {
+    const { all: dailyAll, playable: dailyPlayable } = extractTracks(dailyRes.parsed, dailyRes.res.stdout);
+    const dailyList = preferWinClient ? (dailyPlayable.length ? dailyPlayable : dailyAll) : dailyPlayable;
+    if (!dailyList.length) {
       const pls = extractPlaylists(dailyRes.parsed);
       if (pls.length) {
         const plRes = await invoke(buildPlayPlaylistArgs(pls[0]));
@@ -581,26 +583,18 @@ function createNcmBridge({
       }
       return { ok: false, msg: '今天的每日推荐里暂时没有可播放歌曲呢 Darling〜' };
     }
-
-    const first = playable[0];
+    const first = dailyList[0];
     if (await tryWinOrpheus('song', first.originalId)) {
-      const restIds = playable.slice(1, 30).map((t) => t.originalId).filter(Boolean);
-      if (restIds.length) {
-        const qUrl = buildOrpheusQueueNextUrl(restIds);
-        setTimeout(() => { try { openExternal(qUrl); } catch {} }, 550);
-      }
-      return { ok: true, track: first, queuedCount: restIds.length, totalFound: playable.length, backend: 'win-client', msg: `已为 Darling 在网易云桌面端开启每日推荐连播，第一首是${formatTrackLabel(first)}〜` };
+      const restIds = dailyList.slice(1, 30).map((t) => t.originalId).filter(Boolean);
+      if (restIds.length) { const qUrl = buildOrpheusQueueNextUrl(restIds); setTimeout(() => { try { openExternal(qUrl); } catch {} }, 550); }
+      return { ok: true, track: first, queuedCount: restIds.length, totalFound: dailyList.length, backend: 'win-client', msg: `已为 Darling 在网易云桌面端开启每日推荐连播，第一首是${formatTrackLabel(first)}〜` };
     }
     const playRes = await invoke(buildPlaySongArgs(first));
     const playBlocked = guardResult(playRes);
     if (playBlocked) return { ...playBlocked, track: first };
-    if (playRes.failed) {
-      return { ok: false, track: first, msg: `播放每日推荐失败：${playRes.errMsg || '请检查本地 mpv/播放器配置'}` };
-    }
-
-    // Best-effort queue next few daily tracks
+    if (playRes.failed) return { ok: false, track: first, msg: `播放每日推荐失败：${playRes.errMsg || '请检查本地 mpv/播放器配置'}` };
     let queuedCount = 0;
-    for (const nextTrack of playable.slice(1, 5)) {
+    for (const nextTrack of dailyList.slice(1, 5)) {
       const qArgs = ['queue', 'add'];
       if (nextTrack.encryptedId) qArgs.push('--encrypted-id', nextTrack.encryptedId);
       if (nextTrack.originalId) qArgs.push('--original-id', nextTrack.originalId);
@@ -608,14 +602,7 @@ function createNcmBridge({
       const qRes = await invoke(qArgs);
       if (!qRes.failed) queuedCount += 1;
     }
-
-    return {
-      ok: true,
-      track: first,
-      queuedCount,
-      totalFound: playable.length,
-      msg: `已为 Darling 开启今天的每日推荐，第一首是${formatTrackLabel(first)}〜`,
-    };
+    return { ok: true, track: first, queuedCount, totalFound: dailyList.length, msg: `已为 Darling 开启今天的每日推荐，第一首是${formatTrackLabel(first)}〜` };
   }
 
   async function playPlaylist(query) {
