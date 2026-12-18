@@ -522,8 +522,10 @@
 
     fx.update(dt);
 
+    // Clear the rounded backing store before scaling so fractional DPI leaves no edge pixels.
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
-    ctx.clearRect(0, 0, w, h);
 
     let barMode = cfg.barMode || 'full';
 
