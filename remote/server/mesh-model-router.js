@@ -15,24 +15,24 @@ const {
 
 const DEFAULT_POOLS = {
   'fast-coder': [
-    { harness: 'agy', model: 'gemini-helium-medium', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'gemini-helium-medium', magpieProvider: 'agy', quirks: '' },
     { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai', quirks: '' },
-    { harness: 'agy', model: 'claude-sonnet-5-5-medium', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'claude-sonnet-5-5-medium', magpieProvider: 'agy', quirks: '' },
     { harness: 'claude', model: 'sonnet', magpieProvider: 'claude', quirks: '' },
     { harness: 'opencode', model: 'magpie/group/opus-main', magpieProvider: 'kiro', quirks: '' },
   ],
   flagship: [
-    { harness: 'agy', model: 'gemini-4-neon-medium', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'gemini-4-neon-medium', magpieProvider: 'agy', quirks: '' },
     { harness: 'codex', model: 'gpt-6.2-sol', magpieProvider: 'openai', quirks: '' },
-    { harness: 'agy', model: 'claude-opus-5-5-medium', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'claude-opus-5-5-medium', magpieProvider: 'agy', quirks: '' },
     { harness: 'claude', model: 'opus', magpieProvider: 'claude', quirks: '' },
     { harness: 'opencode', model: 'magpie/devin/gpt-6-astra', magpieProvider: 'devin', quirks: '' },
   ],
   'heavy-reasoner': [
-    { harness: 'agy', model: 'gemini-4-carbon-high', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'gemini-4-carbon-high', magpieProvider: 'agy', quirks: '' },
     { harness: 'opencode', model: 'magpie/devin/claude-fable-5-2', magpieProvider: 'devin', quirks: '' },
     { harness: 'codex', model: 'gpt-6.2-astra', magpieProvider: 'openai', quirks: '' },
-    { harness: 'agy', model: 'claude-opus-5-5-high', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'claude-opus-5-5-high', magpieProvider: 'agy', quirks: '' },
     { harness: 'claude', model: 'opus', magpieProvider: 'claude', quirks: '' },
   ],
   'image-gen': [

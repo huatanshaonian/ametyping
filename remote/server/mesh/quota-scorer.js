@@ -10,8 +10,10 @@ const PROVIDER_ALIASES = {
   claude: ['claude', 'anthropic'],
   openai: ['openai', 'codex'],
   codex: ['codex', 'openai'],
-  antigravity: ['antigravity', 'agy'],
-  agy: ['agy', 'antigravity'],
+  // agy (Antigravity CLI) logs into Google directly; its quota is the agent's local `agy usage`
+  // report (provider 'agy'), never a Magpie antigravity account.
+  antigravity: ['antigravity'],
+  agy: ['agy'],
 };
 
 function providerMatches(acct, mp) {
@@ -33,7 +35,7 @@ function inferMagpieProvider(harness, model = '') {
   if (m.includes('devin')) return 'devin';
   if (h === 'claude') return 'claude';
   if (h === 'codex') return 'openai';
-  if (h === 'agy') return 'antigravity';
+  if (h === 'agy') return 'agy';
   if (h === 'kiro') return 'kiro';
   if (h === 'opencode') {
     if (m.includes('gpt') || m.includes('openai')) return 'openai';
@@ -45,6 +47,12 @@ function inferMagpieProvider(harness, model = '') {
 
 function windowRatio(w) {
   if (!w || w.unlimited === true || typeof w.remaining !== 'number' || !Number.isFinite(w.remaining)) return null;
+  // Magpie reports used/remaining as percentages and limit as the absolute amount
+  // (e.g. Kiro bonus credits: { used: 9.46, remaining: 90.54, limit: 10000 }).
+  if (typeof w.used === 'number' && Number.isFinite(w.used) && w.remaining >= 0 && w.remaining <= 100 &&
+      Math.abs((w.remaining + w.used) - 100) <= 2) {
+    return Math.max(0, Math.min(1, w.remaining / 100));
+  }
   if (typeof w.limit === 'number' && Number.isFinite(w.limit) && w.limit > 0) {
     return Math.max(0, Math.min(1, w.remaining / w.limit));
   }
@@ -55,6 +63,35 @@ function windowRatio(w) {
     }
   }
   return null;
+}
+
+// Credit pools (unit 'credits', e.g. Kiro monthly credits + bonus credits) stack: the account
+// keeps working on the bonus pool after the monthly pool is spent. Collapse them into one
+// window over the summed absolute amount so one empty pool is not read as a bottleneck.
+function mergeCreditWindows(wins) {
+  const isCredit = (w) => String(w.unit || '').toLowerCase() === 'credits' && typeof w.limit === 'number' && w.limit > 0 && windowRatio(w) !== null;
+  const credits = wins.filter(isCredit);
+  if (credits.length < 2) return wins;
+  let total = 0, left = 0, resetMs = null;
+  for (const w of credits) {
+    total += w.limit;
+    left += windowRatio(w) * w.limit;
+    const r = w.resetsAt ? (typeof w.resetsAt === 'number' ? w.resetsAt : Date.parse(w.resetsAt)) : NaN;
+    if (Number.isFinite(r) && (resetMs === null || r < resetMs)) resetMs = r;
+  }
+  const remaining = Math.round((left / total) * 10000) / 100;
+  const merged = {
+    name: 'Credits (合计)',
+    pool: credits[0].pool || '',
+    used: Math.round((100 - remaining) * 100) / 100,
+    remaining,
+    limit: null,
+    unit: '%',
+    display: `${Math.round(left * 100) / 100} / ${total} credits`,
+    unlimited: false,
+  };
+  if (left <= 0 && resetMs !== null) merged.resetsAt = new Date(resetMs).toISOString();
+  return [...wins.filter((w) => !isCredit(w)), merged];
 }
 
 // 4-band sufficiency model:
@@ -87,19 +124,21 @@ function evaluateQuota(candidate, magpieStatus, { curTime = Date.now(), lowThres
     resetAt: null,
   };
   const explicitMp = String((candidate && candidate.magpieProvider) || '').trim().toLowerCase();
-  const mp = explicitMp || inferMagpieProvider(candidate && candidate.harness, candidate && candidate.model);
+  const candHarnessId = String((candidate && candidate.harness) || '').trim().toLowerCase();
+  // agy never goes through Magpie: ignore a stale magpieProvider ('antigravity') on agy pool entries.
+  const mp = candHarnessId === 'agy' ? 'agy' : (explicitMp || inferMagpieProvider(candidate && candidate.harness, candidate && candidate.model));
   if (!mp || !magpieStatus || !Array.isArray(magpieStatus.accounts)) return empty;
   const matched = magpieStatus.accounts.filter((a) => providerMatches(a, mp));
   if (!matched.length) return empty;
 
   const candModel = String((candidate && candidate.model) || '').toLowerCase();
   const wantFamily = (mp === 'antigravity' || mp === 'agy')
-    ? (/claude|sonnet|opus|haiku/.test(candModel) ? 'claude' : /gemini|hydrogen|neon|carbon/.test(candModel) ? 'gemini' : '')
+    ? (/claude|sonnet|opus|haiku|gpt/.test(candModel) ? 'claude' : /gemini|hydrogen|helium|neon|carbon/.test(candModel) ? 'gemini' : '')
     : '';
 
   let resetAt = null;
   const finiteWindowsOf = (acct) => {
-    const all = (Array.isArray(acct.windows) ? acct.windows : []).filter((w) => {
+    const all = mergeCreditWindows((Array.isArray(acct.windows) ? acct.windows : []).filter((w) => {
       if (!w || w.unlimited === true || typeof w.remaining !== 'number' || !Number.isFinite(w.remaining)) return false;
       // Expired cached window is treated as reset rather than stale exhaustion
       if (w.resetsAt) {
@@ -107,7 +146,7 @@ function evaluateQuota(candidate, magpieStatus, { curTime = Date.now(), lowThres
         if (Number.isFinite(rMs) && rMs <= curTime) return false;
       }
       return true;
-    });
+    }));
     if (wantFamily) {
       const re = wantFamily === 'claude' ? /claude/i : /gemini/i;
       const scoped = all.filter((w) => re.test(String(w.name || '')) || re.test(String(w.pool || '')));
@@ -283,6 +322,7 @@ module.exports = {
   providerMatches,
   inferMagpieProvider,
   windowRatio,
+  mergeCreditWindows,
   quotaBandOf,
   evaluateQuota,
   compareViableCandidates,

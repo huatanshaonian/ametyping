@@ -374,20 +374,22 @@ describe('mesh Swarm Phase 2 integration (roles + model pool fallback + HTTP API
                 { name: '7 days', pool: '', remaining: 56, limit: null, used: 44, unlimited: false },
               ],
             },
-            {
-              provider: 'antigravity',
-              name: 'AGY',
-              status: 'ok',
-              windows: [
-                { name: 'Claude 5 hours', pool: 'claude', remaining: 0, limit: null, used: 100, unlimited: false },
-                { name: 'Gemini 5 hours', pool: 'gemini', remaining: 80, limit: null, used: 20, unlimited: false },
-              ],
-            },
           ],
         }),
       };
+      // agy quota comes from the agent's local `agy usage` report, not from Magpie
+      const agyLocal = {
+        provider: 'agy',
+        name: 'Antigravity (Local)',
+        source: 'local-cli',
+        status: 'ok',
+        windows: [
+          { name: 'Claude/GPT 5 hours', pool: 'claude', remaining: 0, limit: 100, used: 100, unlimited: false },
+          { name: 'Gemini 5 hours', pool: 'gemini', remaining: 80, limit: 100, used: 20, unlimited: false },
+        ],
+      };
 
-      const router = createModelRouter({ dataDir: tmp, getMagpie: () => mockMagpie });
+      const router = createModelRouter({ dataDir: tmp, getMagpie: () => mockMagpie, getLocalQuotas: () => [agyLocal] });
       // cc-ubuntu/claude 5h=0 -> claude MUST be exhausted even though 7d=56
       const claudeEval = router.evaluateToolQuota('claude', 'sonnet');
       assert.equal(claudeEval.healthy, false);
@@ -557,13 +559,14 @@ describe('quota-sufficiency band routing & effectiveRank & reconnect local-quota
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-router-bands-'));
     try {
       const accounts = [
-        { provider: 'antigravity', status: 'ok', windows: [{ name: 'Gemini 5h', pool: 'gemini', remaining: 18, limit: 100, display: '18%' }] },
         { provider: 'openai', status: 'ok', windows: [{ name: '5h', remaining: 40, limit: 100, display: '40%' }] },
         { provider: 'claude', status: 'ok', windows: [{ name: '5h', remaining: 82, limit: 100, display: '82%' }] },
       ];
+      const agyLocal = { provider: 'agy', source: 'local-cli', status: 'ok', windows: [{ name: 'Gemini 5h', pool: 'gemini', remaining: 18, limit: 100, display: '18%' }] };
       const router = createModelRouter({
         dataDir: tmp,
         getMagpie: () => ({ status: () => ({ accounts }) }),
+        getLocalQuotas: () => [agyLocal],
       });
       router.savePools({
         demo: [
@@ -594,7 +597,7 @@ describe('quota-sufficiency band routing & effectiveRank & reconnect local-quota
       assert.equal(summary.primary, 'claude:sonnet');
 
       // Within the same non-plenty band (both moderate 25-49%), higher exact bottleneck ratio wins
-      accounts[2].windows[0].remaining = 32;
+      accounts[1].windows[0].remaining = 32; // claude
       const pickMod = router.selectCandidate('demo');
       assert.equal(pickMod.candidate.harness, 'codex'); // 40% > 32% > 18%
     } finally {

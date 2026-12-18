@@ -16,16 +16,21 @@ const {
   runSugonJob,
 } = require('./sugon-runner');
 const { readCodexRateLimits } = require('./codex-quota');
+const { readAgyQuota } = require('./agy-quota');
 
 const COLAB_PROBE_INTERVAL_MS = 5 * 60 * 1000;
+const AGY_QUOTA_INTERVAL_MS = 5 * 60 * 1000; // `agy usage` is a ~8 s network call, keep it sparse
 
-function createComputeDispatcher({ controlOn, sendJSON, isOnline }) {
+function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota }) {
   let lastProbeAt = 0;
   let lastProbeSig = '';
   let lastColabProbeAt = 0;
   let colabProbeBusy = false;
   let lastLocalQuotaAt = 0;
   let lastLocalQuotaSig = '';
+  let lastAgyQuotaAt = 0;
+  let lastAgyQuotaSig = '';
+  let agyQuotaBusy = false;
   let lastSugonAt = 0;
   let sugonBusy = false;
   let lastSugonScanAt = 0;
@@ -50,12 +55,40 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline }) {
     } catch {}
   }
 
+  // agy (Antigravity CLI) goes to Google directly, so like Codex its quota is read locally, not from Magpie.
+  function pushAgyQuota(now = Date.now(), force = false) {
+    if (!isOnline() || agyQuotaBusy || (!force && now - lastAgyQuotaAt < AGY_QUOTA_INTERVAL_MS)) return;
+    // same binary + proxy env as `agy models` in model-catalog.js (harness-net.json decides the proxy)
+    let opts = null;
+    try {
+      const h = getHarness();
+      const bin = h && typeof h.find === 'function' ? h.find('agy') : '';
+      if (bin) opts = { bin, env: typeof h.childEnv === 'function' ? h.childEnv(typeof h.proxyFor === 'function' ? h.proxyFor('agy') : '') : undefined };
+    } catch {}
+    if (!opts) return; // no harness wired in, or agy not installed on this machine
+    lastAgyQuotaAt = now;
+    agyQuotaBusy = true;
+    readAgy(opts)
+      .then((q) => {
+        if (!q || !isOnline()) return;
+        const sig = JSON.stringify(q.windows);
+        if (force || sig !== lastAgyQuotaSig) {
+          lastAgyQuotaSig = sig;
+          sendJSON({ t: 'local-quota', quota: q });
+        }
+      })
+      .catch(() => {})
+      .finally(() => { agyQuotaBusy = false; });
+  }
+
   function resetConnection() {
     lastProbeAt = 0;
     lastProbeSig = '';
     lastLocalQuotaAt = 0;
     lastLocalQuotaSig = '';
+    lastAgyQuotaSig = '';
     pushLocalQuota(Date.now(), true);
+    pushAgyQuota(Date.now(), true);
   }
 
   function maybeReportColabStatus(now = Date.now(), force = false) {
@@ -120,6 +153,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline }) {
       return;
     }
     pushLocalQuota(now);
+    pushAgyQuota(now);
     maybeReportColabStatus(now);
     maybeReportSugonStatus(now);
     maybeScanSugonFailures(now);

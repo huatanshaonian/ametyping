@@ -122,6 +122,8 @@ const computeDispatcher = createComputeDispatcher({
   controlOn: petClient.controlOn,
   sendJSON,
   isOnline,
+  // late-bound: `harness` is created below; only read once the agent is connected
+  getHarness: () => harness,
 });
 
 const meshBridge = createMeshBridge({

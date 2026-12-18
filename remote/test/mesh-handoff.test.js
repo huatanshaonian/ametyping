@@ -75,7 +75,7 @@ describe('AmeMesh standardized handoff & error-state quota failover', () => {
     const { mesh, proj, master, calls } = setupHarness({
       accounts: [
         { provider: 'openai', status: 'ok', windows: [{ name: '5h', remaining: 5, limit: 100, display: '5%' }] },
-        { provider: 'antigravity', status: 'ok', windows: [{ name: 'Gemini 5h', pool: 'gemini', remaining: 30, limit: 100, display: '30%' }] },
+        { provider: 'agy', source: 'local-cli', status: 'ok', windows: [{ name: 'Gemini 5h', pool: 'gemini', remaining: 30, limit: 100, display: '30%' }] },
         { provider: 'claude', status: 'ok', windows: [{ name: '5h', remaining: 90, limit: 100, display: '90%' }] },
       ],
     });
