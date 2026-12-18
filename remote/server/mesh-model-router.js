@@ -15,7 +15,7 @@ const {
 
 const DEFAULT_POOLS = {
   'fast-coder': [
-    { harness: 'agy', model: 'gemini-4-hydrogen-medium', magpieProvider: 'antigravity', quirks: '' },
+    { harness: 'agy', model: 'gemini-helium-medium', magpieProvider: 'antigravity', quirks: '' },
     { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai', quirks: '' },
     { harness: 'agy', model: 'claude-sonnet-5-5-medium', magpieProvider: 'antigravity', quirks: '' },
     { harness: 'claude', model: 'sonnet', magpieProvider: 'claude', quirks: '' },

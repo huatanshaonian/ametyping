@@ -119,11 +119,11 @@ describe('mesh-model-router', () => {
       now: () => curTime,
     });
 
-    // In fast-coder: agy:gemini-4-hydrogen-medium is #1 and healthy; claude:sonnet (anthropic) is exhausted
+    // In fast-coder: agy:gemini-helium-medium is #1 and healthy; claude:sonnet (anthropic) is exhausted
     const pick1 = router.selectCandidate('fast-coder');
     assert.equal(pick1.ok, true);
     assert.equal(pick1.candidate.harness, 'agy');
-    assert.equal(pick1.candidate.model, 'gemini-4-hydrogen-medium');
+    assert.equal(pick1.candidate.model, 'gemini-helium-medium');
 
     const status1 = router.getPoolsStatus();
     assert.equal(status1['fast-coder'][0].status, 'healthy');
@@ -131,7 +131,7 @@ describe('mesh-model-router', () => {
     assert.equal(status1['fast-coder'][3].status, 'exhausted');
 
     // Cooldown agy models and codex -> falls back to opencode:magpie/group/opus-main
-    router.markCooldown('agy', 'gemini-4-hydrogen-medium', '429 rate limit', curTime + 60e3);
+    router.markCooldown('agy', 'gemini-helium-medium', '429 rate limit', curTime + 60e3);
     router.markCooldown('codex', 'gpt-6.1-terra', '429 rate limit', curTime + 60e3);
     router.markCooldown('agy', 'claude-sonnet-5-5-medium', '429 rate limit', curTime + 60e3);
     const pick2 = router.selectCandidate('fast-coder');
@@ -144,7 +144,7 @@ describe('mesh-model-router', () => {
     const pick3 = router.selectCandidate('fast-coder');
     assert.equal(pick3.ok, true);
     assert.equal(pick3.candidate.harness, 'agy');
-    assert.equal(pick3.candidate.model, 'gemini-4-hydrogen-medium');
+    assert.equal(pick3.candidate.model, 'gemini-helium-medium');
 
     // Error status on all matching Magpie accounts also marks exhausted
     magpieAccounts = [
@@ -338,14 +338,14 @@ describe('mesh Swarm Phase 2 integration (roles + model pool fallback + HTTP API
 
       // AGY < 10 active still stays on AGY (high concurrency)
       const pickStillAgy = router.selectCandidate('fast-coder', {
-        activeCounts: { byHarness: { agy: 9 }, byCandidate: { 'agy|gemini-4-hydrogen-medium': 9 } },
+        activeCounts: { byHarness: { agy: 9 }, byCandidate: { 'agy|gemini-helium-medium': 9 } },
       });
       assert.equal(pickStillAgy.ok, true);
       assert.equal(pickStillAgy.candidate.harness, 'agy');
 
       // AGY reaches 10 -> spills over to codex
       const pick2 = router.selectCandidate('fast-coder', {
-        activeCounts: { byHarness: { agy: 10 }, byCandidate: { 'agy|gemini-4-hydrogen-medium': 10 } },
+        activeCounts: { byHarness: { agy: 10 }, byCandidate: { 'agy|gemini-helium-medium': 10 } },
       });
       assert.equal(pick2.ok, true);
       assert.equal(pick2.candidate.harness, 'codex');
@@ -397,7 +397,7 @@ describe('mesh Swarm Phase 2 integration (roles + model pool fallback + HTTP API
       const agyClaude = router.evaluateToolQuota('agy', 'claude-sonnet-5-5-medium');
       assert.equal(agyClaude.healthy, false);
       assert.equal(agyClaude.status, 'exhausted');
-      const agyGemini = router.evaluateToolQuota('agy', 'gemini-4-hydrogen-medium');
+      const agyGemini = router.evaluateToolQuota('agy', 'gemini-helium-medium');
       assert.equal(agyGemini.healthy, true);
 
       // Integrate with mesh.spawnWorker
@@ -465,7 +465,7 @@ describe('mesh Swarm Phase 2 integration (roles + model pool fallback + HTTP API
       assert.equal(autoPool.ok, true);
       assert.equal(autoPool.node.pool, 'fast-coder');
       assert.equal(autoPool.node.tool, 'agy');
-      assert.equal(autoPool.node.model, 'gemini-4-hydrogen-medium');
+      assert.equal(autoPool.node.model, 'gemini-helium-medium');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -567,7 +567,7 @@ describe('quota-sufficiency band routing & effectiveRank & reconnect local-quota
       });
       router.savePools({
         demo: [
-          { harness: 'agy', model: 'gemini-4-hydrogen-medium', magpieProvider: 'antigravity' },
+          { harness: 'agy', model: 'gemini-helium-medium', magpieProvider: 'antigravity' },
           { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai' },
           { harness: 'claude', model: 'sonnet', magpieProvider: 'claude' },
         ],
