@@ -176,7 +176,8 @@
   function openPlaylistPicker(track) {
     ncmPickerTrack = track;
     elPlPickerList.innerHTML = '';
-    const pls = ncmMyPlaylists.length ? ncmMyPlaylists : ncmPlaylists;
+    const allPls = ncmMyPlaylists.length ? ncmMyPlaylists : ncmPlaylists;
+    const pls = allPls.filter((p) => !p.tag || p.tag === 'favorite' || p.tag === 'created');
     if (!pls.length) {
       const empty = document.createElement('div');
       empty.className = 'pl-picker-item';
@@ -189,7 +190,7 @@
         it.textContent = pl.name || '未命名歌单';
         it.addEventListener('click', async () => {
           elPlPicker.classList.remove('show');
-          const r = await ncmInvoke({ op: 'addToPlaylist', playlistId: pl.originalId || pl.id || pl.encryptedId, track });
+          const r = await ncmInvoke({ op: 'addToPlaylist', playlistId: pl.encryptedId || pl.id, track });
           showToast(r.msg || (r.ok ? '已加入歌单' : '加入失败'));
         });
         elPlPickerList.appendChild(it);
@@ -302,12 +303,18 @@
       }
       const btnHeart = document.createElement('button');
       btnHeart.className = 'tr-act heart';
-      btnHeart.title = '红心收藏';
+      btnHeart.title = t.liked ? '取消红心' : '红心收藏';
       btnHeart.textContent = '♥';
+      if (t.liked) btnHeart.style.color = '#F07398';
       btnHeart.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const r = await ncmInvoke({ op: 'likeTrack', track: t });
-        showToast(r.msg || (r.ok ? '已红心收藏 ♥' : '收藏失败'));
+        const r = await ncmInvoke({ op: 'likeTrack', track: t, dislike: Boolean(t.liked) });
+        if (r.ok) {
+          t.liked = Boolean(r.liked);
+          btnHeart.style.color = t.liked ? '#F07398' : '';
+          btnHeart.title = t.liked ? '取消红心' : '红心收藏';
+        }
+        showToast(r.msg || (r.ok ? '已更新红心 ♥' : '收藏失败'));
       });
       const btnAdd = document.createElement('button');
       btnAdd.className = 'tr-act';

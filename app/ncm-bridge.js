@@ -56,8 +56,15 @@ function createDefaultExecCli({ timeoutMs = 15000, cliEntry = '' } = {}) {
   return function execCli(args, opts = {}) {
     const timeout = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : timeoutMs;
     const entry = cliEntry || resolveNcmCliEntry();
+    const mpvDir = 'C:\\Program Files\\MPV Player';
+    const curPath = process.env.PATH || process.env.Path || '';
+    const mergedPath = process.platform === 'win32' && !curPath.toLowerCase().includes(mpvDir.toLowerCase())
+      ? `${mpvDir};${curPath}`
+      : curPath;
     const env = {
       ...process.env,
+      PATH: mergedPath,
+      Path: mergedPath,
       LANG: process.env.LANG || 'C.UTF-8',
       FORCE_COLOR: '0',
       NO_COLOR: '1',
@@ -204,11 +211,15 @@ function normalizeTrack(t) {
   return {
     name: name || '未知歌曲',
     artists,
+    artist: artists,
     album,
     encryptedId,
     originalId,
+    durationMs: Number(t.duration || 0) || 0,
+    liked: Boolean(t.liked),
     visible,
     url: originalId ? `https://music.163.com/#/song?id=${originalId}` : '',
+    jumpUrl: originalId ? `orpheus://song/${originalId}` : '',
   };
 }
 
@@ -223,6 +234,7 @@ function extractTracks(parsed, stdout = '') {
       parsed.list,
       parsed.items,
       parsed.dailySongs,
+      parsed.data && parsed.data.records,
       parsed.data && parsed.data.songs,
       parsed.data && parsed.data.tracks,
       parsed.data && parsed.data.dailySongs,
@@ -290,6 +302,7 @@ function extractPlaylists(parsed) {
     parsed.playlist,
     parsed.list,
     parsed.items,
+    parsed.data && parsed.data.records,
     parsed.data && parsed.data.playlists,
     parsed.data && parsed.data.playlist,
     parsed.data && parsed.data.list,
@@ -297,6 +310,7 @@ function extractPlaylists(parsed) {
     parsed.data && parsed.data.result && parsed.data.result.playlists,
     parsed.result && parsed.result.playlists,
     Array.isArray(parsed.data) ? parsed.data : null,
+    parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data) && (parsed.data.id || parsed.data.originalId) ? [parsed.data] : null,
   ];
   for (const pool of pools) {
     if (Array.isArray(pool) && pool.length) {
