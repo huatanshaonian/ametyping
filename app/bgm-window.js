@@ -6,7 +6,7 @@ const { BrowserWindow } = require('electron');
 const PANEL_W = 396;
 const PANEL_H = 448;
 
-function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMuteToggle, onStateSync }) {
+function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMuteToggle, onAlbumFrameToggle, onStateSync }) {
   let bgmWin = null;
   let lastState = null;
   let dragOff = null;
@@ -37,9 +37,10 @@ function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMute
   }
 
   function pushToPanel() {
-    if (!bgmWin || bgmWin.isDestroyed() || !lastState) return;
+    if (!bgmWin || bgmWin.isDestroyed()) return;
     try {
-      bgmWin.webContents.send('bgm-state', { ...lastState, petMuted: !!settings.petMuted });
+      const base = lastState && typeof lastState === 'object' ? lastState : {};
+      bgmWin.webContents.send('bgm-state', { ...base, petMuted: !!settings.petMuted, albumFrame: settings.albumFrame !== false });
     } catch {}
   }
 
@@ -96,6 +97,10 @@ function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMute
   ipcMain.on('bgm-close', () => hide());
   ipcMain.on('bgm-toggle-pet-mute', () => {
     if (onPetMuteToggle) onPetMuteToggle();
+    pushToPanel();
+  });
+  ipcMain.on('bgm-toggle-album-frame', () => {
+    if (onAlbumFrameToggle) onAlbumFrameToggle();
     pushToPanel();
   });
 

@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('bgmApi', {
   onShown: (fn) => ipcRenderer.on('bgm-panel-shown', () => fn()),
   cmd: (action, payload) => ipcRenderer.send('bgm-cmd', { action, payload }),
   togglePetMute: () => ipcRenderer.send('bgm-toggle-pet-mute'),
+  toggleAlbumFrame: () => ipcRenderer.send('bgm-toggle-album-frame'),
   close: () => ipcRenderer.send('bgm-close'),
   dragStart: () => ipcRenderer.send('bgm-drag-start'),
   dragMove: () => ipcRenderer.send('bgm-drag-move'),

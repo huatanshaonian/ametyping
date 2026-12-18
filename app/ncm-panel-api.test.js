@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { createNcmPanelApi, splitTitleArtist } = require('./ncm-panel-api');
+const { createNcmPanelApi, splitTitleArtist, parseLrc, mergeLyrics } = require('./ncm-panel-api');
 const { buildOrpheusUrl } = require('./ncm-win-client');
 
 describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily cache', () => {
@@ -221,5 +221,11 @@ describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily
     const lr = await api.likeTrack({ title: '夜曲', artist: '周杰伦' }, false);
     assert.equal(lr.ok, true);
     assert.ok(cliCalls.some((c) => c.startsWith('song like --songId dddddddddddddddddddddddddddddddd')));
+
+    // LRC parser + translation merger
+    const merged = mergeLyrics('[00:02.19]撇下昨日清幽\n[00:10.50]Hello', '[00:10.52]你好');
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].timeMs, 2190);
+    assert.equal(merged[1].trans, '你好');
   });
 });

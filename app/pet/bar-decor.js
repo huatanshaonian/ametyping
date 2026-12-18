@@ -471,5 +471,115 @@
     return { x: cx - hitR, y: y - hitR, w: hitR * 2, h: hitR * 2 };
   }
 
-  root.PetBarDecor = { SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl, drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState, drawVoiceSpirit };
+  // Ornate original-game gothic wall painting frame housing live album cover (or default Manet bar painting).
+  // Click toggles Play/Pause; shown above the gramophone in 16:9 and kept on the upper-left wall in 1:1.
+  function drawAlbumFrame(ctx, frameImg, artImg, inner, cx, topY, sizePx, tSec, { hover = false, playing = false } = {}) {
+    const x = Math.round(cx - sizePx / 2);
+    const y = Math.round(topY);
+    const w = Math.round(sizePx);
+    const h = Math.round(sizePx);
+    const lift = hover ? 1.5 : 0;
+    const fy = y - lift;
+
+    ctx.save();
+    // 1. Delicate brass wall nail + V-cord above frame
+    const nailY = fy - Math.max(6, h * 0.085);
+    ctx.strokeStyle = hover ? 'rgba(226, 190, 122, 0.8)' : 'rgba(182, 146, 86, 0.48)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.24, fy + 2);
+    ctx.lineTo(cx, nailY);
+    ctx.lineTo(x + w * 0.76, fy + 2);
+    ctx.stroke();
+    ctx.fillStyle = '#C9A25B';
+    ctx.beginPath();
+    ctx.arc(cx, nailY, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Wall drop-shadow + subtle warm aura while playing or hovered
+    ctx.save();
+    if (hover) {
+      ctx.shadowColor = 'rgba(232, 188, 118, 0.72)';
+      ctx.shadowBlur = 13;
+    } else if (playing) {
+      const pulse = 0.5 + 0.5 * Math.sin(tSec * 2.4);
+      ctx.shadowColor = `rgba(218, 128, 168, ${(0.34 + pulse * 0.18).toFixed(3)})`;
+      ctx.shadowBlur = 10;
+    } else {
+      ctx.shadowColor = 'rgba(4, 1, 8, 0.78)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 3;
+    }
+    ctx.fillStyle = '#120C14';
+    ctx.fillRect(x + 2, fy + 2, w - 4, h - 4);
+    ctx.restore();
+
+    // 3. Album cover / default bar painting inside frame aperture
+    const box = inner || { x: 0.13, y: 0.135, w: 0.74, h: 0.73 };
+    const ix = x + Math.floor(w * box.x) - 1;
+    const iy = fy + Math.floor(h * box.y) - 1;
+    const iw = Math.ceil(w * box.w) + 2;
+    const ih = Math.ceil(h * box.h) + 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ix, iy, iw, ih);
+    ctx.clip();
+    if (artImg && artImg.complete && artImg.naturalWidth > 0) {
+      const sw = artImg.naturalWidth;
+      const sh = artImg.naturalHeight;
+      const sc = Math.max(iw / sw, ih / sh);
+      const dw = sw * sc;
+      const dh = sh * sc;
+      ctx.filter = playing ? (hover ? 'brightness(1.08)' : '') : (hover ? 'brightness(0.96)' : 'brightness(0.84) saturate(0.86)');
+      ctx.drawImage(artImg, ix + (iw - dw) / 2, iy + (ih - dh) / 2, dw, dh);
+    } else {
+      ctx.fillStyle = '#1B121D';
+      ctx.fillRect(ix, iy, iw, ih);
+    }
+    ctx.restore();
+
+    // 4. Original game carved gothic frame overlay
+    ctx.save();
+    if (hover) ctx.filter = 'brightness(1.14)';
+    if (frameImg) {
+      ctx.drawImage(frameImg, x, fy, w, h);
+    } else {
+      ctx.strokeStyle = '#C9A25B';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x + 1.5, fy + 1.5, w - 3, h - 3);
+    }
+    ctx.restore();
+
+    // 5. Hover play/pause medallion so click affordance is crystal clear without cluttering idle art
+    if (hover) {
+      const mr = Math.max(11, Math.round(w * 0.17));
+      const mcx = x + w / 2;
+      const mcy = fy + h / 2;
+      ctx.fillStyle = 'rgba(14, 9, 16, 0.72)';
+      ctx.strokeStyle = 'rgba(201, 162, 91, 0.85)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(mcx, mcy, mr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#F7EFE4';
+      if (playing) {
+        const bw = Math.max(2.5, mr * 0.24);
+        const bh = mr * 0.82;
+        ctx.fillRect(mcx - bw * 1.45, mcy - bh / 2, bw, bh);
+        ctx.fillRect(mcx + bw * 0.45, mcy - bh / 2, bw, bh);
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(mcx - mr * 0.28, mcy - mr * 0.44);
+        ctx.lineTo(mcx + mr * 0.46, mcy);
+        ctx.lineTo(mcx - mr * 0.28, mcy + mr * 0.44);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+    return { x, y: fy, w, h };
+  }
+
+  root.PetBarDecor = { SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl, drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState, drawVoiceSpirit, drawAlbumFrame };
 })(window);

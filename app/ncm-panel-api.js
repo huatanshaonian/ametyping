@@ -27,6 +27,47 @@ const {
 } = require('./ncm-win-client');
 
 const MAX_CACHED_PL_TRACKS = 32;
+const MAX_CACHED_LYRICS = 60;
+
+function parseLrc(raw) {
+  const lines = String(raw || '').replace(/\r/g, '').split('\n');
+  const out = [];
+  const tagRe = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  for (const line of lines) {
+    tagRe.lastIndex = 0;
+    const times = [];
+    let m;
+    let lastEnd = 0;
+    while ((m = tagRe.exec(line)) !== null) {
+      const min = Number(m[1]) || 0;
+      const sec = Number(m[2]) || 0;
+      const fracStr = m[3] || '0';
+      const ms = fracStr.length === 1 ? Number(fracStr) * 100 : fracStr.length === 2 ? Number(fracStr) * 10 : Number(fracStr);
+      times.push(min * 60_000 + sec * 1000 + ms);
+      lastEnd = m.index + m[0].length;
+    }
+    const text = line.slice(lastEnd).trim();
+    if (!times.length || !text) continue;
+    for (const t of times) out.push({ timeMs: t, text });
+  }
+  out.sort((a, b) => a.timeMs - b.timeMs);
+  return out;
+}
+
+function mergeLyrics(rawLrc, transLrc) {
+  const base = parseLrc(rawLrc);
+  const trans = parseLrc(transLrc);
+  if (!trans.length) return base.map((x) => ({ timeMs: x.timeMs, text: x.text, trans: '' }));
+  return base.map((item) => {
+    let best = null;
+    let bestDiff = 350;
+    for (const tr of trans) {
+      const d = Math.abs(tr.timeMs - item.timeMs);
+      if (d <= bestDiff) { bestDiff = d; best = tr; }
+    }
+    return { timeMs: item.timeMs, text: item.text, trans: best ? best.text : '' };
+  });
+}
 
 function defaultExec(args, timeoutMs = 15000) {
   return new Promise((resolve) => {
@@ -88,6 +129,7 @@ function createNcmPanelApi({
   controlWinMedia = controlWindowsCloudMusic,
   getCachedMedia = null,
   onPlaybackAction = null,
+  onStatusUpdate = null,
 } = {}) {
   let cachedLoginOk = false;
   let cachedLoginAt = 0;
@@ -96,7 +138,7 @@ function createNcmPanelApi({
   const metaLookupCache = new Map(); // "title|artist" -> { encryptedId, originalId, coverUrl, liked } | null
   const metaLookupInFlight = new Set();
 
-  let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {}, prefs: { winMode: 'cycle', winVolume: 50 } };
+  let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {}, lyrics: {}, prefs: { winMode: 'cycle', winVolume: 50 } };
   if (cacheFile) {
     try {
       const loaded = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
@@ -108,6 +150,7 @@ function createNcmPanelApi({
           recPl: loaded.recPl || null,
           myPl: loaded.myPl || null,
           plTracks: loaded.plTracks && typeof loaded.plTracks === 'object' ? loaded.plTracks : {},
+          lyrics: loaded.lyrics && typeof loaded.lyrics === 'object' ? loaded.lyrics : {},
           prefs: {
             winMode: VALID_MODES.includes(lp.winMode) ? lp.winMode : 'cycle',
             winVolume: typeof lp.winVolume === 'number' && Number.isFinite(lp.winVolume) ? Math.max(0, Math.min(100, Math.round(lp.winVolume))) : 50,
@@ -130,6 +173,13 @@ function createNcmPanelApi({
           .sort((a, b) => (cache.plTracks[a].at || 0) - (cache.plTracks[b].at || 0))
           .slice(0, keys.length - MAX_CACHED_PL_TRACKS)
           .forEach((k) => { delete cache.plTracks[k]; });
+      }
+      const lKeys = Object.keys(cache.lyrics || {});
+      if (lKeys.length > MAX_CACHED_LYRICS) {
+        lKeys
+          .sort((a, b) => (cache.lyrics[a].at || 0) - (cache.lyrics[b].at || 0))
+          .slice(0, lKeys.length - MAX_CACHED_LYRICS)
+          .forEach((k) => { delete cache.lyrics[k]; });
       }
       fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
       const tmp = `${cacheFile}.${process.pid}.tmp`;
@@ -227,6 +277,9 @@ function createNcmPanelApi({
           coverUrl: String(hit.coverUrl || ''),
           liked: Boolean(hit.liked),
         } : null);
+        if (hit && onStatusUpdate && lastWinMedia && lastWinMedia.found) {
+          try { onStatusUpdate(buildWinStatus(lastWinMedia)); } catch {}
+        }
       } else {
         metaLookupCache.set(key, null);
       }
@@ -291,13 +344,17 @@ function createNcmPanelApi({
       if (fast) {
         const bg = typeof getCachedMedia === 'function' ? getCachedMedia() : null;
         if (bg && /cloudmusic|netease/i.test(String(bg.app || '')) && bg.title) {
-          return buildWinStatus({ found: true, playing: Boolean(bg.playing), paused: !bg.playing, app: bg.app, title: bg.title, artist: bg.artist || '' });
+          const stFast = buildWinStatus({ found: true, playing: Boolean(bg.playing), paused: !bg.playing, app: bg.app, title: bg.title, artist: bg.artist || '' });
+          if (typeof onStatusUpdate === 'function') { try { onStatusUpdate(stFast); } catch {} }
+          return stFast;
         }
         if (lastWinMedia) return buildWinStatus(lastWinMedia);
       }
       const wm = await pollWinMedia().catch(() => null);
       if (wm) lastWinMedia = wm;
-      return buildWinStatus(wm);
+      const stRes = buildWinStatus(wm);
+      if (typeof onStatusUpdate === 'function') { try { onStatusUpdate(stRes); } catch {} }
+      return stRes;
     }
     const ps = await run(['state', '--output', 'json']);
     if (!ps.ok) return { ...ps, loggedIn: !ps.needSetup };
@@ -658,6 +715,43 @@ function createNcmPanelApi({
     return ncmBridge ? ncmBridge.control(cmd) : run([String(cmd || 'pause'), '--output', 'json']);
   }
 
+  async function lyric(track) {
+    let sid = String((track && (track.encryptedId || track.id)) || '').trim();
+    const title = String((track && (track.name || track.title)) || '').trim();
+    const artist = String((track && (track.artist || track.artists)) || '').trim();
+    if (!sid && title) {
+      const hit = findCachedTrackByMeta(title, artist);
+      if (hit && hit.encryptedId) sid = String(hit.encryptedId).trim();
+      else {
+        const key = `${title.toLowerCase()}|${artist.toLowerCase()}`;
+        const looked = metaLookupCache.get(key);
+        if (looked && looked.encryptedId) sid = looked.encryptedId;
+        else {
+          const sr = await search(artist ? `${title} ${artist}` : title);
+          if (sr.ok && Array.isArray(sr.tracks) && sr.tracks.length) {
+            const exact = sr.tracks.find((x) => String(x.name || '').trim().toLowerCase() === title.toLowerCase()) || sr.tracks[0];
+            if (exact && exact.encryptedId) sid = String(exact.encryptedId).trim();
+          }
+        }
+      }
+    }
+    if (!sid) return { ok: false, lines: [], msg: '暂无歌曲 ID，无法加载歌词' };
+    if (!cache.lyrics) cache.lyrics = {};
+    const hitCache = cache.lyrics[sid];
+    if (hitCache && Array.isArray(hitCache.lines)) {
+      return { ok: true, cached: true, songId: sid, lines: hitCache.lines, plain: hitCache.plain || '', noLyric: Boolean(hitCache.noLyric) };
+    }
+    const r = await run(['song', 'lyric', '--songId', sid, '--output', 'json']);
+    if (!r.ok) return { ok: false, lines: [], msg: r.msg || '获取歌词失败' };
+    const d = (r.parsed && (r.parsed.data || r.parsed)) || {};
+    const lines = mergeLyrics(d.lyric || '', d.transLyric || '');
+    const plain = String(d.txtLyric || '').trim();
+    const noLyric = Boolean(d.noLyric || d.pureMusic || (!lines.length && !plain));
+    cache.lyrics[sid] = { at: now(), lines, plain, noLyric };
+    saveCache();
+    return { ok: true, cached: false, songId: sid, lines, plain, noLyric };
+  }
+
   async function dispatch(req) {
     if (!req || typeof req !== 'object') return { ok: false, msg: 'invalid request' };
     const force = Boolean(req.force);
@@ -668,6 +762,7 @@ function createNcmPanelApi({
       case 'myPlaylists': return myPlaylists({ force });
       case 'playlistTracks': return playlistTracks(req.playlist, { force });
       case 'search': return search(req.keyword);
+      case 'lyric': return lyric(req.track);
       case 'playTrack': return playTrack(req.track);
       case 'playPlaylist': return playPlaylist(req.playlist);
       case 'playDailyAll': return playDailyAll(req.tracks);
@@ -680,7 +775,7 @@ function createNcmPanelApi({
     }
   }
 
-  return { status, daily, recommendPlaylists, myPlaylists, playlistTracks, search, playTrack, playPlaylist, playDailyAll, queueNext, downloadItem, addToPlaylist, likeTrack, control, dispatch };
+  return { status, daily, recommendPlaylists, myPlaylists, playlistTracks, search, lyric, playTrack, playPlaylist, playDailyAll, queueNext, downloadItem, addToPlaylist, likeTrack, control, dispatch };
 }
 
-module.exports = { createNcmPanelApi, splitTitleArtist };
+module.exports = { createNcmPanelApi, splitTitleArtist, parseLrc, mergeLyrics };

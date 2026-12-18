@@ -23,6 +23,7 @@
     let packId = '';
     let manifest = null;
     const imgs = new Map();
+    const extImgs = new Map();
     const trimCache = new Map();
     let rects = {};
     let menuOpen = false;
@@ -51,6 +52,20 @@
         imgs.set(key, im);
       }
       const im = imgs.get(key);
+      return im.complete && im.naturalWidth > 0 ? im : null;
+    }
+
+    function extImg(url) {
+      const clean = String(url || '').trim();
+      if (!clean) return null;
+      const src = clean.startsWith('data:') ? clean : (clean.includes('?') ? clean : `${clean}?param=240y240`);
+      if (!extImgs.has(src)) {
+        const im = new Image();
+        im.src = src;
+        extImgs.set(src, im);
+        if (extImgs.size > 24) extImgs.delete(extImgs.keys().next().value);
+      }
+      const im = extImgs.get(src);
       return im.complete && im.naturalWidth > 0 ? im : null;
     }
 
@@ -634,6 +649,21 @@
         }
 
         // ---- Center core props (fixed center-relative offsets -> zero jump between 16:9 & 1:1!) ----
+        if (opts.albumFrame !== false && dMod && dMod.drawAlbumFrame) {
+          const afSpec = stage().props && stage().props.album_frame;
+          const adSpec = stage().props && stage().props.album_default;
+          const afImg = afSpec && img(afSpec.file);
+          const defArt = adSpec && img(adSpec.file);
+          const ma = opts.mediaArt || null;
+          const liveArt = ma && ma.coverUrl ? extImg(ma.coverUrl) : null;
+          const frameSize = isFullWide ? h * 0.285 : h * 0.245;
+          const frameCx = isFullWide ? (cx - h * 0.595) : (cx - h * 0.355);
+          const frameTopY = isFullWide ? Math.max(14, m.backY - h * 0.575) : 14;
+          rects.album_frame = dMod.drawAlbumFrame(ctx, afImg, liveArt || defArt, afSpec && afSpec.inner, frameCx, frameTopY, frameSize, tSec, {
+            hover: hover === 'album_frame',
+            playing: bgmPlaying,
+          });
+        }
         if (dMod) {
           if (dMod.drawVoiceSpirit) {
             rects.voice = dMod.drawVoiceSpirit(ctx, item, cx - h * 0.365, m.backY - h * 0.24, h * 0.138, tSec, hover === 'voice', opts.voicePhase || 'idle', opts.voiceMode || 'single');
@@ -711,7 +741,7 @@
         const i = spellFanRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         return i >= 0 ? `spell:${spellFanRects[i].id}` : 'spell-outside';
       }
-      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone'];
+      const order = ['grip', 'album_frame', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone'];
       for (const k of order) {
         const r = rects[k];
         if (r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return k;

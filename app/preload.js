@@ -39,4 +39,5 @@ contextBridge.exposeInMainWorld('pet', {
   openWebHash: (hash) => ipcRenderer.send('open-web-hash', hash),
   onVoiceToggle: (fn) => ipcRenderer.on('pet-voice-toggle', () => fn()),
   onReminder: (fn) => ipcRenderer.on('pet-reminder', (_e, r) => fn(r)),
+  onMediaArt: (fn) => ipcRenderer.on('pet-media-art', (_e, m) => fn(m)),
 });

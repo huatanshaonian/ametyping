@@ -58,6 +58,7 @@ const settings = {
   dashboardUrl: 'https://win98.huatan.org',
   petSound: true, petBarSfx: true, petVoice: true, petMuted: false, personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
   bgmVolume: 0.35, bgmLoopMode: 'list', bgmTrackId: '', bgmSourceId: '', soundtrackDir: packLoader.DEFAULT_SOUNDTRACK_DIR,
+  albumFrame: true,
   quotaBubble: true, shade: '',
   ttsEndpoint: '', voiceHotkey: true, voiceAccelerator: 'Ctrl+Shift+Space',
 };
@@ -113,6 +114,7 @@ const cfg = () => ({
   bgmLoopMode: settings.bgmLoopMode || 'list',
   bgmTrackId: settings.bgmTrackId || '',
   bgmSourceId: settings.bgmSourceId || '',
+  albumFrame: settings.albumFrame !== false,
   ttsEndpoint: typeof settings.ttsEndpoint === 'string' ? settings.ttsEndpoint : '',
   canvasW: artW(),
   canvasH: artH(),
@@ -189,6 +191,11 @@ bgmWindow = createBgmWindow({
     settings.petMuted = !settings.petMuted;
     save();
     buildMenu();
+    if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+  },
+  onAlbumFrameToggle: () => {
+    settings.albumFrame = settings.albumFrame === false;
+    save();
     if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
   },
 });
@@ -323,6 +330,46 @@ const ncmBridge = createNcmBridge({
   preferWinClient: isWin,
   openExternal: openOrpheusExternal,
 });
+let lastMediaArtSig = '';
+const coverDataCache = new Map(); // url -> dataUrl
+async function fetchCoverAsDataUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  const thumb = clean.includes('?') ? clean : `${clean}?param=240y240`;
+  if (coverDataCache.has(thumb)) return coverDataCache.get(thumb);
+  try {
+    const res = await net.fetch(thumb);
+    if (!res.ok) return '';
+    const ct = res.headers.get('content-type') || 'image/jpeg';
+    const ab = await res.arrayBuffer();
+    if (!ab || ab.byteLength < 64 || ab.byteLength > 512 * 1024) return '';
+    const dataUrl = `data:${ct.split(';')[0]};base64,${Buffer.from(ab).toString('base64')}`;
+    coverDataCache.set(thumb, dataUrl);
+    if (coverDataCache.size > 32) coverDataCache.delete(coverDataCache.keys().next().value);
+    return dataUrl;
+  } catch { return ''; }
+}
+
+async function pushMediaArtToPet(st) {
+  if (!win || win.isDestroyed() || !st || !st.ok) return;
+  const tr = st.track || null;
+  const rawCover = tr ? String(tr.coverUrl || '') : '';
+  const sig = `${Boolean(tr && tr.title)}|${Boolean(st.playing)}|${tr ? tr.title : ''}|${rawCover}`;
+  if (sig === lastMediaArtSig) return;
+  lastMediaArtSig = sig;
+  const coverDataUrl = rawCover ? await fetchCoverAsDataUrl(rawCover) : '';
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents.send('pet-media-art', {
+      isNcm: Boolean(tr && tr.title),
+      playing: Boolean(st.playing),
+      title: tr ? String(tr.title || '') : '',
+      artist: tr ? String(tr.artist || '') : '',
+      coverUrl: coverDataUrl,
+    });
+  } catch {}
+}
+
 const ncmPanelApi = createNcmPanelApi({
   ncmBridge,
   cacheFile: path.join(app.getPath('userData'), 'ncm-cache.json'),
@@ -330,6 +377,7 @@ const ncmPanelApi = createNcmPanelApi({
   openExternal: openOrpheusExternal,
   getCachedMedia: () => (systemContext ? systemContext.getLatest().media : null),
   onPlaybackAction: scheduleMediaRefresh,
+  onStatusUpdate: pushMediaArtToPet,
 });
 
 ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
@@ -341,6 +389,7 @@ ipcMain.handle('pet-ncm-action', async (_e, action) => {
       if (st && st.ok && st.track && st.track.title) return ncmPanelApi.likeTrack(st.track, false);
       return { ok: false, msg: '当前没有检测到网易云桌面端正在播放的歌曲呢 Darling〜' };
     }
+    if (action.type === 'ncm_toggle_play') return ncmPanelApi.control('toggle');
     if (action.type === 'ncm_volume') return ncmPanelApi.control('volume', action.value);
     if (action.type === 'ncm_mode') return ncmPanelApi.control('mode', action.value || action.mode);
     if (action.type === 'ncm_seek') return ncmPanelApi.control('seek', action.value);
@@ -918,6 +967,7 @@ app.whenReady().then(() => {
   systemContext.start();
 
   // Replace uiohook-napi keydown trigger with native Electron powerMonitor idle polling (every 2s)
+  let lastBgNcmSig = '';
   setInterval(() => {
     if (!win || win.isDestroyed()) return;
     try {
@@ -929,6 +979,13 @@ app.whenReady().then(() => {
         mediaPlaying: Boolean(ctxSnap.media && ctxSnap.media.playing),
       } : null;
       win.webContents.send('idle-sec', idleSec, act);
+      if (isWin && ctxSnap && ctxSnap.media && /cloudmusic|netease/i.test(String(ctxSnap.media.app || '')) && ctxSnap.media.title) {
+        const sig = `${ctxSnap.media.playing}|${ctxSnap.media.title}|${ctxSnap.media.artist || ''}`;
+        if (sig !== lastBgNcmSig) {
+          lastBgNcmSig = sig;
+          ncmPanelApi.status({ fast: true }).catch(() => {});
+        }
+      }
       if (idleSec < 3) {
         morning.onKey();
         mailNotice.onKey();

@@ -52,6 +52,7 @@
   let lastShapeAt = 0;
   let dragState = null; // { pointerId, startX, startY, moved, isTouch, isResize }
   let fakeHour = null, demoVoicePhase = '', demoVoiceMode = '', smtcPlaying = false;
+  let mediaArt = { isNcm: false, playing: false, title: '', artist: '', coverUrl: '' };
   let lastBreakNagAt = Date.now(), focusUntil = 0;
   let lastFrameAt = performance.now();
   // Radial hypnosis reveal transition when ringing the handbell (1:1 <-> 16:9)
@@ -296,11 +297,12 @@
       else sm.showBubble('语音模块未就绪', now, 2600);
       return true;
     }
-    if (ph === 'gramophone') {
-      if (window.pet && window.pet.toggleBgmPanel) window.pet.toggleBgmPanel();
-      applyAudio('click');
-      return true;
+    if (ph === 'album_frame') {
+      if (mediaArt && mediaArt.isNcm && window.pet && window.pet.ncmAction) { mediaArt.playing = !mediaArt.playing; smtcPlaying = mediaArt.playing; window.pet.ncmAction({ type: 'ncm_toggle_play' }); }
+      else if (bgm) bgm.handleCommand({ action: 'toggle' });
+      applyAudio('click'); return true;
     }
+    if (ph === 'gramophone') { if (window.pet && window.pet.toggleBgmPanel) window.pet.toggleBgmPanel(); applyAudio('click'); return true; }
     if (ph === 'candle' || ph === 'candle_r') {
       const nextTop = cfg.alwaysOnTop === false;
       cfg.alwaysOnTop = nextTop;
@@ -451,6 +453,7 @@
       if (window.pet.onVoiceToggle) window.pet.onVoiceToggle(() => voiceAssistant.toggleRecording());
       if (window.pet.onReminder) window.pet.onReminder((rem) => voiceAssistant.handleReminder(rem));
     }
+    if (window.pet.onMediaArt) window.pet.onMediaArt((m) => { if (m && typeof m === 'object') { mediaArt = m; if (m.isNcm) smtcPlaying = !!m.playing; } });
 
     if (window.pet.onPetAction) {
       window.pet.onPetAction((act) => {
@@ -610,7 +613,7 @@
         muted: audio.isMuted(), bgmPlaying: (bgm ? bgm.isPlaying() : false) || smtcPlaying,
         voicePhase: demoVoicePhase || (voiceAssistant ? voiceAssistant.getPhase() : 'idle'),
         voiceMode: demoVoiceMode || (voiceAssistant ? voiceAssistant.getMode() : 'single'),
-        focusRemainSec: focusUntil > nowWall ? (focusUntil - nowWall) / 1000 : 0,
+        focusRemainSec: focusUntil > nowWall ? (focusUntil - nowWall) / 1000 : 0, albumFrame: cfg.albumFrame !== false, mediaArt,
         alwaysOnTop: cfg.alwaysOnTop !== false, barMode, reveal: revealSpec, pointerNearGrip,
       });
       if (pr && pr.coinLanded !== null) sm.reactCoinLanded(pr.coinLanded, nowWall);
@@ -778,16 +781,8 @@
     },
     isReady: () => stage.isReadyForShot(),
     setVoicePhase: (p, m) => { demoVoicePhase = p || ''; if (m !== undefined) demoVoiceMode = m || ''; },
-    getState: () => ({
-      packId,
-      placeholder: stage.isPlaceholder(),
-      currentAnim: stage.getCurrentAnimId(),
-      host: sm.state.host,
-      drunk: sm.state.drunk,
-      muted: audio.isMuted(),
-      activeKey: props ? props.getActiveKey() : '',
-      mascotRect: fx.getMascotRect(),
-    }),
+    setMediaArt: (m) => { if (m) mediaArt = { ...mediaArt, ...m }; },
+    getState: () => ({ packId, placeholder: stage.isPlaceholder(), currentAnim: stage.getCurrentAnimId(), host: sm.state.host, drunk: sm.state.drunk, muted: audio.isMuted(), activeKey: props ? props.getActiveKey() : '', mascotRect: fx.getMascotRect() }),
   };
 
   // Boot

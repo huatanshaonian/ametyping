@@ -42,6 +42,7 @@
   const elSrcPill = $('src-pill');
   const elNcmPill = $('ncm-pill');
   const elNcmRefresh = $('ncm-refresh');
+  const elAlbumFrame = $('btn-album-frame');
   const elPetMute = $('btn-pet-mute');
   const elClose = $('btn-close');
   const elTracks = $('tracks');
@@ -79,6 +80,12 @@
   let ncmPlayMode = 'cycle';
   let ncmPollTimer = null;
   let toastTimer = null;
+  const lyrics = window.createBgmLyrics({
+    elTracks, elTime, fmtTime, ncmInvoke, showToast,
+    getStatus: () => ncmStatus,
+    getLastTrack: () => ncmLastTrack,
+    isLyricTabActive: () => mode === 'ncm' && ncmTab === 'lyric' && !ncmOpenPlaylist,
+  });
 
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -104,7 +111,7 @@
     elTabs.innerHTML = '';
     const defs = mode === 'local'
       ? [['all', '全部'], ['bar', '吧台'], ['battle', '对酌'], ['story', '秘闻']]
-      : [['daily', '日推'], ['recPl', '推荐歌单'], ['myPl', '我的歌单'], ['search', '搜索']];
+      : [['daily', '日推'], ['recPl', '推荐歌单'], ['myPl', '我的歌单'], ['search', '搜索'], ['lyric', '歌词']];
     const counts = { all: 0, bar: 0, battle: 0, story: 0 };
     if (mode === 'local' && state && Array.isArray(state.tracks)) {
       counts.all = state.tracks.length;
@@ -232,7 +239,8 @@
       elProgRow.style.display = 'none';
       if (elQuickRow) elQuickRow.classList.add('show');
       if (elDailyAll) elDailyAll.style.display = (ncmTab === 'daily' && !ncmOpenPlaylist) ? '' : 'none';
-      elTime.textContent = st.playing ? '桌面端播放中' : (tr && tr.title ? '桌面端已暂停' : '等待桌面端');
+      const clkStr = lyrics.hasClockKey() ? `${fmtTime(lyrics.clockMsNow() / 1000)} · ` : '';
+      elTime.textContent = st.playing ? `${clkStr}播放中` : (tr && tr.title ? `${clkStr}已暂停` : '等待桌面端');
       elFill.style.width = '0%';
     } else {
       elProgRow.style.display = '';
@@ -316,6 +324,7 @@
     }
 
     elTracks.innerHTML = '';
+    if (ncmTab === 'lyric' && !ncmOpenPlaylist) { lyrics.render(); return; }
     const showingPlaylists = !ncmOpenPlaylist && (ncmTab === 'recPl' || ncmTab === 'myPl');
     if (showingPlaylists) {
       if (!ncmPlaylists.length) {
@@ -444,6 +453,7 @@
       row.append(idx, name, btnQueue, btnHeart, btnAdd, btnDl);
       row.addEventListener('click', async () => {
         ncmLastTrack = t;
+        lyrics.resetClock(`${t.name || t.title || ''}|${t.artist || ''}`, true, 0);
         showToast(`正在载入：${t.name || t.title || '歌曲'}…`);
         const r = await ncmInvoke({ op: 'playTrack', track: t });
         showToast(r.msg || (r.ok ? '已开始播放' : '播放失败'));
@@ -458,6 +468,7 @@
     if (mode !== 'ncm') return;
     if (ncmStatus && ncmStatus.needSetup) { renderNcmList(); return; }
     if (ncmTab === 'search') { renderNcmList(); elSearchInp.focus(); return; }
+    if (ncmTab === 'lyric') { await lyrics.load(null, force, () => { if (ncmTab === 'lyric') renderNcmList(); }); return; }
     if (ncmOpenPlaylist) {
       ncmLoading = true;
       renderNcmList();
@@ -503,6 +514,7 @@
   async function refreshNcmStatus(reloadTab, { fast = false } = {}) {
     const r = await ncmInvoke({ op: 'status', fast });
     if (r && (r.ok || r.needSetup)) ncmStatus = r;
+    lyrics.syncFromStatus(ncmStatus);
     if (mode === 'ncm') {
       applyNcmNowPlaying();
       if (reloadTab) await loadNcmTab();
@@ -541,6 +553,10 @@
     const petMuted = !!s.petMuted;
     elPetMute.textContent = petMuted ? '桌宠音:静' : '桌宠音:开';
     elPetMute.classList.toggle('muted', petMuted);
+    if (elAlbumFrame && typeof s.albumFrame === 'boolean') {
+      elAlbumFrame.textContent = s.albumFrame ? '画框:开' : '画框:关';
+      elAlbumFrame.classList.toggle('muted', !s.albumFrame);
+    }
 
     if (mode !== 'local') return;
     applyLocalNowPlaying(s);
@@ -560,6 +576,7 @@
   });
   elPrev.addEventListener('click', async () => {
     if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('prev');
+    lyrics.resetClock('', true, 0);
     const r = await ncmInvoke({ op: 'control', cmd: 'prev' });
     if (!r.ok && r.msg) showToast(r.msg);
     setTimeout(() => refreshNcmStatus(false), 600);
@@ -567,6 +584,7 @@
   });
   elNext.addEventListener('click', async () => {
     if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('next');
+    lyrics.resetClock('', true, 0);
     const r = await ncmInvoke({ op: 'control', cmd: 'next' });
     if (!r.ok && r.msg) showToast(r.msg);
     setTimeout(() => refreshNcmStatus(false), 600);
@@ -616,10 +634,12 @@
     if (r.msg) showToast(r.msg);
   });
   if (elSeekBack) elSeekBack.addEventListener('click', async () => {
+    lyrics.nudgeClock(-15000);
     const r = await ncmInvoke({ op: 'control', cmd: 'seek', value: '-15' });
     if (r.msg) showToast(r.msg);
   });
   if (elSeekFwd) elSeekFwd.addEventListener('click', async () => {
+    lyrics.nudgeClock(15000);
     const r = await ncmInvoke({ op: 'control', cmd: 'seek', value: '+15' });
     if (r.msg) showToast(r.msg);
   });
@@ -644,7 +664,10 @@
       ncmInvoke({ op: 'control', cmd: 'seek', value: ratio * ncmStatus.durationSec });
     }
   });
+  if (elAlbumFrame) elAlbumFrame.addEventListener('click', () => window.bgmApi && window.bgmApi.toggleAlbumFrame && window.bgmApi.toggleAlbumFrame());
   elPetMute.addEventListener('click', () => window.bgmApi && window.bgmApi.togglePetMute());
+  if (elDisc && elDisc.parentElement) elDisc.parentElement.addEventListener('click', () => { if (mode === 'ncm') { ncmTab = 'lyric'; ncmOpenPlaylist = null; loadNcmTab(); } });
+  setInterval(() => lyrics.syncHighlight(false), 200);
   elSrcPill.addEventListener('click', () => {
     if (mode === 'ncm') setMode('local');
     else if (window.bgmApi) window.bgmApi.cmd('cycleSource');
@@ -717,6 +740,7 @@
     if (demo.status) ncmStatus = demo.status;
     if (demo.tracks) ncmTracks = demo.tracks;
     if (demo.playlists) ncmPlaylists = demo.playlists;
+    if (demo.lyric) lyrics.setDemo(demo.lyric, demo.clockMs || 22500);
     ncmOpenPlaylist = demo.openPlaylist || null;
     ncmLoading = false;
     elPlPicker.classList.remove('show');
