@@ -718,3 +718,80 @@ test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_c
   smNap.tick(tWake, 14);
   assert.equal(smNap.resolveVisual(tWake, 14).isSleeping, false);
 });
+
+test('audio-engine enforces single-channel voice mutex across native Ogg voices and TTS while preserving SE', async () => {
+  const vm = require('node:vm');
+  const instances = [];
+
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.paused = false;
+      this.listeners = {};
+      instances.push(this);
+    }
+    addEventListener(ev, fn) { this.listeners[ev] = fn; }
+    play() { return Promise.resolve(); }
+    pause() { this.paused = true; }
+  }
+
+  let blobId = 0;
+  const sandbox = {
+    window: {},
+    Audio: FakeAudio,
+    fetch: async () => ({
+      ok: true,
+      headers: { get: () => '2.0' },
+      blob: async () => ({ id: ++blobId }),
+    }),
+    URL: { createObjectURL: (b) => `blob:tts-${b.id}`, revokeObjectURL() {} },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'pet', 'audio-engine.js'), 'utf8'), sandbox);
+
+  const engine = sandbox.PetAudioEngine.createAudioEngine();
+  engine.configure({
+    packId: 'femme-soule',
+    manifest: {
+      audio: {
+        v1: { file: 'audio/v1.ogg', kind: 'voice', category: 'chat', durationMs: 3000 },
+        v2: { file: 'audio/v2.ogg', kind: 'voice', category: 'cheers', durationMs: 3000 },
+        se1: { file: 'audio/bell.ogg', kind: 'se', category: 'bell', durationMs: 800 },
+      },
+      audioBindings: { chat: ['v1'], cheers: ['v2'], bell: ['se1'] },
+    },
+    sound: true,
+    barSfx: true,
+    voice: true,
+  });
+  engine.setTtsEndpoint('http://127.0.0.1:9880/tts');
+
+  // 1) SE + Voice1 can play together, then Voice2 stops Voice1 WITHOUT pausing SE!
+  engine.playEvent('bell', { cooldownMs: 0 });
+  engine.playEvent('chat', { cooldownMs: 0 });
+  const seAudio = instances[0];
+  const v1Audio = instances[1];
+  assert.equal(seAudio.paused, false);
+  assert.equal(v1Audio.paused, false);
+
+  engine.playEvent('cheers', { cooldownMs: 0 });
+  const v2Audio = instances[2];
+  assert.equal(v1Audio.paused, true, 'voice #1 must be paused when voice #2 starts');
+  assert.equal(seAudio.paused, false, 'short SE must NOT be killed by voice mutex');
+  assert.equal(v2Audio.paused, false);
+
+  // 2) Starting TTS speak() immediately stops active native voice #2
+  const speakP = engine.speak({ text: '嘻嘻，Darling〜', lang: 'zh', mode: 'assistant' });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(v2Audio.paused, true, 'native voice #2 must be paused when TTS starts');
+  const tts1 = instances[3];
+  assert.ok(tts1 && tts1.src.startsWith('blob:tts-'));
+  assert.equal(tts1.paused, false);
+
+  // 3) Starting another voice while TTS is playing immediately aborts TTS
+  engine.playEvent('chat', { cooldownMs: 0 });
+  assert.equal(tts1.paused, true, 'active TTS must be aborted when a new voice triggers');
+  await speakP;
+});

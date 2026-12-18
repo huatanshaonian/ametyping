@@ -12,6 +12,7 @@
     let ttsEndpoint = '';
     const lastPlayed = new Map();
     const active = new Set();
+    const activeVoices = new Set(); // strictly single-channel voice elements (native Ogg voices + TTS)
     const activeNodes = new Set(); // Web Audio { src, gain, kind }
     const seBuffers = new Map();   // audioId -> AudioBuffer (pre-decoded in RAM for <10ms latency)
     const seLoading = new Set();   // audioId currently fetching/decoding
@@ -122,12 +123,30 @@
       return volume;
     }
 
-    function stopAll() {
-      speakGen += 1;
+    function stopNativeVoicesOnly() {
+      for (const a of [...activeVoices]) {
+        if (a && a.__isTts) continue;
+        try { a.pause(); a.src = ''; } catch {}
+        activeVoices.delete(a);
+        active.delete(a);
+      }
+    }
+
+    function stopVoices({ bumpSpeakGen = true } = {}) {
+      if (bumpSpeakGen) speakGen += 1;
       for (const fn of [...activeAbort]) {
         try { fn(); } catch {}
       }
       activeAbort.clear();
+      for (const a of [...activeVoices]) {
+        try { a.pause(); a.src = ''; } catch {}
+        activeVoices.delete(a);
+        active.delete(a);
+      }
+    }
+
+    function stopAll() {
+      stopVoices({ bumpSpeakGen: true });
       for (const a of active) {
         try { a.pause(); a.src = ''; } catch {}
       }
@@ -206,10 +225,18 @@
       }
 
       try {
+        if (entry.kind === 'voice') {
+          // Single-channel voice mutex: never let two voice lines overlap
+          stopVoices({ bumpSpeakGen: true });
+        }
         const el = new Audio(`pet-pack://${packId}/${entry.file}`);
         el.volume = entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85);
         active.add(el);
-        const cleanup = () => active.delete(el);
+        if (entry.kind === 'voice') activeVoices.add(el);
+        const cleanup = () => {
+          active.delete(el);
+          activeVoices.delete(el);
+        };
         el.addEventListener('ended', cleanup, { once: true });
         el.addEventListener('error', cleanup, { once: true });
         if (offsetSec > 0) {
@@ -414,12 +441,15 @@
           return resolve(false);
         }
         el.volume = volume;
+        el.__isTts = true;
         active.add(el);
+        activeVoices.add(el);
         let settled = false;
         const done = (ok) => {
           if (settled) return;
           settled = true;
           active.delete(el);
+          activeVoices.delete(el);
           activeAbort.delete(abortFn);
           resolve(ok);
         };
@@ -465,6 +495,7 @@
       if (!text) return false;
 
       const myGen = ++speakGen;
+      stopVoices({ bumpSpeakGen: false });
       const emotion = req.emotion || 'chat';
       const mode = req.mode === 'assistant' ? 'assistant' : 'daily';
       const lang = req.lang || (mode === 'assistant' ? 'zh' : 'ja');
@@ -490,6 +521,7 @@
         }
         // Prefetch segment i+1 while segment i plays on screen
         nextFetch = (i + 1 < segments.length) ? fetchTtsClip(segments[i + 1], fetchOpts) : null;
+        if (i === 0) stopNativeVoicesOnly();
         const ok = await playClipAndWait(clip, myGen, (durationMs) => {
           const info = {
             segmentIndex: i,
@@ -521,6 +553,8 @@
       pickReferenceVoice,
       splitSpokenSegments,
       speak,
+      stopVoices,
+      isVoicePlaying: () => activeVoices.size > 0,
       stopAll,
     };
   }
