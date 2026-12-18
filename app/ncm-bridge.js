@@ -7,6 +7,11 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const {
+  buildOrpheusUrl,
+  defaultOpenExternal,
+  controlWindowsCloudMusic,
+} = require('./ncm-win-client');
 
 const SETUP_MSG = '网易云 CLI 尚未完成配置/登录，请先在终端运行 ncm-cli configure 和 ncm-cli login 扫码授权哦 Darling〜';
 const NOT_INSTALLED_MSG = '尚未检测到 @music163/ncm-cli，请先在终端运行 npm install -g @music163/ncm-cli 安装哦 Darling〜';
@@ -359,10 +364,24 @@ function formatTrackLabel(track) {
   return track.artists ? `《${track.name}》— ${track.artists}` : `《${track.name}》`;
 }
 
-function createNcmBridge({ execCli, timeoutMs = 15000, cliEntry = '' } = {}) {
+function createNcmBridge({
+  execCli,
+  timeoutMs = 15000,
+  cliEntry = '',
+  preferWinClient = false,
+  openExternal = defaultOpenExternal,
+  controlWinMedia = controlWindowsCloudMusic,
+} = {}) {
   const run = typeof execCli === 'function'
     ? execCli
     : createDefaultExecCli({ timeoutMs, cliEntry });
+
+  async function tryWinOrpheus(type, originalId) {
+    if (!preferWinClient || !originalId) return false;
+    const url = buildOrpheusUrl(type, originalId);
+    if (!url) return false;
+    try { await openExternal(url); return true; } catch { return false; }
+  }
 
   let cachedCommands = null;
   let cachedCommandsAt = 0;
@@ -455,7 +474,7 @@ function createNcmBridge({ execCli, timeoutMs = 15000, cliEntry = '' } = {}) {
     if (!loggedIn) {
       return { ok: false, installed: true, configured: true, loggedIn: false, needSetup: 'login', msg: SETUP_MSG };
     }
-    const st = await invoke(['state', '--output', 'json']);
+    const st = preferWinClient ? { parsed: null } : await invoke(['state', '--output', 'json']);
     return {
       ok: true,
       installed: true,
@@ -493,6 +512,9 @@ function createNcmBridge({ execCli, timeoutMs = 15000, cliEntry = '' } = {}) {
     }
 
     const track = playable[0];
+    if (await tryWinOrpheus('song', track.originalId)) {
+      return { ok: true, track, backend: 'win-client', msg: `正在网易云桌面端为你播放${formatTrackLabel(track)}〜` };
+    }
     const playRes = await invoke(buildPlaySongArgs(track));
     const playBlocked = guardResult(playRes);
     if (playBlocked) return { ...playBlocked, track };
@@ -552,6 +574,9 @@ function createNcmBridge({ execCli, timeoutMs = 15000, cliEntry = '' } = {}) {
     }
 
     const first = playable[0];
+    if (await tryWinOrpheus('song', first.originalId)) {
+      return { ok: true, track: first, totalFound: playable.length, backend: 'win-client', msg: `已为 Darling 在网易云桌面端开启每日推荐，第一首是${formatTrackLabel(first)}〜` };
+    }
     const playRes = await invoke(buildPlaySongArgs(first));
     const playBlocked = guardResult(playRes);
     if (playBlocked) return { ...playBlocked, track: first };
@@ -641,6 +666,9 @@ function createNcmBridge({ execCli, timeoutMs = 15000, cliEntry = '' } = {}) {
       return { ok: false, msg: `没找到匹配「${cleanQuery || '我喜欢的音乐'}」的歌单呢 Darling〜` };
     }
 
+    if (await tryWinOrpheus('playlist', target.originalId)) {
+      return { ok: true, playlist: target, backend: 'win-client', msg: `已为 Darling 在网易云桌面端播放歌单《${target.name}》〜` };
+    }
     const playRes = await invoke(buildPlayPlaylistArgs(target));
     const playBlocked = guardResult(playRes);
     if (playBlocked) return { ...playBlocked, playlist: target };
@@ -687,6 +715,11 @@ function createNcmBridge({ execCli, timeoutMs = 15000, cliEntry = '' } = {}) {
     const clean = String(cmd || '').trim().toLowerCase();
     if (!Object.prototype.hasOwnProperty.call(CONTROL_CMDS, clean)) {
       return { ok: false, msg: `不支持的网易云播控指令：${clean || '空'}` };
+    }
+    if (preferWinClient) {
+      const wr = await controlWinMedia(clean);
+      if (wr.ok) return { ok: true, cmd: clean, backend: 'win-client', msg: CONTROL_CMDS[clean] };
+      return { ok: false, cmd: clean, backend: 'win-client', msg: wr.msg || '网易云桌面端播控失败' };
     }
     const r = await invoke([clean, '--output', 'json']);
     const blocked = guardResult(r);

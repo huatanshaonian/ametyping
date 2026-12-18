@@ -312,16 +312,35 @@ function syncVoiceHotkey() {
   } catch {}
 }
 
-const ncmBridge = createNcmBridge();
+let systemContext = null;
+const isWin = process.platform === 'win32';
+const openOrpheusExternal = (url) => shell.openExternal(url);
+const scheduleMediaRefresh = () => {
+  if (!systemContext) return;
+  setTimeout(() => { try { systemContext.pollOnce(); } catch {} }, 1400);
+};
+const ncmBridge = createNcmBridge({
+  preferWinClient: isWin,
+  openExternal: openOrpheusExternal,
+});
 const ncmPanelApi = createNcmPanelApi({
   ncmBridge,
   cacheFile: path.join(app.getPath('userData'), 'ncm-cache.json'),
+  preferWinClient: isWin,
+  openExternal: openOrpheusExternal,
+  onPlaybackAction: scheduleMediaRefresh,
 });
-let systemContext = null;
 
 ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
 ipcMain.handle('pet-tts-unload', () => postLocalTtsControl('/unload'));
-ipcMain.handle('pet-ncm-action', (_e, action) => ncmBridge.executeAction(action));
+ipcMain.handle('pet-ncm-action', async (_e, action) => {
+  if (isWin && action && action.type === 'ncm_like_current') {
+    const st = await ncmPanelApi.status();
+    if (st && st.ok && st.track && st.track.title) return ncmPanelApi.likeTrack(st.track, false);
+    return { ok: false, msg: '当前没有检测到网易云桌面端正在播放的歌曲呢 Darling〜' };
+  }
+  return ncmBridge.executeAction(action);
+});
 ipcMain.handle('ncm-ui-call', (_e, req) => ncmPanelApi.dispatch(req));
 ipcMain.on('open-web-hash', (_e, h) => openWebHash(typeof h === 'string' ? h : ''));
 

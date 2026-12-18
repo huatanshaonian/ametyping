@@ -12,6 +12,12 @@ const {
   extractPlaylists,
   resolveNcmCliEntry,
 } = require('./ncm-bridge');
+const {
+  buildOrpheusUrl,
+  defaultOpenExternal,
+  pollWindowsCloudMusic,
+  controlWindowsCloudMusic,
+} = require('./ncm-win-client');
 
 const MAX_CACHED_PL_TRACKS = 32;
 
@@ -63,9 +69,21 @@ function localDateKey(ms) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', timeoutMs = 15000, now = () => Date.now() } = {}) {
+function createNcmPanelApi({
+  ncmBridge,
+  execCli = defaultExec,
+  cacheFile = '',
+  timeoutMs = 15000,
+  now = () => Date.now(),
+  preferWinClient = process.platform === 'win32',
+  openExternal = defaultOpenExternal,
+  pollWinMedia = pollWindowsCloudMusic,
+  controlWinMedia = controlWindowsCloudMusic,
+  onPlaybackAction = null,
+} = {}) {
   let cachedLoginOk = false;
   let cachedLoginAt = 0;
+  let lastLaunchedTrack = null;
 
   let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {} };
   if (cacheFile) {
@@ -143,12 +161,72 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
     return { ok: true, parsed, stdout: raw.stdout };
   }
 
+  function findCachedTrackByMeta(title, artist) {
+    const cleanTitle = String(title || '').trim().toLowerCase();
+    if (!cleanTitle) return null;
+    const cleanArtist = String(artist || '').trim().toLowerCase();
+    const pools = [];
+    if (lastLaunchedTrack) pools.push([lastLaunchedTrack]);
+    if (cache.daily && Array.isArray(cache.daily.tracks)) pools.push(cache.daily.tracks);
+    for (const k of Object.keys(cache.plTracks || {})) {
+      const list = cache.plTracks[k] && cache.plTracks[k].tracks;
+      if (Array.isArray(list)) pools.push(list);
+    }
+    let titleOnlyHit = null;
+    for (const list of pools) {
+      for (const t of list) {
+        if (!t) continue;
+        const tn = String(t.name || t.title || '').trim().toLowerCase();
+        if (tn !== cleanTitle) continue;
+        if (!titleOnlyHit) titleOnlyHit = t;
+        const ta = String(t.artist || t.artists || '').trim().toLowerCase();
+        if (!cleanArtist || !ta || ta.includes(cleanArtist) || cleanArtist.includes(ta)) {
+          return t;
+        }
+      }
+    }
+    return titleOnlyHit;
+  }
+
   async function status() {
     if (!cachedLoginOk || (now() - cachedLoginAt > 120_000)) {
       const st = ncmBridge ? await ncmBridge.status() : await run(['login', '--check', '--output', 'json']);
       if (!st.ok) return st;
       cachedLoginOk = true;
       cachedLoginAt = now();
+    }
+    if (preferWinClient) {
+      const wm = await pollWinMedia().catch(() => null);
+      if (wm && wm.found) {
+        const matched = findCachedTrackByMeta(wm.title, wm.artist);
+        return {
+          ok: true,
+          loggedIn: true,
+          backend: 'win-client',
+          playing: Boolean(wm.playing),
+          paused: !wm.playing,
+          volume: null,
+          positionSec: 0,
+          durationSec: 0,
+          track: {
+            title: wm.title || (matched ? (matched.name || matched.title || '') : ''),
+            artist: wm.artist || (matched ? (matched.artist || matched.artists || '') : ''),
+            encryptedId: matched ? String(matched.encryptedId || '') : '',
+            originalId: matched ? String(matched.originalId || '') : '',
+          },
+        };
+      }
+      return {
+        ok: true,
+        loggedIn: true,
+        backend: 'win-client',
+        playing: false,
+        paused: false,
+        volume: null,
+        positionSec: 0,
+        durationSec: 0,
+        track: null,
+      };
     }
     const ps = await run(['state', '--output', 'json']);
     if (!ps.ok) return { ...ps, loggedIn: !ps.needSetup };
@@ -268,6 +346,26 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
     if (!track || typeof track !== 'object') return { ok: false, msg: '无效曲目' };
     const encId = String(track.encryptedId || '').trim();
     const origId = String(track.originalId || '').trim();
+    if (preferWinClient && origId) {
+      const url = buildOrpheusUrl('song', origId);
+      if (url) {
+        try {
+          await openExternal(url);
+          lastLaunchedTrack = {
+            ...track,
+            name: track.name || track.title || '',
+            title: track.title || track.name || '',
+            artist: track.artist || track.artists || '',
+            encryptedId: encId,
+            originalId: origId,
+          };
+          if (typeof onPlaybackAction === 'function') onPlaybackAction();
+          return { ok: true, track, backend: 'win-client', url, msg: `正在网易云桌面端播放：${track.name || track.title || '歌曲'} ♪` };
+        } catch (err) {
+          // Fall through to ncm-cli mpv if desktop client protocol failed
+        }
+      }
+    }
     const args = ['play', '--song'];
     if (encId) args.push('--encrypted-id', encId);
     if (origId) args.push('--original-id', origId);
@@ -280,6 +378,19 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
   async function playPlaylist(pl) {
     if (!pl || typeof pl !== 'object') return { ok: false, msg: '无效歌单' };
     const origId = String(pl.originalId || '').trim();
+    if (preferWinClient && origId) {
+      const url = buildOrpheusUrl('playlist', origId);
+      if (url) {
+        try {
+          await openExternal(url);
+          lastLaunchedTrack = null;
+          if (typeof onPlaybackAction === 'function') onPlaybackAction();
+          return { ok: true, playlist: pl, backend: 'win-client', url, msg: `正在网易云桌面端播放歌单：${pl.name || ''} ♪` };
+        } catch (err) {
+          // Fall through to ncm-cli mpv if desktop client protocol failed
+        }
+      }
+    }
     const args = ['play', '--playlist'];
     if (pl.encryptedId) args.push('--encrypted-id', String(pl.encryptedId));
     if (origId) args.push('--original-id', origId);
@@ -310,9 +421,24 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
   }
 
   async function likeTrack(track, dislike = false) {
-    const sid = String((track && (track.encryptedId || track.id)) || '').trim();
+    let sid = String((track && (track.encryptedId || track.id)) || '').trim();
+    const title = String((track && (track.name || track.title)) || '').trim();
+    const artist = String((track && (track.artist || track.artists)) || '').trim();
+    if (!sid && title) {
+      const hit = findCachedTrackByMeta(title, artist);
+      if (hit && hit.encryptedId) {
+        sid = String(hit.encryptedId).trim();
+      } else {
+        const kw = artist ? `${title} ${artist}` : title;
+        const sr = await search(kw);
+        if (sr.ok && Array.isArray(sr.tracks) && sr.tracks.length) {
+          const exact = sr.tracks.find((x) => String(x.name || '').trim().toLowerCase() === title.toLowerCase()) || sr.tracks[0];
+          if (exact && exact.encryptedId) sid = String(exact.encryptedId).trim();
+        }
+      }
+    }
     if (!sid) {
-      return { ok: false, msg: '请点击曲目列表里的 ♥（当前播放态缺少加密 ID）' };
+      return { ok: false, msg: '请点击曲目列表里的 ♥（未能解析当前歌曲加密 ID）' };
     }
     const sub = dislike ? 'dislike' : 'like';
     const r = await run(['song', sub, '--songId', sid, '--output', 'json']);
@@ -337,6 +463,17 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
   }
 
   async function control(cmd, value) {
+    if (preferWinClient) {
+      if (cmd === 'volume') {
+        return { ok: false, unsupported: true, backend: 'win-client', msg: '网易云桌面端暂不支持远程调音量，请在客户端内调整' };
+      }
+      if (cmd === 'seek') {
+        return { ok: false, unsupported: true, backend: 'win-client', msg: '网易云桌面端暂不支持远程拖动进度条' };
+      }
+      const r = await controlWinMedia(cmd);
+      if (r.ok && typeof onPlaybackAction === 'function') onPlaybackAction();
+      return { ...r, backend: 'win-client' };
+    }
     if (cmd === 'volume') {
       const v = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
       return run(['volume', String(v), '--output', 'json']);
