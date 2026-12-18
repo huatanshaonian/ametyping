@@ -106,11 +106,9 @@ function createQjobManager({
     return n;
   }
 
-  function memoryMaxMiB(d) {
-    const want = Number(d && d.memGiB);
-    if (Number.isFinite(want) && want > 0) return Math.max(256, Math.floor(want * 1024));
-    return Math.max(256, Math.floor((totalMemBytes * DEFAULT_MEM_RATIO) / (1024 * 1024)));
-  }
+  // One cap for every job: a job that runs away is stopped alone, before the agent and the other jobs suffer.
+  // (memGiB only decides on the server when a job may start: an estimate a bit too low must not kill the job.)
+  const memoryMaxMiB = () => Math.max(256, Math.floor((totalMemBytes * DEFAULT_MEM_RATIO) / (1024 * 1024)));
 
   // -> { ok, mode } ; ok false only when the job could not be started at all
   function start(d) {
@@ -145,7 +143,7 @@ function createQjobManager({
       unit = `ame-qjob-${jobId}`;
       try {
         execFileSync('systemd-run', ['--user', '--collect', '--quiet', '--unit', unit,
-          `--property=MemoryMax=${memoryMaxMiB(d)}M`, process.execPath, RUNNER, dir],
+          `--property=MemoryMax=${memoryMaxMiB()}M`, process.execPath, RUNNER, dir],
         { timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
         mode = 'systemd';
       } catch (e) {

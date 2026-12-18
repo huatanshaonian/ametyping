@@ -158,14 +158,10 @@ describe('qjob-manager', () => {
     assert.equal(cmd, 'systemd-run');
     assert.ok(args.includes('--user'));
     assert.equal(args[args.indexOf('--unit') + 1], 'ame-qjob-qjob_t6');
-    assert.ok(args.includes('--property=MemoryMax=40960M'));
+    assert.ok(args.includes(`--property=MemoryMax=${Math.floor(128 * 1024 * 0.85)}M`), 'cap 85% of RAM, memGiB does not lower it');
     const meta = JSON.parse(fs.readFileSync(path.join(root, 'qjob_t6', 'meta.json'), 'utf8'));
     assert.equal(meta.mode, 'systemd');
     assert.equal(meta.unit, 'ame-qjob-qjob_t6');
-
-    m.start({ jobId: 'qjob_t7', command: 'echo hi' });
-    const cap = calls[1][1].find((a) => a.startsWith('--property=MemoryMax='));
-    assert.equal(cap, `--property=MemoryMax=${Math.floor(128 * 1024 * 0.85)}M`, 'default cap 85% of RAM');
 
     // stop goes through systemctl and takes the whole unit down
     const stops = [];

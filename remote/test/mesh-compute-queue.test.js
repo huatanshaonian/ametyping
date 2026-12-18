@@ -475,6 +475,7 @@ describe('mesh-compute-queue (Mini-Slurm multi-GPU & dual-socket NUMA scheduler)
     });
     assert.deepEqual(remote, {
       AME_QJOB_ID: 'qjob_abc123',
+      CUDA_DEVICE_ORDER: 'PCI_BUS_ID',
       CUDA_VISIBLE_DEVICES: '1',
       AME_ASSIGNED_GPUS: '1',
       AME_ASSIGNED_NUMA: '1',

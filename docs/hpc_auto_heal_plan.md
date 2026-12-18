@@ -27,23 +27,29 @@
 3. 作业状态写入 `~/.ametyping/qjobs/<jobId>/meta.json`。agent 启动时扫描这个目录，**重新接管**还在跑的作业：继续发心跳；作业结束后照常上报 `compute-done`，尾部输出从 `out.log` 读取。
 4. 测试：包装程序的退出码和输出落盘；agent 重启后能接管作业并上报完成；取消能停掉整个进程树。
 
-### 第 2 步：内存保护（解决 OOM 连带杀掉 agent）
+### 第 2 步：内存保护（解决 OOM 连带杀掉 agent）✅ 已实现
 
-1. Linux 上每个作业单元默认设置 `MemoryMax=总内存的 85%`，超限时只杀这一个作业，agent 和另一张卡上的作业不受影响。
-2. 探针上报 `memTotalMiB` / `memAvailMiB`。
-3. `hpc_submit` 新增可选参数 `memGiB`（预计内存占用）。服务端派单时，检查正在运行作业的 `memGiB` 之和加上本次请求是否超过总内存的 90%，超过就排队，并写明等待原因。不传 `memGiB` 时行为与现在相同。
-4. 测试：内存不足时排队；传了 `memGiB` 时作业单元带上 `MemoryMax`。
+1. Linux 上每个作业单元统一设置 `MemoryMax=总内存的 85%`，超限时只杀这一个作业，agent 和另一张卡上的作业不受影响。`memGiB` **不**用来设这个上限，以免估少了把作业误杀。
+2. 探针上报 `memTotalMiB` / `memAvailMiB`（Linux 读 `/proc/meminfo` 的 MemAvailable）。
+3. `hpc_submit`、`mesh_run` 远程排队和 `/api/mesh/queue` 新增可选参数 `memGiB`（预计内存占用）。服务端派单时，检查正在运行作业的 `memGiB` 之和加上本次请求是否超过总内存的 90%，超过就排队并写明等待原因；如果还没有本队列作业在跑，再检查当前可用内存是否够用（防止被其他程序占着）。不传 `memGiB` 时行为与原来相同。
+4. 代码：`remote/server/compute-health.js`（`memoryWait` / `parseMemGiB`）；测试：`remote/test/gpu-health-queue.test.js`。
 
-### 第 3 步：掉卡检测、停派和告警（解决 12-14 掉卡 4 天无人知道）
+### 第 3 步：掉卡检测、停派和告警（解决 12-14 掉卡 4 天无人知道）✅ 已实现
 
-1. 探针增加 GPU 的 `uuid`；Linux 上增量读取 `journalctl -k` 中的 `NVRM: Xid` 记录（dell97 的 `dell` 用户在 `adm` 组，有读取权限），随探针上报最近一次 Xid。
-2. 服务端为每台机器自动记录“见过的 GPU UUID 集合”作为基线，持久化在队列状态文件中。之后的探针如果少了卡、或者报告了新的 Xid，就把这台机器标记为 `degraded`：
-   - 不再向这台机器派**新的** GPU 作业，在等待原因中写明哪张卡掉了；正在运行的作业不动；
-   - 通过现有的 `notify` 推送一次告警（不重复推送）；
-   - 卡数恢复（例如重启后）自动解除；换卡或减卡时，可以通过 `setSlots` 重置基线。
-3. 修正补位逻辑：机器处于 `degraded` 时，不再用手动设置的 `slots.gpu` 把缺失的卡补成空闲卡。
-4. `buildRemoteComputeEnv` 增加 `CUDA_DEVICE_ORDER=PCI_BUS_ID`，让 CUDA 的设备序号和 nvidia-smi 一致。
-5. 测试：少卡时停派并只告警一次；恢复后解除；Xid 触发 degraded；环境变量中包含 `CUDA_DEVICE_ORDER`。
+1. 探针：
+   - nvidia-smi 查询增加 `uuid` 列；读不出数值的卡（掉卡时显示 `[Unknown Error]`）会被剔除；
+   - nvidia-smi 非零退出时保留它已经打印出的卡，并上报 `gpuError`；超时单独标记 `gpuTimeout`，不算掉卡；
+   - Linux 每分钟在后台执行一次 `journalctl -k -b --grep "NVRM: Xid"`，取本次开机的 Xid 记录随探针上报（dell97 的 `dell` 用户在 `adm` 组，已实测能读到）。
+   - 卡数、nvidia-smi 报错或出现新的 Xid 时立即上报，不等 60 秒周期。
+2. 服务端（`remote/server/compute-health.js`）：
+   - 自动记录每台机器见过的 GPU UUID 作为基线，持久化在队列状态文件的 `gpuBaseline` 中；
+   - 少卡或 nvidia-smi 报错**连续两次**探针都出现（避免一次探针慢了就误报），或者出现严重 Xid（48/62/64/74/79/94/95/119/120/154；13、31、43 这类应用级错误不算），就把机器标记为 `degraded`；
+   - `degraded` 期间不再派新的 GPU 作业，等待原因写明缺哪张卡；CPU 作业和正在运行的作业不受影响；
+   - 状态翻转时经 `notify` 推送一次（异常一次，恢复一次）；重启后卡数恢复、本次开机没有 Xid，自动解除；
+   - 换卡、减卡，或看过 Xid 决定不重启时，用 `set_slots` 传 `resetGpuBaseline: true` 重置基线。
+   - `hpc_status` 的机器概览增加 `gpuHealth` 和内存字段。
+3. `buildRemoteComputeEnv` 增加 `CUDA_DEVICE_ORDER=PCI_BUS_ID`。
+4. 原计划的“修正补位逻辑”不需要单独改：机器少卡时已经整体停派 GPU 作业，补位出来的卡不会被派出去。
 
 ### 第 4 步：验证与部署
 

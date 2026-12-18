@@ -65,11 +65,21 @@ function parseNvidiaSmiOutput(out, {
     let index;
     let name = '';
     let pciBusId = '';
+    let uuid = '';
     let utilPct;
     let memUsedMiB;
     let memTotalMiB;
 
-    if (parts.length >= 6) {
+    if (parts.length >= 7 && /^GPU-/i.test(parts[3])) {
+      // index, name, pci.bus_id, uuid, utilization.gpu, memory.used, memory.total
+      index = Number(parts[0]);
+      name = parts[1];
+      pciBusId = parts[2];
+      uuid = parts[3];
+      utilPct = Number(parts[4]);
+      memUsedMiB = Number(parts[5]);
+      memTotalMiB = Number(parts[6]);
+    } else if (parts.length >= 6) {
       // index, name, pci.bus_id, utilization.gpu, memory.used, memory.total
       index = Number(parts[0]);
       name = parts[1];
@@ -97,6 +107,7 @@ function parseNvidiaSmiOutput(out, {
       index: Math.trunc(index),
       name,
       ...(pciBusId ? { pciBusId } : {}),
+      ...(uuid ? { uuid } : {}),
       memUsedMiB: safeUsed,
       memTotalMiB,
       // Backward-compatible aliases
@@ -112,20 +123,78 @@ function parseNvidiaSmiOutput(out, {
 }
 
 function probeGpu({ memRatioThreshold = DEFAULT_GPU_MEM_RATIO, utilThreshold = DEFAULT_GPU_UTIL_PCT, execFileSync = child_process.execFileSync, readNumaNode } = {}) {
+  let out = '';
+  let gpuError = '';
+  let gpuTimeout = false;
   try {
-    const out = execFileSync(
+    out = execFileSync(
       'nvidia-smi',
-      ['--query-gpu=index,name,pci.bus_id,utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
+      ['--query-gpu=index,name,pci.bus_id,uuid,utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
       { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
     );
-    const gpus = parseNvidiaSmiOutput(out, { memRatioThreshold, utilThreshold, readNumaNode });
-    if (!gpus.length) return { hasGpu: false, gpus: [], gpuBusy: false };
-    // Backward-compatible machine-level gpuBusy: true when ALL GPUs are busy
-    const gpuBusy = gpus.every((g) => g.busy);
-    return { hasGpu: true, gpus, gpuBusy };
-  } catch {
-    return { hasGpu: false, gpus: [], gpuBusy: false };
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { hasGpu: false, gpus: [], gpuBusy: false }; // no NVIDIA driver here
+    // A GPU that fell off the bus makes nvidia-smi exit non-zero while it still lists the others: keep what it printed
+    out = String((e && e.stdout) || '');
+    gpuTimeout = Boolean(e && (e.code === 'ETIMEDOUT' || e.signal === 'SIGTERM'));
+    gpuError = gpuTimeout ? 'nvidia-smi 超时' : (String((e && e.stderr) || '').trim() || out.trim() || String((e && e.message) || '')).split(/\r?\n/)[0].slice(0, 200);
   }
+  const gpus = parseNvidiaSmiOutput(out, { memRatioThreshold, utilThreshold, readNumaNode });
+  const extra = { ...(gpuError ? { gpuError } : {}), ...(gpuTimeout ? { gpuTimeout } : {}) };
+  if (!gpus.length) return { hasGpu: false, gpus: [], gpuBusy: false, ...extra };
+  // Backward-compatible machine-level gpuBusy: true when ALL GPUs are busy
+  const gpuBusy = gpus.every((g) => g.busy);
+  return { hasGpu: true, gpus, gpuBusy, ...extra };
+}
+
+// Host RAM: Linux MemAvailable (what new jobs can really get), elsewhere what Node reports
+function probeMem({ platform = process.platform, fsImpl = fs } = {}) {
+  const MiB = 1024 * 1024;
+  if (platform === 'linux') {
+    try {
+      const txt = fsImpl.readFileSync('/proc/meminfo', 'utf8');
+      const kb = (k) => { const m = new RegExp(`^${k}:\\s+(\\d+)\\s+kB`, 'm').exec(txt); return m ? Number(m[1]) : NaN; };
+      const total = kb('MemTotal');
+      const avail = kb('MemAvailable');
+      if (Number.isFinite(total) && Number.isFinite(avail)) return { memTotalMiB: Math.round(total / 1024), memAvailMiB: Math.round(avail / 1024) };
+    } catch {}
+  }
+  return { memTotalMiB: Math.round(os.totalmem() / MiB), memAvailMiB: Math.round(os.freemem() / MiB) };
+}
+
+// NVIDIA Xid lines in the kernel log of the current boot, e.g.
+//   1797251062.123456 host kernel: NVRM: Xid (PCI:0000:73:00): 79, GPU has fallen off the bus.
+function parseXidLines(out) {
+  const list = [];
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const m = /^(\d+(?:\.\d+)?)\s.*NVRM: Xid \(PCI:([0-9a-fA-F:.]+)\):\s*(\d+),\s*(.*)$/.exec(line.trim());
+    if (!m) continue;
+    list.push({ at: Math.round(Number(m[1]) * 1000), bus: m[2].toLowerCase(), code: Number(m[3]), msg: m[4].slice(0, 160) });
+  }
+  // journalctl --grep does not always print in time order (seen on dell97)
+  return list.sort((a, b) => a.at - b.at).slice(-10);
+}
+
+// Linux only: re-read the Xid lines at most once a minute, in the background (journalctl can take a moment)
+function createXidWatcher({ platform = process.platform, execFile = child_process.execFile, intervalMs = 60000, now = () => Date.now() } = {}) {
+  let list = [];
+  let lastAt = 0;
+  let busy = false;
+  let disabled = platform !== 'linux';
+  function maybeRefresh() {
+    if (disabled || busy || now() - lastAt < intervalMs) return;
+    busy = true;
+    lastAt = now();
+    execFile('journalctl', ['-k', '-b', '-o', 'short-unix', '--no-pager', '-n', '20', '--grep', 'NVRM: Xid'],
+      { timeout: 15000, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        busy = false;
+        // exit 1 with no output = no match; anything about permissions or pattern support: stop trying
+        if (err && /permission|not seeing messages|pattern matching|unrecognized option|ENOENT/i.test(String(stderr || '') + String(err.code || ''))) { disabled = true; return; }
+        list = parseXidLines(stdout);
+      });
+  }
+  return { maybeRefresh, get: () => list.slice() };
 }
 
 function readNumaNodes({
@@ -199,13 +268,17 @@ function probeCompute(opts = {}) {
     at: Date.now(),
     ...gpu,
     ...cpu,
+    ...probeMem(opts),
   };
 }
 
 module.exports = {
   probeGpu,
   probeCpu,
+  probeMem,
   probeCompute,
+  parseXidLines,
+  createXidWatcher,
   parseNvidiaSmiOutput,
   parseCpuListCount,
   normalizePciBusId,

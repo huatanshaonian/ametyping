@@ -1,7 +1,7 @@
 'use strict';
 // Compute job dispatcher & telemetry probes (local compute, Google Colab, Sugon HPC, Codex rate-limit quota).
 
-const { probeCompute } = require('./compute-probe');
+const { probeCompute, createXidWatcher } = require('./compute-probe');
 const { createQjobManager } = require('./qjob-manager');
 const { findColabBin, probeColabUsage, runColabJob } = require('./colab-runner');
 const {
@@ -38,6 +38,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
 
   // local queue jobs run apart from this process and are picked up again after an agent restart (qjob-manager.js)
   const qjobs = createQjobs({ sendJSON, isOnline });
+  const xidWatcher = createXidWatcher();
   const activeColabJobs = new Map();    // jobId -> AbortController
   const activeSugonJobs = new Map();    // jobId -> AbortController
 
@@ -141,8 +142,12 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     const now = Date.now();
     if (now - lastProbeAt >= 15000) {
       try {
+        xidWatcher.maybeRefresh();
         const probe = probeCompute();
-        const sig = `${probe.hasGpu}|${probe.gpuBusy}|${probe.cpuBusy}`;
+        probe.xid = xidWatcher.get();
+        const lastXid = probe.xid.length ? probe.xid[probe.xid.length - 1].at : 0;
+        // a lost GPU, an nvidia-smi error or a new Xid goes out at once
+        const sig = `${probe.hasGpu}|${probe.gpuBusy}|${probe.cpuBusy}|${(probe.gpus || []).length}|${probe.gpuError ? 1 : 0}|${lastXid}`;
         if (sig !== lastProbeSig || now - lastProbeAt >= 60000) {
           lastProbeSig = sig;
           lastProbeAt = now;
