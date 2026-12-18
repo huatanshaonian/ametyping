@@ -146,6 +146,9 @@ function createNcmPanelApi({
     for (const k of Object.keys(cache.plTracks || {})) {
       touchList(cache.plTracks[k] && cache.plTracks[k].tracks);
     }
+    if (lastLaunchedTrack && (lastLaunchedTrack.encryptedId === songEncId || lastLaunchedTrack.id === songEncId)) {
+      lastLaunchedTrack.liked = Boolean(liked);
+    }
     if (dirty) saveCache();
   }
 
@@ -228,6 +231,7 @@ function createNcmPanelApi({
             artist: wm.artist || (matched ? (matched.artist || matched.artists || '') : ''),
             encryptedId: matched ? String(matched.encryptedId || '') : '',
             originalId: matched ? String(matched.originalId || '') : '',
+            liked: Boolean(matched && matched.liked),
           },
         };
       }

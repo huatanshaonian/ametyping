@@ -8,6 +8,16 @@
   const PLAY_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg>';
   const PAUSE_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="2.2" y="2" width="2.6" height="8"/><rect x="7.2" y="2" width="2.6" height="8"/></svg>';
   const QUEUE_NEXT_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="1.2" y="2" width="6.2" height="1.3"/><rect x="1.2" y="5.1" width="4.4" height="1.3"/><rect x="1.2" y="8.2" width="4.4" height="1.3"/><polygon points="7.1,5.2 11,7.5 7.1,9.8"/></svg>';
+  const HEART_OUTLINE_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 13.7S2 9.8 2 5.6A3.3 3.3 0 0 1 8 3.8a3.3 3.3 0 0 1 6 1.8c0 4.2-6 8.1-6 8.1z"/></svg>';
+  const HEART_FILLED_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M8 14S1.8 9.9 1.8 5.6A3.4 3.4 0 0 1 8 3.6a3.4 3.4 0 0 1 6.2 2C14.2 9.9 8 14 8 14z"/></svg>';
+
+  function applyHeartBtn(btn, liked) {
+    if (!btn) return;
+    const on = Boolean(liked);
+    btn.innerHTML = on ? HEART_FILLED_SVG : HEART_OUTLINE_SVG;
+    btn.classList.toggle('liked', on);
+    btn.title = on ? '已红心收藏（点击取消）' : '点击红心收藏';
+  }
 
   const $ = (id) => document.getElementById(id);
   const elDisc = $('disc');
@@ -183,6 +193,12 @@
     elLoop.style.display = isWinClient ? '' : 'none';
     elLoop.textContent = NCM_MODE_LABEL[ncmPlayMode] || '循环';
     elLikeNow.style.display = '';
+    const matchedRow = tr ? ncmTracks.find((x) => (
+      (tr.originalId && String(x.originalId || '') === String(tr.originalId))
+      || (tr.title && String(x.name || x.title || '').trim().toLowerCase() === String(tr.title).trim().toLowerCase())
+    )) : null;
+    const curLiked = Boolean((tr && tr.liked) || (matchedRow && matchedRow.liked));
+    applyHeartBtn(elLikeNow, curLiked);
     const dur = Math.max(0, Number(st && st.durationSec) || 0);
     const cur = Math.max(0, Math.min(dur || 1e9, Number(st && st.positionSec) || 0));
     if (dur > 0) {
@@ -360,16 +376,20 @@
       });
       const btnHeart = document.createElement('button');
       btnHeart.className = 'tr-act heart';
-      btnHeart.title = t.liked ? '取消红心' : '红心收藏';
-      btnHeart.textContent = '♥';
-      if (t.liked) btnHeart.style.color = '#F07398';
+      applyHeartBtn(btnHeart, t.liked);
       btnHeart.addEventListener('click', async (e) => {
         e.stopPropagation();
         const r = await ncmInvoke({ op: 'likeTrack', track: t, dislike: Boolean(t.liked) });
         if (r.ok) {
           t.liked = Boolean(r.liked);
-          btnHeart.style.color = t.liked ? '#F07398' : '';
-          btnHeart.title = t.liked ? '取消红心' : '红心收藏';
+          applyHeartBtn(btnHeart, t.liked);
+          if (ncmStatus && ncmStatus.track && (
+            (t.originalId && String(ncmStatus.track.originalId || '') === String(t.originalId))
+            || (t.name && String(ncmStatus.track.title || '').trim().toLowerCase() === String(t.name).trim().toLowerCase())
+          )) {
+            ncmStatus.track.liked = t.liked;
+            applyHeartBtn(elLikeNow, t.liked);
+          }
           if (Array.isArray(r.playlists)) ncmMyPlaylists = r.playlists;
           if (ncmOpenPlaylist && r.favoritePlaylistId && (ncmOpenPlaylist.encryptedId || ncmOpenPlaylist.id) === r.favoritePlaylistId && Array.isArray(r.favoriteTracks)) {
             ncmTracks = r.favoriteTracks;
@@ -522,8 +542,23 @@
     const curTr = (ncmStatus && ncmStatus.track && (ncmStatus.track.encryptedId || ncmStatus.track.title))
       ? ncmStatus.track
       : ncmLastTrack;
-    const r = await ncmInvoke({ op: 'likeTrack', track: curTr });
-    showToast(r.msg || (r.ok ? '已红心收藏 ♥' : '收藏失败'));
+    if (!curTr) return showToast('当前没有正在播放的歌曲');
+    const wasLiked = elLikeNow.classList.contains('liked');
+    const r = await ncmInvoke({ op: 'likeTrack', track: curTr, dislike: wasLiked });
+    if (r.ok) {
+      const nextLiked = Boolean(r.liked);
+      if (ncmStatus && ncmStatus.track) ncmStatus.track.liked = nextLiked;
+      if (ncmLastTrack && ncmLastTrack === curTr) ncmLastTrack.liked = nextLiked;
+      applyHeartBtn(elLikeNow, nextLiked);
+      for (const row of ncmTracks) {
+        if ((curTr.originalId && String(row.originalId || '') === String(curTr.originalId))
+          || (curTr.title && String(row.name || row.title || '').trim().toLowerCase() === String(curTr.title).trim().toLowerCase())) {
+          row.liked = nextLiked;
+        }
+      }
+      renderNcmList();
+    }
+    showToast(r.msg || (r.ok ? (wasLiked ? '已取消红心' : '已红心收藏 ♥') : '收藏失败'));
   });
   elLoop.addEventListener('click', async () => {
     if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('cycleLoop');
