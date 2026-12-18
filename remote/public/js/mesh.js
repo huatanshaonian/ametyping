@@ -130,3 +130,4 @@ export async function getPools() {
 export const savePools = (pools) => post('pools', { pools });
 export const resetPoolCooldown = (harness, model) => post('pools', { op: 'reset-cooldown', harness, model });
 export const probePool = (harness) => post('pools', { op: 'probe', harness });
+export const resolveCatalog = (harness, series, pool = '', model = '') => post('pools', { op: 'catalog-resolve', harness, series, pool, model });

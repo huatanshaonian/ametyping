@@ -487,6 +487,13 @@ function createMeshRoutes(ctx) {
         json(res, 200, { ...r, pools: modelRouter.getPoolsStatus() });
         return true;
       }
+      if (d.op === 'catalog-resolve') { // answer to "new model found, which pool?" (pool '' = dismiss)
+        const r = ctx.modelCatalog ? ctx.modelCatalog.resolvePending(String(d.harness || ''), String(d.series || ''), { pool: String(d.pool || ''), model: String(d.model || '') })
+          : { ok: false, msg: '模型目录未启用' };
+        if (r.ok) audit('mesh-pools', ip, 'catalog-resolve', `${d.harness}|${d.series}|${d.pool || 'dismiss'}`);
+        json(res, 200, { ...r, pools: modelRouter.getPoolsStatus(), modelCatalog: ctx.modelCatalog ? ctx.modelCatalog.view() : null });
+        return true;
+      }
       if (d.op === 'probe') {
         const targetHarness = cleanStr(d.harness, 40);
         let probedNode = null;

@@ -10,6 +10,7 @@
 import { h, icon } from '../util.js';
 import * as wm from '../wm.js';
 import * as mesh from '../mesh.js';
+import { renderCatalogPending } from './ai-model-catalog.js';
 import { askText } from '../dialog.js';
 import { panel as magpiePanel } from './magpie.js';
 import { panel as aiModelsPanel } from './ai-models.js';
@@ -57,6 +58,8 @@ function createGlobalPoolsSection() {
   const msg = h('p', { class: 'gnote skp-msg', 'aria-live': 'polite' });
   const toolbarBox = h('div', { class: 'skp-toolbar' });
   const cardsBox = h('div', { class: 'skp-pool-cards' });
+  const catalogBox = h('div', { class: 'skp-catalog' }); // new models awaiting a pool (ai-model-catalog.js)
+  let catalogView = null;
   const jsonArea = h('textarea', { class: 'field skp-editor skp-json', spellcheck: 'false' });
   const jsonDetails = h('details', { style: 'margin:10px 0' });
   const harnessDatalist = h('datalist', { id: 'aihub-harness-list' },
@@ -418,6 +421,7 @@ function createGlobalPoolsSection() {
       h('button', { class: 'btn', type: 'button', text: '刷新', disabled: loading, onclick: load })
     );
     renderCaps();
+    renderCatalogPending(catalogBox, catalogView, poolNames, { say, done: () => load() });
 
     if (loading && !poolNames.length) {
       cardsBox.replaceChildren(h('p', { class: 'ghint', text: '正在加载全局模型能力池…' }));
@@ -666,6 +670,7 @@ function createGlobalPoolsSection() {
     toolbarBox,
     msg,
     capsBox,
+    catalogBox,
     cardsBox,
     jsonDetails
   );
@@ -692,6 +697,7 @@ function createGlobalPoolsSection() {
     }
     const rawPools = (r.pools && typeof r.pools === 'object') ? r.pools : {};
     healthMap = (r.health && typeof r.health === 'object') ? r.health : {};
+    catalogView = r.modelCatalog || null;
     const nextMap = {};
     const nextShapes = {};
     for (const [k, v] of Object.entries(rawPools)) {
