@@ -325,6 +325,10 @@ function normalizeBoundariesForRepo(boundaries, roots) {
   for (const r of Array.isArray(roots) ? roots : []) {
     const s = String(r || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
     if (s && !normRoots.includes(s)) normRoots.push(s);
+    // Git for Windows from an MSYS shell reports the root as /g/repo: also compare it as G:/repo.
+    const drive = /^\/([A-Za-z])(\/.*)?$/.exec(s);
+    const win = drive ? `${drive[1].toUpperCase()}:${drive[2] || ''}` : '';
+    if (win && !normRoots.includes(win)) normRoots.push(win);
   }
   const out = [];
   const pushUnique = (v) => { if (v && !out.includes(v)) out.push(v); };
@@ -404,7 +408,11 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
     finalOutOfBounds = peerRes.outOfBounds;
     peerChangedFiles = res.outOfBounds.filter((f) => !trueOobSet.has(f));
   }
-  const emptyChange = boundaries.length > 0 && ownChangedCount === 0;
+  // HEAD moved since the node's baseline but the agent could not list the commits (older agent, no diff base):
+  // the work was committed, so a clean tree is not "no changes".
+  const baseHead = node && node.gitBaseline && typeof node.gitBaseline.headSha === 'string' ? node.gitBaseline.headSha : '';
+  const committedUnlisted = Boolean(baseHead && gitAudit.headSha && baseHead !== gitAudit.headSha && !rawCommitted.length);
+  const emptyChange = boundaries.length > 0 && ownChangedCount === 0 && !committedUnlisted;
   return {
     checked: true,
     isGit: true,
@@ -412,6 +420,7 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
     outOfBounds: finalOutOfBounds,
     emptyChange,
     ...(baselineExcludedCount > 0 ? { baselineExcludedCount } : {}),
+    ...(committedUnlisted ? { committedUnlisted: true } : {}),
     ...(peerChangedFiles.length > 0 ? { peerChangedFiles: peerChangedFiles.slice(0, 100) } : {}),
     ok: finalOutOfBounds.length === 0 && !emptyChange,
   };

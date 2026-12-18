@@ -30,6 +30,7 @@ const { createComputeDispatcher } = require('./compute-dispatcher');
 const { createMeshBridge } = require('./mesh-bridge');
 const { writeMasterGuardRules } = require('./master-guard');
 const { closeNodeTerminal } = require('./worktree');
+const { createGitBaselines } = require('./git-baselines');
 
 const CFG = process.env.AME_AGENT_CONFIG || path.join(__dirname, 'agent.json');
 let cfg;
@@ -96,6 +97,7 @@ const memorySync = createMemorySync({
 });
 
 let sessionScanner;
+const gitBaselines = createGitBaselines();
 const petClient = createPetClient({
   controlEnabled: CONTROL,
   petPort: PET_PORT,
@@ -106,6 +108,7 @@ const petClient = createPetClient({
   isOnline,
   onPollDone: () => computeDispatcher.maybeReportComputeProbe(),
   onAfterControl: () => setTimeout(() => tick(true), 300),
+  gitBaselines,
 });
 
 sessionScanner = createSessionScanner({
@@ -135,6 +138,7 @@ const meshBridge = createMeshBridge({
   stateList: () => sessionScanner.stateList(),
   sendJSON,
   isOnline,
+  gitBaselines,
 });
 
 const fsServe = createFsServe(browse, sendJSON, {
@@ -413,7 +417,7 @@ function handleServerMessage(socket, raw, isBinary) {
       sendJSON({ t: 'mesh-close-node-res', id: d.id, closed: false, count: 0, detail: '这台电脑没开远程控制' });
       return;
     }
-    closeNodeTerminal({ nodeId: d.nodeId, role: d.role })
+    closeNodeTerminal({ nodeId: d.nodeId, role: d.role, launchPid: d.launchPid })
       .then((r) => sendJSON({
         t: 'mesh-close-node-res',
         id: d.id,

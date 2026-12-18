@@ -16,19 +16,22 @@ function createTopologyRelay(ctx) {
 
   const NODE_ID_RE = /^node_[a-zA-Z0-9_-]{4,40}$/;
 
-  function closeNodeForMachine(machineName, nodeId, role = '') {
+  // opts.launchPid: PID of the console window the launcher opened for this node; the agent falls back to it
+  // when no process carries AME_NODE_ID (e.g. a window that never got a session bound).
+  function closeNodeForMachine(machineName, nodeId, role = '', opts = {}) {
     if (role === 'master') {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全保护：禁止关闭主控会话终端' });
     }
     if (typeof nodeId !== 'string' || !NODE_ID_RE.test(nodeId)) {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' });
     }
+    const launchPid = opts && Number.isInteger(opts.launchPid) && opts.launchPid > 0 ? opts.launchPid : 0;
     if (machines && typeof machines.closeNodeForMachine === 'function') {
-      return machines.closeNodeForMachine(machineName, nodeId, role);
+      return machines.closeNodeForMachine(machineName, nodeId, role, launchPid ? { launchPid } : {});
     }
     if (typeof dispatchControl === 'function') {
       const id = 'mcn-' + crypto.randomBytes(8).toString('hex');
-      return Promise.resolve(dispatchControl(machineName, { t: 'mesh-close-node', id, nodeId })).then((r) => ({
+      return Promise.resolve(dispatchControl(machineName, { t: 'mesh-close-node', id, nodeId, ...(launchPid ? { launchPid } : {}) })).then((r) => ({
         ok: !!(r && r.ok),
         closed: Boolean(r && r.closed),
         count: +(r && r.count) || 0,
@@ -51,7 +54,7 @@ function createTopologyRelay(ctx) {
       if (timer.unref) timer.unref();
       pendingActions.set(id, { machine: machineName, resolve, timer });
       try {
-        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId }));
+        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId, ...(launchPid ? { launchPid } : {}) }));
       } catch {
         clearTimeout(timer);
         pendingActions.delete(id);
@@ -109,6 +112,7 @@ function createTopologyRelay(ctx) {
     if (d.dirty !== undefined) res.dirty = !!d.dirty;
     if (d.unmergedCommits !== undefined) res.unmergedCommits = +d.unmergedCommits || 0;
     if (d.summary !== undefined) res.summary = cleanStr(String(d.summary || ''), 1000);
+    if (Number.isInteger(d.launchPid) && d.launchPid > 0) res.launchPid = d.launchPid;
     if (d.gitBaseline && typeof d.gitBaseline === 'object' && d.gitBaseline.isGit) {
       const files = Array.isArray(d.gitBaseline.changedFiles)
         ? d.gitBaseline.changedFiles.map((x) => cleanStr(String(x || ''), 300)).filter(Boolean).slice(0, 200)

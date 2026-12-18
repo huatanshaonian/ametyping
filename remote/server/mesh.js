@@ -189,6 +189,12 @@ function createMesh({
     getProjects: () => ctx.data.projects,
     getMachines: () => (machines || new Map()),
     liveSessionOf: ctx.liveSessionOf,
+    hasPendingJobs: (proj, node) => {
+      const q = ctx.computeQueue;
+      if (!q || typeof q.list !== 'function') return false;
+      const jobs = (q.list({}).jobs || []);
+      return jobs.some((j) => j && j.projectId === proj.id && j.nodeId === node.id && (j.status === 'running' || j.status === 'queued'));
+    },
     deliverToNode: ctx.deliverToNode,
     sendToAgent: ctx.sendToAgent,
     recordEvent: (p, e) => ctx.recordEvent(p, e),
@@ -196,6 +202,7 @@ function createMesh({
     save: ctx.save,
     postBoard: (d) => ctx.postBoard(d),
     onQuotaExhausted: (proj, node, reason) => ctx.handleQuotaExhausted(proj, node, reason),
+    onSpawnTimeout: (proj, node, ageMs) => ctx.handleSpawnTimeout(proj, node, ageMs),
     onL3Idle: (proj, masterNode) => ctx.handleL3Idle(proj, masterNode),
   });
   ctx.watchdog.start(15000);

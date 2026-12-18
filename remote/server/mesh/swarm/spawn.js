@@ -282,6 +282,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       : {};
 
     const finalizeLaunchedWorker = (nr, launchRes, launchPromptText) => {
+      nr.node.launchAt = Date.now();
+      if (launchRes && Number.isInteger(launchRes.launchPid) && launchRes.launchPid > 0) nr.node.launchPid = launchRes.launchPid;
       if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreePath) {
         nr.node.cwd = cleanStr(launchRes.worktreePath, 500);
         nr.node.worktreePath = cleanStr(launchRes.worktreePath, 500);
@@ -498,7 +500,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       alias: cleanAlias || defaultAlias,
       role: cleanRole,
       tool: explicitTool,
-      pool: '',
+      // An explicit tool still records the role's default pool, so a later quota hit can hand off within it.
+      pool: (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
       model: cleanModel,
       cwd,
       goal,

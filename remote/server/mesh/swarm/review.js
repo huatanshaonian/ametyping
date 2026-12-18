@@ -95,7 +95,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
             }
           }
           if (target.machine && typeof closeNodeForMachine === 'function') {
-            const killRes = await closeNodeForMachine(target.machine, target.id, target.role);
+            const killRes = await closeNodeForMachine(target.machine, target.id, target.role, target.launchPid ? { launchPid: target.launchPid } : {});
             nodeKilled = Boolean(killRes && killRes.closed);
           }
           terminalClosed = exitClosed || nodeKilled;

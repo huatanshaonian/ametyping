@@ -630,6 +630,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         verifierNodeId: cleanStr(d.verifierNodeId, 60),
         maxRejects: Number.isFinite(Number(d.maxRejects)) && Number(d.maxRejects) > 0 ? Math.min(20, Math.floor(Number(d.maxRejects))) : 3,
         rejectCount: 0,
+        createdAt: Date.now(),
         updatedAt: Date.now(),
       };
       proj.nodes.push(node);

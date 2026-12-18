@@ -23,6 +23,7 @@ function createPetClient({
   isOnline,
   onPollDone = () => {},
   onAfterControl = () => {},
+  gitBaselines = null,
 }) {
   const pet = new Map();
   let petUp = false;
@@ -176,6 +177,10 @@ function createPetClient({
 
     if (!r) return { ok: false, msg: '本机糖糖没在运行，没法操作' };
     if (r.ok === false && !petAllows) return { ok: false, msg: '糖糖菜单里没勾「允许远程控制」' };
+    if (r.ok && d.t === 'launch' && gitBaselines && gitBaseline && gitBaseline.headSha) {
+      const env = cleanMeshEnv(d.meshEnv);
+      if (env && env.AME_NODE_ID) gitBaselines.record(env.AME_NODE_ID, gitBaseline.headSha);
+    }
     onAfterControl();
     return {
       ok: !!r.ok,
@@ -184,6 +189,7 @@ function createPetClient({
       mode: typeof r.mode === 'string' ? r.mode : undefined,
       screen: typeof r.screen === 'string' ? r.screen.slice(0, 9000) : undefined,
       ...(r.ok && wtMeta ? wtMeta : {}),
+      ...(r.ok && d.t === 'launch' && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
       ...(r.ok && gitBaseline && gitBaseline.isGit ? { gitBaseline } : {}),
     };
   }

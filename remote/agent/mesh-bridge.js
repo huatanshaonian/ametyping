@@ -59,6 +59,7 @@ function createMeshBridge({
   stateList,
   sendJSON,
   isOnline,
+  gitBaselines = null, // git-baselines.js store: per-node HEAD at launch / task claim (diff base for in-place nodes)
 }) {
   const meshPending = new Map();
   const mcpPending = new Map();
@@ -279,16 +280,30 @@ function createMeshBridge({
           }
           return out(200, { ok: false, msg: '本机 agent 尚未连接上群晖服务器' });
         }
-        if ((d.op === 'report' || (d.op === 'board_post' && d.done === true))
-          && typeof d.callerCwd === 'string' && d.callerCwd.trim()) {
+        const callerNodeId = String(d.fromNodeId || d.nodeId || '');
+        const hasCwd = typeof d.callerCwd === 'string' && d.callerCwd.trim();
+        if ((d.op === 'report' || (d.op === 'board_post' && d.done === true)) && hasCwd) {
+          const baseSha = gitBaselines ? gitBaselines.headOf(callerNodeId) : '';
           if (!d.gitAudit) {
-            d.gitAudit = collectGitAudit(d.callerCwd.trim());
-          } else if (d.gitAudit.isGit && !Array.isArray(d.gitAudit.committedFiles)) {
-            const fresh = collectGitAudit(d.callerCwd.trim());
+            d.gitAudit = collectGitAudit(d.callerCwd.trim(), { baseSha });
+          } else if (d.gitAudit.isGit && (!Array.isArray(d.gitAudit.committedFiles) || !d.gitAudit.repoRoot)) {
+            // A caller-built audit may lack the repo root (absolute boundaries then cannot be made relative)
+            // or the commits since the node's baseline: fill them in from the local repository.
+            const fresh = collectGitAudit(d.callerCwd.trim(), { baseSha });
             if (fresh && fresh.isGit) {
               if (!d.gitAudit.headSha && fresh.headSha) d.gitAudit.headSha = fresh.headSha;
-              if (Array.isArray(fresh.committedFiles)) d.gitAudit.committedFiles = fresh.committedFiles;
+              if (!d.gitAudit.repoRoot && fresh.repoRoot) d.gitAudit.repoRoot = fresh.repoRoot;
+              if (!Array.isArray(d.gitAudit.committedFiles) && Array.isArray(fresh.committedFiles)) d.gitAudit.committedFiles = fresh.committedFiles;
             }
+          }
+        }
+        // Claiming a task starts a new unit of work: snapshot the tree so the next audit only counts what
+        // this task changes (the server stores it as the node's new gitBaseline).
+        if (d.op === 'task' && d.action === 'claim' && hasCwd) {
+          const snap = collectGitAudit(d.callerCwd.trim());
+          if (snap && snap.isGit) {
+            d.gitBaseline = snap;
+            if (gitBaselines && snap.headSha) gitBaselines.record(callerNodeId, snap.headSha);
           }
         }
         const rid = 'mrpc-' + crypto.randomBytes(8).toString('hex');

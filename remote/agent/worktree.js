@@ -175,7 +175,9 @@ function removeGitWorktree(wtPath, parentRepo = '', branch = '', force = false) 
   return { ok: true, msg: '已清理 worktree' };
 }
 
-function collectGitAudit(cwd) {
+// opts.baseSha: diff base for a node working in place (its HEAD at launch / task claim), used when the
+// directory has no worktree baseline file of its own.
+function collectGitAudit(cwd, opts = {}) {
   if (typeof cwd !== 'string' || !cwd.trim()) return null;
   const targetDir = cwd.trim();
   try {
@@ -232,6 +234,7 @@ function collectGitAudit(cwd) {
       }
     }
   } catch {}
+  if (!baseSha && opts && typeof opts.baseSha === 'string' && /^[0-9a-f]{40}$/i.test(opts.baseSha)) baseSha = opts.baseSha;
 
   const committedFiles = [];
   if (baseSha && headSha && baseSha !== headSha) {
@@ -555,7 +558,35 @@ async function closeNodeTerminalUnix(nodeId) {
   };
 }
 
-async function closeNodeTerminal({ nodeId, role = '' } = {}) {
+// Console programs the launcher may have started for a node (the shell wrapper or the CLI itself). A launch PID
+// whose current image is anything else has been reused by an unrelated process and is left alone.
+const LAUNCH_IMAGES = new Set(['powershell.exe', 'pwsh.exe', 'cmd.exe', 'claude.exe', 'codex.exe', 'opencode.exe', 'agy.exe', 'kiro-cli.exe', 'kiro.exe', 'node.exe']);
+
+function parseTasklistImage(stdout) {
+  const line = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).find((l) => l.startsWith('"'));
+  if (!line) return '';
+  const m = /^"([^"]+)","(\d+)"/.exec(line);
+  return m ? m[1].toLowerCase() : '';
+}
+
+async function closeByLaunchPidWin32(launchPid, { exec = execFileAsync, alive = pidAlive } = {}) {
+  if (!Number.isInteger(launchPid) || launchPid <= 0 || launchPid === process.pid || launchPid === process.ppid) {
+    return { ok: false, closed: false, count: 0, detail: '无有效的启动窗口 PID' };
+  }
+  const q = await exec('tasklist.exe', ['/FI', `PID eq ${launchPid}`, '/FO', 'CSV', '/NH'], { timeout: 5000, windowsHide: true });
+  const image = parseTasklistImage(q.stdout);
+  if (!image) return { ok: true, closed: false, count: 0, detail: `启动窗口进程 ${launchPid} 已不存在` };
+  if (!LAUNCH_IMAGES.has(image)) {
+    return { ok: true, closed: false, count: 0, detail: `PID ${launchPid} 现为 ${image}，不是启动的终端，已跳过` };
+  }
+  await exec('taskkill.exe', ['/PID', String(launchPid), '/T', '/F'], { timeout: 5000, windowsHide: true });
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline && alive(launchPid)) await sleepMs(50);
+  const closed = !alive(launchPid);
+  return { ok: true, closed, count: closed ? 1 : 0, detail: closed ? `已按启动窗口 PID ${launchPid} 关闭终端` : `未能关闭启动窗口 PID ${launchPid}` };
+}
+
+async function closeNodeTerminal({ nodeId, role = '', launchPid = 0 } = {}) {
   if (role === 'master') {
     return { ok: false, closed: false, count: 0, detail: '安全保护：禁止关闭主控会话终端' };
   }
@@ -563,7 +594,14 @@ async function closeNodeTerminal({ nodeId, role = '' } = {}) {
     return { ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' };
   }
   if (process.platform === 'win32') {
-    return closeNodeTerminalWin32(nodeId);
+    const r = await closeNodeTerminalWin32(nodeId);
+    // No process carries AME_NODE_ID (or the process list could not be read): fall back to the window PID
+    // recorded at launch, so a window that never bound a session can still be closed.
+    if (!r.closed && Number.isInteger(launchPid) && launchPid > 0) {
+      const byPid = await closeByLaunchPidWin32(launchPid);
+      return byPid.closed ? byPid : { ...r, detail: `${r.detail}；${byPid.detail}` };
+    }
+    return r;
   }
   return closeNodeTerminalUnix(nodeId);
 }
@@ -574,5 +612,7 @@ module.exports = {
   removeGitWorktree,
   collectGitAudit,
   closeNodeTerminal,
+  closeByLaunchPidWin32,
+  parseTasklistImage,
   commandMatchesNodeId,
 };

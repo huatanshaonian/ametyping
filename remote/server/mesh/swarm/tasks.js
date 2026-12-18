@@ -15,6 +15,28 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
     return s || '';
   }
 
+  // A node reused for another task (claim) takes that task's contract, so gitAudit, review and the verifier
+  // follow the task it is now doing instead of the one it was spawned for. Empty task fields keep the node's.
+  // rawBaseline: the agent's git snapshot at claim time, the new diff base for this task.
+  function adoptTaskContract(proj, task, rawBaseline) {
+    const owner = (proj.nodes || []).find((n) => n && n.id === task.ownerNodeId && !n.archived);
+    if (!owner) return;
+    if (task.boundaries && task.boundaries.length) owner.boundaries = [...task.boundaries];
+    if (task.doneWhen && task.doneWhen.length) owner.doneWhen = [...task.doneWhen];
+    if (task.checks && task.checks.length) owner.checks = [...task.checks];
+    if (task.verifierNodeId) owner.verifierNodeId = task.verifierNodeId;
+    owner.currentTaskId = task.id;
+    if (rawBaseline && typeof rawBaseline === 'object' && rawBaseline.isGit && Array.isArray(rawBaseline.changedFiles)) {
+      const files = rawBaseline.changedFiles.map((x) => cleanStr(String(x || ''), 300)).filter(Boolean).slice(0, 200);
+      const fp = {};
+      const rawFp = rawBaseline.fingerprints && typeof rawBaseline.fingerprints === 'object' ? rawBaseline.fingerprints : {};
+      for (const f of files) if (typeof rawFp[f] === 'string' && rawFp[f].length <= 64) fp[f] = rawFp[f];
+      const headSha = typeof rawBaseline.headSha === 'string' && /^[0-9a-f]{40}$/i.test(rawBaseline.headSha) ? rawBaseline.headSha : '';
+      owner.gitBaseline = { files, fingerprints: fp, headSha, capturedAt: Date.now(), taskId: task.id };
+    }
+    owner.updatedAt = Date.now();
+  }
+
   function ensureTrackRecord(proj, trackId, opts = {}) {
     proj.tracks = Array.isArray(proj.tracks) ? proj.tracks : [];
     const id = sanitizeTrackId(trackId) || 'main';
@@ -203,6 +225,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
         boundaries: normalizeStrArray(d.boundaries, 40, 300),
         doneWhen: normalizeStrArray(d.doneWhen, 30, 400),
         checks: normalizeStrArray(d.checks, 20, 300),
+        ...(d.verifierNodeId ? { verifierNodeId: resolveOwnerId(d.verifierNodeId) } : {}),
         boardRefs: Array.isArray(d.boardRefs)
           ? d.boardRefs.map((x) => parseInt(x, 10)).filter((n) => Number.isSafeInteger(n) && n > 0)
           : [],
@@ -233,6 +256,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       if (ownerId) task.ownerNodeId = ownerId;
       if (task.status === 'pending') task.status = 'in_progress';
       task.updatedAt = Date.now();
+      adoptTaskContract(proj, task, d.gitBaseline);
       save();
       return { ok: true, task, tasks: proj.tasks, project: enrichProject(proj) };
     }
@@ -270,6 +294,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       if (Array.isArray(d.boundaries)) task.boundaries = normalizeStrArray(d.boundaries, 40, 300);
       if (Array.isArray(d.doneWhen)) task.doneWhen = normalizeStrArray(d.doneWhen, 30, 400);
       if (Array.isArray(d.checks)) task.checks = normalizeStrArray(d.checks, 20, 300);
+      if (typeof d.verifierNodeId === 'string') task.verifierNodeId = resolveOwnerId(d.verifierNodeId);
       if (Array.isArray(d.boardRefs)) {
         task.boardRefs = d.boardRefs.map((x) => parseInt(x, 10)).filter((n) => Number.isSafeInteger(n) && n > 0);
       }

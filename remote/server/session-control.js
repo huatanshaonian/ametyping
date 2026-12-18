@@ -50,13 +50,14 @@ function createSessionControl({
   const closeNodePending = new Map(); // id -> { machine, resolve, timer }
   const NODE_ID_RE = /^node_[a-zA-Z0-9_-]{4,40}$/;
 
-  function closeNodeForMachine(machineName, nodeId, role = '') {
+  function closeNodeForMachine(machineName, nodeId, role = '', opts = {}) {
     if (role === 'master') {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全保护：禁止关闭主控会话终端' });
     }
     if (typeof nodeId !== 'string' || !NODE_ID_RE.test(nodeId)) {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' });
     }
+    const launchPid = opts && Number.isInteger(opts.launchPid) && opts.launchPid > 0 ? opts.launchPid : 0;
     if (!control) {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '服务器关闭了远程控制' });
     }
@@ -78,7 +79,7 @@ function createSessionControl({
       if (timer.unref) timer.unref();
       closeNodePending.set(id, { machine: m.name, resolve, timer });
       try {
-        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId }));
+        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId, ...(launchPid ? { launchPid } : {}) }));
       } catch {
         clearTimeout(timer);
         closeNodePending.delete(id);
