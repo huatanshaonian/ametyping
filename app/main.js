@@ -511,8 +511,8 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
   }
   if (res && res.ok && res.updated) {
     setPack(pid);
-    if (tray && activeManifest && activeManifest.mascotIcon) {
-      const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), pid, activeManifest.mascotIcon);
+    if (tray && activeManifest && (activeManifest.trayIcon || activeManifest.mascotIcon)) {
+      const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), pid, activeManifest.trayIcon || activeManifest.mascotIcon);
       if (absIcon && fs.existsSync(absIcon)) tray.setImage(nativeImage.createFromPath(absIcon));
     }
   }
@@ -808,13 +808,18 @@ app.whenReady().then(() => {
   createWindow();
   const bubbleWin = ui.createBubble();
 
-  // Prefer local pack mascot pixel icon if available; fallback cleanly to bundled tray.png
+  // Prefer local pack tray/mascot pixel icon if available; fallback cleanly to bundled tray.png
   let trayIconPath = path.join(__dirname, 'assets', 'tray.png');
-  if (activeManifest && activeManifest.mascotIcon) {
-    const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), settings.packId, activeManifest.mascotIcon);
+  const iconRel = activeManifest && (activeManifest.trayIcon || activeManifest.mascotIcon);
+  if (iconRel) {
+    const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), settings.packId, iconRel);
     if (absIcon && fs.existsSync(absIcon)) trayIconPath = absIcon;
   }
-  tray = new Tray(nativeImage.createFromPath(trayIconPath));
+  const trayImg = nativeImage.createFromPath(trayIconPath);
+  if (win && !win.isDestroyed() && typeof win.setIcon === 'function') {
+    try { win.setIcon(trayImg); } catch {}
+  }
+  tray = new Tray(trayImg);
   tray.setToolTip('Windose 桌宠 · Femme Soule（左键单击唤到最前）');
   tray.on('click', () => bringPetToFront());
   buildMenu();

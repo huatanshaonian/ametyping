@@ -97,6 +97,7 @@
           lastRenderedIds = '';
           renderLocalTrackList();
         } else {
+          elPlPicker.classList.remove('show');
           ncmTab = key;
           ncmOpenPlaylist = null;
           loadNcmTab();
@@ -395,7 +396,7 @@
     const srcList = s.sources || [];
     const src = srcList.find((x) => x.id === s.sourceId);
     const arrow = srcList.length > 1 ? ' ▾' : '';
-    elSrcPill.textContent = src ? `${src.label}·${src.count}${arrow}` : '游戏原声';
+    elSrcPill.textContent = src ? `唱片 · ${src.label}·${src.count}${arrow}` : '唱片 · 游戏原声';
     const petMuted = !!s.petMuted;
     elPetMute.textContent = petMuted ? '桌宠音:静' : '桌宠音:开';
     elPetMute.classList.toggle('muted', petMuted);
@@ -502,6 +503,8 @@
     if (demo.playlists) ncmPlaylists = demo.playlists;
     ncmOpenPlaylist = demo.openPlaylist || null;
     ncmLoading = false;
+    elPlPicker.classList.remove('show');
     renderNcmList();
+    if (demo.openPicker) openPlaylistPicker(demo.openPicker);
   };
 })();
