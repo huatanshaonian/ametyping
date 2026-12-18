@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 const {
   buildOrpheusUrl,
+  buildOrpheusQueueNextUrl,
   defaultOpenExternal,
   controlWindowsCloudMusic,
 } = require('./ncm-win-client');
@@ -575,7 +576,12 @@ function createNcmBridge({
 
     const first = playable[0];
     if (await tryWinOrpheus('song', first.originalId)) {
-      return { ok: true, track: first, totalFound: playable.length, backend: 'win-client', msg: `已为 Darling 在网易云桌面端开启每日推荐，第一首是${formatTrackLabel(first)}〜` };
+      const restIds = playable.slice(1, 30).map((t) => t.originalId).filter(Boolean);
+      if (restIds.length) {
+        const qUrl = buildOrpheusQueueNextUrl(restIds);
+        setTimeout(() => { try { openExternal(qUrl); } catch {} }, 550);
+      }
+      return { ok: true, track: first, queuedCount: restIds.length, totalFound: playable.length, backend: 'win-client', msg: `已为 Darling 在网易云桌面端开启每日推荐连播，第一首是${formatTrackLabel(first)}〜` };
     }
     const playRes = await invoke(buildPlaySongArgs(first));
     const playBlocked = guardResult(playRes);

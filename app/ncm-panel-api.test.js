@@ -183,12 +183,39 @@ describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily
     assert.equal(opened[1], plUrl);
     assert.equal(cliCalls.some((c) => c.startsWith('play ')), false);
 
-    // Transport controls route to SMTC; volume/seek return honest unsupported
+    // Transport controls (next/pause) route to silent SMTC; volume/mode/seek/clearQueue/queueNext/download route to orpheus://
     assert.equal((await api.control('next')).ok, true);
     assert.equal((await api.control('pause')).ok, true);
     assert.deepEqual(smtcCalls, ['next', 'pause']);
-    assert.equal((await api.control('volume', 50)).unsupported, true);
-    assert.equal((await api.control('seek', 30)).unsupported, true);
+
+    const decOrpheus = (u) => JSON.parse(Buffer.from(u.slice('orpheus://'.length), 'base64').toString('utf8'));
+    const vr = await api.control('volume', 62);
+    assert.equal(vr.ok, true);
+    assert.deepEqual(decOrpheus(vr.url), { cmd: 'volume', value: 62 });
+
+    const mr = await api.control('mode', 'random');
+    assert.equal(mr.ok, true);
+    assert.deepEqual(decOrpheus(mr.url), { cmd: 'mode', value: 'random' });
+
+    const sr1 = await api.control('seek', '+15');
+    assert.equal(sr1.ok, true);
+    assert.deepEqual(decOrpheus(sr1.url), { cmd: 'seek', value: '+15' });
+
+    const qr = await api.queueNext([{ name: 'A', originalId: '101' }, { name: 'B', originalId: '102' }]);
+    assert.equal(qr.ok, true);
+    assert.deepEqual(decOrpheus(qr.url), { cmd: 'playingList', type: 'addToNext', value: ['101', '102'] });
+
+    const cr = await api.control('clearQueue');
+    assert.equal(cr.ok, true);
+    assert.deepEqual(decOrpheus(cr.url), { cmd: 'playingList', type: 'clear' });
+
+    const dlr = await api.downloadItem({ name: '峨眉', originalId: '3353911366' }, 'song');
+    assert.equal(dlr.ok, true);
+    assert.deepEqual(decOrpheus(dlr.url), { type: 'song', id: '3353911366', cmd: 'download' });
+
+    const stAfter = await api.status();
+    assert.equal(stAfter.volume, 62);
+    assert.equal(stAfter.playMode, 'random');
 
     // Liking an SMTC-only track resolves encryptedId via search and calls song like
     const lr = await api.likeTrack({ title: '夜曲', artist: '周杰伦' }, false);

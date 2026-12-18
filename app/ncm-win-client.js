@@ -1,6 +1,6 @@
 // Windows NetEase Cloud Music desktop client (cloudmusic.exe) bridge:
-// - Track / playlist playback via base64-encoded JSON orpheus:// protocol
-// - Live now-playing readout & transport controls (play/pause/next/prev) via Windows WinRT SMTC
+// - Playback, queue (addToNext/clear), volume, loop mode, relative/absolute seek, download via base64 JSON orpheus://
+// - Silent background now-playing readout & transport controls (play/pause/next/prev) via Windows WinRT SMTC
 'use strict';
 
 const cp = require('child_process');
@@ -23,14 +23,63 @@ const CONTROL_OK_MSG = Object.freeze({
   prev: '已切回上一首 ♪',
 });
 
+const VALID_MODES = Object.freeze(['cycle', 'single', 'random', 'order']);
+const MODE_LABELS = Object.freeze({
+  cycle: '列表循环',
+  single: '单曲循环',
+  random: '随机播放',
+  order: '顺序播放',
+});
+
 const APP_MATCH_RE = 'cloudmusic|netease';
 
-function buildOrpheusUrl(type, originalId) {
-  const cleanType = type === 'playlist' ? 'playlist' : 'song';
+function buildOrpheusCmdUrl(payload) {
+  if (!payload || typeof payload !== 'object' || !payload.cmd) return '';
+  return `orpheus://${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64')}`;
+}
+
+function buildOrpheusUrl(type, originalId, cmd = 'play') {
+  const allowedTypes = new Set(['song', 'playlist', 'album', 'program', 'audio']);
+  const cleanType = allowedTypes.has(type) ? type : 'song';
   const cleanId = String(originalId || '').trim();
   if (!cleanId) return '';
-  const payload = JSON.stringify({ type: cleanType, id: cleanId, cmd: 'play' });
-  return `orpheus://${Buffer.from(payload, 'utf8').toString('base64')}`;
+  return buildOrpheusCmdUrl({ type: cleanType, id: cleanId, cmd: cmd === 'download' ? 'download' : 'play' });
+}
+
+function buildOrpheusVolumeUrl(volume) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
+  return buildOrpheusCmdUrl({ cmd: 'volume', value: v });
+}
+
+function buildOrpheusModeUrl(mode) {
+  const clean = String(mode || '').trim().toLowerCase();
+  if (!VALID_MODES.includes(clean)) return '';
+  return buildOrpheusCmdUrl({ cmd: 'mode', value: clean });
+}
+
+function buildOrpheusSeekUrl(value) {
+  if (typeof value === 'string' && /^[+-]\d+(?:\.\d+)?$/.test(value.trim())) {
+    return buildOrpheusCmdUrl({ cmd: 'seek', value: value.trim() });
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return '';
+  return buildOrpheusCmdUrl({ cmd: 'seek', value: Math.round(n) });
+}
+
+function buildOrpheusQueueNextUrl(songIds) {
+  const list = (Array.isArray(songIds) ? songIds : [songIds])
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  if (!list.length) return '';
+  return buildOrpheusCmdUrl({
+    cmd: 'playingList',
+    type: 'addToNext',
+    value: list.length === 1 ? list[0] : list,
+  });
+}
+
+function buildOrpheusClearQueueUrl() {
+  return buildOrpheusCmdUrl({ cmd: 'playingList', type: 'clear' });
 }
 
 function defaultOpenExternal(url) {
@@ -169,7 +218,15 @@ async function controlWindowsCloudMusic(cmd) {
 }
 
 module.exports = {
+  VALID_MODES,
+  MODE_LABELS,
+  buildOrpheusCmdUrl,
   buildOrpheusUrl,
+  buildOrpheusVolumeUrl,
+  buildOrpheusModeUrl,
+  buildOrpheusSeekUrl,
+  buildOrpheusQueueNextUrl,
+  buildOrpheusClearQueueUrl,
   defaultOpenExternal,
   pollWindowsCloudMusic,
   controlWindowsCloudMusic,

@@ -47,10 +47,17 @@
   .grp-tag { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 5px; border: 1px solid rgba(169, 139, 96, 0.38); color: var(--pd-gold); font-size: 10px; line-height: 15px; background: rgba(169, 139, 96, 0.08); flex: 0 1 auto; }
   .np-time { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--pd-text-muted); flex: none; white-space: nowrap; }
 
-  /* Progress scrubber */
+  /* Progress scrubber & NCM quick-actions row */
   .prog-row { margin-top: 9px; padding: 3px 0; cursor: pointer; }
   .prog-track { position: relative; height: 4px; background: #0E0C10; border: 1px solid #3D2E36; }
   .prog-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--pd-gold); }
+  .ncm-quick-row { display: none; align-items: center; gap: 5px; margin-top: 8px; }
+  .ncm-quick-row.show { display: flex; }
+  .qbtn { flex: none; height: 20px; padding: 0 6px; font: inherit; font-size: 10.5px; color: var(--pd-text-muted); background: #151018; border: 1px solid #44333C; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+  .qbtn:hover { color: var(--pd-gold); border-color: var(--pd-gold); background: #221A26; }
+  .qbtn.accent { color: #F7EFE4; border-color: rgba(169, 139, 96, 0.55); background: rgba(115, 57, 77, 0.35); }
+  .qbtn.accent:hover { background: rgba(115, 57, 77, 0.62); border-color: var(--pd-gold); }
+  .qsp { flex: 1; min-width: 4px; }
 
   /* Transport controls */
   .ctrl-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
@@ -91,16 +98,16 @@
 
   /* Tracklist */
   #tracks { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; background: var(--bg-list); }
-  .tr { display: flex; align-items: center; gap: 6px; padding: 6px 9px; border-bottom: 1px solid var(--line-soft); cursor: pointer; font-size: 12px; min-width: 0; }
+  .tr { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); cursor: pointer; font-size: 12px; min-width: 0; }
   .tr:hover { background: var(--hover); }
   .tr.active { background: var(--pd-elevated); box-shadow: inset 2px 0 0 var(--pd-gold); }
-  .tr-idx { width: 18px; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); text-align: right; flex: none; }
+  .tr-idx { width: 18px; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); text-align: right; flex: none; margin-right: 2px; }
   .tr.active .tr-idx { color: var(--pd-gold); font-weight: 700; }
   .tr-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--pd-text); }
   .tr.active .tr-name { color: #F7EFE4; font-weight: 600; }
   .tr-sub { font-size: 10.5px; color: var(--pd-text-muted); margin-left: 5px; }
   .tr-dur { font-family: var(--font-mono); font-size: 10.5px; color: var(--pd-text-muted); flex: none; }
-  .tr-act { flex: none; height: 20px; min-width: 22px; padding: 0 4px; font: inherit; font-size: 11.5px; color: var(--pd-text-muted); background: transparent; border: 1px solid transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .tr-act { flex: none; height: 20px; min-width: 20px; padding: 0 3px; font: inherit; font-size: 11px; color: var(--pd-text-muted); background: transparent; border: 1px solid transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
   .tr-act:hover { color: var(--pd-gold); border-color: rgba(169, 139, 96, 0.45); background: rgba(169, 139, 96, 0.12); }
   .tr-act.heart:hover { color: #F07398; border-color: rgba(240, 115, 152, 0.5); }
 
@@ -154,6 +161,13 @@
       <div id="prog-row" class="prog-row" title="点击跳转进度">
         <div class="prog-track"><div id="prog-fill" class="prog-fill"></div></div>
       </div>
+      <div id="ncm-quick-row" class="ncm-quick-row">
+        <button id="btn-seek-back" class="qbtn" type="button" title="快退 15 秒">«15s</button>
+        <button id="btn-seek-fwd" class="qbtn" type="button" title="快进 15 秒">15s»</button>
+        <span class="qsp"></span>
+        <button id="btn-daily-all" class="qbtn accent" type="button" title="播放今日推荐并把其余歌曲加入队列">▶ 连播日推</button>
+        <button id="btn-clear-q" class="qbtn" type="button" title="清空网易云当前播放队列">清空队列</button>
+      </div>
 
       <div class="ctrl-row">
         <button id="btn-loop" class="cbtn mode" title="切换循环模式">顺序</button>
@@ -183,6 +197,7 @@
       <button id="ncm-back" class="tbtn" type="button">← 返回</button>
       <span id="ncm-subbar-title" class="ncm-subbar-title"></span>
       <button id="ncm-play-pl" class="tbtn" type="button">▶ 播放全部</button>
+      <button id="ncm-dl-pl" class="tbtn" type="button" title="在网易云客户端下载该歌单">↓</button>
     </div>
 
     <div id="tracks"></div>

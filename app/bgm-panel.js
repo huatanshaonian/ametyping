@@ -3,6 +3,8 @@
 
   const GROUP_LABEL = { bar: '吧台氛围', battle: '对酌乐章', story: '秘闻终幕' };
   const LOOP_LABEL = { list: '顺序', one: '单曲', shuffle: '随机' };
+  const NCM_MODES = ['cycle', 'single', 'random', 'order'];
+  const NCM_MODE_LABEL = { cycle: '循环', single: '单曲', random: '随机', order: '顺序' };
   const PLAY_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg>';
   const PAUSE_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="2.2" y="2" width="2.6" height="8"/><rect x="7.2" y="2" width="2.6" height="8"/></svg>';
 
@@ -13,6 +15,11 @@
   const elTime = $('np-time');
   const elFill = $('prog-fill');
   const elProgRow = $('prog-row');
+  const elQuickRow = $('ncm-quick-row');
+  const elSeekBack = $('btn-seek-back');
+  const elSeekFwd = $('btn-seek-fwd');
+  const elDailyAll = $('btn-daily-all');
+  const elClearQ = $('btn-clear-q');
   const elLoop = $('btn-loop');
   const elPlay = $('btn-play');
   const elPrev = $('btn-prev');
@@ -35,6 +42,7 @@
   const elSubTitle = $('ncm-subbar-title');
   const elBack = $('ncm-back');
   const elPlayPl = $('ncm-play-pl');
+  const elDlPl = $('ncm-dl-pl');
   const elToast = $('ncm-toast');
   const elPlPicker = $('pl-picker');
   const elPlPickerList = $('pl-picker-list');
@@ -56,6 +64,7 @@
   let ncmOpenPlaylist = null;
   let ncmPickerTrack = null;
   let ncmLastTrack = null;
+  let ncmPlayMode = 'cycle';
   let ncmPollTimer = null;
   let toastTimer = null;
 
@@ -147,6 +156,8 @@
     elPlay.innerHTML = s.playing ? PAUSE_SVG : PLAY_SVG;
     elLoop.style.display = '';
     elLikeNow.style.display = 'none';
+    elProgRow.style.display = '';
+    if (elQuickRow) elQuickRow.classList.remove('show');
     elLoop.textContent = LOOP_LABEL[s.loopMode] || '顺序';
     const dur = Math.max(0, Number(s.durationSec) || 0);
     const cur = Math.max(0, Math.min(dur || 1e9, Number(s.currentSec) || 0));
@@ -163,29 +174,36 @@
     const st = ncmStatus;
     const tr = st && st.track;
     const isWinClient = Boolean(st && st.backend === 'win-client');
+    if (st && st.playMode && NCM_MODE_LABEL[st.playMode]) ncmPlayMode = st.playMode;
     elTitle.textContent = tr && tr.title ? tr.title : (st && st.loggedIn ? '网易云 · 待机中' : '网易云 · 待登录');
     elGrp.textContent = tr && tr.artist ? tr.artist.slice(0, 14) : (st && st.loggedIn ? '网易云音乐' : '未登录');
     elDisc.classList.toggle('spin', Boolean(st && st.playing));
     elPlay.innerHTML = st && st.playing ? PAUSE_SVG : PLAY_SVG;
-    elLoop.style.display = 'none';
+    elLoop.style.display = isWinClient ? '' : 'none';
+    elLoop.textContent = NCM_MODE_LABEL[ncmPlayMode] || '循环';
     elLikeNow.style.display = '';
     const dur = Math.max(0, Number(st && st.durationSec) || 0);
     const cur = Math.max(0, Math.min(dur || 1e9, Number(st && st.positionSec) || 0));
     if (dur > 0) {
+      elProgRow.style.display = '';
+      if (elQuickRow) elQuickRow.classList.remove('show');
       elTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
       elFill.style.width = `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%`;
     } else if (isWinClient) {
+      elProgRow.style.display = 'none';
+      if (elQuickRow) elQuickRow.classList.add('show');
+      if (elDailyAll) elDailyAll.style.display = (ncmTab === 'daily' && !ncmOpenPlaylist) ? '' : 'none';
       elTime.textContent = st.playing ? '桌面端播放中' : (tr && tr.title ? '桌面端已暂停' : '等待桌面端');
-      elFill.style.width = st.playing ? '100%' : '0%';
+      elFill.style.width = '0%';
     } else {
+      elProgRow.style.display = '';
+      if (elQuickRow) elQuickRow.classList.remove('show');
       elTime.textContent = '--:-- / --:--';
       elFill.style.width = '0%';
     }
-    elVol.disabled = isWinClient;
-    elVol.title = isWinClient ? '网易云桌面端请在客户端内调节音量' : '音量';
-    if (isWinClient) {
-      elVolLbl.textContent = '桌面端';
-    } else if (st && typeof st.volume === 'number' && document.activeElement !== elVol) {
+    elVol.disabled = false;
+    elVol.title = isWinClient ? '拖动并在松手后设置网易云客户端音量' : '音量';
+    if (st && typeof st.volume === 'number' && document.activeElement !== elVol) {
       elVol.value = String(Math.round(st.volume));
       elVolLbl.textContent = `${Math.round(st.volume)}%`;
     }
@@ -330,6 +348,15 @@
         sub.textContent = `- ${t.artist}`;
         name.appendChild(sub);
       }
+      const btnQueue = document.createElement('button');
+      btnQueue.className = 'tr-act';
+      btnQueue.title = '下一首播放';
+      btnQueue.textContent = '⏭';
+      btnQueue.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const r = await ncmInvoke({ op: 'queueNext', track: t });
+        showToast(r.msg || (r.ok ? '已加入下一首播放' : '插队失败'));
+      });
       const btnHeart = document.createElement('button');
       btnHeart.className = 'tr-act heart';
       btnHeart.title = t.liked ? '取消红心' : '红心收藏';
@@ -362,7 +389,16 @@
         }
         openPlaylistPicker(t);
       });
-      row.append(idx, name, btnHeart, btnAdd);
+      const btnDl = document.createElement('button');
+      btnDl.className = 'tr-act';
+      btnDl.title = '在网易云客户端下载';
+      btnDl.textContent = '↓';
+      btnDl.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const r = await ncmInvoke({ op: 'download', track: t, type: 'song' });
+        showToast(r.msg || (r.ok ? '已开始下载' : '下载失败'));
+      });
+      row.append(idx, name, btnQueue, btnHeart, btnAdd, btnDl);
       row.addEventListener('click', async () => {
         ncmLastTrack = t;
         showToast(`正在载入：${t.name || t.title || '歌曲'}…`);
@@ -488,12 +524,46 @@
     const r = await ncmInvoke({ op: 'likeTrack', track: curTr });
     showToast(r.msg || (r.ok ? '已红心收藏 ♥' : '收藏失败'));
   });
-  elLoop.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('cycleLoop'));
+  elLoop.addEventListener('click', async () => {
+    if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('cycleLoop');
+    const idx = NCM_MODES.indexOf(ncmPlayMode);
+    const nextMode = NCM_MODES[(idx + 1) % NCM_MODES.length];
+    ncmPlayMode = nextMode;
+    elLoop.textContent = NCM_MODE_LABEL[nextMode] || '循环';
+    const r = await ncmInvoke({ op: 'control', cmd: 'mode', value: nextMode });
+    showToast(r.msg || (r.ok ? `已切换为${NCM_MODE_LABEL[nextMode]}` : '切换模式失败'));
+  });
   elVol.addEventListener('input', () => {
     const pct = Number(elVol.value) || 0;
     elVolLbl.textContent = `${pct}%`;
     if (mode === 'local') { if (window.bgmApi) window.bgmApi.cmd('volume', { volume: pct / 100 }); }
-    else ncmInvoke({ op: 'control', cmd: 'volume', value: pct });
+    else if (!(ncmStatus && ncmStatus.backend === 'win-client')) ncmInvoke({ op: 'control', cmd: 'volume', value: pct });
+  });
+  elVol.addEventListener('change', async () => {
+    if (mode !== 'ncm' || !(ncmStatus && ncmStatus.backend === 'win-client')) return;
+    const pct = Number(elVol.value) || 0;
+    const r = await ncmInvoke({ op: 'control', cmd: 'volume', value: pct });
+    if (r.msg) showToast(r.msg);
+  });
+  if (elSeekBack) elSeekBack.addEventListener('click', async () => {
+    const r = await ncmInvoke({ op: 'control', cmd: 'seek', value: '-15' });
+    if (r.msg) showToast(r.msg);
+  });
+  if (elSeekFwd) elSeekFwd.addEventListener('click', async () => {
+    const r = await ncmInvoke({ op: 'control', cmd: 'seek', value: '+15' });
+    if (r.msg) showToast(r.msg);
+  });
+  if (elDailyAll) elDailyAll.addEventListener('click', async () => {
+    showToast('正在载入今日推荐连播队列…');
+    const r = await ncmInvoke({ op: 'playDailyAll', tracks: ncmTracks });
+    showToast(r.msg || (r.ok ? '已开始连播日推' : '连播失败'));
+    setTimeout(() => refreshNcmStatus(false), 1200);
+    setTimeout(() => refreshNcmStatus(false), 3200);
+  });
+  if (elClearQ) elClearQ.addEventListener('click', async () => {
+    const r = await ncmInvoke({ op: 'control', cmd: 'clearQueue' });
+    showToast(r.msg || (r.ok ? '已清空队列' : '清空失败'));
+    setTimeout(() => refreshNcmStatus(false), 800);
   });
   elProgRow.addEventListener('click', (e) => {
     const rect = elProgRow.getBoundingClientRect();
@@ -519,6 +589,11 @@
     showToast(r.msg || (r.ok ? '已开始播放歌单' : '播放失败'));
     setTimeout(() => refreshNcmStatus(false), 1200);
     setTimeout(() => refreshNcmStatus(false), 3800);
+  });
+  if (elDlPl) elDlPl.addEventListener('click', async () => {
+    if (!ncmOpenPlaylist) return;
+    const r = await ncmInvoke({ op: 'download', playlist: ncmOpenPlaylist, type: 'playlist' });
+    showToast(r.msg || (r.ok ? '已开始下载歌单' : '下载失败'));
   });
   elPlPickerClose.addEventListener('click', () => elPlPicker.classList.remove('show'));
 

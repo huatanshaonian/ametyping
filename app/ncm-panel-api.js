@@ -13,7 +13,14 @@ const {
   resolveNcmCliEntry,
 } = require('./ncm-bridge');
 const {
+  VALID_MODES,
+  MODE_LABELS,
   buildOrpheusUrl,
+  buildOrpheusVolumeUrl,
+  buildOrpheusModeUrl,
+  buildOrpheusSeekUrl,
+  buildOrpheusQueueNextUrl,
+  buildOrpheusClearQueueUrl,
   defaultOpenExternal,
   pollWindowsCloudMusic,
   controlWindowsCloudMusic,
@@ -85,17 +92,22 @@ function createNcmPanelApi({
   let cachedLoginAt = 0;
   let lastLaunchedTrack = null;
 
-  let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {} };
+  let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {}, prefs: { winMode: 'cycle', winVolume: 50 } };
   if (cacheFile) {
     try {
       const loaded = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
       if (loaded && loaded.v === 1 && typeof loaded === 'object') {
+        const lp = loaded.prefs && typeof loaded.prefs === 'object' ? loaded.prefs : {};
         cache = {
           v: 1,
           daily: loaded.daily || null,
           recPl: loaded.recPl || null,
           myPl: loaded.myPl || null,
           plTracks: loaded.plTracks && typeof loaded.plTracks === 'object' ? loaded.plTracks : {},
+          prefs: {
+            winMode: VALID_MODES.includes(lp.winMode) ? lp.winMode : 'cycle',
+            winVolume: typeof lp.winVolume === 'number' && Number.isFinite(lp.winVolume) ? Math.max(0, Math.min(100, Math.round(lp.winVolume))) : 50,
+          },
         };
       }
     } catch {}
@@ -197,6 +209,8 @@ function createNcmPanelApi({
     }
     if (preferWinClient) {
       const wm = await pollWinMedia().catch(() => null);
+      const prefMode = (cache.prefs && cache.prefs.winMode) || 'cycle';
+      const prefVol = cache.prefs && typeof cache.prefs.winVolume === 'number' ? cache.prefs.winVolume : 50;
       if (wm && wm.found) {
         const matched = findCachedTrackByMeta(wm.title, wm.artist);
         return {
@@ -205,7 +219,8 @@ function createNcmPanelApi({
           backend: 'win-client',
           playing: Boolean(wm.playing),
           paused: !wm.playing,
-          volume: null,
+          playMode: prefMode,
+          volume: prefVol,
           positionSec: 0,
           durationSec: 0,
           track: {
@@ -222,7 +237,8 @@ function createNcmPanelApi({
         backend: 'win-client',
         playing: false,
         paused: false,
-        volume: null,
+        playMode: prefMode,
+        volume: prefVol,
         positionSec: 0,
         durationSec: 0,
         track: null,
@@ -462,13 +478,112 @@ function createNcmPanelApi({
     };
   }
 
+  async function queueNext(input) {
+    if (!preferWinClient) return { ok: false, msg: '当前仅 Windows 桌面端支持下一首插队' };
+    const items = Array.isArray(input) ? input : (input ? [input] : []);
+    const ids = items.map((t) => (typeof t === 'object' ? String(t.originalId || '').trim() : String(t || '').trim())).filter(Boolean);
+    if (!ids.length) return { ok: false, msg: '缺少歌曲数字 ID，无法加入下一首播放' };
+    const url = buildOrpheusQueueNextUrl(ids);
+    try {
+      await openExternal(url);
+      const label = items.length === 1 && items[0] && (items[0].name || items[0].title)
+        ? `已将「${items[0].name || items[0].title}」加入下一首播放 ♪`
+        : `已将 ${ids.length} 首歌曲加入下一首播放队列 ♪`;
+      return { ok: true, count: ids.length, backend: 'win-client', url, msg: label };
+    } catch (err) {
+      return { ok: false, msg: `加入下一首播放失败：${err && err.message ? err.message : '未知错误'}` };
+    }
+  }
+
+  async function playDailyAll(tracksArg) {
+    let list = Array.isArray(tracksArg) && tracksArg.length ? tracksArg : null;
+    if (!list) {
+      const dr = await daily({ force: false });
+      if (!dr.ok) return dr;
+      list = dr.tracks || [];
+    }
+    const valid = list.filter((t) => t && t.originalId);
+    if (!valid.length) return { ok: false, msg: '今日推荐暂无可播放曲目' };
+    const firstRes = await playTrack(valid[0]);
+    if (!firstRes.ok) return firstRes;
+    const restIds = valid.slice(1, 30).map((t) => String(t.originalId));
+    if (preferWinClient && restIds.length) {
+      const qUrl = buildOrpheusQueueNextUrl(restIds);
+      // Small delay so CloudMusic finishes initializing track 1 before appending queue
+      await new Promise((r) => setTimeout(r, 550));
+      try { await openExternal(qUrl); } catch {}
+    }
+    return {
+      ok: true,
+      backend: firstRes.backend,
+      count: valid.length,
+      msg: `正在连播今日推荐（首曲：${valid[0].name || valid[0].title || ''}，队列共 ${Math.min(valid.length, 30)} 首）♪`,
+    };
+  }
+
+  async function downloadItem(item, type = 'song') {
+    if (!preferWinClient) return { ok: false, msg: '仅 Windows 桌面端支持拉起下载' };
+    const origId = String((item && item.originalId) || '').trim();
+    if (!origId) return { ok: false, msg: '缺少资源数字 ID，无法下载' };
+    const url = buildOrpheusUrl(type, origId, 'download');
+    try {
+      await openExternal(url);
+      return { ok: true, backend: 'win-client', url, msg: `已在网易云客户端开始下载：${item.name || item.title || '资源'} ↓` };
+    } catch (err) {
+      return { ok: false, msg: `触发下载失败：${err && err.message ? err.message : '未知错误'}` };
+    }
+  }
+
   async function control(cmd, value) {
     if (preferWinClient) {
       if (cmd === 'volume') {
-        return { ok: false, unsupported: true, backend: 'win-client', msg: '网易云桌面端暂不支持远程调音量，请在客户端内调整' };
+        const v = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+        const url = buildOrpheusVolumeUrl(v);
+        try {
+          await openExternal(url);
+          if (!cache.prefs) cache.prefs = { winMode: 'cycle', winVolume: v };
+          cache.prefs.winVolume = v;
+          saveCache();
+          return { ok: true, cmd: 'volume', value: v, backend: 'win-client', url, msg: `网易云音量已设为 ${v}%` };
+        } catch (err) {
+          return { ok: false, msg: `设置音量失败：${err && err.message ? err.message : '未知错误'}` };
+        }
+      }
+      if (cmd === 'mode') {
+        const m = String(value || '').trim().toLowerCase();
+        const url = buildOrpheusModeUrl(m);
+        if (!url) return { ok: false, msg: `不支持的循环模式：${m}` };
+        try {
+          await openExternal(url);
+          if (!cache.prefs) cache.prefs = { winMode: m, winVolume: 50 };
+          cache.prefs.winMode = m;
+          saveCache();
+          return { ok: true, cmd: 'mode', value: m, backend: 'win-client', url, msg: `已切换播放模式：${MODE_LABELS[m] || m}` };
+        } catch (err) {
+          return { ok: false, msg: `切换循环模式失败：${err && err.message ? err.message : '未知错误'}` };
+        }
       }
       if (cmd === 'seek') {
-        return { ok: false, unsupported: true, backend: 'win-client', msg: '网易云桌面端暂不支持远程拖动进度条' };
+        const url = buildOrpheusSeekUrl(value);
+        if (!url) return { ok: false, msg: '无效的进度跳转参数' };
+        try {
+          await openExternal(url);
+          const lbl = typeof value === 'string' && /^[+-]/.test(value.trim())
+            ? (value.trim().startsWith('-') ? `已快退 ${value.trim().slice(1)} 秒` : `已快进 ${value.trim().slice(1)} 秒`)
+            : `已跳转至 ${Math.round(Number(value) || 0)} 秒`;
+          return { ok: true, cmd: 'seek', value, backend: 'win-client', url, msg: lbl };
+        } catch (err) {
+          return { ok: false, msg: `进度跳转失败：${err && err.message ? err.message : '未知错误'}` };
+        }
+      }
+      if (cmd === 'clearQueue') {
+        const url = buildOrpheusClearQueueUrl();
+        try {
+          await openExternal(url);
+          return { ok: true, cmd: 'clearQueue', backend: 'win-client', url, msg: '已清空网易云当前播放队列' };
+        } catch (err) {
+          return { ok: false, msg: `清空队列失败：${err && err.message ? err.message : '未知错误'}` };
+        }
       }
       const r = await controlWinMedia(cmd);
       if (r.ok && typeof onPlaybackAction === 'function') onPlaybackAction();
@@ -497,6 +612,9 @@ function createNcmPanelApi({
       case 'search': return search(req.keyword);
       case 'playTrack': return playTrack(req.track);
       case 'playPlaylist': return playPlaylist(req.playlist);
+      case 'playDailyAll': return playDailyAll(req.tracks);
+      case 'queueNext': return queueNext(req.tracks || req.track);
+      case 'download': return downloadItem(req.track || req.playlist, req.type || (req.playlist ? 'playlist' : 'song'));
       case 'addToPlaylist': return addToPlaylist(req.playlistId, req.track);
       case 'likeTrack': return likeTrack(req.track, Boolean(req.dislike));
       case 'control': return control(req.cmd, req.value);
@@ -504,7 +622,7 @@ function createNcmPanelApi({
     }
   }
 
-  return { status, daily, recommendPlaylists, myPlaylists, playlistTracks, search, playTrack, playPlaylist, addToPlaylist, likeTrack, control, dispatch };
+  return { status, daily, recommendPlaylists, myPlaylists, playlistTracks, search, playTrack, playPlaylist, playDailyAll, queueNext, downloadItem, addToPlaylist, likeTrack, control, dispatch };
 }
 
 module.exports = { createNcmPanelApi, splitTitleArtist };

@@ -334,10 +334,16 @@ const ncmPanelApi = createNcmPanelApi({
 ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
 ipcMain.handle('pet-tts-unload', () => postLocalTtsControl('/unload'));
 ipcMain.handle('pet-ncm-action', async (_e, action) => {
-  if (isWin && action && action.type === 'ncm_like_current') {
-    const st = await ncmPanelApi.status();
-    if (st && st.ok && st.track && st.track.title) return ncmPanelApi.likeTrack(st.track, false);
-    return { ok: false, msg: '当前没有检测到网易云桌面端正在播放的歌曲呢 Darling〜' };
+  if (isWin && action && typeof action === 'object') {
+    if (action.type === 'ncm_like_current') {
+      const st = await ncmPanelApi.status();
+      if (st && st.ok && st.track && st.track.title) return ncmPanelApi.likeTrack(st.track, false);
+      return { ok: false, msg: '当前没有检测到网易云桌面端正在播放的歌曲呢 Darling〜' };
+    }
+    if (action.type === 'ncm_volume') return ncmPanelApi.control('volume', action.value);
+    if (action.type === 'ncm_mode') return ncmPanelApi.control('mode', action.value || action.mode);
+    if (action.type === 'ncm_seek') return ncmPanelApi.control('seek', action.value);
+    if (action.type === 'ncm_clear_queue') return ncmPanelApi.control('clearQueue');
   }
   return ncmBridge.executeAction(action);
 });
