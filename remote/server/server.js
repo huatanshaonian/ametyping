@@ -31,6 +31,7 @@ const { createAgentsAdmin } = require('./agents-admin');
 const { createSummary } = require('./summary');
 const { createMagpie } = require('./magpie');
 const { createFleet } = require('./fleet');
+const { createPetPackServe } = require('./pet-pack-serve');
 const { createArtifacts } = require('./artifacts');
 const { createTodos } = require('./todos');
 const { createNotes } = require('./notes');
@@ -283,6 +284,7 @@ const fleet = createFleet({ dataDir: path.resolve(path.dirname(CONFIG), cfg.data
   getSkills: () => (mesh && typeof mesh.listSkills === 'function' ? mesh.listSkills() : []),
   // the daily harness check: newest versions and release notes through the NAS's way out, condensed by the model
   egressProxies: (cfg.summary || {}).proxies || [], aiAsk: (prompt, schema, task) => { if (!summary) throw new Error('AI 功能未启用'); return summary.ask(prompt, schema, task); } });
+const petPackServe = createPetPackServe({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), authAgent: authAgentReq, audit: (...a) => audit(...a) });
 const summary = createSummary({ magpie, store, dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'reports'), cfg: cfg.summary || {},
   resumeCmd, artifacts, todos, notes, searchIndex, embed, claudeApis, mail: () => { try { return mail.store; } catch { return null; } }, audit: (...a) => audit(...a), calendar: (from, to) => google.forReport(from, to), harness: (from, to) => fleet.digest(from, to),
   onDailyGenerated: ({ job, report }) => { if (CONTROL && knowledge && knowledge.autoBrief) return knowledge.autoBrief.mineAndRefreshBrief({ report, date: job && job.date }).catch((e) => console.error('夜间记忆简报刷新失败：' + e.message)); },
@@ -585,6 +587,7 @@ const server = http.createServer(async (req, res) => {
   // lightweight infra probes authenticate with their agent Bearer token (no browser cookie or Origin header)
   if (await infra.handleProbe(req, res, url, ip, json, readBody)) return;
   if (await fleet.handleAgent(req, res, url, ip)) return;
+  if (await petPackServe.handle(req, res, url, ip, json)) return;
 
   // --- state-changing API: same-origin only ---
   if (req.method === 'POST' && p.startsWith('/api/') && !sameOrigin(req)) return json(res, 403, { error: 'forbidden' });

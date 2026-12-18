@@ -30,6 +30,7 @@ const { createSystemContext } = require('./system-context');
 const { createNcmBridge } = require('./ncm-bridge');
 const { createNcmPanelApi } = require('./ncm-panel-api');
 const packLoader = require('./pet/pack-loader');
+const { syncPackFromNas } = require('./pet/pack-sync');
 
 // Must register custom scheme before app is ready for streaming <video> Range support.
 packLoader.registerScheme(protocol);
@@ -480,6 +481,52 @@ function createWindow() {
   applyClickThrough();
 }
 
+let packSyncing = false;
+async function triggerPackSync(packId = 'femme-soule', { force = false, notify = false } = {}) {
+  if (packSyncing) return { ok: false, msg: '素材包正在同步中' };
+  const pid = (typeof packId === 'string' && packId && packId !== 'builtin') ? packId : 'femme-soule';
+  packSyncing = true;
+  if (tray) buildMenu();
+  const baseTip = 'Windose 桌宠 · Femme Soule（左键单击唤到最前）';
+  if (tray) tray.setToolTip(`Windose 桌宠 · 正在从 NAS 同步 ${pid} 素材包…`);
+  let res;
+  try {
+    res = await syncPackFromNas(pid, {
+      packsDir: packLoader.defaultPacksDir(),
+      force,
+      onProgress: (p) => {
+        if (!tray) return;
+        const label = p.stage === 'extracting' ? '正在解压素材包…' : `正在从 NAS 拉取素材包… ${p.pct || 0}%`;
+        tray.setToolTip(`Windose 桌宠 · ${label}`);
+      },
+    });
+  } catch (e) {
+    res = { ok: false, msg: String((e && e.message) || e) };
+  }
+  packSyncing = false;
+  if (tray) {
+    tray.setToolTip(baseTip);
+    buildMenu();
+  }
+  if (res && res.ok && res.updated) {
+    setPack(pid);
+    if (tray && activeManifest && activeManifest.mascotIcon) {
+      const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), pid, activeManifest.mascotIcon);
+      if (absIcon && fs.existsSync(absIcon)) tray.setImage(nativeImage.createFromPath(absIcon));
+    }
+  }
+  if (notify) {
+    dialog.showMessageBox({
+      type: res && res.ok ? 'info' : 'warning',
+      title: 'Windose 桌宠 · 素材包同步',
+      message: (res && res.msg) || '同步结束',
+      detail: res && res.ok ? `目录：${res.packDir || packLoader.defaultPacksDir()}${res.via ? `\n来源：${res.via}` : ''}` : '',
+      buttons: ['好'],
+    });
+  }
+  return res;
+}
+
 let updating = false;
 async function runUpdate() {
   if (updating) return;
@@ -509,6 +556,12 @@ function buildMenuTemplate() {
       type: 'radio',
       checked: settings.packId === 'builtin' || !packs.some((p) => p.id === settings.packId),
       click: () => setPack('builtin'),
+    },
+    { type: 'separator' },
+    {
+      label: packSyncing ? '📦 正在从 NAS 同步素材包…' : '📦 从 NAS 拉取 / 更新素材包',
+      enabled: !packSyncing,
+      click: () => triggerPackSync(settings.packId === 'builtin' ? 'femme-soule' : settings.packId, { force: true, notify: true }),
     },
   ];
 
@@ -765,6 +818,9 @@ app.whenReady().then(() => {
   tray.on('click', () => bringPetToFront());
   buildMenu();
   syncVoiceHotkey();
+  if (!process.env.AME_DEMO && settings.packId && settings.packId !== 'builtin' && !activeManifest) {
+    triggerPackSync(settings.packId, { force: false, notify: false }).catch(() => {});
+  }
 
   // Keep screen-saver topmost Z-order alive on Windows after Win+D / display changes / resume (only when enabled)
   screen.on('display-metrics-changed', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
