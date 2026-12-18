@@ -154,8 +154,8 @@ function createAiSettings({ dataDir, codexHome = path.join(os.homedir(), '.codex
 
   function clippyModel() {
     const raw = (st.clippy && st.clippy.model) || '';
-    if (!raw) return 'antigravity/gemini-4-hydrogen';
-    if (raw.startsWith('magpie:')) return decodeModel(raw) || raw.slice(7) || 'antigravity/gemini-4-hydrogen';
+    if (!raw) return 'kiro/claude-opus-5.5';
+    if (raw.startsWith('magpie:')) return decodeModel(raw) || raw.slice(7) || 'kiro/claude-opus-5.5';
     return raw;
   }
 

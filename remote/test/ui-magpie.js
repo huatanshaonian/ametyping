@@ -84,6 +84,9 @@ const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS '
   await js("[...document.querySelectorAll('.mp-tools button')].find(b=>b.textContent.includes('调模型池顺位')).click()");await sleep(500);
   check('调模型池顺位 switches to Tab 2 offering Magpie grouped models',await js("document.querySelector('.ai-hub > .skp-tabs .skp-tab.sel')?.dataset.tab==='models' && [...document.querySelectorAll('.aim select optgroup')].some(e=>e.label==='Magpie')"));
   await shot('ai-models.png');
+  await js("document.querySelector('.aim-row[data-slot=clippy]').scrollIntoView({block:'start'})");await sleep(300);
+  check('Clippy and voice slots show their real defaults',await js("document.querySelector('.aim-row[data-slot=clippy]').textContent.includes('kiro/claude-opus-5.5') && !document.querySelector('.aim-row[data-slot=clippyVoice]').textContent.includes('hydrogen')"));
+  await shot('ai-clippy-slots.png');
   await js("const s=document.querySelector('.aim-table .aim-row:nth-child(6) select');s.value=[...s.options].find(o=>o.value.startsWith('magpie:')).value;s.dispatchEvent(new Event('change'))");await sleep(700);
   const changed=JSON.parse((await request('/api/ai',{headers})).body);check('Magpie selection saves using existing AI settings without changing default',changed.tasks.some(t=>t.set.model.startsWith('magpie:'))&&changed.default.model==='');
   await js("[...document.querySelectorAll('.ai-hub > .skp-tabs .skp-tab')].find(b=>b.dataset.tab==='quota').click()");await sleep(300);

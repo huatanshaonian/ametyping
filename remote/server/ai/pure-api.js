@@ -24,7 +24,7 @@ function parsePureModelSpec(raw = '') {
   if (s === 'rule-only') return { provider: 'rule-only', model: 'rule-only', raw: s };
   if (s.startsWith('magpie:')) {
     const dec = decodeModel(s) || s.slice(7);
-    return { provider: 'magpie', model: dec || 'antigravity/gemini-4-hydrogen', raw: s };
+    return { provider: 'magpie', model: dec || 'kiro/claude-opus-5.5', raw: s };
   }
   if (s.startsWith('google:')) {
     return { provider: 'google', model: s.slice(7) || 'gemini-2.5-flash', raw: s };
@@ -52,8 +52,9 @@ function readPureSlot(dataDir, slot) {
 function describePureSlot(slot, raw = '') {
   const parsed = parsePureModelSpec(raw);
   if (parsed.provider === 'auto') {
-    if (slot === 'clippy') return 'antigravity/gemini-4-hydrogen';
-    if (slot === 'clippyVoice') return 'Google AI Studio · gemini-4-hydrogen';
+    if (slot === 'clippy') return 'kiro/claude-opus-5.5';
+    // research/clippy-voice.js pickVoiceGeminiModel: gemini-4-neon first, then the flash models
+    if (slot === 'clippyVoice') return 'Google AI Studio · gemini-4-neon（自动）';
     return '自动快模型（Google Flash → Magpie → 规则兜底）';
   }
   if (parsed.provider === 'rule-only') return '仅确定性规则（不调用大模型）';
@@ -177,7 +178,7 @@ async function callPureSpec({
 
   if (parsed.provider === 'magpie') {
     if (!magpie || typeof magpie.run !== 'function') throw new Error('Magpie 网关尚未启用');
-    const useModel = parsed.model || 'antigravity/gemini-4-hydrogen';
+    const useModel = parsed.model || 'kiro/claude-opus-5.5';
     const data = await magpie.run({ model: useModel, prompt, schema, timeoutMs });
     return { data, provider: 'Magpie API', model: useModel };
   }
