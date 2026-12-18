@@ -212,6 +212,8 @@ function createMeshBridge({
         t: 'clippy-voice-req',
         rid,
         machine: name,
+        op: typeof d.op === 'string' ? d.op : '',
+        classify: d.classify && typeof d.classify === 'object' ? d.classify : null,
         audioBase64: typeof d.audioBase64 === 'string' ? d.audioBase64 : '',
         mimeType: typeof d.mimeType === 'string' ? d.mimeType : 'audio/webm',
         text: typeof d.text === 'string' ? d.text : '',

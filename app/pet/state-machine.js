@@ -25,41 +25,31 @@
   const SHOT_DRUNK_GAIN = { 1: 6, 3: 14, 9: 24 };
 
   // Three keys map directly to the three tavern persona modes (matching game's Level 1-3 vs Level 4).
-  const KEY_TO_PERSONA = {
-    key_silver: 'normal',
-    key_gold: 'auto',
-    key_goddess: 'yami',
-  };
-  const PERSONA_TO_KEY = {
-    normal: 'key_silver',
-    auto: 'key_gold',
-    yami: 'key_goddess',
-  };
+  const KEY_TO_PERSONA = { key_silver: 'normal', key_gold: 'auto', key_goddess: 'yami' };
+  const PERSONA_TO_KEY = { normal: 'key_silver', auto: 'key_gold', yami: 'key_goddess' };
 
-  const SLEEP_IDLE_MS = 3 * 60 * 1000;           // 3 min idle -> nodding doze (sleep[0])
-  const DEEP_SLEEP_IDLE_MS = 8 * 60 * 1000;      // 8 min idle (or tipsy >=50) -> arm-pillow table nap (sleep[1])
+  const NIGHT_DOZE_MS = 5 * 60 * 1000;           // 5 min late-night idle -> nodding doze (sleep[0])
+  const NIGHT_DEEP_SLEEP_MS = 12 * 60 * 1000;    // 12 min late-night idle (or drunk >=50) -> table nap (sleep[1])
+  const DAY_NAP_IDLE_MS = 15 * 60 * 1000;        // 15 min daytime idle enables occasional short nap
   const POKE_WINDOW_MS = 3000;
   const POKE_THRESHOLD = 5;
-  const WORK_DRUNK_STEP_MS = 3 * 60 * 1000;      // +1 drunk per 3 min continuous screen activity
-  const LATE_WORK_DRUNK_STEP_MS = 2 * 60 * 1000; // +1 drunk per 2 min after 23:00
-  const REST_SOBER_IDLE_SEC = 300;               // start sobering after 5 min away from keyboard
+  const WORK_DRUNK_STEP_MS = 3 * 60 * 1000;      // +1 drunk per 3 min continuous work activity
+  const LATE_WORK_DRUNK_STEP_MS = 2 * 60 * 1000; // +1 drunk per 2 min after 23:00 or before 05:00
+  const REST_SOBER_IDLE_SEC = 300;               // start fast sobering after 5 min away from keyboard
   const REST_SOBER_STEP_MS = 60 * 1000;          // -3 drunk per rest minute
+  const RELAX_SOBER_STEP_MS = 2 * 60 * 1000;     // -1 drunk per 2 min relax/game-warmup activity
+  const GAME_WARMUP_MS = 40 * 60 * 1000;         // first 40 min gaming de-stresses; >40 min adds fatigue
+  const GAME_COOLDOWN_MS = 10 * 60 * 1000;       // 10 min away/relax resets continuous gaming streak
 
-  function clamp(v, lo, hi) {
-    return Math.max(lo, Math.min(hi, v));
-  }
-
-  function drunkTierOf(drunk) {
-    if (drunk >= 80) return 'C';
-    if (drunk >= 40) return 'B';
-    return 'A';
-  }
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const drunkTierOf = (drunk) => (drunk >= 80 ? 'C' : drunk >= 40 ? 'B' : 'A');
 
   function createStateMachine(opts = {}) {
     const rand = typeof opts.random === 'function' ? opts.random : Math.random;
     const onDrunkChange = typeof opts.onDrunkChange === 'function' ? opts.onDrunkChange : () => {};
     let manifest = opts.manifest || null;
 
+    const initNow = opts.now || Date.now();
     const initPersona = PERSONA_TO_KEY[opts.personaMode] ? opts.personaMode : 'auto';
     const state = {
       host: 'welcome',          // welcome | idle | thinking | waiting | done | done-partial
@@ -67,10 +57,10 @@
       dragging: false,
       sleeping: false,
       panel: { collapsed: false, unread: 0, waiting: false, n: 0, slots: [] },
-      lastActiveAt: opts.now || Date.now(),
+      lastActiveAt: initNow,
       thinkingSince: 0,
       idleVariantIdx: 0,
-      nextIdleSwitchAt: (opts.now || Date.now()) + 7000,
+      nextIdleSwitchAt: initNow + 7000,
       override: null,           // { animId, loop, until, kind, queue, audioEvent }
       overlay: null,            // { animId, until }
       bubble: null,             // { text, until }
@@ -83,17 +73,18 @@
       tempYamiUntil: 0,
       activeAccumMs: 0,
       restAccumMs: 0,
-      lastActivityAt: opts.now || Date.now(),
+      relaxAccumMs: 0,
+      gameContinuousMs: 0,
+      gameCooldownMs: 0,
+      activityCategory: 'work',
+      mediaPlaying: false,
+      lastActivityAt: initNow,
+      nextAutoActionAt: initNow + 55_000 + Math.floor(rand() * 55_000),
       shot: null,
     };
 
-    function bindings() {
-      return (manifest && manifest.bindings) || {};
-    }
-
-    function hasAnim(id) {
-      return Boolean(id && manifest && manifest.anims && manifest.anims[id]);
-    }
+    const bindings = () => (manifest && manifest.bindings) || {};
+    const hasAnim = (id) => Boolean(id && manifest && manifest.anims && manifest.anims[id]);
 
     function pickList(key, fallback = []) {
       const val = bindings()[key];
@@ -131,9 +122,7 @@
       state.override = { animId, loop, until: now + dur, kind, audioEvent, queue };
     }
 
-    function setManifest(m) {
-      manifest = m || null;
-    }
+    function setManifest(m) { manifest = m || null; }
 
     function setDrunk(v, emit = true) {
       const next = clamp(Math.round(Number(v) || 0), 0, 100);
@@ -192,27 +181,59 @@
       return { personaMode: state.personaMode, activeKey: state.activeKey };
     }
 
-    // Gentle hybrid alcohol meter: rises subtly with continuous work / late-night fatigue,
-    // and sobers down automatically when the user steps away from the PC to rest.
-    function onSystemActivity(idleSec, now = Date.now(), hourFloat = null) {
+    function scheduleNextAutoAction(now, minMs = 50_000, spanMs = 70_000) {
+      state.nextAutoActionAt = now + minMs + Math.floor(rand() * spanMs);
+    }
+    function clearSoftAutoOverride() {
+      if (state.override && (state.override.kind === 'day-nap' || state.override.kind === 'music-chill')) state.override = null;
+    }
+    function setMediaPlaying(playing) { state.mediaPlaying = !!playing; return state.mediaPlaying; }
+    const isLateNightHour = (h) => h >= 23.5 || h < 5.5;
+
+    function stepWorkDrunk(dt, late) {
+      state.restAccumMs = 0;
+      state.relaxAccumMs = 0;
+      state.activeAccumMs += dt;
+      const step = late ? LATE_WORK_DRUNK_STEP_MS : WORK_DRUNK_STEP_MS;
+      if (state.activeAccumMs >= step) {
+        const ticks = Math.floor(state.activeAccumMs / step);
+        state.activeAccumMs -= ticks * step;
+        if (state.drunk < 95) setDrunk(Math.min(95, state.drunk + ticks));
+      }
+    }
+
+    function stepRelaxSober(dt) {
+      state.activeAccumMs = 0;
+      state.restAccumMs = 0;
+      state.relaxAccumMs += dt;
+      if (state.relaxAccumMs >= RELAX_SOBER_STEP_MS) {
+        const ticks = Math.floor(state.relaxAccumMs / RELAX_SOBER_STEP_MS);
+        state.relaxAccumMs -= ticks * RELAX_SOBER_STEP_MS;
+        if (state.drunk > 0) setDrunk(Math.max(0, state.drunk - ticks));
+      }
+    }
+
+    // 4-bucket dynamic alcohol curve: work (+fatigue), relax (slow sober),
+    // game (first 40 min de-stress -> >40 min fatigue, 10 min rest cooldown), away (fast sober).
+    function onSystemActivity(idleSec, now = Date.now(), hourFloat = null, activity = null) {
       const dt = clamp(now - (state.lastActivityAt || now), 0, 15_000);
       state.lastActivityAt = now;
-      if (dt <= 0) return { drunk: state.drunk, changed: false };
+      const act = activity && typeof activity === 'object' ? activity : null;
+      if (act && typeof act.mediaPlaying === 'boolean') state.mediaPlaying = act.mediaPlaying;
+
+      let cat = act && typeof act.category === 'string' && act.category ? act.category : '';
+      if (idleSec >= REST_SOBER_IDLE_SEC || cat === 'away') cat = 'away';
+      else if (!cat) cat = idleSec < 60 ? 'work' : 'neutral';
+      state.activityCategory = cat;
+
+      if (dt <= 0) return { drunk: state.drunk, changed: false, category: cat };
       const prev = state.drunk;
       const h = hourOf(now, hourFloat);
       const late = h >= 23.0 || h < 5.0;
 
-      if (idleSec < 60) {
-        state.restAccumMs = 0;
-        state.activeAccumMs += dt;
-        const step = late ? LATE_WORK_DRUNK_STEP_MS : WORK_DRUNK_STEP_MS;
-        if (state.activeAccumMs >= step) {
-          const ticks = Math.floor(state.activeAccumMs / step);
-          state.activeAccumMs -= ticks * step;
-          if (state.drunk < 95) setDrunk(Math.min(95, state.drunk + ticks));
-        }
-      } else if (idleSec >= REST_SOBER_IDLE_SEC) {
+      if (cat === 'away') {
         state.activeAccumMs = 0;
+        state.relaxAccumMs = 0;
         state.restAccumMs += dt;
         if (state.restAccumMs >= REST_SOBER_STEP_MS) {
           const ticks = Math.floor(state.restAccumMs / REST_SOBER_STEP_MS);
@@ -220,8 +241,23 @@
           if (state.drunk > 0) setDrunk(Math.max(0, state.drunk - ticks * 3));
           if (state.drunk < 35) state.tempYamiUntil = 0;
         }
+        state.gameCooldownMs += dt;
+        if (state.gameCooldownMs >= GAME_COOLDOWN_MS) state.gameContinuousMs = 0;
+      } else if (idleSec < 60) {
+        if (cat === 'relax') {
+          stepRelaxSober(dt);
+          state.gameCooldownMs += dt;
+          if (state.gameCooldownMs >= GAME_COOLDOWN_MS) state.gameContinuousMs = 0;
+        } else if (cat === 'game') {
+          state.gameCooldownMs = 0;
+          state.gameContinuousMs += dt;
+          if (state.gameContinuousMs <= GAME_WARMUP_MS) stepRelaxSober(dt);
+          else stepWorkDrunk(dt, late);
+        } else if (cat !== 'neutral') {
+          stepWorkDrunk(dt, late);
+        }
       }
-      return { drunk: state.drunk, changed: state.drunk !== prev };
+      return { drunk: state.drunk, changed: state.drunk !== prev, category: cat };
     }
 
     function pickDrinkAnim(tier, isStrong) {
@@ -255,6 +291,7 @@
       state.host = 'idle';
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
       setOverride(welcomeAnim, now, { durationMs: animDuration(welcomeAnim, 1500), kind: 'welcome', audioEvent: 'welcome' });
       setBubble('欢迎回来，亲爱的♪ 今晚也陪我喝一杯吗？', now, 4000);
       return { audioEvent: 'welcome', syncVoice: true };
@@ -263,6 +300,8 @@
     function onClaude(event, now = Date.now()) {
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
+      clearSoftAutoOverride();
       const ev = String(event || 'idle');
 
       if (ev === 'thinking' || ev === 'reading' || ev === 'message') {
@@ -355,6 +394,7 @@
       if (isDragging) {
         state.lastActiveAt = now;
         state.sleeping = false;
+        clearSoftAutoOverride();
       }
     }
 
@@ -363,6 +403,7 @@
       const labelName = drinkNameOf(bottleId);
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
 
       if (drink.delta < 0) {
         setDrunk(0);
@@ -408,6 +449,8 @@
     function triggerCoinToss(now = Date.now(), { deferBubble = false, overlay = true, silentBubble = false } = {}) {
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
+      clearSoftAutoOverride();
       const yes = rand() >= 0.5;
       const overlayId = pickOne('coinToss', 0) || 'player_coin_toss';
       if (overlay) state.overlay = { animId: overlayId, until: now + Math.max(1300, animDuration(overlayId, 1300)) };
@@ -432,6 +475,7 @@
       if (state.personaMode === 'normal') state.tempYamiUntil = 0;
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
       const info = keyInfoOf(state.activeKey);
       const keyAnim = pickOne('drinkKey', 0);
       if (keyAnim) {
@@ -442,13 +486,12 @@
       return { keyId: state.activeKey, personaMode: state.personaMode, info, audioEvent: 'click' };
     }
 
-    function showBubble(text, now = Date.now(), ms = 3600) {
-      setBubble(text, now, ms);
-    }
+    function showBubble(text, now = Date.now(), ms = 3600) { setBubble(text, now, ms); }
 
     function onClick(now = Date.now()) {
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
       state.pokes = state.pokes.filter((t) => now - t <= POKE_WINDOW_MS);
       state.pokes.push(now);
 
@@ -480,8 +523,71 @@
       return { audioEvent: 'accept', total: state.soulsCollected };
     }
 
+    function runAutonomousAction(now, h) {
+      scheduleNextAutoAction(now);
+      const tier = drunkTierOf(state.drunk);
+      const idleDur = Math.max(0, now - (state.lastActiveAt || now));
+      const items = [];
+      if (!isLateNightHour(h) && idleDur >= DAY_NAP_IDLE_MS) {
+        items.push({ id: 'day_nap', w: tier === 'C' ? 18 : 12 });
+      }
+      if (state.mediaPlaying) items.push({ id: 'music_chill', w: 32 });
+      const drinkW = tier === 'C'
+        ? 14
+        : ((state.activityCategory === 'relax' || state.activityCategory === 'game' || state.mediaPlaying) ? 34 : 28);
+      items.push({ id: 'self_drink', w: drinkW });
+      items.push({ id: 'self_shuffle', w: 24 });
+      items.push({ id: 'self_coin', w: 16 });
+
+      const totalW = items.reduce((s, it) => s + it.w, 0);
+      let r = rand() * totalW;
+      let chosen = items[items.length - 1].id;
+      for (const it of items) {
+        r -= it.w;
+        if (r < 0) { chosen = it.id; break; }
+      }
+
+      if (chosen === 'day_nap') {
+        const animId = pickOne('sleep', rand() < 0.7 ? 0 : 1) || pickOne('sleep', 0) || 'doze_nod';
+        setOverride(animId, now, { durationMs: 45_000 + Math.floor(rand() * 30_000), loop: true, kind: 'day-nap' });
+        return { audioEvent: '', autonomousAction: '' };
+      }
+      if (chosen === 'music_chill') {
+        const animId = pickOne('musicChill', 0) || 'standby_a_closed';
+        setOverride(animId, now, { durationMs: 12_000 + Math.floor(rand() * 6_000), loop: true, kind: 'music-chill' });
+        return { audioEvent: '', autonomousAction: '' };
+      }
+      if (chosen === 'self_drink') {
+        const selfList = pickList('selfDrink');
+        const cheersId = hasAnim('cheers_a_still') ? 'cheers_a_still' : (selfList[0] || pickCheersAnim(tier));
+        const drinkId = tier === 'B' && hasAnim('drink_b_01')
+          ? 'drink_b_01'
+          : (hasAnim('drink_a_01') ? 'drink_a_01' : (selfList[1] || pickDrinkAnim(tier, false)));
+        if (state.drunk < 75) setDrunk(Math.min(75, state.drunk + 3));
+        const q = drinkId && drinkId !== cheersId
+          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: 'drink' }]
+          : [];
+        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : 'drink', queue: q });
+        return { audioEvent: q.length ? '' : 'drink', autonomousAction: '' };
+      }
+      if (chosen === 'self_shuffle') {
+        const shuffleId = hasAnim('shuffle_b') ? 'shuffle_b' : (pickOne('thinking', 0) || 'shuffle_b');
+        const thinkId = pickOne('selfThink', 0) || 'standby_a_09';
+        setOverride(shuffleId, now, {
+          durationMs: 1200,
+          loop: false,
+          kind: 'self-shuffle',
+          audioEvent: 'shuffle',
+          queue: [{ animId: thinkId, durationMs: 2200, loop: true, kind: 'self-think' }],
+        });
+        return { audioEvent: 'shuffle', autonomousAction: '' };
+      }
+      return { audioEvent: '', autonomousAction: 'coin' };
+    }
+
     function tick(now = Date.now(), hourFloat = null) {
       let triggeredAudio = '';
+      let autonomousAction = '';
       if (state.bubble && now >= state.bubble.until) state.bubble = null;
       if (state.overlay && now >= state.overlay.until) state.overlay = null;
 
@@ -507,13 +613,10 @@
         }
       }
 
-      // Auto sleep when idle long enough or late night (00:30 ~ 05:00)
-      const h = typeof hourFloat === 'number' ? hourFloat : (new Date(now).getHours() + new Date(now).getMinutes() / 60);
-      const isLateNight = h >= 0.5 && h < 5.0;
-      if (state.host === 'idle' && !state.dragging && !state.override) {
-        if (now - state.lastActiveAt >= SLEEP_IDLE_MS || (isLateNight && now - state.lastActiveAt >= 60 * 1000)) {
-          state.sleeping = true;
-        }
+      // Restrained sleep: only auto-sleep during late night (23:30 ~ 05:30) after 5 min idle.
+      const h = hourOf(now, hourFloat);
+      if (isLateNightHour(h) && state.host === 'idle' && !state.dragging && !state.override) {
+        if (now - state.lastActiveAt >= NIGHT_DOZE_MS) state.sleeping = true;
       }
 
       if (now >= state.nextIdleSwitchAt) {
@@ -527,7 +630,13 @@
         state.nextIdleSwitchAt = now + 7000 + Math.floor(rand() * 7000);
       }
 
-      return { audioEvent: triggeredAudio };
+      if (state.host === 'idle' && !state.dragging && !state.override && !state.sleeping && now >= state.nextAutoActionAt) {
+        const actRes = runAutonomousAction(now, h);
+        if (!triggeredAudio && actRes.audioEvent) triggeredAudio = actRes.audioEvent;
+        autonomousAction = actRes.autonomousAction || '';
+      }
+
+      return { audioEvent: triggeredAudio, autonomousAction };
     }
 
     function resolveVisual(now = Date.now(), hourFloat = null) {
@@ -562,7 +671,7 @@
         moodTag = 'thinking';
       } else if (state.sleeping) {
         const idleDur = Math.max(0, now - (state.lastActiveAt || now));
-        const sleepIdx = (idleDur >= DEEP_SLEEP_IDLE_MS || state.drunk >= 50) ? 1 : 0;
+        const sleepIdx = (idleDur >= NIGHT_DEEP_SLEEP_MS || state.drunk >= 50) ? 1 : 0;
         animId = pickOne('sleep', sleepIdx) || pickOne('sleep', 0) || 'standby_a_closed';
         loop = true;
         moodTag = 'sleep';
@@ -594,7 +703,7 @@
         personaMode: state.personaMode,
         spiritTier,
         badgeKind,
-        isSleeping: state.sleeping,
+        isSleeping: state.sleeping || Boolean(state.override && state.override.kind === 'day-nap'),
         bubbleText: state.bubble ? state.bubble.text : '',
         spawnSouls: pendingSouls,
         panel: state.panel,
@@ -618,6 +727,7 @@
       const gain = SHOT_DRUNK_GAIN[hers] || (hers * 3);
       state.lastActiveAt = now;
       state.sleeping = false;
+      scheduleNextAutoAction(now);
       state.shot = { values, picked: idx, femmePick, gain, until: now + 4200 };
 
       const prevTier = drunkTierOf(state.drunk);
@@ -636,31 +746,13 @@
     }
 
     return {
-      DRINK_CATALOG,
-      SHOT_DRUNK_GAIN,
-      state,
-      setManifest,
-      setDrunk,
-      drinkNameOf,
-      keyInfoOf,
-      startWelcome,
-      onClaude,
-      onPanel,
-      setDragging,
-      feedDrink,
-      triggerCoinToss,
-      reactCoinLanded,
-      selectKey,
-      setPersonaMode,
-      isYamiActive,
-      onSystemActivity,
-      onClick,
-      collectSoul,
-      pickShot,
-      showBubble,
-      syncVoiceLine,
-      tick,
-      resolveVisual,
+      DRINK_CATALOG, SHOT_DRUNK_GAIN, state,
+      setManifest, setDrunk, drinkNameOf, keyInfoOf,
+      startWelcome, onClaude, onPanel, setDragging,
+      feedDrink, triggerCoinToss, reactCoinLanded, selectKey,
+      setPersonaMode, isYamiActive, onSystemActivity, setMediaPlaying,
+      onClick, collectSoul, pickShot, showBubble, syncVoiceLine,
+      tick, resolveVisual,
     };
   }
 

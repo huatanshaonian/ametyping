@@ -108,6 +108,13 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       { type: 'set_persona', value: 'hacked' },
       { type: 'exec_shell', value: 'rm -rf /' },
       { type: 'unload_tts_vram' },
+      { type: 'ncm_play_query', query: '  周杰伦 晴天  ' },
+      { type: 'ncm_play_query', query: '   ' },
+      { type: 'ncm_daily' },
+      { type: 'ncm_playlist', query: '红心歌单' },
+      { type: 'ncm_playlist' },
+      { type: 'ncm_like_current' },
+      { type: 'ncm_next' },
     ]);
     assert.deepEqual(clean, [
       { type: 'bgm_play' },
@@ -115,7 +122,34 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       { type: 'bgm_volume', delta: -0.5 },
       { type: 'set_persona', value: 'yami' },
       { type: 'unload_tts_vram' },
+      { type: 'ncm_play_query', query: '周杰伦 晴天' },
     ]);
+    const cleanNcm = sanitizePetActions([
+      { type: 'ncm_play_query', query: 'a'.repeat(140) },
+      { type: 'ncm_play_query', query: '' },
+      { type: 'ncm_daily' },
+      { type: 'ncm_playlist', query: '我喜欢的音乐' },
+      { type: 'ncm_playlist' },
+      { type: 'ncm_like_current' },
+      { type: 'ncm_pause' },
+      { type: 'ncm_resume' },
+      { type: 'ncm_next' },
+      { type: 'ncm_prev' },
+    ]);
+    assert.equal(cleanNcm.length, 6);
+    assert.equal(cleanNcm[0].type, 'ncm_play_query');
+    assert.equal(cleanNcm[0].query.length, 100);
+    assert.deepEqual(cleanNcm.slice(1), [
+      { type: 'ncm_daily' },
+      { type: 'ncm_playlist', query: '我喜欢的音乐' },
+      { type: 'ncm_playlist' },
+      { type: 'ncm_like_current' },
+      { type: 'ncm_pause' },
+    ]);
+    assert.deepEqual(
+      sanitizePetActions([{ type: 'ncm_resume' }, { type: 'ncm_next' }, { type: 'ncm_prev' }]),
+      [{ type: 'ncm_resume' }, { type: 'ncm_next' }, { type: 'ncm_prev' }]
+    );
     assert.equal(cleanSpokenText('**结论**：看 `D:/foo/bar.js` 和 https://example.com'), '结论 ：看 D:/foo/bar.js 和');
   });
 
@@ -266,6 +300,52 @@ describe('clippy-voice router (pet actions, reminders, Clippy Omni sync)', () =>
       assert.match(seenPrompt, /dell97 空着吗/);
       assert.match(seenPrompt, /刚有一台空闲呢/);
       assert.deepEqual(seenOmniHist, [{ q: 'dell97 空着吗', a: '刚有一台空闲呢。' }]);
+
+      // 6) Fast op='classify_activity' path uses gemini-2.5-flash (effort='low', timeoutMs=12000)
+      const classifyCalls = [];
+      const vClassify = createClippyVoice({
+        dataDir: tmp,
+        googleKey: keyWithNeon,
+        runAi: async (args) => {
+          classifyCalls.push(args);
+          if (args.prompt.includes('cadfeko')) {
+            return { category: 'work', label: '电磁仿真' };
+          }
+          return { category: 'invalid_cat', label: '未知工具' };
+        },
+      });
+      const rClsWork = await vClassify.handleVoice({
+        op: 'classify_activity',
+        classify: { processName: 'cadfeko.exe', hint: 'FEKO 2024 - wing.cfx' },
+      });
+      assert.deepEqual(rClsWork, { ok: true, op: 'classify_activity', category: 'work', label: '电磁仿真' });
+      assert.equal(classifyCalls[0].model, 'gemini-2.5-flash');
+      assert.equal(classifyCalls[0].effort, 'low');
+      assert.equal(classifyCalls[0].timeoutMs, 12000);
+      assert.deepEqual(classifyCalls[0].schema.properties.category.enum, ['work', 'game', 'relax', 'neutral']);
+
+      const rClsClamp = await vClassify.handleVoice({
+        op: 'classify_activity',
+        classify: { processName: 'mystery.exe', hint: '' },
+      });
+      assert.deepEqual(rClsClamp, { ok: true, op: 'classify_activity', category: 'neutral', label: '未知工具' });
+
+      const rClsEmpty = await vClassify.handleVoice({ op: 'classify_activity', classify: {} });
+      assert.deepEqual(rClsEmpty, { ok: true, op: 'classify_activity', category: 'neutral', label: '未知活动' });
+      assert.equal(classifyCalls.length, 2);
+
+      // 7) Voice router handles NetEase Cloud Music actions (ncm_play_query + ncm_daily)
+      mockDecision = {
+        transcript: '在网易云放一首晴天',
+        route: 'pet_action',
+        emotion: 'accept',
+        spoken_zh: '好呀 Darling，这就帮你放晴天〜',
+        pet_actions: [{ type: 'ncm_play_query', query: '晴天' }, { type: 'ncm_daily' }],
+      };
+      const rNcm = await voice.handleVoice({ audioBase64: 'UklGRg==', mimeType: 'audio/wav', machine: 'huatanshaonian' });
+      assert.equal(rNcm.ok, true);
+      assert.equal(rNcm.route, 'pet_action');
+      assert.deepEqual(rNcm.petActions, [{ type: 'ncm_play_query', query: '晴天' }, { type: 'ncm_daily' }]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

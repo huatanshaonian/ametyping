@@ -24,11 +24,36 @@ const ALLOWED_ACTION_TYPES = new Set([
   'unload_tts_vram',
   'open_clippy',
   'open_dashboard',
+  'ncm_play_query',
+  'ncm_daily',
+  'ncm_playlist',
+  'ncm_like_current',
+  'ncm_pause',
+  'ncm_resume',
+  'ncm_next',
+  'ncm_prev',
 ]);
 
 const ALLOWED_PERSONAS = new Set(['normal', 'auto', 'yami']);
 const ALLOWED_EMOTIONS = new Set(['welcome', 'chat', 'proposal', 'accept', 'reject', 'victory']);
 const ALLOWED_ROUTES = new Set(['pet_action', 'reminder', 'clippy_omni', 'chat']);
+const ALLOWED_ACTIVITY_CATEGORIES = new Set(['work', 'game', 'relax', 'neutral']);
+
+const CLASSIFY_ACTIVITY_SCHEMA = {
+  type: 'object',
+  properties: {
+    category: {
+      type: 'string',
+      enum: ['work', 'game', 'relax', 'neutral'],
+      description: '进程/窗口活动类别：work=科研/编程/办公/仿真；game=游戏/启动器；relax=影音/聊天/摸鱼；neutral=系统工具/其他',
+    },
+    label: {
+      type: 'string',
+      description: '简短中文标签（2-12字）',
+    },
+  },
+  required: ['category', 'label'],
+};
 
 const VOICE_ROUTER_SCHEMA = {
   type: 'object',
@@ -62,6 +87,7 @@ const VOICE_ROUTER_SCHEMA = {
           },
           value: { type: 'string', description: '可选字符串参数，如 persona 值 normal/auto/yami 或目标音量 0.0-1.0' },
           delta: { type: 'number', description: '可选相对音量增减，如 -0.2 或 +0.2' },
+          query: { type: 'string', description: '可选网易云搜索/歌单关键词（最多100字），用于 ncm_play_query 或 ncm_playlist' },
         },
         required: ['type'],
       },
@@ -87,7 +113,7 @@ const VOICE_SYSTEM_PROMPT = [
   '- 一律称呼用户为「Darling」（不要叫“亲爱的”或“您”）。',
   '- 保持原作慵懒、微醺、满眼都是 Darling 又带点俏皮坏心眼的小恶魔口吻，可自然点缀轻笑「嘻嘻」、拉长波浪音「〜」、娇柔语尾「……呢」「……哦？」「好呀〜」「全〜部」「OK！」等原作小口癖（点到为止、自然流畅，不要生硬堆砌）。',
   '- 你的职责是听懂 Darling 的语音（或文字），并严格输出 JSON 决定路由：',
-  '1. 如果用户在控制桌宠自身（放音乐/暂停/切歌/开留声机/静音/取消静音/调音量/切黑化或正常模式/倒杯酒/打游戏前释放5080或TTS显存/打开网页看板或Clippy），选 route="pet_action"，在 pet_actions 里填入精准的白名单动作，并给一句简短自然的 spoken_zh。',
+  '1. 如果用户在控制桌宠自身或网易云音乐：控制桌宠（本地留声机BGM放/停/切歌/开留声机、静音/取消静音、调音量、切黑化或正常模式、倒杯酒、打游戏前释放5080或TTS显存、打开网页看板或Clippy），或者点播/控制网易云音乐（例如“放一首xxx”/“搜xxx的歌”->ncm_play_query 并把关键词填进 query；“放我的每日推荐”->ncm_daily；“播红心歌单”/“放我喜欢的音乐”/“放xx歌单”->ncm_playlist 并可选填 query；“收藏这首歌”/“红心这首”->ncm_like_current；“网易云暂停/继续/下一首/上一首”->ncm_pause/ncm_resume/ncm_next/ncm_prev），一律选 route="pet_action"，在 pet_actions 里填入精准的白名单动作，并给一句简短自然的 spoken_zh。',
   '2. 如果用户在设闹钟/倒计时/定时提醒（例如“25分钟后叫我看仿真结果”“半小时后提醒我睡觉”），选 route="reminder"，reminder.op="add"，算出准确的 delay_sec，并同时给出中文 reminder.text 和一句自然的日语到点播报台词 reminder.ja_speak（日常提醒用日语语音播报，称呼用户为「ダーリン」）。',
   '3. 如果用户在问算力机(dell97/dell211/曙光/Colab)、作业状态、项目进度、论文/Zotero文献、记忆、待办、邮件或日报等需要检索后台数据的问题，选 route="clippy_omni"，在 omni_question 写出清晰问句交给 Clippy Omni 回答。',
   '4. 其余简短陪聊或简单常识问题，选 route="chat"，在 spoken_zh 里以梵熏儿口吻用 1-3 句中文直接回答。',
@@ -117,6 +143,13 @@ function sanitizePetActions(raw) {
       } else {
         continue;
       }
+    } else if (type === 'ncm_play_query') {
+      const q = cleanSpokenText(item.query || item.value || '', 100);
+      if (!q) continue;
+      clean.query = q;
+    } else if (type === 'ncm_playlist') {
+      const q = cleanSpokenText(item.query || item.value || '', 100);
+      if (q) clean.query = q;
     }
     out.push(clean);
   }
@@ -182,6 +215,8 @@ function createClippyVoice({
   now = () => Date.now(),
 } = {}) {
   async function handleVoice({
+    op = '',
+    classify = null,
     audioBase64 = '',
     mimeType = 'audio/webm',
     text = '',
@@ -190,6 +225,33 @@ function createClippyVoice({
     machine = '',
     petState = {},
   } = {}) {
+    if (String(op || '').trim() === 'classify_activity') {
+      const apiKey = googleKey && typeof googleKey.get === 'function' ? googleKey.get() : '';
+      if (!apiKey) {
+        throw new Error('NAS 尚未配置 Google AI Studio API Key（请在看板设置中配置后使用语音联动）');
+      }
+      const spec = classify && typeof classify === 'object' ? classify : {};
+      const processName = cleanSpokenText(spec.processName || '', 80);
+      const hint = cleanSpokenText(spec.hint || '', 160);
+      if (!processName && !hint) {
+        return { ok: true, op: 'classify_activity', category: 'neutral', label: '未知活动' };
+      }
+      const res = await runAi({
+        key: apiKey,
+        model: 'gemini-2.5-flash',
+        effort: 'low',
+        system: '你是桌面进程活动分类器。根据进程名和提示快速归类为 work（科研/编程/仿真/办公）、game（游戏/游戏平台）、relax（视频/音乐/聊天/闲逛）或 neutral（系统工具/无法判断），严格输出 JSON。',
+        prompt: `processName: ${processName || 'unknown'}\nhint: ${hint || ''}`,
+        schema: CLASSIFY_ACTIVITY_SCHEMA,
+        egress,
+        timeoutMs: 12000,
+      });
+      const rawCat = String((res && res.category) || '').trim().toLowerCase();
+      const category = ALLOWED_ACTIVITY_CATEGORIES.has(rawCat) ? rawCat : 'neutral';
+      const label = cleanSpokenText((res && res.label) || '', 24) || processName || '桌面活动';
+      return { ok: true, op: 'classify_activity', category, label };
+    }
+
     const cleanAudio = typeof audioBase64 === 'string' ? audioBase64.trim() : '';
     const cleanText = typeof text === 'string' ? text.trim() : '';
     if (!cleanAudio && !cleanText) {
@@ -403,6 +465,7 @@ function createClippyVoice({
 
 module.exports = {
   ALLOWED_ACTION_TYPES,
+  CLASSIFY_ACTIVITY_SCHEMA,
   VOICE_ROUTER_SCHEMA,
   sanitizePetActions,
   cleanSpokenText,

@@ -51,7 +51,7 @@
   let lastHitSent = null;
   let lastShapeAt = 0;
   let dragState = null; // { pointerId, startX, startY, moved, isTouch, isResize }
-  let fakeHour = null, demoVoicePhase = '', demoVoiceMode = '';
+  let fakeHour = null, demoVoicePhase = '', demoVoiceMode = '', smtcPlaying = false;
   let lastBreakNagAt = Date.now(), focusUntil = 0;
   let lastFrameAt = performance.now();
   // Radial hypnosis reveal transition when ringing the handbell (1:1 <-> 16:9)
@@ -415,9 +415,7 @@
 
     window.pet.onPanel((p) => sm.onPanel(p));
 
-    if (window.pet.onIdleSec) {
-      window.pet.onIdleSec((sec) => sm.onSystemActivity(Number(sec) || 0, Date.now(), fakeHour));
-    }
+    if (window.pet.onIdleSec) window.pet.onIdleSec((sec, act) => { smtcPlaying = !!(act && act.mediaPlaying); if (sm.setMediaPlaying) sm.setMediaPlaying((bgm ? bgm.isPlaying() : false) || smtcPlaying); sm.onSystemActivity(Number(sec) || 0, Date.now(), fakeHour, act || null); });
 
     window.pet.onWinMove((dx) => {
       const maxRad = (8 * Math.PI) / 180;
@@ -504,7 +502,8 @@
     }
 
     const tickRes = sm.tick(nowWall, fakeHour);
-    if (tickRes.audioEvent) applyAudio(tickRes.audioEvent, { syncVoice: tickRes.audioEvent === 'drink', now: nowWall });
+    if (tickRes.autonomousAction === 'coin') { const cr = sm.triggerCoinToss(nowWall, { overlay: false, silentBubble: true }); if (props) props.flipCoin(cr.yes); applyAudio('coin'); }
+    if (tickRes.audioEvent) applyAudio(tickRes.audioEvent, { syncVoice: false, now: nowWall });
     const visual = sm.resolveVisual(nowWall, fakeHour);
 
     const { w, h, cssW, cssH, dpr, scale } = syncCanvasSize();
@@ -606,7 +605,7 @@
       const visRightX = barMode === 'full' ? w : Math.min(w, Math.round(w / 2 + h * 0.5));
       const pointerNearGrip = lastPointer.inWindow && (visRightX - pxL >= -8) && (visRightX - pxL <= 36) && (h - pyL <= 36);
       const pr = props.draw(ctx, w, h, bm, visual, tSec, propHover, {
-        muted: audio.isMuted(), bgmPlaying: bgm ? bgm.isPlaying() : false,
+        muted: audio.isMuted(), bgmPlaying: (bgm ? bgm.isPlaying() : false) || smtcPlaying,
         voicePhase: demoVoicePhase || (voiceAssistant ? voiceAssistant.getPhase() : 'idle'),
         voiceMode: demoVoiceMode || (voiceAssistant ? voiceAssistant.getMode() : 'single'),
         focusRemainSec: focusUntil > nowWall ? (focusUntil - nowWall) / 1000 : 0,

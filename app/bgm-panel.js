@@ -1,16 +1,10 @@
 (function () {
   'use strict';
 
-  const GROUP_LABEL = {
-    bar: '吧台氛围',
-    battle: '对酌乐章',
-    story: '秘闻终幕',
-  };
-  const LOOP_LABEL = {
-    list: '顺序',
-    one: '单曲',
-    shuffle: '随机',
-  };
+  const GROUP_LABEL = { bar: '吧台氛围', battle: '对酌乐章', story: '秘闻终幕' };
+  const LOOP_LABEL = { list: '顺序', one: '单曲', shuffle: '随机' };
+  const PLAY_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg>';
+  const PAUSE_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="2.2" y="2" width="2.6" height="8"/><rect x="7.2" y="2" width="2.6" height="8"/></svg>';
 
   const $ = (id) => document.getElementById(id);
   const elDisc = $('disc');
@@ -23,42 +17,100 @@
   const elPlay = $('btn-play');
   const elPrev = $('btn-prev');
   const elNext = $('btn-next');
+  const elLikeNow = $('btn-like-now');
   const elVol = $('vol');
   const elVolLbl = $('vol-lbl');
   const elSrcPill = $('src-pill');
+  const elNcmPill = $('ncm-pill');
   const elPetMute = $('btn-pet-mute');
   const elClose = $('btn-close');
   const elTracks = $('tracks');
   const elTitlebar = $('title');
-  const tabEls = [...document.querySelectorAll('#tabs .tab')];
+  const elTabs = $('tabs');
+  const elSearchBar = $('ncm-search-bar');
+  const elSearchInp = $('ncm-search-inp');
+  const elSearchGo = $('ncm-search-go');
+  const elSubbar = $('ncm-subbar');
+  const elSubTitle = $('ncm-subbar-title');
+  const elBack = $('ncm-back');
+  const elPlayPl = $('ncm-play-pl');
+  const elToast = $('ncm-toast');
+  const elPlPicker = $('pl-picker');
+  const elPlPickerList = $('pl-picker-list');
+  const elPlPickerClose = $('pl-picker-close');
 
+  let mode = 'local'; // 'local' | 'ncm'
   let state = null;
   let activeGroup = 'all';
   let lastTrackKey = '';
   let lastRenderedIds = '';
 
+  // NetEase Cloud Music UI state
+  let ncmTab = 'daily'; // daily | recPl | myPl | search
+  let ncmStatus = null;
+  let ncmLoading = false;
+  let ncmTracks = [];
+  let ncmPlaylists = [];
+  let ncmMyPlaylists = [];
+  let ncmOpenPlaylist = null;
+  let ncmPickerTrack = null;
+  let ncmPollTimer = null;
+  let toastTimer = null;
+
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   }
 
-  function renderTrackList() {
-    if (!state) return;
+  function showToast(msg) {
+    if (!msg) return;
+    elToast.textContent = String(msg);
+    elToast.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => elToast.classList.remove('show'), 3200);
+  }
+
+  async function ncmInvoke(req) {
+    if (!window.bgmApi || !window.bgmApi.ncmCall) {
+      return { ok: false, msg: '当前预览环境未连接网易云 CLI' };
+    }
+    return window.bgmApi.ncmCall(req);
+  }
+
+  function renderTabs() {
+    elTabs.innerHTML = '';
+    const defs = mode === 'local'
+      ? [['all', '全部'], ['bar', '吧台'], ['battle', '对酌'], ['story', '秘闻']]
+      : [['daily', '日推'], ['recPl', '推荐歌单'], ['myPl', '我的歌单'], ['search', '搜索']];
+    const counts = { all: 0, bar: 0, battle: 0, story: 0 };
+    if (mode === 'local' && state && Array.isArray(state.tracks)) {
+      counts.all = state.tracks.length;
+      for (const t of state.tracks) if (counts[t.group] !== undefined) counts[t.group] += 1;
+    }
+    for (const [key, label] of defs) {
+      const b = document.createElement('button');
+      b.className = 'tab' + ((mode === 'local' ? activeGroup === key : ncmTab === key) ? ' on' : '');
+      b.textContent = mode === 'local' ? `${label}(${counts[key] ?? 0})` : label;
+      b.addEventListener('click', () => {
+        if (mode === 'local') {
+          activeGroup = key;
+          lastRenderedIds = '';
+          renderLocalTrackList();
+        } else {
+          ncmTab = key;
+          ncmOpenPlaylist = null;
+          loadNcmTab();
+        }
+      });
+      elTabs.appendChild(b);
+    }
+  }
+
+  function renderLocalTrackList() {
+    if (mode !== 'local' || !state) return;
+    renderTabs();
     const all = state.tracks || [];
     const curId = state.track ? state.track.id : '';
-    const counts = { all: all.length, bar: 0, battle: 0, story: 0 };
-    for (const t of all) {
-      if (counts[t.group] !== undefined) counts[t.group] += 1;
-    }
-    for (const tab of tabEls) {
-      const g = tab.dataset.g;
-      const base = g === 'all' ? '全部' : g === 'bar' ? '吧台' : g === 'battle' ? '对酌' : '秘闻';
-      tab.textContent = `${base}(${counts[g] ?? 0})`;
-      tab.classList.toggle('on', g === activeGroup);
-    }
-
     const visible = activeGroup === 'all' ? all : all.filter((t) => t.group === activeGroup);
     const sig = `${activeGroup}|${curId}|${state.playing ? 1 : 0}|${visible.length}`;
     if (sig === lastRenderedIds) return;
@@ -79,80 +131,343 @@
       dur.className = 'tr-dur';
       dur.textContent = fmtTime((t.durationMs || 0) / 1000);
       row.append(idx, name, dur);
-      row.addEventListener('click', () => {
-        if (window.bgmApi) window.bgmApi.cmd('play', { trackId: t.id });
+      row.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('play', { trackId: t.id }));
+      elTracks.appendChild(row);
+    });
+  }
+
+  function applyLocalNowPlaying(s) {
+    const tr = s.track;
+    elTitle.textContent = tr ? tr.title : '未载入原声唱片';
+    elGrp.textContent = tr ? (GROUP_LABEL[tr.group] || '原声') : '离线';
+    elDisc.classList.toggle('spin', !!s.playing);
+    elPlay.innerHTML = s.playing ? PAUSE_SVG : PLAY_SVG;
+    elLoop.style.display = '';
+    elLikeNow.style.display = 'none';
+    elLoop.textContent = LOOP_LABEL[s.loopMode] || '顺序';
+    const dur = Math.max(0, Number(s.durationSec) || 0);
+    const cur = Math.max(0, Math.min(dur || 1e9, Number(s.currentSec) || 0));
+    elTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+    elFill.style.width = dur > 0 ? `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%` : '0%';
+    const volPct = Math.round(Math.max(0, Math.min(1, Number(s.volume ?? 0.35))) * 100);
+    if (document.activeElement !== elVol) elVol.value = String(volPct);
+    elVolLbl.textContent = `${volPct}%`;
+  }
+
+  function applyNcmNowPlaying() {
+    const st = ncmStatus;
+    const tr = st && st.track;
+    elTitle.textContent = tr && tr.title ? tr.title : (st && st.loggedIn ? '网易云 · 待机中' : '网易云 · 待登录');
+    elGrp.textContent = tr && tr.artist ? tr.artist.slice(0, 14) : 'mpv 独立播放';
+    elDisc.classList.toggle('spin', Boolean(st && st.playing));
+    elPlay.innerHTML = st && st.playing ? PAUSE_SVG : PLAY_SVG;
+    elLoop.style.display = 'none';
+    elLikeNow.style.display = '';
+    const dur = Math.max(0, Number(st && st.durationSec) || 0);
+    const cur = Math.max(0, Math.min(dur || 1e9, Number(st && st.positionSec) || 0));
+    elTime.textContent = dur > 0 ? `${fmtTime(cur)} / ${fmtTime(dur)}` : '--:-- / --:--';
+    elFill.style.width = dur > 0 ? `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%` : '0%';
+    if (st && typeof st.volume === 'number' && document.activeElement !== elVol) {
+      elVol.value = String(Math.round(st.volume));
+      elVolLbl.textContent = `${Math.round(st.volume)}%`;
+    }
+  }
+
+  function openPlaylistPicker(track) {
+    ncmPickerTrack = track;
+    elPlPickerList.innerHTML = '';
+    const pls = ncmMyPlaylists.length ? ncmMyPlaylists : ncmPlaylists;
+    if (!pls.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pl-picker-item';
+      empty.textContent = '暂无可用歌单，请先打开「我的歌单」加载';
+      elPlPickerList.appendChild(empty);
+    } else {
+      for (const pl of pls) {
+        const it = document.createElement('div');
+        it.className = 'pl-picker-item';
+        it.textContent = pl.name || '未命名歌单';
+        it.addEventListener('click', async () => {
+          elPlPicker.classList.remove('show');
+          const r = await ncmInvoke({ op: 'addToPlaylist', playlistId: pl.originalId || pl.id || pl.encryptedId, track });
+          showToast(r.msg || (r.ok ? '已加入歌单' : '加入失败'));
+        });
+        elPlPickerList.appendChild(it);
+      }
+    }
+    elPlPicker.classList.add('show');
+  }
+
+  function renderNcmSetupCard(msg) {
+    elTracks.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'ncm-empty';
+    box.innerHTML = `
+      <div style="color:var(--pd-gold);font-weight:600;margin-bottom:6px">网易云 CLI 尚未完成授权</div>
+      <div>${msg || '请在终端依次运行以下命令完成一次绑定与扫码：'}</div>
+      <div><span class="ncm-code">ncm-cli configure</span></div>
+      <div><span class="ncm-code">ncm-cli login</span></div>
+      <div style="margin-top:8px"><button id="ncm-retry" class="cbtn play" type="button">刷新状态</button></div>
+    `;
+    elTracks.appendChild(box);
+    const btn = box.querySelector('#ncm-retry');
+    if (btn) btn.addEventListener('click', () => refreshNcmStatus(true));
+  }
+
+  function renderNcmList() {
+    if (mode !== 'ncm') return;
+    renderTabs();
+    elSearchBar.classList.toggle('show', ncmTab === 'search' && !ncmOpenPlaylist);
+    elSubbar.classList.toggle('show', Boolean(ncmOpenPlaylist));
+    if (ncmOpenPlaylist) elSubTitle.textContent = ncmOpenPlaylist.name || '歌单曲目';
+    applyNcmNowPlaying();
+
+    if (ncmLoading) {
+      elTracks.innerHTML = '<div class="ncm-empty">正在读取网易云曲库…</div>';
+      return;
+    }
+    if (ncmStatus && ncmStatus.needSetup) {
+      renderNcmSetupCard(ncmStatus.msg);
+      return;
+    }
+
+    elTracks.innerHTML = '';
+    const showingPlaylists = !ncmOpenPlaylist && (ncmTab === 'recPl' || ncmTab === 'myPl');
+    if (showingPlaylists) {
+      if (!ncmPlaylists.length) {
+        elTracks.innerHTML = '<div class="ncm-empty">暂无歌单数据</div>';
+        return;
+      }
+      ncmPlaylists.forEach((pl, i) => {
+        const row = document.createElement('div');
+        row.className = 'tr';
+        const idx = document.createElement('span');
+        idx.className = 'tr-idx';
+        idx.textContent = String(i + 1).padStart(2, '0');
+        const name = document.createElement('span');
+        name.className = 'tr-name';
+        name.textContent = pl.name || '未命名歌单';
+        if (pl.trackCount) {
+          const sub = document.createElement('span');
+          sub.className = 'tr-sub';
+          sub.textContent = `${pl.trackCount}首`;
+          name.appendChild(sub);
+        }
+        const playBtn = document.createElement('button');
+        playBtn.className = 'tr-act';
+        playBtn.title = '直接播放该歌单';
+        playBtn.textContent = '▶';
+        playBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const r = await ncmInvoke({ op: 'playPlaylist', playlist: pl });
+          showToast(r.msg || (r.ok ? '已开始播放歌单' : '播放失败'));
+          setTimeout(() => refreshNcmStatus(false), 600);
+        });
+        row.append(idx, name, playBtn);
+        row.addEventListener('click', async () => {
+          ncmOpenPlaylist = pl;
+          ncmLoading = true;
+          renderNcmList();
+          const r = await ncmInvoke({ op: 'playlistTracks', playlist: pl });
+          ncmLoading = false;
+          ncmTracks = r.ok ? (r.tracks || []) : [];
+          if (!r.ok && r.msg) showToast(r.msg);
+          renderNcmList();
+        });
+        elTracks.appendChild(row);
+      });
+      return;
+    }
+
+    if (!ncmTracks.length) {
+      elTracks.innerHTML = `<div class="ncm-empty">${ncmTab === 'search' ? '输入歌名或歌手按回车搜索' : '暂无曲目'}</div>`;
+      return;
+    }
+    const curOrig = ncmStatus && ncmStatus.track ? String(ncmStatus.track.originalId || '') : '';
+    ncmTracks.forEach((t, i) => {
+      const row = document.createElement('div');
+      const isCur = curOrig && String(t.originalId || t.id || '') === curOrig;
+      row.className = 'tr' + (isCur ? ' active' : '');
+      const idx = document.createElement('span');
+      idx.className = 'tr-idx';
+      idx.textContent = isCur && ncmStatus && ncmStatus.playing ? '♪' : String(i + 1).padStart(2, '0');
+      const name = document.createElement('span');
+      name.className = 'tr-name';
+      name.textContent = t.name || t.title || '未知曲目';
+      if (t.artist) {
+        const sub = document.createElement('span');
+        sub.className = 'tr-sub';
+        sub.textContent = `- ${t.artist}`;
+        name.appendChild(sub);
+      }
+      const btnHeart = document.createElement('button');
+      btnHeart.className = 'tr-act heart';
+      btnHeart.title = '红心收藏';
+      btnHeart.textContent = '♥';
+      btnHeart.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const r = await ncmInvoke({ op: 'likeTrack', track: t });
+        showToast(r.msg || (r.ok ? '已红心收藏 ♥' : '收藏失败'));
+      });
+      const btnAdd = document.createElement('button');
+      btnAdd.className = 'tr-act';
+      btnAdd.title = '加入歌单';
+      btnAdd.textContent = '+';
+      btnAdd.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!ncmMyPlaylists.length) {
+          const mr = await ncmInvoke({ op: 'myPlaylists' });
+          if (mr.ok) ncmMyPlaylists = mr.playlists || [];
+        }
+        openPlaylistPicker(t);
+      });
+      row.append(idx, name, btnHeart, btnAdd);
+      row.addEventListener('click', async () => {
+        const r = await ncmInvoke({ op: 'playTrack', track: t });
+        showToast(r.msg || (r.ok ? '已开始播放' : '播放失败'));
+        setTimeout(() => refreshNcmStatus(false), 600);
       });
       elTracks.appendChild(row);
     });
   }
 
+  async function loadNcmTab() {
+    if (mode !== 'ncm') return;
+    if (ncmStatus && ncmStatus.needSetup) { renderNcmList(); return; }
+    if (ncmTab === 'search') { renderNcmList(); elSearchInp.focus(); return; }
+    ncmLoading = true;
+    renderNcmList();
+    let r;
+    if (ncmTab === 'daily') r = await ncmInvoke({ op: 'daily' });
+    else if (ncmTab === 'recPl') r = await ncmInvoke({ op: 'recommendPlaylists' });
+    else r = await ncmInvoke({ op: 'myPlaylists' });
+    ncmLoading = false;
+    if (r.needSetup) {
+      ncmStatus = r;
+    } else if (!r.ok) {
+      showToast(r.msg || '加载失败');
+    } else if (ncmTab === 'daily') {
+      ncmTracks = r.tracks || [];
+    } else {
+      ncmPlaylists = r.playlists || [];
+      if (ncmTab === 'myPl') ncmMyPlaylists = ncmPlaylists;
+    }
+    renderNcmList();
+  }
+
+  async function refreshNcmStatus(reloadTab) {
+    const r = await ncmInvoke({ op: 'status' });
+    ncmStatus = r;
+    if (mode === 'ncm') {
+      applyNcmNowPlaying();
+      if (reloadTab) await loadNcmTab();
+      else if (r.needSetup) renderNcmList();
+    }
+  }
+
+  function setMode(next) {
+    mode = next === 'ncm' ? 'ncm' : 'local';
+    elSrcPill.classList.toggle('on', mode === 'local');
+    elNcmPill.classList.toggle('on', mode === 'ncm');
+    elPlPicker.classList.remove('show');
+    if (ncmPollTimer) { clearInterval(ncmPollTimer); ncmPollTimer = null; }
+    if (mode === 'local') {
+      elSearchBar.classList.remove('show');
+      elSubbar.classList.remove('show');
+      lastRenderedIds = '';
+      if (state) { applyLocalNowPlaying(state); renderLocalTrackList(); }
+    } else {
+      refreshNcmStatus(true);
+      ncmPollTimer = setInterval(() => refreshNcmStatus(false), 5000);
+    }
+  }
+
   function applyState(s) {
     if (!s) return;
     state = s;
-    const tr = s.track;
-    elTitle.textContent = tr ? tr.title : '未载入原声唱片';
-    elGrp.textContent = tr ? (GROUP_LABEL[tr.group] || '原声') : '离线';
-    const PLAY_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg>';
-    const PAUSE_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="2.2" y="2" width="2.6" height="8"/><rect x="7.2" y="2" width="2.6" height="8"/></svg>';
-    elDisc.classList.toggle('spin', !!s.playing);
-    elPlay.innerHTML = s.playing ? PAUSE_SVG : PLAY_SVG;
-    elLoop.textContent = LOOP_LABEL[s.loopMode] || '顺序';
-
     const srcList = s.sources || [];
     const src = srcList.find((x) => x.id === s.sourceId);
     const arrow = srcList.length > 1 ? ' ▾' : '';
     elSrcPill.textContent = src ? `${src.label}·${src.count}${arrow}` : '游戏原声';
-    elSrcPill.title = srcList.length > 1
-      ? `点击切换音源（当前：${src ? src.label : ''}，共 ${srcList.length} 个音源）`
-      : '当前音源';
-
-    const dur = Math.max(0, Number(s.durationSec) || 0);
-    const cur = Math.max(0, Math.min(dur || 1e9, Number(s.currentSec) || 0));
-    elTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
-    elFill.style.width = dur > 0 ? `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%` : '0%';
-
-    const volPct = Math.round(Math.max(0, Math.min(1, Number(s.volume ?? 0.35))) * 100);
-    if (document.activeElement !== elVol) elVol.value = String(volPct);
-    elVolLbl.textContent = `${volPct}%`;
-
     const petMuted = !!s.petMuted;
     elPetMute.textContent = petMuted ? '桌宠音:静' : '桌宠音:开';
     elPetMute.classList.toggle('muted', petMuted);
 
-    const tk = tr ? tr.id : '';
-    if (tk !== lastTrackKey) {
-      lastTrackKey = tk;
-      lastRenderedIds = '';
-    }
-    renderTrackList();
+    if (mode !== 'local') return;
+    applyLocalNowPlaying(s);
+    const tk = s.track ? s.track.id : '';
+    if (tk !== lastTrackKey) { lastTrackKey = tk; lastRenderedIds = ''; }
+    renderLocalTrackList();
   }
 
-  elPlay.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('toggle'));
-  elPrev.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('prev'));
-  elNext.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('next'));
+  // Transport bindings (routed by active mode)
+  elPlay.addEventListener('click', async () => {
+    if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('toggle');
+    const cmd = ncmStatus && ncmStatus.playing ? 'pause' : 'resume';
+    const r = await ncmInvoke({ op: 'control', cmd });
+    if (!r.ok && r.msg) showToast(r.msg);
+    setTimeout(() => refreshNcmStatus(false), 400);
+  });
+  elPrev.addEventListener('click', async () => {
+    if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('prev');
+    await ncmInvoke({ op: 'control', cmd: 'prev' });
+    setTimeout(() => refreshNcmStatus(false), 450);
+  });
+  elNext.addEventListener('click', async () => {
+    if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('next');
+    await ncmInvoke({ op: 'control', cmd: 'next' });
+    setTimeout(() => refreshNcmStatus(false), 450);
+  });
+  elLikeNow.addEventListener('click', async () => {
+    const r = await ncmInvoke({ op: 'likeTrack', track: ncmStatus && ncmStatus.track });
+    showToast(r.msg || (r.ok ? '已红心收藏 ♥' : '收藏失败'));
+  });
   elLoop.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('cycleLoop'));
   elVol.addEventListener('input', () => {
     const pct = Number(elVol.value) || 0;
     elVolLbl.textContent = `${pct}%`;
-    if (window.bgmApi) window.bgmApi.cmd('volume', { volume: pct / 100 });
+    if (mode === 'local') { if (window.bgmApi) window.bgmApi.cmd('volume', { volume: pct / 100 }); }
+    else ncmInvoke({ op: 'control', cmd: 'volume', value: pct });
   });
   elProgRow.addEventListener('click', (e) => {
-    if (!state || !state.durationSec) return;
     const rect = elProgRow.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    if (window.bgmApi) window.bgmApi.cmd('seek', { sec: ratio * state.durationSec });
+    if (mode === 'local') {
+      if (state && state.durationSec && window.bgmApi) window.bgmApi.cmd('seek', { sec: ratio * state.durationSec });
+    } else if (ncmStatus && ncmStatus.durationSec) {
+      ncmInvoke({ op: 'control', cmd: 'seek', value: ratio * ncmStatus.durationSec });
+    }
   });
   elPetMute.addEventListener('click', () => window.bgmApi && window.bgmApi.togglePetMute());
-  elSrcPill.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('cycleSource'));
+  elSrcPill.addEventListener('click', () => {
+    if (mode === 'ncm') setMode('local');
+    else if (window.bgmApi) window.bgmApi.cmd('cycleSource');
+  });
+  elNcmPill.addEventListener('click', () => setMode('ncm'));
   elClose.addEventListener('click', () => window.bgmApi && window.bgmApi.close());
+  elBack.addEventListener('click', () => { ncmOpenPlaylist = null; renderNcmList(); });
+  elPlayPl.addEventListener('click', async () => {
+    if (!ncmOpenPlaylist) return;
+    const r = await ncmInvoke({ op: 'playPlaylist', playlist: ncmOpenPlaylist });
+    showToast(r.msg || (r.ok ? '已开始播放歌单' : '播放失败'));
+    setTimeout(() => refreshNcmStatus(false), 600);
+  });
+  elPlPickerClose.addEventListener('click', () => elPlPicker.classList.remove('show'));
 
-  for (const tab of tabEls) {
-    tab.addEventListener('click', () => {
-      activeGroup = tab.dataset.g;
-      lastRenderedIds = '';
-      renderTrackList();
-    });
+  async function doSearch() {
+    const kw = elSearchInp.value.trim();
+    if (!kw) return;
+    ncmLoading = true;
+    renderNcmList();
+    const r = await ncmInvoke({ op: 'search', keyword: kw });
+    ncmLoading = false;
+    if (r.needSetup) ncmStatus = r;
+    else if (!r.ok) showToast(r.msg || '搜索失败');
+    else ncmTracks = r.tracks || [];
+    renderNcmList();
   }
+  elSearchGo.addEventListener('click', doSearch);
+  elSearchInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 
   // Titlebar drag
   let dragging = false;
@@ -162,19 +477,24 @@
     elTitlebar.setPointerCapture(e.pointerId);
     if (window.bgmApi) window.bgmApi.dragStart();
   });
-  elTitlebar.addEventListener('pointermove', () => {
-    if (dragging && window.bgmApi) window.bgmApi.dragMove();
-  });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    if (window.bgmApi) window.bgmApi.dragEnd();
-  };
+  elTitlebar.addEventListener('pointermove', () => { if (dragging && window.bgmApi) window.bgmApi.dragMove(); });
+  const endDrag = () => { if (!dragging) return; dragging = false; if (window.bgmApi) window.bgmApi.dragEnd(); };
   elTitlebar.addEventListener('pointerup', endDrag);
   elTitlebar.addEventListener('pointercancel', endDrag);
 
-  if (window.bgmApi) {
-    window.bgmApi.onState(applyState);
-  }
+  if (window.bgmApi) window.bgmApi.onState(applyState);
   window.__bgmApplyState = applyState;
+  window.__bgmSetMode = setMode;
+  window.__bgmDemoNcm = (demo) => {
+    mode = 'ncm';
+    elSrcPill.classList.remove('on');
+    elNcmPill.classList.add('on');
+    if (demo.tab) ncmTab = demo.tab;
+    if (demo.status) ncmStatus = demo.status;
+    if (demo.tracks) ncmTracks = demo.tracks;
+    if (demo.playlists) ncmPlaylists = demo.playlists;
+    ncmOpenPlaylist = demo.openPlaylist || null;
+    ncmLoading = false;
+    renderNcmList();
+  };
 })();

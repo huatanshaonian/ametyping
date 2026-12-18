@@ -11,6 +11,27 @@
   .brand { font-family: var(--font-display); font-size: 11px; letter-spacing: 0.09em; color: var(--pd-gold); font-weight: 700; flex: none; }
   .src-pill { font: inherit; font-size: 10.5px; color: var(--pd-text-muted); border: 1px solid var(--pd-border); padding: 0 5px; height: 19px; line-height: 17px; background: var(--pd-bg); flex: none; white-space: nowrap; cursor: pointer; }
   .src-pill:hover { color: var(--pd-gold); border-color: var(--pd-gold); background: var(--pd-elevated); }
+  .src-pill.on { color: #F7EFE4; border-color: var(--pd-gold); background: rgba(115, 57, 77, 0.55); font-weight: 600; }
+  .ncm-search-bar { display: none; padding: 6px 8px; gap: 5px; border-bottom: 1px solid var(--pd-border); background: #141016; }
+  .ncm-search-bar.show { display: flex; }
+  .ncm-inp { flex: 1; height: 24px; padding: 0 7px; font: inherit; font-size: 11.5px; color: var(--pd-text); background: #0D0A0F; border: 1px solid #4A3942; outline: none; }
+  .ncm-inp:focus { border-color: var(--pd-gold); }
+  .ncm-subbar { display: none; align-items: center; gap: 6px; padding: 5px 9px; border-bottom: 1px solid var(--pd-border); background: #19141C; font-size: 11px; color: var(--pd-gold); }
+  .ncm-subbar.show { display: flex; }
+  .ncm-subbar-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ncm-toast { display: none; padding: 4px 10px; font-size: 11px; color: var(--pd-gold); background: #1D151F; border-top: 1px solid var(--pd-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ncm-toast.show { display: block; }
+  .tr-act { flex: none; height: 20px; min-width: 20px; padding: 0 4px; font: inherit; font-size: 11px; color: var(--pd-text-muted); background: transparent; border: 1px solid transparent; cursor: pointer; }
+  .tr-act:hover { color: var(--pd-gold); border-color: rgba(169, 139, 96, 0.45); background: rgba(169, 139, 96, 0.12); }
+  .tr-act.heart:hover { color: #F07398; border-color: rgba(240, 115, 152, 0.5); }
+  .tr-sub { font-size: 10.5px; color: var(--pd-text-muted); margin-left: 5px; }
+  .ncm-empty { padding: 18px 14px; text-align: center; color: var(--pd-text-muted); font-size: 11.5px; line-height: 1.65; }
+  .ncm-code { display: inline-block; margin: 3px 0; padding: 2px 7px; font-family: var(--font-mono); font-size: 11px; color: var(--pd-gold); background: #0E0B10; border: 1px solid #4A3942; }
+  .pl-picker { position: fixed; left: 10px; right: 10px; bottom: 10px; max-height: 185px; overflow-y: auto; background: #1A131D; border: 1px solid var(--pd-gold); box-shadow: 0 6px 24px rgba(0,0,0,0.75); z-index: 20; display: none; }
+  .pl-picker.show { display: block; }
+  .pl-picker-hd { display: flex; align-items: center; padding: 5px 8px; border-bottom: 1px solid var(--pd-border); font-size: 11px; color: var(--pd-gold); }
+  .pl-picker-item { padding: 5px 9px; font-size: 11.5px; color: var(--pd-text); border-bottom: 1px solid var(--line-soft); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pl-picker-item:hover { background: var(--hover); color: #F7EFE4; }
   .spacer { flex: 1; min-width: 4px; }
   .tbtn { flex: none; height: 20px; padding: 0 6px; font: inherit; font-size: 11px; color: var(--pd-text-muted); background: var(--pd-elevated); border: 1px solid var(--pd-border); border-radius: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   .tbtn:hover { color: var(--pd-text); border-color: var(--pd-gold); }
@@ -94,7 +115,8 @@
 <div id="box" class="pd-frame">
   <div id="title" class="pd-titlebar">
     <span class="brand">GRAMOPHONE</span>
-    <button id="src-pill" class="src-pill" type="button" title="点击切换音源（原声大碟 / 游戏内循环）">原声大碟</button>
+    <button id="src-pill" class="src-pill on" type="button" title="本地原声 / 游戏 BGM">原声大碟</button>
+    <button id="ncm-pill" class="src-pill" type="button" title="切换到网易云音乐（官方 CLI · mpv 播放）">网易云</button>
     <span class="spacer"></span>
     <button id="btn-pet-mute" class="tbtn" title="切换桌宠语音与互动音效静音">桌宠音:开</button>
     <button id="btn-close" class="tbtn close" title="收起留声机">×</button>
@@ -122,6 +144,7 @@
         <button id="btn-prev" class="cbtn" title="上一曲"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="1.5" y="2" width="1.8" height="8"/><polygon points="10.5,2 4.2,6 10.5,10"/></svg></button>
         <button id="btn-play" class="cbtn play" title="播放 / 暂停"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg></button>
         <button id="btn-next" class="cbtn" title="下一曲"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="1.5,2 7.8,6 1.5,10"/><rect x="8.7" y="2" width="1.8" height="8"/></svg></button>
+        <button id="btn-like-now" class="cbtn" style="display:none;color:#F07398" title="红心收藏当前歌曲">♥</button>
         <div class="vol-box">
           <input id="vol" class="vol" type="range" min="0" max="100" value="35" title="BGM 音量">
           <span id="vol-lbl" class="vol-lbl">35%</span>
@@ -136,8 +159,23 @@
       <button class="tab" data-g="story">秘闻</button>
     </div>
 
+    <div id="ncm-search-bar" class="ncm-search-bar">
+      <input id="ncm-search-inp" class="ncm-inp" type="text" placeholder="搜索歌曲 / 歌手（回车）...">
+      <button id="ncm-search-go" class="cbtn" type="button">搜索</button>
+    </div>
+    <div id="ncm-subbar" class="ncm-subbar">
+      <button id="ncm-back" class="tbtn" type="button">← 返回</button>
+      <span id="ncm-subbar-title" class="ncm-subbar-title"></span>
+      <button id="ncm-play-pl" class="tbtn" type="button">▶ 播放全部</button>
+    </div>
+
     <div id="tracks"></div>
+    <div id="ncm-toast" class="ncm-toast"></div>
   </div>
+</div>
+<div id="pl-picker" class="pl-picker">
+  <div class="pl-picker-hd"><span style="flex:1">加入我的歌单</span><button id="pl-picker-close" class="tbtn close" type="button">×</button></div>
+  <div id="pl-picker-list"></div>
 </div>
 <script src="bgm-panel.js"></script>
 </body>

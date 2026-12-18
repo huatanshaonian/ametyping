@@ -10,4 +10,5 @@ contextBridge.exposeInMainWorld('bgmApi', {
   dragStart: () => ipcRenderer.send('bgm-drag-start'),
   dragMove: () => ipcRenderer.send('bgm-drag-move'),
   dragEnd: () => ipcRenderer.send('bgm-drag-end'),
+  ncmCall: (req) => ipcRenderer.invoke('ncm-ui-call', req),
 });

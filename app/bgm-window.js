@@ -3,8 +3,8 @@
 const path = require('path');
 const { BrowserWindow } = require('electron');
 
-const PANEL_W = 356;
-const PANEL_H = 382;
+const PANEL_W = 376;
+const PANEL_H = 424;
 
 function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMuteToggle, onStateSync }) {
   let bgmWin = null;

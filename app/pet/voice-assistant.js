@@ -115,6 +115,11 @@
           if (window.pet && window.pet.openWebHash) window.pet.openWebHash('#research');
         } else if (t === 'open_dashboard') {
           if (window.pet && window.pet.openWebHash) window.pet.openWebHash('#dashboard');
+        } else if (t.startsWith('ncm_') && window.pet && window.pet.ncmAction) {
+          try {
+            const nr = await window.pet.ncmAction(act);
+            if (nr && !nr.ok && nr.msg) sm.showBubble(nr.msg, Date.now(), 5500);
+          } catch {}
         }
       }
     }

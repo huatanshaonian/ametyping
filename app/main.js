@@ -26,6 +26,9 @@ const { createPanelAndGestures } = require('./main-gestures');
 const { createSessionRuntime } = require('./main-sessions');
 const { createDemoRunner } = require('./main-demo');
 const { createBgmWindow } = require('./bgm-window');
+const { createSystemContext } = require('./system-context');
+const { createNcmBridge } = require('./ncm-bridge');
+const { createNcmPanelApi } = require('./ncm-panel-api');
 const packLoader = require('./pet/pack-loader');
 
 // Must register custom scheme before app is ready for streaming <video> Range support.
@@ -308,8 +311,14 @@ function syncVoiceHotkey() {
   } catch {}
 }
 
+const ncmBridge = createNcmBridge();
+const ncmPanelApi = createNcmPanelApi({ ncmBridge });
+let systemContext = null;
+
 ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
 ipcMain.handle('pet-tts-unload', () => postLocalTtsControl('/unload'));
+ipcMain.handle('pet-ncm-action', (_e, action) => ncmBridge.executeAction(action));
+ipcMain.handle('ncm-ui-call', (_e, req) => ncmPanelApi.dispatch(req));
 ipcMain.on('open-web-hash', (_e, h) => openWebHash(typeof h === 'string' ? h : ''));
 
 function applyAlwaysOnTop(bringFront = false) {
@@ -788,12 +797,27 @@ app.whenReady().then(() => {
     onChange: () => runtime.pushBubble(null),
   }).catch((e) => console.error('adopt:', e.message)), 1500);
 
+  // Foreground window activity classifier (with unknown-app LLM cache) + Windows SMTC media monitor
+  systemContext = createSystemContext({
+    cacheFile: path.join(app.getPath('userData'), 'activity-rules.json'),
+    classifyUnknown: (info) => callLocalBridge('/clippy/voice', { op: 'classify_activity', classify: info }, 15000),
+    pollIntervalMs: 12000,
+    dwellMs: 20000,
+  });
+  systemContext.start();
+
   // Replace uiohook-napi keydown trigger with native Electron powerMonitor idle polling (every 2s)
   setInterval(() => {
     if (!win || win.isDestroyed()) return;
     try {
       const idleSec = powerMonitor.getSystemIdleTime();
-      win.webContents.send('idle-sec', idleSec);
+      const ctxSnap = systemContext ? systemContext.getLatest() : null;
+      const act = ctxSnap ? {
+        category: ctxSnap.category || 'neutral',
+        label: ctxSnap.label || ctxSnap.processName || '',
+        mediaPlaying: Boolean(ctxSnap.media && ctxSnap.media.playing),
+      } : null;
+      win.webContents.send('idle-sec', idleSec, act);
       if (idleSec < 3) {
         morning.onKey();
         mailNotice.onKey();
@@ -809,5 +833,5 @@ setInterval(() => {
   win.webContents.send('mouse', { x: (p.x - b.x) / settings.scale + VX, y: (p.y - b.y) / settings.scale });
 }, 50);
 
-app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} bridge.stop(); });
+app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} if (systemContext) systemContext.stop(); bridge.stop(); });
 app.on('window-all-closed', () => app.quit());

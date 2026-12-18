@@ -20,19 +20,25 @@ function sampleManifest() {
       bow: { file: 'anims/bow.webm', durationMs: 1417, loop: false },
       standby_a_blink: { file: 'anims/standby_a_blink.webm', durationMs: 2000, loop: true },
       standby_a_01: { file: 'anims/standby_a_01.webm', durationMs: 2000, loop: true },
+      standby_a_02: { file: 'anims/standby_a_02.webm', durationMs: 2000, loop: true },
       standby_a_09: { file: 'anims/standby_a_09.webm', durationMs: 2000, loop: true },
       standby_a_10: { file: 'anims/standby_a_10.webm', durationMs: 2000, loop: true },
       standby_a_12: { file: 'anims/standby_a_12.webm', durationMs: 2000, loop: true },
       standby_a_14: { file: 'anims/standby_a_14.webm', durationMs: 2000, loop: true },
+      standby_a_closed: { file: 'anims/standby_a_closed.webm', durationMs: 2000, loop: true },
       standby_b_01: { file: 'anims/standby_b_01.webm', durationMs: 1000, loop: true },
       standby_c_01: { file: 'anims/standby_c_01.webm', durationMs: 250, loop: true },
       standby_c_07: { file: 'anims/standby_c_07.webm', durationMs: 1000, loop: true },
+      doze_nod: { file: 'anims/doze_nod.webm', durationMs: 2000, loop: true },
+      doze_table: { file: 'anims/doze_table.webm', durationMs: 2000, loop: true },
       shuffle_b: { file: 'anims/shuffle_b.webm', durationMs: 958, loop: false },
       proposal_a: { file: 'anims/proposal_a.webm', durationMs: 584, loop: true },
       proposal_accepted_a: { file: 'anims/proposal_accepted_a.webm', durationMs: 333, loop: false },
       cheers_a: { file: 'anims/cheers_a.webm', durationMs: 1000, loop: false },
+      cheers_a_still: { file: 'anims/cheers_a_still.webm', durationMs: 250, loop: true },
       drink_a_01: { file: 'anims/drink_a_01.webm', durationMs: 2000, loop: false },
       drink_a_02: { file: 'anims/drink_a_02.webm', durationMs: 2200, loop: false },
+      drink_b_01: { file: 'anims/drink_b_01.webm', durationMs: 2625, loop: false },
       drink_a_key: { file: 'anims/drink_a_key.webm', durationMs: 2400, loop: false },
       puke_03: { file: 'anims/puke_03.webm', durationMs: 1000, loop: false },
       puke_04: { file: 'anims/puke_04.webm', durationMs: 4959, loop: false },
@@ -60,7 +66,10 @@ function sampleManifest() {
       drinkKey: ['drink_a_key'],
       puke: ['puke_03', 'puke_04'],
       drag: ['standby_a_14'],
-      sleep: ['standby_c_07'],
+      sleep: ['doze_nod', 'doze_table'],
+      selfDrink: ['cheers_a_still', 'drink_a_01', 'drink_b_01'],
+      musicChill: ['standby_a_closed'],
+      selfThink: ['standby_a_09', 'standby_a_02'],
       coinToss: ['player_coin_toss'],
     },
   };
@@ -185,10 +194,29 @@ test('state-machine covers host states, approval feedback, drunk tiers, puke res
   sm.onPanel({ collapsed: true, unread: 2, waiting: false, n: 1 });
   assert.equal(sm.resolveVisual(t0 + 87_000).badgeKind, 'unread');
 
+  // Daytime (14:00) 5 min idle must NOT force permanent sleep
   sm.onClaude('idle', t0 + 90_000);
   sm.state.override = null;
-  sm.tick(t0 + 90_000 + 25 * 60 * 1000, 14);
-  assert.equal(sm.resolveVisual(t0 + 90_000 + 25 * 60 * 1000).animId, 'standby_c_07');
+  sm.tick(t0 + 90_000 + 5 * 60 * 1000, 14);
+  assert.equal(sm.state.sleeping, false);
+
+  // Late-night (01:30) 2-stage sleep: 5 min -> doze_nod, 12 min (or drunk >= 50) -> doze_table
+  sm.onClaude('idle', t0 + 500_000);
+  sm.state.override = null;
+  sm.setDrunk(0, false);
+  const tNod = t0 + 500_000 + 6 * 60 * 1000;
+  sm.tick(tNod, 1.5);
+  assert.equal(sm.resolveVisual(tNod, 1.5).isSleeping, true);
+  assert.equal(sm.resolveVisual(tNod, 1.5).animId, 'doze_nod');
+
+  sm.setDrunk(50, false);
+  assert.equal(sm.resolveVisual(tNod, 1.5).animId, 'doze_table');
+
+  sm.setDrunk(0, false);
+  const tDeep = t0 + 500_000 + 14 * 60 * 1000;
+  sm.tick(tDeep, 1.5);
+  assert.equal(sm.resolveVisual(tDeep, 1.5).isSleeping, true);
+  assert.equal(sm.resolveVisual(tDeep, 1.5).animId, 'doze_table');
 });
 
 test('panel slots carry up to three sessions for the glasses', () => {
@@ -577,4 +605,116 @@ test('audio-engine pipelines multi-clause TTS with prefetch, onSegmentStart sync
   assert.equal(startedSegs.length, segs.length);
   assert.equal(startedSegs[0].durationMs, 1800);
   assert.equal(startedSegs[segs.length - 1].isLast, true);
+});
+
+test('4-bucket dynamic drunk curve: work rises, relax falls, game 2-phase (40m) with 10m cooldown, neutral holds', () => {
+  const t0 = 1_700_000_000_000;
+  const sm = createStateMachine({ manifest: sampleManifest(), now: t0, random: () => 0.5 });
+  let now = t0;
+  const step = (n, idleSec, hour, activity) => {
+    for (let i = 0; i < n; i++) {
+      now += 10_000;
+      sm.onSystemActivity(idleSec, now, hour, activity);
+    }
+  };
+
+  // Work daytime: 3 min -> +1; late night (23:30): 2 min -> +1
+  step(18, 2, 14, { category: 'work', mediaPlaying: false, label: 'VSCode' });
+  assert.equal(sm.state.drunk, 1);
+  step(12, 2, 23.5, { category: 'work', mediaPlaying: false, label: 'VSCode' });
+  assert.equal(sm.state.drunk, 2);
+
+  // Neutral holds steady
+  step(30, 2, 14, { category: 'neutral', mediaPlaying: false, label: 'Explorer' });
+  assert.equal(sm.state.drunk, 2);
+
+  // Relax: -1 per 2 min down to 0
+  sm.setDrunk(10, false);
+  step(24, 2, 14, { category: 'relax', mediaPlaying: true, label: 'Bilibili' }); // 4 min -> -2
+  assert.equal(sm.state.drunk, 8);
+  assert.equal(sm.state.mediaPlaying, true);
+
+  // Game phase 1 (<= 40 min): de-stresses (-1 per 2 min); phase 2 (> 40 min): fatigues (+1 per 3 min)
+  sm.setDrunk(30, false);
+  step(240, 2, 14, { category: 'game', mediaPlaying: false, label: 'Game' }); // 40 min -> -20
+  assert.equal(sm.state.drunk, 10);
+  assert.equal(sm.state.gameContinuousMs, 40 * 60 * 1000);
+  step(18, 2, 14, { category: 'game', mediaPlaying: false, label: 'Game' }); // +3 min past 40m -> +1
+  assert.equal(sm.state.drunk, 11);
+
+  // 10 min away resets gameContinuousMs -> resuming game de-stresses again
+  step(60, 360, 14, { category: 'away', mediaPlaying: false, label: '' }); // 10 min away
+  assert.equal(sm.state.gameContinuousMs, 0);
+  sm.setDrunk(10, false);
+  step(12, 2, 14, { category: 'game', mediaPlaying: false, label: 'Game' }); // 2 min -> -1
+  assert.equal(sm.state.drunk, 9);
+});
+
+test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_chill, and daytime day_nap', () => {
+  const t0 = 1_700_000_000_000;
+  const mk = (rVal, extra = {}) => {
+    const sm = createStateMachine({ manifest: sampleManifest(), now: t0, random: () => rVal, ...extra });
+    sm.onClaude('idle', t0);
+    sm.state.override = null;
+    return sm;
+  };
+
+  // 1. self_drink (tier A -> drink_a_01, tier B -> drink_b_01, capped at 75 & never pukes)
+  const smDrinkA = mk(0.1);
+  smDrinkA.setDrunk(10, false);
+  const tActA = smDrinkA.state.nextAutoActionAt + 10;
+  smDrinkA.tick(tActA, 14);
+  assert.equal(smDrinkA.resolveVisual(tActA, 14).animId, 'cheers_a_still');
+  assert.equal(smDrinkA.state.drunk, 13);
+  assert.equal(smDrinkA.tick(tActA + 950, 14).audioEvent, 'drink');
+  assert.equal(smDrinkA.resolveVisual(tActA + 950, 14).animId, 'drink_a_01');
+
+  const smDrink = mk(0.1);
+  smDrink.setDrunk(74, false);
+  const tAct = smDrink.state.nextAutoActionAt + 10;
+  smDrink.tick(tAct, 14);
+  assert.equal(smDrink.resolveVisual(tAct, 14).animId, 'cheers_a_still');
+  assert.equal(smDrink.state.drunk, 75);
+  const tDrink2 = smDrink.tick(tAct + 950, 14);
+  assert.equal(tDrink2.audioEvent, 'drink');
+  assert.equal(smDrink.resolveVisual(tAct + 950, 14).animId, 'drink_b_01');
+  // Already >= 75 stays untouched
+  smDrink.setDrunk(82, false);
+  smDrink.state.override = null;
+  smDrink.tick(smDrink.state.nextAutoActionAt + 10, 14);
+  assert.equal(smDrink.state.drunk, 82);
+
+  // 2. self_shuffle -> shuffle_b ('shuffle' audio) -> standby_a_09
+  const smShuf = mk(0.55);
+  const tShuf = smShuf.state.nextAutoActionAt + 10;
+  const rShuf = smShuf.tick(tShuf, 14);
+  assert.equal(rShuf.audioEvent, 'shuffle');
+  assert.equal(smShuf.resolveVisual(tShuf, 14).animId, 'shuffle_b');
+  smShuf.tick(tShuf + 1250, 14);
+  assert.equal(smShuf.resolveVisual(tShuf + 1250, 14).animId, 'standby_a_09');
+
+  // 3. self_coin -> returns autonomousAction: 'coin'
+  const smCoin = mk(0.9);
+  const rCoin = smCoin.tick(smCoin.state.nextAutoActionAt + 10, 14);
+  assert.equal(rCoin.autonomousAction, 'coin');
+
+  // 4. music_chill when mediaPlaying is true
+  const smMusic = mk(0.1);
+  smMusic.setMediaPlaying(true);
+  const tMus = smMusic.state.nextAutoActionAt + 10;
+  smMusic.tick(tMus, 14);
+  assert.equal(smMusic.resolveVisual(tMus, 14).animId, 'standby_a_closed');
+  assert.equal(smMusic.resolveVisual(tMus, 14).moodTag, 'music-chill');
+
+  // 5. day_nap after >= 15 min daytime idle sets isSleeping: true, then auto-wakes on expiry
+  const smNap = mk(0.05);
+  const tNap = t0 + 16 * 60 * 1000;
+  smNap.tick(tNap, 14);
+  assert.equal(smNap.state.sleeping, false);
+  assert.equal(smNap.resolveVisual(tNap, 14).isSleeping, true);
+  assert.equal(smNap.resolveVisual(tNap, 14).animId, 'doze_nod');
+  const tWake = smNap.state.override.until + 10;
+  smNap.state.nextAutoActionAt = tWake + 60_000;
+  smNap.tick(tWake, 14);
+  assert.equal(smNap.resolveVisual(tWake, 14).isSleeping, false);
 });
