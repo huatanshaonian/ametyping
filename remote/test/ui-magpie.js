@@ -31,6 +31,8 @@ const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS '
  try{
   await new Promise(r=>gateway.listen(0,'127.0.0.1',r));
   const cfg=JSON.parse(fs.readFileSync(CFG));cfg.web.port=PORT;cfg.summary={codexHome:T,claudeHome:T};cfg.assetsDir='D:/ametyping/app/assets';cfg.magpie={baseURL:'http://127.0.0.1:'+gateway.address().port+'/v1'};fs.writeFileSync(CFG,JSON.stringify(cfg));
+  // model-catalog.json fixture: one real model with a suggestion, one still being classified, one skipped router
+  {const D=path.join(T,cfg.dataDir||'data');fs.mkdirSync(D,{recursive:true});const all={agy:true,codex:true,opencode:true};fs.writeFileSync(path.join(D,'model-catalog.json'),JSON.stringify({machines:{},seen:[],baselined:all,looseBaselined:all,history:[],pending:[{harness:'agy',model:'gemini-helium-high',series:'gemini-helium',variants:['gemini-helium-high','gemini-helium-xhigh','gemini-helium-medium','gemini-helium-low'],label:'Gemini Helium',status:'ready',at:Date.now(),suggest:{pool:'fast-coder',model:'gemini-helium-medium',reason:'推断：与 gemini-4-hydrogen 同为 Gemini 快速档'}},{harness:'opencode',model:'magpie/paratera/DeepSeek-V4-Flash-Vision-Exp',series:'magpie/paratera/deepseek-v4-flash-vision-exp',variants:['magpie/paratera/DeepSeek-V4-Flash-Vision-Exp'],label:'',status:'classifying',at:Date.now()}],ignored:[{harness:'agy',model:'gemini-pro-orchestrator-argon',series:'gemini-pro-orchestrator-argon',reason:'路由组 / 编排入口，不是具体模型',at:Date.now()}]}));}
   srv=cp.spawn(process.execPath,[R+'/server/server.js'],{env,stdio:'ignore',windowsHide:true});
   for(let i=0;i<100;i++){try{if((await request('/login')).status===200)break;}catch{}await sleep(100);}
   check('monitor API rejects anonymous clients',(await request('/api/magpie/status')).status===401);
@@ -84,6 +86,16 @@ const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS '
   await js("[...document.querySelectorAll('.mp-tools button')].find(b=>b.textContent.includes('调模型池顺位')).click()");await sleep(500);
   check('调模型池顺位 switches to Tab 2 offering Magpie grouped models',await js("document.querySelector('.ai-hub > .skp-tabs .skp-tab.sel')?.dataset.tab==='models' && [...document.querySelectorAll('.aim select optgroup')].some(e=>e.label==='Magpie')"));
   await shot('ai-models.png');
+  await js("document.querySelector('.aim-row[data-slot=clippy]').scrollIntoView({block:'start'})");await sleep(300);
+  check('Clippy and voice slots show their real defaults',await js("document.querySelector('.aim-row[data-slot=clippy]').textContent.includes('kiro/claude-opus-5.5') && !document.querySelector('.aim-row[data-slot=clippyVoice]').textContent.includes('hydrogen')"));
+  await shot('ai-clippy-slots.png');
+  await js("document.querySelector('.skp-catalog').scrollIntoView({block:'start'})");await sleep(300);
+  check('new-model card lists real models with the suggestion and the skipped router',await js("(()=>{const c=document.querySelector('.skp-catalog');const t=c.textContent;const rows=c.querySelectorAll('tbody tr');return rows.length===2&&t.includes('建议 fast-coder')&&t.includes('正在自动归类')&&t.includes('gemini-pro-orchestrator-argon')&&rows[0].querySelectorAll('select')[0].value==='fast-coder'&&rows[0].querySelectorAll('select')[1].value==='gemini-helium-medium'&&rows[1].querySelectorAll('select')[0].value===''})()"));
+  await shot('ai-catalog-pending.png');
+  await js("(()=>{const r=document.querySelector('.skp-catalog tbody tr');const s=r.querySelectorAll('select')[0];s.value='flagship';r.querySelector('button.go').click()})()");await sleep(900);
+  {const st=JSON.parse((await request('/api/mesh/pools',{headers})).body);const fl=st.pools.flagship;const list=Array.isArray(fl)?fl:(fl.candidates||fl.items||[]);
+   check('加入 appends the chosen variant to the chosen pool and clears it from pending',list[list.length-1].model==='gemini-helium-medium'&&st.modelCatalog.pending.length===1&&await js("document.querySelectorAll('.skp-catalog tbody tr').length===1"));}
+  await shot('ai-catalog-after-add.png');
   await js("const s=document.querySelector('.aim-table .aim-row:nth-child(6) select');s.value=[...s.options].find(o=>o.value.startsWith('magpie:')).value;s.dispatchEvent(new Event('change'))");await sleep(700);
   const changed=JSON.parse((await request('/api/ai',{headers})).body);check('Magpie selection saves using existing AI settings without changing default',changed.tasks.some(t=>t.set.model.startsWith('magpie:'))&&changed.default.model==='');
   await js("[...document.querySelectorAll('.ai-hub > .skp-tabs .skp-tab')].find(b=>b.dataset.tab==='quota').click()");await sleep(300);

@@ -184,7 +184,7 @@ export function panel(opts = {}) {
         slot: 'clippy',
         title: 'Clippy 与项目智能总结',
         note: '桌面常驻 Clippy 全域问答、跨机目录自动发现、单目录总结与项目宏观总览生成',
-        defaultLabel: '默认（Magpie · antigravity/gemini-4-hydrogen）',
+        defaultLabel: '默认（Magpie · kiro/claude-opus-5.5）',
         allowRuleOnly: false,
         iconSrc: '/icons/clippy-rest.webp',
       }),

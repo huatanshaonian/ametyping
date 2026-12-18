@@ -13,8 +13,9 @@ const canonical=p=>/^[A-Za-z]:/.test(p)?norm(p).toLowerCase():norm(p);
 const isSubOrParent=(a,b)=>{const ca=canonical(a),cb=canonical(b);return !!ca&&!!cb&&(ca===cb||ca.startsWith(cb+'/')||cb.startsWith(ca+'/'));};
 const key=(project,machine,path)=>crypto.createHash('sha256').update([project,machine,canonical(path)].join('\0')).digest('hex');
 
-const DEFAULT_MODEL='antigravity/gemini-4-hydrogen';
-const FALLBACK_MAGPIE_MODELS=['antigravity/gemini-4-hydrogen','group/gemini-argon','deepseek/deepseek-v4-pro','auto/claude-sonnet-5-5'];
+// Used only when the Clippy slot in ai-settings.json is empty. Magpie no longer lists antigravity/* (2026-12-19).
+const DEFAULT_MODEL='kiro/claude-opus-5.5';
+const FALLBACK_MAGPIE_MODELS=['kiro/claude-opus-5.5','group/opus-main','deepseek/deepseek-v4-pro','auto/claude-sonnet-5-5'];
 
 const SUMMARY_SCHEMA={
   type:'object',
@@ -345,7 +346,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
     return allUnits;
   }
 
-  async function summarize({project,id,model=DEFAULT_MODEL,confirm=false,force=false}){
+  async function summarize({project,id,model='',confirm=false,force=false}){
     const current=list(project).find(d=>d.id===id);
     if(!current)throw Error('找不到该项目目录');
     if(!force&&current.body&&!current.changed)return {...current,cached:true};
@@ -362,7 +363,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
       '输入证据片段：',
       JSON.stringify(units.map(({event_id,...u})=>u)),
     ].join('\n');
-    const res=await callModel({model:model||DEFAULT_MODEL,prompt,schema:SUMMARY_SCHEMA,timeoutMs:180000});
+    const res=await callModel({model,prompt,schema:SUMMARY_SCHEMA,timeoutMs:180000});
     const unitMap=new Map(units.map(u=>[u.ref,u]));
     const work=(res.work||[]).map(w=>{
       const ev=(w.evidence_refs||[]).map(r=>unitMap.get(r)).filter(Boolean).map(u=>({event_id:u.event_id,quote:u.quote}));
@@ -390,7 +391,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
     });
   }
 
-  async function summarizeAll({project,model=DEFAULT_MODEL,force=false}){
+  async function summarizeAll({project,model='',force=false}){
     const items=list(project);
     const targets=items.filter(d=>force||!d.body||d.changed);
     const completed=[],skipped=[];
@@ -405,7 +406,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
     return {completed,skipped,items:list(project)};
   }
 
-  async function discover({model=DEFAULT_MODEL}={}){
+  async function discover({model=''}={}){
     review.seed();
     const projects=listProjects();
     if(!projects.length)return {added:[],projects:review.catalog()};
@@ -457,7 +458,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
         '',
         '请判断每个候选目录属于哪个现有项目（填该项目的 id；若属于与上述项目均无关的杂项/测试/其他独立小工具，则 project_id 填 "ignore"）。如果摘要中能识别出 Git 分支或明确子模块角色，填入 branch，否则留空字符串。',
       ].join('\n');
-      const res=await callModel({model:model||DEFAULT_MODEL,prompt,schema:DISCOVER_SCHEMA,timeoutMs:180000});
+      const res=await callModel({model,prompt,schema:DISCOVER_SCHEMA,timeoutMs:180000});
       for(const item of res.classified_dirs||[]){
         if(!item||item.project_id==='ignore')continue;
         const proj=projects.find(p=>p.id===item.project_id||p.name===item.project_id);
@@ -567,7 +568,7 @@ function createDirectories({vault,review,store=null,getMagpie=()=>null,egress=nu
       ]:[]),
     ].join('\n');
 
-    const res=await callModel({model:model||DEFAULT_MODEL,prompt,schema:OVERVIEW_SCHEMA,timeoutMs:180000});
+    const res=await callModel({model,prompt,schema:OVERVIEW_SCHEMA,timeoutMs:180000});
     return saveOverview(project,res,overviewHash);
   }
 

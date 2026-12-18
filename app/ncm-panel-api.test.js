@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const { createNcmPanelApi, splitTitleArtist } = require('./ncm-panel-api');
+const { buildOrpheusUrl } = require('./ncm-win-client');
 
 describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily cache', () => {
   it('splits real ncm-cli state.title ("Song - Artist") cleanly', () => {
@@ -63,7 +64,7 @@ describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily
         return { code: 0, stdout: JSON.stringify({ code: 200, data: [] }), stderr: '' };
       };
 
-      const api1 = createNcmPanelApi({ execCli, cacheFile, now: () => curNow });
+      const api1 = createNcmPanelApi({ execCli, cacheFile, now: () => curNow, preferWinClient: false });
       const st = await api1.status();
       assert.equal(st.ok, true);
       assert.equal(st.playing, true);
@@ -104,7 +105,7 @@ describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily
 
       // Reload fresh instance from disk cache -> zero CLI calls for daily & playlists!
       const calls2 = [];
-      const api2 = createNcmPanelApi({ execCli: async (a) => { calls2.push(a.join(' ')); return execCli(a); }, cacheFile, now: () => curNow });
+      const api2 = createNcmPanelApi({ execCli: async (a) => { calls2.push(a.join(' ')); return execCli(a); }, cacheFile, now: () => curNow, preferWinClient: false });
       const dReload = await api2.daily();
       assert.equal(dReload.cached, true);
       assert.equal(dReload.tracks[0].liked, true);
@@ -118,5 +119,80 @@ describe('app/ncm-panel-api.js state.title parsing and persistent playlist/daily
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('prefers Windows desktop client (base64 JSON orpheus:// + SMTC) when preferWinClient is true', async () => {
+    const songUrl = buildOrpheusUrl('song', '3353911366');
+    assert.ok(songUrl.startsWith('orpheus://'));
+    assert.deepEqual(
+      JSON.parse(Buffer.from(songUrl.slice('orpheus://'.length), 'base64').toString('utf8')),
+      { type: 'song', id: '3353911366', cmd: 'play' }
+    );
+    const plUrl = buildOrpheusUrl('playlist', '17665321836');
+    assert.deepEqual(
+      JSON.parse(Buffer.from(plUrl.slice('orpheus://'.length), 'base64').toString('utf8')),
+      { type: 'playlist', id: '17665321836', cmd: 'play' }
+    );
+
+    const opened = [];
+    const smtcCalls = [];
+    const cliCalls = [];
+    let smtcState = { found: true, playing: true, paused: false, app: 'cloudmusic.exe', title: '峨眉', artist: '刘森' };
+
+    const api = createNcmPanelApi({
+      preferWinClient: true,
+      openExternal: async (u) => { opened.push(u); return true; },
+      pollWinMedia: async () => smtcState,
+      controlWinMedia: async (cmd) => { smtcCalls.push(cmd); return { ok: true, cmd, msg: `ok:${cmd}` }; },
+      execCli: async (args) => {
+        cliCalls.push(args.join(' '));
+        const key = args.slice(0, 2).join(' ');
+        if (key === 'login --check') return { code: 0, stdout: JSON.stringify({ success: true }), stderr: '' };
+        if (key === 'search song') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              code: 200,
+              data: [{ originalId: 999, id: 'dddddddddddddddddddddddddddddddd', name: '夜曲', artists: [{ name: '周杰伦' }] }],
+            }),
+            stderr: '',
+          };
+        }
+        if (key === 'song like') return { code: 0, stdout: JSON.stringify({ code: 200, data: true }), stderr: '' };
+        if (key === 'user favorite') return { code: 0, stdout: JSON.stringify({ code: 200, data: { originalId: 301, id: 'cccccccccccccccccccccccccccccccc', name: '我喜欢的音乐', specialType: 5 } }), stderr: '' };
+        return { code: 0, stdout: JSON.stringify({ code: 200, data: [] }), stderr: '' };
+      },
+    });
+
+    // Play song & playlist via orpheus:// without touching ncm-cli play
+    const pt = await api.playTrack({ name: '峨眉', artist: '刘森', originalId: '3353911366', encryptedId: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' });
+    assert.equal(pt.ok, true);
+    assert.equal(pt.backend, 'win-client');
+    assert.equal(opened[0], songUrl);
+
+    // Status reads SMTC and enriches encryptedId/originalId from lastLaunchedTrack
+    const st = await api.status();
+    assert.equal(st.ok, true);
+    assert.equal(st.backend, 'win-client');
+    assert.equal(st.playing, true);
+    assert.equal(st.track.title, '峨眉');
+    assert.equal(st.track.encryptedId, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee');
+
+    const pp = await api.playPlaylist({ name: '雷达', originalId: '17665321836', encryptedId: 'ffffffffffffffffffffffffffffffff' });
+    assert.equal(pp.ok, true);
+    assert.equal(opened[1], plUrl);
+    assert.equal(cliCalls.some((c) => c.startsWith('play ')), false);
+
+    // Transport controls route to SMTC; volume/seek return honest unsupported
+    assert.equal((await api.control('next')).ok, true);
+    assert.equal((await api.control('pause')).ok, true);
+    assert.deepEqual(smtcCalls, ['next', 'pause']);
+    assert.equal((await api.control('volume', 50)).unsupported, true);
+    assert.equal((await api.control('seek', 30)).unsupported, true);
+
+    // Liking an SMTC-only track resolves encryptedId via search and calls song like
+    const lr = await api.likeTrack({ title: '夜曲', artist: '周杰伦' }, false);
+    assert.equal(lr.ok, true);
+    assert.ok(cliCalls.some((c) => c.startsWith('song like --songId dddddddddddddddddddddddddddddddd')));
   });
 });

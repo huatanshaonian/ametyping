@@ -153,6 +153,8 @@
     elTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
     elFill.style.width = dur > 0 ? `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%` : '0%';
     const volPct = Math.round(Math.max(0, Math.min(1, Number(s.volume ?? 0.35))) * 100);
+    elVol.disabled = false;
+    elVol.title = '音量';
     if (document.activeElement !== elVol) elVol.value = String(volPct);
     elVolLbl.textContent = `${volPct}%`;
   }
@@ -160,17 +162,30 @@
   function applyNcmNowPlaying() {
     const st = ncmStatus;
     const tr = st && st.track;
+    const isWinClient = Boolean(st && st.backend === 'win-client');
     elTitle.textContent = tr && tr.title ? tr.title : (st && st.loggedIn ? '网易云 · 待机中' : '网易云 · 待登录');
-    elGrp.textContent = tr && tr.artist ? tr.artist.slice(0, 14) : 'mpv 独立播放';
+    elGrp.textContent = tr && tr.artist ? tr.artist.slice(0, 14) : (st && st.loggedIn ? '网易云音乐' : '未登录');
     elDisc.classList.toggle('spin', Boolean(st && st.playing));
     elPlay.innerHTML = st && st.playing ? PAUSE_SVG : PLAY_SVG;
     elLoop.style.display = 'none';
     elLikeNow.style.display = '';
     const dur = Math.max(0, Number(st && st.durationSec) || 0);
     const cur = Math.max(0, Math.min(dur || 1e9, Number(st && st.positionSec) || 0));
-    elTime.textContent = dur > 0 ? `${fmtTime(cur)} / ${fmtTime(dur)}` : '--:-- / --:--';
-    elFill.style.width = dur > 0 ? `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%` : '0%';
-    if (st && typeof st.volume === 'number' && document.activeElement !== elVol) {
+    if (dur > 0) {
+      elTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+      elFill.style.width = `${Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(2)}%`;
+    } else if (isWinClient) {
+      elTime.textContent = st.playing ? '桌面端播放中' : (tr && tr.title ? '桌面端已暂停' : '等待桌面端');
+      elFill.style.width = st.playing ? '100%' : '0%';
+    } else {
+      elTime.textContent = '--:-- / --:--';
+      elFill.style.width = '0%';
+    }
+    elVol.disabled = isWinClient;
+    elVol.title = isWinClient ? '网易云桌面端请在客户端内调节音量' : '音量';
+    if (isWinClient) {
+      elVolLbl.textContent = '桌面端';
+    } else if (st && typeof st.volume === 'number' && document.activeElement !== elVol) {
       elVol.value = String(Math.round(st.volume));
       elVolLbl.textContent = `${Math.round(st.volume)}%`;
     }
@@ -297,9 +312,11 @@
       return;
     }
     const curOrig = ncmStatus && ncmStatus.track ? String(ncmStatus.track.originalId || '') : '';
+    const curTitle = ncmStatus && ncmStatus.track ? String(ncmStatus.track.title || '').trim().toLowerCase() : '';
     ncmTracks.forEach((t, i) => {
       const row = document.createElement('div');
-      const isCur = curOrig && String(t.originalId || t.id || '') === curOrig;
+      const isCur = (curOrig && String(t.originalId || t.id || '') === curOrig)
+        || (!curOrig && curTitle && String(t.name || t.title || '').trim().toLowerCase() === curTitle);
       row.className = 'tr' + (isCur ? ' active' : '');
       const idx = document.createElement('span');
       idx.className = 'tr-idx';
@@ -447,20 +464,25 @@
     const cmd = ncmStatus && ncmStatus.playing ? 'pause' : 'resume';
     const r = await ncmInvoke({ op: 'control', cmd });
     if (!r.ok && r.msg) showToast(r.msg);
-    setTimeout(() => refreshNcmStatus(false), 400);
+    setTimeout(() => refreshNcmStatus(false), 500);
+    setTimeout(() => refreshNcmStatus(false), 1500);
   });
   elPrev.addEventListener('click', async () => {
     if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('prev');
-    await ncmInvoke({ op: 'control', cmd: 'prev' });
-    setTimeout(() => refreshNcmStatus(false), 450);
+    const r = await ncmInvoke({ op: 'control', cmd: 'prev' });
+    if (!r.ok && r.msg) showToast(r.msg);
+    setTimeout(() => refreshNcmStatus(false), 600);
+    setTimeout(() => refreshNcmStatus(false), 1600);
   });
   elNext.addEventListener('click', async () => {
     if (mode === 'local') return window.bgmApi && window.bgmApi.cmd('next');
-    await ncmInvoke({ op: 'control', cmd: 'next' });
-    setTimeout(() => refreshNcmStatus(false), 450);
+    const r = await ncmInvoke({ op: 'control', cmd: 'next' });
+    if (!r.ok && r.msg) showToast(r.msg);
+    setTimeout(() => refreshNcmStatus(false), 600);
+    setTimeout(() => refreshNcmStatus(false), 1600);
   });
   elLikeNow.addEventListener('click', async () => {
-    const curTr = (ncmStatus && ncmStatus.track && ncmStatus.track.encryptedId)
+    const curTr = (ncmStatus && ncmStatus.track && (ncmStatus.track.encryptedId || ncmStatus.track.title))
       ? ncmStatus.track
       : ncmLastTrack;
     const r = await ncmInvoke({ op: 'likeTrack', track: curTr });

@@ -10,7 +10,7 @@ const { createFederation } = require('./mesh/federation');
 const { repairProject } = require('./mesh-repair');
 const { createRoleStore } = require('./mesh-roles');
 const { createModelRouter } = require('./mesh-model-router');
-const { createModelCatalog } = require('./mesh-model-catalog');
+const { createModelCatalog, classifyNewModels } = require('./mesh-model-catalog');
 const { createMeshTimers } = require('./mesh-timers');
 const { idGen, isSubPath, formatEnvelope } = require('./mesh/helpers');
 const { createMeshStores } = require('./mesh/stores');
@@ -202,7 +202,11 @@ function createMesh({
 
   // Pools follow new releases of the series they use; unseen series are asked about (mesh-model-catalog.js).
   ctx.modelCatalog = createModelCatalog({ dataDir, getModelRouter: () => ctx.modelRouter, getMagpie, getWatchdog: () => ctx.watchdog,
-    notify: typeof notify === 'function' ? (msg) => notify(msg) : null, log: console.log });
+    notify: typeof notify === 'function' ? (msg) => notify(msg) : null, log: console.log,
+    classify: (items, pools) => { // null (ask without a suggestion) when Magpie is not configured
+      const mp = typeof getMagpie === 'function' ? getMagpie() : null;
+      return mp && typeof mp.run === 'function' ? classifyNewModels(items, pools, (o) => mp.run(o)) : null;
+    } });
   const catalogTick = () => { try { ctx.modelCatalog.reconcile(); } catch (e) { console.error('模型池自动升级失败：' + e.message); } };
   const catalogTimer = setInterval(catalogTick, 30 * 60e3);
   if (catalogTimer.unref) catalogTimer.unref();
