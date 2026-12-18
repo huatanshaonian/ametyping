@@ -466,6 +466,7 @@
           if (props) props.flipCoin(r.yes);
           applyAudio('coin');
         } else if (act.type === 'sound-test') applyAudio(act.event || 'cheers', { syncVoice: true, now });
+        else if (act.type === 'bubble' && act.text) sm.showBubble(act.text, now, act.ms || 4500);
       });
     }
   }

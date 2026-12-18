@@ -481,6 +481,11 @@ function createWindow() {
   applyClickThrough();
 }
 
+function pushPetBubble(text, ms = 12000) {
+  if (!win || win.isDestroyed() || !text) return;
+  try { win.webContents.send('pet-action', { type: 'bubble', text, ms }); } catch {}
+}
+
 let packSyncing = false;
 async function triggerPackSync(packId = 'femme-soule', { force = false, notify = false } = {}) {
   if (packSyncing) return { ok: false, msg: '素材包正在同步中' };
@@ -489,6 +494,7 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
   if (tray) buildMenu();
   const baseTip = 'Windose 桌宠 · Femme Soule（左键单击唤到最前）';
   if (tray) tray.setToolTip(`Windose 桌宠 · 正在从 NAS 同步 ${pid} 素材包…`);
+  pushPetBubble('📦 正在连接 NAS 检查素材包…', 15000);
   let res;
   try {
     res = await syncPackFromNas(pid, {
@@ -496,9 +502,13 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
       dashboardUrl: settings.dashboardUrl || '',
       force,
       onProgress: (p) => {
-        if (!tray) return;
-        const label = p.stage === 'extracting' ? '正在解压素材包…' : `正在从 NAS 拉取素材包… ${p.pct || 0}%`;
-        tray.setToolTip(`Windose 桌宠 · ${label}`);
+        const mbDone = p.received ? (p.received / 1048576).toFixed(1) : '0.0';
+        const mbTot = p.total ? (p.total / 1048576).toFixed(1) : '';
+        const label = p.stage === 'extracting'
+          ? '📦 下载完成，正在解压素材包…'
+          : `📦 正在从 NAS 下载素材包… ${p.pct || 0}%${mbTot ? `（${mbDone}/${mbTot} MB）` : ''}`;
+        pushPetBubble(label, 25000);
+        if (tray) tray.setToolTip(`Windose 桌宠 · ${label}`);
       },
     });
   } catch (e) {
@@ -515,6 +525,11 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
       const absIcon = packLoader.resolvePackFile(packLoader.defaultPacksDir(), pid, activeManifest.trayIcon || activeManifest.mascotIcon);
       if (absIcon && fs.existsSync(absIcon)) tray.setImage(nativeImage.createFromPath(absIcon));
     }
+    pushPetBubble('✨ 素材包同步完成，已载入最新梵熏儿♪', 5000);
+  } else if (res && res.ok && !res.updated) {
+    pushPetBubble('✨ 本地素材包已是最新版本♪', 4000);
+  } else if (res && !res.skipped) {
+    pushPetBubble(`⚠️ ${res.msg || '素材包拉取失败'}`, 6000);
   }
   if (notify) {
     dialog.showMessageBox({
@@ -766,6 +781,11 @@ function buildMenuTemplate() {
     {
       label: '调试信息', type: 'checkbox', checked: !!settings.debug,
       click: (m) => { settings.debug = m.checked; save(); if (win) win.webContents.send('config', cfg()); },
+    },
+    {
+      label: packSyncing ? '📦 正在从 NAS 同步素材包…' : '📦 从 NAS 拉取 / 更新素材包',
+      enabled: !packSyncing,
+      click: () => triggerPackSync(settings.packId === 'builtin' ? 'femme-soule' : settings.packId, { force: false, notify: true }),
     },
     { label: updating ? '正在更新…' : '检查更新（拉取最新代码并重启）', enabled: !app.isPackaged && !updating, click: runUpdate },
     { label: '退出', click: () => app.quit() },
