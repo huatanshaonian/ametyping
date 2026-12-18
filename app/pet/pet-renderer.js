@@ -571,6 +571,8 @@
       const cf = props.confuseFrameAt(confuseProg, confuseDir);
       window.PetBarDecor.drawConfuseWave(ctx, w, h, cf, confuseProg, confuseDir, revealSpec ? revealSpec.radius : 0);
     }
+    // 1.5 Wall painting frame behind Femme (in 16:9 above gramophone; in 1:1 tucked behind her left shoulder)
+    if (props && props.drawWall) props.drawWall(ctx, w, h, bm, tSec, propHover, { bgmPlaying: (bgm ? bgm.isPlaying() : false) || smtcPlaying, albumFrame: cfg.albumFrame !== false, mediaArt, barMode, reveal: revealSpec });
     // 2. Spirits on the far half of their orbit
     fx.drawBack(ctx, w, h, visual, tSec);
     // 3. Femme behind the counter (0.665 leaves safe headroom above horns for the gothic dialogue ribbon)

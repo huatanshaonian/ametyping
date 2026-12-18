@@ -568,8 +568,36 @@
       ctx.restore();
     }
 
+    function drawWall(ctx, w, h, m, tSec, hover, opts = {}) {
+      rects.album_frame = null;
+      const dMod = decor();
+      if (!m.enabled || opts.albumFrame === false || !dMod || !dMod.drawAlbumFrame) return;
+      const isFullWide = m.wide && opts.barMode === 'full';
+      const reveal = opts.reveal || null;
+      const cx = w / 2;
+      const afSpec = stage().props && stage().props.album_frame;
+      const adSpec = stage().props && stage().props.album_default;
+      const ma = opts.mediaArt || null;
+      const artImg = (ma && ma.coverUrl ? extImg(ma.coverUrl) : null) || (adSpec && img(adSpec.file));
+      const frameSize = isFullWide ? h * 0.285 : h * 0.28;
+      const frameCx = isFullWide ? (cx - h * 0.595) : (cx - h * 0.22);
+      const frameTopY = isFullWide ? Math.max(14, m.backY - h * 0.575) : Math.max(24, m.backY - h * 0.50);
+      ctx.save();
+      if (isFullWide && reveal && Number.isFinite(reveal.radius)) {
+        if (reveal.radius <= 2) { ctx.restore(); return; }
+        ctx.beginPath(); ctx.arc(reveal.cx, reveal.cy, Math.max(0, reveal.radius), 0, Math.PI * 2); ctx.clip();
+      }
+      const r = dMod.drawAlbumFrame(ctx, afSpec && img(afSpec.file), artImg, afSpec && afSpec.inner, frameCx, frameTopY, frameSize, tSec, { hover: hover === 'album_frame', playing: !!opts.bgmPlaying });
+      ctx.restore();
+      if (r) {
+        const maxRight = isFullWide ? (r.x + r.w) : Math.min(r.x + r.w, cx - h * 0.13);
+        rects.album_frame = { x: r.x, y: r.y, w: Math.max(24, maxRight - r.x), h: r.h };
+      }
+    }
+
     function draw(ctx, w, h, m, visual, tSec, hover, opts = {}) {
-      rects = {};
+      const savedFrameRect = rects.album_frame || null;
+      rects = savedFrameRect ? { album_frame: savedFrameRect } : {};
       const tNow = performance.now();
       const muted = !!opts.muted;
       const bgmPlaying = !!opts.bgmPlaying;
@@ -649,21 +677,6 @@
         }
 
         // ---- Center core props (fixed center-relative offsets -> zero jump between 16:9 & 1:1!) ----
-        if (opts.albumFrame !== false && dMod && dMod.drawAlbumFrame) {
-          const afSpec = stage().props && stage().props.album_frame;
-          const adSpec = stage().props && stage().props.album_default;
-          const afImg = afSpec && img(afSpec.file);
-          const defArt = adSpec && img(adSpec.file);
-          const ma = opts.mediaArt || null;
-          const liveArt = ma && ma.coverUrl ? extImg(ma.coverUrl) : null;
-          const frameSize = isFullWide ? h * 0.285 : h * 0.245;
-          const frameCx = isFullWide ? (cx - h * 0.595) : (cx - h * 0.355);
-          const frameTopY = isFullWide ? Math.max(14, m.backY - h * 0.575) : 14;
-          rects.album_frame = dMod.drawAlbumFrame(ctx, afImg, liveArt || defArt, afSpec && afSpec.inner, frameCx, frameTopY, frameSize, tSec, {
-            hover: hover === 'album_frame',
-            playing: bgmPlaying,
-          });
-        }
         if (dMod) {
           if (dMod.drawVoiceSpirit) {
             rects.voice = dMod.drawVoiceSpirit(ctx, item, cx - h * 0.365, m.backY - h * 0.24, h * 0.138, tSec, hover === 'voice', opts.voicePhase || 'idle', opts.voiceMode || 'single');
@@ -741,7 +754,7 @@
         const i = spellFanRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         return i >= 0 ? `spell:${spellFanRects[i].id}` : 'spell-outside';
       }
-      const order = ['grip', 'album_frame', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone'];
+      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone', 'album_frame'];
       for (const k of order) {
         const r = rects[k];
         if (r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return k;
@@ -783,7 +796,7 @@
 
     return {
       configure, setBottle, setActiveKey, getActiveKey: () => activeKey, drinkName, keyName,
-      draw, hit, ringBell, resetBell, flipCoin, resetCoin, extinguishCandle, confuseFrameAt,
+      draw, drawWall, hit, ringBell, resetBell, flipCoin, resetCoin, extinguishCandle, confuseFrameAt,
       drawRandomTarot, castSpell, openSpellFan, closeSpellFan, isSpellFanOpen: () => spellFanOpen,
       openMenu, closeMenu, isMenuOpen: () => menuOpen,
       openKeyShelf, closeKeyShelf, isKeyShelfOpen: () => keyShelfOpen,
