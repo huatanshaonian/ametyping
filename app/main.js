@@ -323,8 +323,8 @@ let systemContext = null;
 const isWin = process.platform === 'win32';
 const openOrpheusExternal = (url) => shell.openExternal(url);
 const scheduleMediaRefresh = () => {
-  if (!systemContext) return;
-  setTimeout(() => { try { systemContext.pollOnce(); } catch {} }, 1400);
+  if (systemContext) setTimeout(() => { try { systemContext.pollOnce(); } catch {} }, 1400);
+  if (isWin) setTimeout(() => { try { ncmPanelApi.status({ fast: false }); } catch {} }, 1600);
 };
 const ncmBridge = createNcmBridge({
   preferWinClient: isWin,
@@ -965,6 +965,7 @@ app.whenReady().then(() => {
     dwellMs: 20000,
   });
   systemContext.start();
+  if (isWin) setTimeout(() => { ncmPanelApi.status({ fast: false }).catch(() => {}); }, 1800);
 
   // Replace uiohook-napi keydown trigger with native Electron powerMonitor idle polling (every 2s)
   let lastBgNcmSig = '';

@@ -277,9 +277,17 @@ function createNcmPanelApi({
           coverUrl: String(hit.coverUrl || ''),
           liked: Boolean(hit.liked),
         } : null);
-        if (hit && onStatusUpdate && lastWinMedia && lastWinMedia.found) {
-          try { onStatusUpdate(buildWinStatus(lastWinMedia)); } catch {}
+        if (hit && hit.coverUrl) {
+          let dirty = false;
+          const patchCover = (list) => {
+            if (!Array.isArray(list)) return;
+            for (const t of list) if (t && !t.coverUrl && String(t.name || t.title || '').trim().toLowerCase() === cleanTitle.toLowerCase()) { t.coverUrl = String(hit.coverUrl); dirty = true; }
+          };
+          if (cache.daily) patchCover(cache.daily.tracks);
+          for (const k of Object.keys(cache.plTracks || {})) patchCover(cache.plTracks[k] && cache.plTracks[k].tracks);
+          if (dirty) saveCache();
         }
+        if (hit && onStatusUpdate && lastWinMedia && lastWinMedia.found) try { onStatusUpdate(buildWinStatus(lastWinMedia)); } catch {}
       } else {
         metaLookupCache.set(key, null);
       }
@@ -344,7 +352,9 @@ function createNcmPanelApi({
       if (fast) {
         const bg = typeof getCachedMedia === 'function' ? getCachedMedia() : null;
         if (bg && /cloudmusic|netease/i.test(String(bg.app || '')) && bg.title) {
-          const stFast = buildWinStatus({ found: true, playing: Boolean(bg.playing), paused: !bg.playing, app: bg.app, title: bg.title, artist: bg.artist || '' });
+          const wm = { found: true, playing: Boolean(bg.playing), paused: !bg.playing, app: bg.app, title: bg.title, artist: bg.artist || '' };
+          lastWinMedia = wm;
+          const stFast = buildWinStatus(wm);
           if (typeof onStatusUpdate === 'function') { try { onStatusUpdate(stFast); } catch {} }
           return stFast;
         }
@@ -487,9 +497,14 @@ function createNcmPanelApi({
             name: track.name || track.title || '',
             title: track.title || track.name || '',
             artist: track.artist || track.artists || '',
+            coverUrl: String(track.coverUrl || ''),
             encryptedId: encId,
             originalId: origId,
           };
+          lastWinMedia = { found: true, playing: true, paused: false, app: 'cloudmusic.exe', title: lastLaunchedTrack.title, artist: lastLaunchedTrack.artist };
+          if (typeof onStatusUpdate === 'function') {
+            try { onStatusUpdate(buildWinStatus(lastWinMedia)); } catch {}
+          }
           if (typeof onPlaybackAction === 'function') onPlaybackAction();
           return { ok: true, track, backend: 'win-client', url, msg: `正在网易云桌面端播放：${track.name || track.title || '歌曲'} ♪` };
         } catch (err) {
