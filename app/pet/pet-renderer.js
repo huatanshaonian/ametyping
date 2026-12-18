@@ -133,12 +133,12 @@
   // Play audio event and, when syncVoice is requested, sync the bubble to the exact official
   // Chinese translation of the voice line being spoken.
   const FAST_COOLDOWN = { click: 100, coin: 220, bell: 300 };
-  function applyAudio(ev, { syncVoice = false, now = Date.now(), cooldownMs } = {}) {
+  function applyAudio(ev, { syncVoice = false, now = Date.now(), cooldownMs, voicePolicy = 'interrupt' } = {}) {
     if (!ev) return null;
     const tier = window.PetStateMachine.drunkTierOf(sm.state.drunk);
     const yamiMode = sm.isYamiActive(now, fakeHour);
     const cd = typeof cooldownMs === 'number' ? cooldownMs : (FAST_COOLDOWN[ev] ?? 900);
-    const res = audio.playEvent(ev, { cooldownMs: cd, drunkTier: tier, yamiMode });
+    const res = audio.playEvent(ev, { cooldownMs: cd, drunkTier: tier, yamiMode, voicePolicy });
     if (res && res.kind === 'voice' && bgm) {
       bgm.duck(Math.max(1600, res.durationMs || 2400));
     }
@@ -504,7 +504,7 @@
 
     const tickRes = sm.tick(nowWall, fakeHour);
     if (tickRes.autonomousAction === 'coin') { const cr = sm.triggerCoinToss(nowWall, { overlay: false, silentBubble: true }); if (props) props.flipCoin(cr.yes); applyAudio('coin'); }
-    if (tickRes.audioEvent) applyAudio(tickRes.audioEvent, { syncVoice: false, now: nowWall });
+    if (tickRes.audioEvent) applyAudio(tickRes.audioEvent, { syncVoice: false, now: nowWall, voicePolicy: 'skipIfBusy' });
     const visual = sm.resolveVisual(nowWall, fakeHour);
 
     const { w, h, cssW, cssH, dpr, scale } = syncCanvasSize();

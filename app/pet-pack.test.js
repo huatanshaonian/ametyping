@@ -740,6 +740,10 @@ test('audio-engine enforces single-channel voice mutex across native Ogg voices 
   const sandbox = {
     window: {},
     Audio: FakeAudio,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
     fetch: async () => ({
       ok: true,
       headers: { get: () => '2.0' },
@@ -767,31 +771,37 @@ test('audio-engine enforces single-channel voice mutex across native Ogg voices 
   });
   engine.setTtsEndpoint('http://127.0.0.1:9880/tts');
 
-  // 1) SE + Voice1 can play together, then Voice2 stops Voice1 WITHOUT pausing SE!
+  // 1) SE + Voice1 can play together, skipIfBusy yields while Voice1 is speaking,
+  //    then interrupt triggers soft fade-out on Voice1 + short breath gap before Voice2 starts (without killing SE!)
   engine.playEvent('bell', { cooldownMs: 0 });
   engine.playEvent('chat', { cooldownMs: 0 });
   const seAudio = instances[0];
   const v1Audio = instances[1];
   assert.equal(seAudio.paused, false);
   assert.equal(v1Audio.paused, false);
+  assert.equal(engine.playEvent('cheers', { cooldownMs: 0, voicePolicy: 'skipIfBusy' }), null);
 
-  engine.playEvent('cheers', { cooldownMs: 0 });
-  const v2Audio = instances[2];
-  assert.equal(v1Audio.paused, true, 'voice #1 must be paused when voice #2 starts');
+  engine.playEvent('cheers', { cooldownMs: 0, fadeMs: 48, breathMs: 30 });
   assert.equal(seAudio.paused, false, 'short SE must NOT be killed by voice mutex');
+  // Wait for breath gap + soft fade-out to complete
+  await new Promise((r) => setTimeout(r, 110));
+  const v2Audio = instances[2];
+  assert.ok(v2Audio, 'voice #2 should start after natural breath gap');
+  assert.equal(v1Audio.paused, true, 'voice #1 must smoothly fade out and pause');
+  assert.ok(v1Audio.volume <= 0.01, 'voice #1 volume should ramp down to 0');
   assert.equal(v2Audio.paused, false);
 
-  // 2) Starting TTS speak() immediately stops active native voice #2
+  // 2) Starting TTS speak() softly fades out active native voice #2
   const speakP = engine.speak({ text: '嘻嘻，Darling〜', lang: 'zh', mode: 'assistant' });
-  await new Promise((r) => setImmediate(r));
-  await new Promise((r) => setImmediate(r));
-  assert.equal(v2Audio.paused, true, 'native voice #2 must be paused when TTS starts');
+  await new Promise((r) => setTimeout(r, 170));
+  assert.equal(v2Audio.paused, true, 'native voice #2 must fade out when TTS starts');
   const tts1 = instances[3];
   assert.ok(tts1 && tts1.src.startsWith('blob:tts-'));
   assert.equal(tts1.paused, false);
 
-  // 3) Starting another voice while TTS is playing immediately aborts TTS
-  engine.playEvent('chat', { cooldownMs: 0 });
-  assert.equal(tts1.paused, true, 'active TTS must be aborted when a new voice triggers');
+  // 3) Starting another voice while TTS is playing smoothly aborts TTS
+  engine.playEvent('chat', { cooldownMs: 0, fadeMs: 48, breathMs: 25 });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(tts1.paused, true, 'active TTS must fade out and pause when a new voice triggers');
   await speakP;
 });

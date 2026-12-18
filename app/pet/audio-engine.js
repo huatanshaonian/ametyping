@@ -19,7 +19,9 @@
     let audioCtx = null;
     let preloadGen = 0;
     let speakGen = 0;
+    let voiceGen = 0;
     const activeAbort = new Set(); // resolvers for interrupted speak() clips
+    const pendingTimers = new Set(); // short breath-gap timers before new voice starts
     const ttsCache = new Map(); // key -> { url, durationMs } (bounded LRU)
     const TTS_CACHE_MAX = 48;
 
@@ -123,31 +125,72 @@
       return volume;
     }
 
-    function stopNativeVoicesOnly() {
-      for (const a of [...activeVoices]) {
-        if (a && a.__isTts) continue;
-        try { a.pause(); a.src = ''; } catch {}
-        activeVoices.delete(a);
-        active.delete(a);
+    function clearPendingVoiceTimers() {
+      for (const tid of [...pendingTimers]) {
+        clearTimeout(tid);
       }
+      pendingTimers.clear();
     }
 
-    function stopVoices({ bumpSpeakGen = true } = {}) {
+    function fadeOutAudio(el, fadeMs = 120) {
+      if (!el) return;
+      activeVoices.delete(el);
+      if (el.__fadeTimer) {
+        clearInterval(el.__fadeTimer);
+        el.__fadeTimer = null;
+      }
+      const startVol = Number.isFinite(el.volume) ? el.volume : volume;
+      if (fadeMs <= 0 || startVol <= 0.01) {
+        active.delete(el);
+        try { el.pause(); el.src = ''; } catch {}
+        return;
+      }
+      const t0 = Date.now();
+      el.__fadeTimer = setInterval(() => {
+        const p = Math.min(1, (Date.now() - t0) / fadeMs);
+        const ratio = 1 - p;
+        try { el.volume = Math.max(0, startVol * ratio * ratio); } catch {}
+        if (p >= 1) {
+          clearInterval(el.__fadeTimer);
+          el.__fadeTimer = null;
+          active.delete(el);
+          try { el.pause(); el.src = ''; } catch {}
+        }
+      }, 16);
+      if (el.__fadeTimer && el.__fadeTimer.unref) el.__fadeTimer.unref();
+    }
+
+    function stopNativeVoicesOnly(fadeMs = 120) {
+      let stoppedAny = false;
+      for (const a of [...activeVoices]) {
+        if (a && a.__isTts) continue;
+        stoppedAny = true;
+        fadeOutAudio(a, fadeMs);
+      }
+      return stoppedAny;
+    }
+
+    function stopVoices({ bumpSpeakGen = true, fadeMs = 120 } = {}) {
+      let stoppedAny = false;
+      voiceGen += 1;
+      clearPendingVoiceTimers();
       if (bumpSpeakGen) speakGen += 1;
       for (const fn of [...activeAbort]) {
-        try { fn(); } catch {}
+        stoppedAny = true;
+        try { fn(fadeMs); } catch {}
       }
       activeAbort.clear();
       for (const a of [...activeVoices]) {
-        try { a.pause(); a.src = ''; } catch {}
-        activeVoices.delete(a);
-        active.delete(a);
+        stoppedAny = true;
+        fadeOutAudio(a, fadeMs);
       }
+      return stoppedAny;
     }
 
     function stopAll() {
-      stopVoices({ bumpSpeakGen: true });
-      for (const a of active) {
+      stopVoices({ bumpSpeakGen: true, fadeMs: 0 });
+      for (const a of [...active]) {
+        if (a && a.__fadeTimer) { clearInterval(a.__fadeTimer); a.__fadeTimer = null; }
         try { a.pause(); a.src = ''; } catch {}
       }
       active.clear();
@@ -194,11 +237,14 @@
       }
     }
 
-    function playById(audioId, eventName = '') {
+    function playById(audioId, eventName = '', { voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70 } = {}) {
       if (muted || !manifest || !manifest.audio || !packId) return null;
       const entry = manifest.audio[audioId];
       if (!entry || !entry.file) return null;
       if (!sfxAllowedFor(eventName || entry.category || '', entry.kind)) return null;
+      if (entry.kind === 'voice' && voicePolicy === 'skipIfBusy' && activeVoices.size > 0) {
+        return null;
+      }
 
       const trimMs = (typeof entry.trimStartMs === 'number' && entry.trimStartMs > 0) ? entry.trimStartMs : 0;
       const offsetSec = trimMs / 1000;
@@ -225,34 +271,52 @@
       }
 
       try {
+        let hadActiveVoice = false;
+        let myVoiceGen = voiceGen;
         if (entry.kind === 'voice') {
-          // Single-channel voice mutex: never let two voice lines overlap
-          stopVoices({ bumpSpeakGen: true });
+          // Single-channel voice mutex with soft fade-out + natural breath gap
+          hadActiveVoice = stopVoices({ bumpSpeakGen: true, fadeMs });
+          myVoiceGen = voiceGen;
         }
-        const el = new Audio(`pet-pack://${packId}/${entry.file}`);
-        el.volume = entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85);
-        active.add(el);
-        if (entry.kind === 'voice') activeVoices.add(el);
-        const cleanup = () => {
-          active.delete(el);
-          activeVoices.delete(el);
-        };
-        el.addEventListener('ended', cleanup, { once: true });
-        el.addEventListener('error', cleanup, { once: true });
-        if (offsetSec > 0) {
-          let sought = false;
-          const applySeek = () => {
-            if (sought) return;
-            sought = true;
-            try { el.currentTime = offsetSec; } catch {}
+        const launch = () => {
+          if (entry.kind === 'voice' && myVoiceGen !== voiceGen) return;
+          if (muted) return;
+          const el = new Audio(`pet-pack://${packId}/${entry.file}`);
+          el.volume = entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85);
+          active.add(el);
+          if (entry.kind === 'voice') activeVoices.add(el);
+          const cleanup = () => {
+            if (el.__fadeTimer) { clearInterval(el.__fadeTimer); el.__fadeTimer = null; }
+            active.delete(el);
+            activeVoices.delete(el);
           };
-          applySeek();
-          if (typeof el.addEventListener === 'function') {
-            el.addEventListener('loadedmetadata', applySeek, { once: true });
+          el.addEventListener('ended', cleanup, { once: true });
+          el.addEventListener('error', cleanup, { once: true });
+          if (offsetSec > 0) {
+            let sought = false;
+            const applySeek = () => {
+              if (sought) return;
+              sought = true;
+              try { el.currentTime = offsetSec; } catch {}
+            };
+            applySeek();
+            if (typeof el.addEventListener === 'function') {
+              el.addEventListener('loadedmetadata', applySeek, { once: true });
+            }
           }
+          const p = el.play();
+          if (p && typeof p.catch === 'function') p.catch(cleanup);
+        };
+        if (entry.kind === 'voice' && hadActiveVoice && breathMs > 0) {
+          const tid = setTimeout(() => {
+            pendingTimers.delete(tid);
+            launch();
+          }, breathMs);
+          if (tid && tid.unref) tid.unref();
+          pendingTimers.add(tid);
+        } else {
+          launch();
         }
-        const p = el.play();
-        if (p && typeof p.catch === 'function') p.catch(cleanup);
         return result;
       } catch {
         return null;
@@ -267,7 +331,7 @@
       return phase <= 10;
     }
 
-    function playEvent(eventName, { cooldownMs = 900, preferVoice = true, drunkTier = '', yamiMode = false } = {}) {
+    function playEvent(eventName, { cooldownMs = 900, preferVoice = true, drunkTier = '', yamiMode = false, voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70 } = {}) {
       if (muted || !eventName || !manifest || !manifest.audioBindings) return null;
       if (!seEnabled && !barSfxEnabled && !voiceEnabled) return null;
       const now = Date.now();
@@ -299,7 +363,7 @@
       }
       const chosen = pool[Math.floor(Math.random() * pool.length)];
       lastPlayed.set(eventName, now);
-      return playById(chosen, eventName);
+      return playById(chosen, eventName, { voicePolicy, fadeMs, breathMs });
     }
 
     /**
@@ -453,8 +517,8 @@
           activeAbort.delete(abortFn);
           resolve(ok);
         };
-        const abortFn = () => {
-          try { el.pause(); el.src = ''; } catch {}
+        const abortFn = (fadeMs = 120) => {
+          fadeOutAudio(el, fadeMs);
           done(false);
         };
         activeAbort.add(abortFn);
@@ -495,7 +559,7 @@
       if (!text) return false;
 
       const myGen = ++speakGen;
-      stopVoices({ bumpSpeakGen: false });
+      stopVoices({ bumpSpeakGen: false, fadeMs: 120 });
       const emotion = req.emotion || 'chat';
       const mode = req.mode === 'assistant' ? 'assistant' : 'daily';
       const lang = req.lang || (mode === 'assistant' ? 'zh' : 'ja');
