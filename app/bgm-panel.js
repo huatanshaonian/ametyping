@@ -161,7 +161,7 @@
     const st = ncmStatus;
     const tr = st && st.track;
     elTitle.textContent = tr && tr.title ? tr.title : (st && st.loggedIn ? '网易云 · 待机中' : '网易云 · 待登录');
-    elGrp.textContent = tr && tr.artist ? tr.artist.slice(0, 14) : 'mpv 独立播放';
+    elGrp.textContent = tr && tr.artist ? tr.artist.slice(0, 14) : (st && st.loggedIn ? '网易云音乐' : '未登录');
     elDisc.classList.toggle('spin', Boolean(st && st.playing));
     elPlay.innerHTML = st && st.playing ? PAUSE_SVG : PLAY_SVG;
     elLoop.style.display = 'none';

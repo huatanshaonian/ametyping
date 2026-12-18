@@ -18,22 +18,33 @@ const MAX_CACHED_PL_TRACKS = 32;
 function defaultExec(args, timeoutMs = 15000) {
   return new Promise((resolve) => {
     const entry = resolveNcmCliEntry();
-    const cmd = entry ? process.execPath : (process.platform === 'win32' ? 'ncm-cli.cmd' : 'ncm-cli');
-    const argv = entry ? [entry, ...args] : args;
     const mpvDir = 'C:\\Program Files\\MPV Player';
     const curPath = process.env.PATH || process.env.Path || '';
     const mergedPath = process.platform === 'win32' && !curPath.toLowerCase().includes(mpvDir.toLowerCase())
       ? `${mpvDir};${curPath}`
       : curPath;
-    const env = { ...process.env, PATH: mergedPath, Path: mergedPath, ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1', FORCE_COLOR: '0' };
-    execFile(cmd, argv, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (err, stdout, stderr) => {
-      resolve({
-        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
-        stdout: String(stdout || ''),
-        stderr: String(stderr || ''),
-        errMsg: err ? String(err.message || '') : '',
+    const baseEnv = { ...process.env, PATH: mergedPath, Path: mergedPath, NO_COLOR: '1', FORCE_COLOR: '0' };
+    const runOne = (cmd, argv, env) => new Promise((done) => {
+      execFile(cmd, argv, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (err, stdout, stderr) => {
+        done({
+          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          errnoCode: err && err.code ? String(err.code) : '',
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          errMsg: err ? String(err.message || '') : '',
+        });
       });
     });
+    (async () => {
+      if (entry) {
+        let r = await runOne('node', [entry, ...args], baseEnv);
+        if (r.errnoCode === 'ENOENT') {
+          r = await runOne(process.execPath, [entry, ...args], { ...baseEnv, ELECTRON_RUN_AS_NODE: '1' });
+        }
+        return resolve(r);
+      }
+      resolve(await runOne(process.platform === 'win32' ? 'ncm-cli.cmd' : 'ncm-cli', args, baseEnv));
+    })();
   });
 }
 
@@ -120,7 +131,11 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
       return { ok: false, needSetup: setupErr.needSetup || 'configure', msg: setupErr.msg || SETUP_MSG };
     }
     if (parsed && parsed.success === false) {
-      return { ok: false, msg: String(parsed.message || parsed.error || parsed.msg || '命令执行失败'), parsed };
+      const rawMsg = String(parsed.message || parsed.error || parsed.msg || '命令执行失败');
+      if (/controller disconnected/i.test(rawMsg)) {
+        return { ok: false, controllerDisconnected: true, msg: 'ncm-cli 后台播放服务已断开（Windows v0.1.7 已知 3s 超时问题）', parsed };
+      }
+      return { ok: false, msg: rawMsg, parsed };
     }
     if (raw.code !== 0) {
       return { ok: false, msg: (raw.stderr || raw.stdout || raw.errMsg || '命令执行失败').trim().slice(0, 180) };
