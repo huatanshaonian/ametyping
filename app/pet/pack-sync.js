@@ -41,19 +41,17 @@ function readAgentCreds({ repoRoot = path.resolve(__dirname, '..', '..'), homeDi
   return null;
 }
 
-function resolveCandidateBases(creds, { homeDir = os.homedir() } = {}) {
+function resolveCandidateBases(creds, { homeDir = os.homedir(), dashboardUrl = '' } = {}) {
   const bases = [];
   const push = (b) => { if (b && !bases.includes(b)) bases.push(b); };
-  // Prefer LAN 2.5GbE HTTP endpoint if discovered by local agent (port 8787 on same host as LAN WS 8788)
+  // Prefer LAN 2.5GbE agent HTTP endpoint if discovered by local agent (e.g. http://192.168.114.6:8788)
   try {
     const lanFile = path.join(homeDir, '.ametyping', 'lan-endpoint.json');
     const j = JSON.parse(fs.readFileSync(lanFile, 'utf8'));
-    if (j && typeof j.url === 'string') {
-      const u = new URL(j.url);
-      if (u.hostname) push(`http://${u.hostname}:8787`);
-    }
+    if (j && typeof j.url === 'string') push(wsToHttpBase(j.url));
   } catch {}
   if (creds && creds.server) push(wsToHttpBase(creds.server));
+  if (dashboardUrl) push(wsToHttpBase(dashboardUrl));
   return bases;
 }
 

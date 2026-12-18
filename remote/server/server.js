@@ -934,6 +934,7 @@ if (AGENT_SPLIT) {
       const url = new URL(req.url, 'http://localhost');
       if (await infra.handleProbe(req, res, url, clientIp(req), json, readBody)) return;
       if (await fleet.handleAgent(req, res, url, clientIp(req))) return;
+      if (await petPackServe.handle(req, res, url, clientIp(req), json)) return;
       res.writeHead(404); res.end();
     } catch (err) {
       console.error('Agent HTTP error:', err && err.message ? err.message : err);

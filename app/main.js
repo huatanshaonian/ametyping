@@ -493,6 +493,7 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
   try {
     res = await syncPackFromNas(pid, {
       packsDir: packLoader.defaultPacksDir(),
+      dashboardUrl: settings.dashboardUrl || '',
       force,
       onProgress: (p) => {
         if (!tray) return;
