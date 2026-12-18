@@ -193,7 +193,15 @@
         it.textContent = pl.name || '未命名歌单';
         it.addEventListener('click', async () => {
           elPlPicker.classList.remove('show');
-          const r = await ncmInvoke({ op: 'addToPlaylist', playlistId: pl.encryptedId || pl.id, track });
+          const pid = pl.encryptedId || pl.id;
+          const r = await ncmInvoke({ op: 'addToPlaylist', playlistId: pid, track });
+          if (r.ok) {
+            if (Array.isArray(r.playlists)) ncmMyPlaylists = r.playlists;
+            if (ncmOpenPlaylist && (ncmOpenPlaylist.encryptedId || ncmOpenPlaylist.id) === pid && Array.isArray(r.tracks)) {
+              ncmTracks = r.tracks;
+              renderNcmList();
+            }
+          }
           showToast(r.msg || (r.ok ? '已加入歌单' : '加入失败'));
         });
         elPlPickerList.appendChild(it);
@@ -317,6 +325,11 @@
           t.liked = Boolean(r.liked);
           btnHeart.style.color = t.liked ? '#F07398' : '';
           btnHeart.title = t.liked ? '取消红心' : '红心收藏';
+          if (Array.isArray(r.playlists)) ncmMyPlaylists = r.playlists;
+          if (ncmOpenPlaylist && r.favoritePlaylistId && (ncmOpenPlaylist.encryptedId || ncmOpenPlaylist.id) === r.favoritePlaylistId && Array.isArray(r.favoriteTracks)) {
+            ncmTracks = r.favoriteTracks;
+            renderNcmList();
+          }
         }
         showToast(r.msg || (r.ok ? '已更新红心 ♥' : '收藏失败'));
       });

@@ -13,10 +13,7 @@ const {
   resolveNcmCliEntry,
 } = require('./ncm-bridge');
 
-const TTL_DAILY_DAY = true;
-const TTL_PLAYLISTS_MS = 30 * 60 * 1000;
-const TTL_TRACKS_MS = 15 * 60 * 1000;
-const MAX_CACHED_PL_TRACKS = 24;
+const MAX_CACHED_PL_TRACKS = 32;
 
 function defaultExec(args, timeoutMs = 15000) {
   return new Promise((resolve) => {
@@ -176,7 +173,7 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
 
   async function daily({ force = false } = {}) {
     const today = localDateKey(now());
-    if (!force && TTL_DAILY_DAY && cache.daily && cache.daily.date === today && Array.isArray(cache.daily.tracks)) {
+    if (!force && cache.daily && cache.daily.date === today && Array.isArray(cache.daily.tracks)) {
       return { ok: true, cached: true, tracks: cache.daily.tracks };
     }
     const r = await run(['recommend', 'daily', '--output', 'json']);
@@ -188,7 +185,7 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
   }
 
   async function recommendPlaylists({ force = false } = {}) {
-    if (!force && cache.recPl && (now() - (cache.recPl.at || 0) < TTL_PLAYLISTS_MS) && Array.isArray(cache.recPl.playlists)) {
+    if (!force && cache.recPl && Array.isArray(cache.recPl.playlists)) {
       return { ok: true, cached: true, playlists: cache.recPl.playlists };
     }
     const r = await run(['playlist', 'radar', '--output', 'json']);
@@ -200,7 +197,7 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
   }
 
   async function myPlaylists({ force = false } = {}) {
-    if (!force && cache.myPl && (now() - (cache.myPl.at || 0) < TTL_PLAYLISTS_MS) && Array.isArray(cache.myPl.playlists)) {
+    if (!force && cache.myPl && Array.isArray(cache.myPl.playlists)) {
       return { ok: true, cached: true, playlists: cache.myPl.playlists };
     }
     const [favRes, createdRes, colRes] = await Promise.all([
@@ -233,7 +230,7 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
     const encId = String((pl && (pl.encryptedId || pl.id)) || '').trim();
     if (!encId) return { ok: false, msg: '缺少加密歌单 ID' };
     const hit = cache.plTracks && cache.plTracks[encId];
-    if (!force && hit && (now() - (hit.at || 0) < TTL_TRACKS_MS) && Array.isArray(hit.tracks)) {
+    if (!force && hit && Array.isArray(hit.tracks)) {
       return { ok: true, cached: true, tracks: hit.tracks };
     }
     const r = await run(['playlist', 'tracks', '--playlistId', encId, '--limit', '50', '--output', 'json']);
@@ -283,11 +280,18 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
     if (!pid || !sid) return { ok: false, msg: '缺少加密歌单 ID 或加密歌曲 ID' };
     const r = await run(['playlist', 'add', '--playlistId', pid, '--songIdList', JSON.stringify([sid]), '--output', 'json']);
     if (!r.ok) return { ok: false, msg: r.msg || '加入歌单失败' };
-    if (cache.plTracks && cache.plTracks[pid]) {
-      delete cache.plTracks[pid];
-      saveCache();
-    }
-    return { ok: true, msg: `已将「${track.name || track.title || '歌曲'}」加入歌单〜` };
+    // Auto-refresh affected playlist tracks + myPlaylists counts after write
+    const [refTracks, refPls] = await Promise.all([
+      playlistTracks({ encryptedId: pid }, { force: true }).catch(() => null),
+      myPlaylists({ force: true }).catch(() => null),
+    ]);
+    return {
+      ok: true,
+      playlistId: pid,
+      tracks: refTracks && refTracks.ok ? refTracks.tracks : null,
+      playlists: refPls && refPls.ok ? refPls.playlists : null,
+      msg: `已将「${track.name || track.title || '歌曲'}」加入歌单并刷新缓存〜`,
+    };
   }
 
   async function likeTrack(track, dislike = false) {
@@ -299,9 +303,20 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', t
     const r = await run(['song', sub, '--songId', sid, '--output', 'json']);
     if (!r.ok) return { ok: false, msg: r.msg || '红心操作失败' };
     patchTrackLikedInCache(sid, !dislike);
+    // Auto-refresh myPlaylists (favorite count) & favorite playlist tracks after like/dislike
+    const refPls = await myPlaylists({ force: true }).catch(() => null);
+    const favPl = refPls && refPls.ok && Array.isArray(refPls.playlists)
+      ? refPls.playlists.find((p) => p.tag === 'favorite' || p.specialType === 5)
+      : null;
+    const refFavTracks = favPl && favPl.encryptedId
+      ? await playlistTracks({ encryptedId: favPl.encryptedId }, { force: true }).catch(() => null)
+      : null;
     return {
       ok: true,
       liked: !dislike,
+      favoritePlaylistId: favPl ? favPl.encryptedId : '',
+      favoriteTracks: refFavTracks && refFavTracks.ok ? refFavTracks.tracks : null,
+      playlists: refPls && refPls.ok ? refPls.playlists : null,
       msg: dislike ? `已取消红心「${track.name || track.title || '歌曲'}」` : `已红心收藏「${track.name || track.title || '歌曲'}」♥`,
     };
   }
