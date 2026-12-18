@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const { execFile } = require('child_process');
 const {
   SETUP_MSG,
@@ -10,6 +12,11 @@ const {
   extractPlaylists,
   resolveNcmCliEntry,
 } = require('./ncm-bridge');
+
+const TTL_DAILY_DAY = true;
+const TTL_PLAYLISTS_MS = 30 * 60 * 1000;
+const TTL_TRACKS_MS = 15 * 60 * 1000;
+const MAX_CACHED_PL_TRACKS = 24;
 
 function defaultExec(args, timeoutMs = 15000) {
   return new Promise((resolve) => {
@@ -33,9 +40,76 @@ function defaultExec(args, timeoutMs = 15000) {
   });
 }
 
-function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000 } = {}) {
+function splitTitleArtist(rawTitle) {
+  const s = String(rawTitle || '').trim();
+  if (!s) return { title: '', artist: '' };
+  const idx = s.lastIndexOf(' - ');
+  if (idx > 0 && idx < s.length - 3) {
+    return { title: s.slice(0, idx).trim(), artist: s.slice(idx + 3).trim() };
+  }
+  return { title: s, artist: '' };
+}
+
+function localDateKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function createNcmPanelApi({ ncmBridge, execCli = defaultExec, cacheFile = '', timeoutMs = 15000, now = () => Date.now() } = {}) {
   let cachedLoginOk = false;
   let cachedLoginAt = 0;
+
+  let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {} };
+  if (cacheFile) {
+    try {
+      const loaded = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      if (loaded && loaded.v === 1 && typeof loaded === 'object') {
+        cache = {
+          v: 1,
+          daily: loaded.daily || null,
+          recPl: loaded.recPl || null,
+          myPl: loaded.myPl || null,
+          plTracks: loaded.plTracks && typeof loaded.plTracks === 'object' ? loaded.plTracks : {},
+        };
+      }
+    } catch {}
+  }
+
+  function saveCache() {
+    if (!cacheFile) return;
+    try {
+      const keys = Object.keys(cache.plTracks || {});
+      if (keys.length > MAX_CACHED_PL_TRACKS) {
+        keys
+          .sort((a, b) => (cache.plTracks[a].at || 0) - (cache.plTracks[b].at || 0))
+          .slice(0, keys.length - MAX_CACHED_PL_TRACKS)
+          .forEach((k) => { delete cache.plTracks[k]; });
+      }
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+      const tmp = `${cacheFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(cache), 'utf8');
+      fs.renameSync(tmp, cacheFile);
+    } catch {}
+  }
+
+  function patchTrackLikedInCache(songEncId, liked) {
+    if (!songEncId) return;
+    let dirty = false;
+    const touchList = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const t of list) {
+        if (t && (t.encryptedId === songEncId || t.id === songEncId)) {
+          t.liked = Boolean(liked);
+          dirty = true;
+        }
+      }
+    };
+    if (cache.daily) touchList(cache.daily.tracks);
+    for (const k of Object.keys(cache.plTracks || {})) {
+      touchList(cache.plTracks[k] && cache.plTracks[k].tracks);
+    }
+    if (dirty) saveCache();
+  }
 
   async function run(args) {
     const raw = await execCli(args, timeoutMs);
@@ -58,48 +132,77 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
   }
 
   async function status() {
-    // Cache login --check for 2 min so 5s state polling stays snappy
-    if (!cachedLoginOk || (Date.now() - cachedLoginAt > 120_000)) {
+    if (!cachedLoginOk || (now() - cachedLoginAt > 120_000)) {
       const st = ncmBridge ? await ncmBridge.status() : await run(['login', '--check', '--output', 'json']);
       if (!st.ok) return st;
       cachedLoginOk = true;
-      cachedLoginAt = Date.now();
+      cachedLoginAt = now();
     }
     const ps = await run(['state', '--output', 'json']);
     if (!ps.ok) return { ...ps, loggedIn: !ps.needSetup };
     const stObj = (ps.parsed && (ps.parsed.state || ps.parsed.data || ps.parsed)) || {};
     const cur = stObj.currentTrack || stObj.current || stObj.track || stObj.song || null;
 
+    let track = null;
+    if (cur && typeof cur === 'object') {
+      track = {
+        title: cur.name || cur.title || '',
+        artist: Array.isArray(cur.artists) ? cur.artists.map((a) => a.name || a).join(' / ') : (cur.artist || ''),
+        encryptedId: cur.encryptedId || cur.id || '',
+        originalId: String(cur.originalId || ''),
+      };
+    } else if (typeof stObj.title === 'string' && stObj.title.trim()) {
+      const split = splitTitleArtist(stObj.title);
+      track = {
+        title: split.title,
+        artist: split.artist,
+        encryptedId: String(stObj.encryptedId || ''),
+        originalId: String(stObj.originalId || ''),
+      };
+    }
+
     return {
       ok: true,
       loggedIn: true,
       backend: 'mpv',
       playing: stObj.status === 'playing' || Boolean(stObj.playing),
+      paused: stObj.status === 'paused',
       volume: typeof stObj.volume === 'number' ? stObj.volume : null,
       positionSec: Number(stObj.position || stObj.currentTime || 0) || 0,
       durationSec: Number(stObj.duration || (cur && cur.duration ? cur.duration / 1000 : 0) || 0) || 0,
-      track: cur ? {
-        title: cur.name || cur.title || '',
-        artist: Array.isArray(cur.artists) ? cur.artists.map((a) => a.name || a).join(' / ') : (cur.artist || ''),
-        encryptedId: cur.encryptedId || cur.id || '',
-        originalId: String(cur.originalId || ''),
-      } : null,
+      track,
     };
   }
 
-  async function daily() {
+  async function daily({ force = false } = {}) {
+    const today = localDateKey(now());
+    if (!force && TTL_DAILY_DAY && cache.daily && cache.daily.date === today && Array.isArray(cache.daily.tracks)) {
+      return { ok: true, cached: true, tracks: cache.daily.tracks };
+    }
     const r = await run(['recommend', 'daily', '--output', 'json']);
     if (!r.ok) return r;
-    return { ok: true, tracks: extractTracks(r.parsed, r.stdout).all };
+    const tracks = extractTracks(r.parsed, r.stdout).all;
+    cache.daily = { date: today, at: now(), tracks };
+    saveCache();
+    return { ok: true, cached: false, tracks };
   }
 
-  async function recommendPlaylists() {
+  async function recommendPlaylists({ force = false } = {}) {
+    if (!force && cache.recPl && (now() - (cache.recPl.at || 0) < TTL_PLAYLISTS_MS) && Array.isArray(cache.recPl.playlists)) {
+      return { ok: true, cached: true, playlists: cache.recPl.playlists };
+    }
     const r = await run(['playlist', 'radar', '--output', 'json']);
     if (!r.ok) return r;
-    return { ok: true, playlists: extractPlaylists(r.parsed) };
+    const playlists = extractPlaylists(r.parsed);
+    cache.recPl = { at: now(), playlists };
+    saveCache();
+    return { ok: true, cached: false, playlists };
   }
 
-  async function myPlaylists() {
+  async function myPlaylists({ force = false } = {}) {
+    if (!force && cache.myPl && (now() - (cache.myPl.at || 0) < TTL_PLAYLISTS_MS) && Array.isArray(cache.myPl.playlists)) {
+      return { ok: true, cached: true, playlists: cache.myPl.playlists };
+    }
     const [favRes, createdRes, colRes] = await Promise.all([
       run(['user', 'favorite', '--output', 'json']),
       run(['playlist', 'created', '--limit', '50', '--output', 'json']),
@@ -121,15 +224,24 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
     if (favRes.ok) pushList(extractPlaylists(favRes.parsed), 'favorite');
     if (createdRes.ok) pushList(extractPlaylists(createdRes.parsed), 'created');
     if (colRes.ok) pushList(extractPlaylists(colRes.parsed), 'collected');
-    return { ok: true, playlists: out };
+    cache.myPl = { at: now(), playlists: out };
+    saveCache();
+    return { ok: true, cached: false, playlists: out };
   }
 
-  async function playlistTracks(pl) {
+  async function playlistTracks(pl, { force = false } = {}) {
     const encId = String((pl && (pl.encryptedId || pl.id)) || '').trim();
     if (!encId) return { ok: false, msg: '缺少加密歌单 ID' };
+    const hit = cache.plTracks && cache.plTracks[encId];
+    if (!force && hit && (now() - (hit.at || 0) < TTL_TRACKS_MS) && Array.isArray(hit.tracks)) {
+      return { ok: true, cached: true, tracks: hit.tracks };
+    }
     const r = await run(['playlist', 'tracks', '--playlistId', encId, '--limit', '50', '--output', 'json']);
     if (!r.ok) return r;
-    return { ok: true, tracks: extractTracks(r.parsed, r.stdout).all };
+    const tracks = extractTracks(r.parsed, r.stdout).all;
+    cache.plTracks[encId] = { at: now(), tracks };
+    saveCache();
+    return { ok: true, cached: false, tracks };
   }
 
   async function search(keyword) {
@@ -149,7 +261,7 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
     if (origId) args.push('--original-id', origId);
     args.push('--output', 'json');
     const r = await run(args);
-    if (r.ok) return { ok: true, track, backend: 'mpv', msg: `正在播放：${track.name || track.title || '歌曲'}` };
+    if (r.ok) return { ok: true, track, backend: 'mpv', msg: `正在播放：${track.name || track.title || '歌曲'} ♪` };
     return r;
   }
 
@@ -160,7 +272,9 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
     if (pl.encryptedId) args.push('--encrypted-id', String(pl.encryptedId));
     if (origId) args.push('--original-id', origId);
     args.push('--output', 'json');
-    return run(args);
+    const r = await run(args);
+    if (r.ok) return { ok: true, playlist: pl, backend: 'mpv', msg: `正在播放歌单：${pl.name || ''} ♪` };
+    return r;
   }
 
   async function addToPlaylist(playlistId, track) {
@@ -169,17 +283,22 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
     if (!pid || !sid) return { ok: false, msg: '缺少加密歌单 ID 或加密歌曲 ID' };
     const r = await run(['playlist', 'add', '--playlistId', pid, '--songIdList', JSON.stringify([sid]), '--output', 'json']);
     if (!r.ok) return { ok: false, msg: r.msg || '加入歌单失败' };
+    if (cache.plTracks && cache.plTracks[pid]) {
+      delete cache.plTracks[pid];
+      saveCache();
+    }
     return { ok: true, msg: `已将「${track.name || track.title || '歌曲'}」加入歌单〜` };
   }
 
   async function likeTrack(track, dislike = false) {
     const sid = String((track && (track.encryptedId || track.id)) || '').trim();
     if (!sid) {
-      return { ok: false, msg: '请点击曲目列表里的 ♥（当前外部播放曲目缺少加密 ID）' };
+      return { ok: false, msg: '请点击曲目列表里的 ♥（当前播放态缺少加密 ID）' };
     }
     const sub = dislike ? 'dislike' : 'like';
     const r = await run(['song', sub, '--songId', sid, '--output', 'json']);
     if (!r.ok) return { ok: false, msg: r.msg || '红心操作失败' };
+    patchTrackLikedInCache(sid, !dislike);
     return {
       ok: true,
       liked: !dislike,
@@ -201,12 +320,13 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
 
   async function dispatch(req) {
     if (!req || typeof req !== 'object') return { ok: false, msg: 'invalid request' };
+    const force = Boolean(req.force);
     switch (req.op) {
       case 'status': return status();
-      case 'daily': return daily();
-      case 'recommendPlaylists': return recommendPlaylists();
-      case 'myPlaylists': return myPlaylists();
-      case 'playlistTracks': return playlistTracks(req.playlist);
+      case 'daily': return daily({ force });
+      case 'recommendPlaylists': return recommendPlaylists({ force });
+      case 'myPlaylists': return myPlaylists({ force });
+      case 'playlistTracks': return playlistTracks(req.playlist, { force });
       case 'search': return search(req.keyword);
       case 'playTrack': return playTrack(req.track);
       case 'playPlaylist': return playPlaylist(req.playlist);
@@ -220,4 +340,4 @@ function createNcmPanelApi({ ncmBridge, execCli = defaultExec, timeoutMs = 15000
   return { status, daily, recommendPlaylists, myPlaylists, playlistTracks, search, playTrack, playPlaylist, addToPlaylist, likeTrack, control, dispatch };
 }
 
-module.exports = { createNcmPanelApi };
+module.exports = { createNcmPanelApi, splitTitleArtist };

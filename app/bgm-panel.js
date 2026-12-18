@@ -22,6 +22,7 @@
   const elVolLbl = $('vol-lbl');
   const elSrcPill = $('src-pill');
   const elNcmPill = $('ncm-pill');
+  const elNcmRefresh = $('ncm-refresh');
   const elPetMute = $('btn-pet-mute');
   const elClose = $('btn-close');
   const elTracks = $('tracks');
@@ -54,6 +55,7 @@
   let ncmMyPlaylists = [];
   let ncmOpenPlaylist = null;
   let ncmPickerTrack = null;
+  let ncmLastTrack = null;
   let ncmPollTimer = null;
   let toastTimer = null;
 
@@ -263,7 +265,8 @@
           e.stopPropagation();
           const r = await ncmInvoke({ op: 'playPlaylist', playlist: pl });
           showToast(r.msg || (r.ok ? '已开始播放歌单' : '播放失败'));
-          setTimeout(() => refreshNcmStatus(false), 600);
+          setTimeout(() => refreshNcmStatus(false), 1200);
+          setTimeout(() => refreshNcmStatus(false), 3800);
         });
         row.append(idx, name, playBtn);
         row.addEventListener('click', async () => {
@@ -331,24 +334,38 @@
       });
       row.append(idx, name, btnHeart, btnAdd);
       row.addEventListener('click', async () => {
+        ncmLastTrack = t;
+        showToast(`正在载入：${t.name || t.title || '歌曲'}…`);
         const r = await ncmInvoke({ op: 'playTrack', track: t });
         showToast(r.msg || (r.ok ? '已开始播放' : '播放失败'));
-        setTimeout(() => refreshNcmStatus(false), 600);
+        setTimeout(() => refreshNcmStatus(false), 1200);
+        setTimeout(() => refreshNcmStatus(false), 3800);
       });
       elTracks.appendChild(row);
     });
   }
 
-  async function loadNcmTab() {
+  async function loadNcmTab(force = false) {
     if (mode !== 'ncm') return;
     if (ncmStatus && ncmStatus.needSetup) { renderNcmList(); return; }
     if (ncmTab === 'search') { renderNcmList(); elSearchInp.focus(); return; }
+    if (ncmOpenPlaylist) {
+      ncmLoading = true;
+      renderNcmList();
+      const r = await ncmInvoke({ op: 'playlistTracks', playlist: ncmOpenPlaylist, force });
+      ncmLoading = false;
+      ncmTracks = r.ok ? (r.tracks || []) : [];
+      if (!r.ok && r.msg) showToast(r.msg);
+      else if (force) showToast('已刷新歌单曲目');
+      renderNcmList();
+      return;
+    }
     ncmLoading = true;
     renderNcmList();
     let r;
-    if (ncmTab === 'daily') r = await ncmInvoke({ op: 'daily' });
-    else if (ncmTab === 'recPl') r = await ncmInvoke({ op: 'recommendPlaylists' });
-    else r = await ncmInvoke({ op: 'myPlaylists' });
+    if (ncmTab === 'daily') r = await ncmInvoke({ op: 'daily', force });
+    else if (ncmTab === 'recPl') r = await ncmInvoke({ op: 'recommendPlaylists', force });
+    else r = await ncmInvoke({ op: 'myPlaylists', force });
     ncmLoading = false;
     if (r.needSetup) {
       ncmStatus = r;
@@ -356,9 +373,11 @@
       showToast(r.msg || '加载失败');
     } else if (ncmTab === 'daily') {
       ncmTracks = r.tracks || [];
+      if (force) showToast('已刷新今日推荐');
     } else {
       ncmPlaylists = r.playlists || [];
       if (ncmTab === 'myPl') ncmMyPlaylists = ncmPlaylists;
+      if (force) showToast('已刷新歌单列表');
     }
     renderNcmList();
   }
@@ -377,6 +396,7 @@
     mode = next === 'ncm' ? 'ncm' : 'local';
     elSrcPill.classList.toggle('on', mode === 'local');
     elNcmPill.classList.toggle('on', mode === 'ncm');
+    if (elNcmRefresh) elNcmRefresh.style.display = mode === 'ncm' ? '' : 'none';
     elPlPicker.classList.remove('show');
     if (ncmPollTimer) { clearInterval(ncmPollTimer); ncmPollTimer = null; }
     if (mode === 'local') {
@@ -386,7 +406,7 @@
       if (state) { applyLocalNowPlaying(state); renderLocalTrackList(); }
     } else {
       refreshNcmStatus(true);
-      ncmPollTimer = setInterval(() => refreshNcmStatus(false), 5000);
+      ncmPollTimer = setInterval(() => refreshNcmStatus(false), 3000);
     }
   }
 
@@ -427,7 +447,10 @@
     setTimeout(() => refreshNcmStatus(false), 450);
   });
   elLikeNow.addEventListener('click', async () => {
-    const r = await ncmInvoke({ op: 'likeTrack', track: ncmStatus && ncmStatus.track });
+    const curTr = (ncmStatus && ncmStatus.track && ncmStatus.track.encryptedId)
+      ? ncmStatus.track
+      : ncmLastTrack;
+    const r = await ncmInvoke({ op: 'likeTrack', track: curTr });
     showToast(r.msg || (r.ok ? '已红心收藏 ♥' : '收藏失败'));
   });
   elLoop.addEventListener('click', () => window.bgmApi && window.bgmApi.cmd('cycleLoop'));
@@ -452,13 +475,15 @@
     else if (window.bgmApi) window.bgmApi.cmd('cycleSource');
   });
   elNcmPill.addEventListener('click', () => setMode('ncm'));
+  if (elNcmRefresh) elNcmRefresh.addEventListener('click', () => loadNcmTab(true));
   elClose.addEventListener('click', () => window.bgmApi && window.bgmApi.close());
   elBack.addEventListener('click', () => { ncmOpenPlaylist = null; renderNcmList(); });
   elPlayPl.addEventListener('click', async () => {
     if (!ncmOpenPlaylist) return;
     const r = await ncmInvoke({ op: 'playPlaylist', playlist: ncmOpenPlaylist });
     showToast(r.msg || (r.ok ? '已开始播放歌单' : '播放失败'));
-    setTimeout(() => refreshNcmStatus(false), 600);
+    setTimeout(() => refreshNcmStatus(false), 1200);
+    setTimeout(() => refreshNcmStatus(false), 3800);
   });
   elPlPickerClose.addEventListener('click', () => elPlPicker.classList.remove('show'));
 
@@ -497,6 +522,7 @@
     mode = 'ncm';
     elSrcPill.classList.remove('on');
     elNcmPill.classList.add('on');
+    if (elNcmRefresh) elNcmRefresh.style.display = '';
     if (demo.tab) ncmTab = demo.tab;
     if (demo.status) ncmStatus = demo.status;
     if (demo.tracks) ncmTracks = demo.tracks;

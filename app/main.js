@@ -313,7 +313,10 @@ function syncVoiceHotkey() {
 }
 
 const ncmBridge = createNcmBridge();
-const ncmPanelApi = createNcmPanelApi({ ncmBridge });
+const ncmPanelApi = createNcmPanelApi({
+  ncmBridge,
+  cacheFile: path.join(app.getPath('userData'), 'ncm-cache.json'),
+});
 let systemContext = null;
 
 ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
