@@ -7,11 +7,11 @@
   // Official Simplified-Chinese names from DA_LocalizeTextData_Drink, with balanced drunk deltas.
   // strong: true plays the game's Drink.Strong animation (drink_*_02); false plays Drink.Weak (drink_*_01).
   const DRINK_CATALOG = {
-    bottle_water: { name: '水', delta: -100, strong: false, line: '清醒一下…哼，真扫兴呢，亲爱的。' },
+    bottle_water: { name: '水', delta: -100, strong: false, line: '清醒一下…哼，真扫兴呢，Darling。' },
     bottle_hellmouth: { name: '地狱味美思', delta: 14, strong: false, line: '来一杯地狱味美思，干杯♪' },
     bottle_hellquila: { name: '地狱龙舌兰', delta: 18, strong: false, line: '一口闷掉才够味！' },
     bottle_belphemead: { name: '贝尔芬格蜂蜜酒', delta: 20, strong: false, line: '甜甜的…让人想赖在你桌面不走呢。' },
-    bottle_asmoretto: { name: '阿斯莫德杏仁酒', delta: 22, strong: false, line: '亲爱的，今晚可别想早睡哦♥' },
+    bottle_asmoretto: { name: '阿斯莫德杏仁酒', delta: 22, strong: false, line: 'Darling，今晚可别想早睡哦♥' },
     bottle_mamontreau: { name: '玛门君度', delta: 22, strong: false, line: '把你的注意力全都交给我吧♪' },
     bottle_leviavit: { name: '利维坦阿夸维特', delta: 24, strong: false, line: '你刚才在看别的窗口吗？' },
     bottle_beelzebourbon: { name: '别西卜波本', delta: 28, strong: true, line: '再来一杯！根本不够喝！' },
@@ -279,10 +279,18 @@
     function triggerPukeSequence(now, bubbleLine) {
       const pukeSeq = pickList('puke');
       const first = pukeSeq[0] || 'puke_03';
-      const rest = pukeSeq.slice(1).map((id) => ({ animId: id, durationMs: animDuration(id, 1800), kind: 'puke' }));
+      // Original game puke flow: puke_03 (pre-gag: pukeStart) -> puke_04 (main vomit: puke) -> puke_05 (after-breath: pukeEnd)
+      const rest = pukeSeq.slice(1).map((id, idx) => ({
+        animId: id,
+        durationMs: animDuration(id, idx === 0 ? 4959 : 1800),
+        kind: 'puke',
+        audioEvent: idx === 0 ? 'puke' : 'pukeEnd',
+        audioPolicy: 'interrupt',
+        syncVoice: true,
+      }));
       state.pendingPukeReset = true;
       state.pendingSouls = 4;
-      setOverride(first, now, { durationMs: animDuration(first, 1500), kind: 'puke', audioEvent: 'puke', queue: rest });
+      setOverride(first, now, { durationMs: animDuration(first, 1000), kind: 'puke', audioEvent: 'pukeStart', queue: rest });
       if (bubbleLine) setBubble(bubbleLine, now, 4500);
     }
 
@@ -293,7 +301,7 @@
       state.sleeping = false;
       scheduleNextAutoAction(now);
       setOverride(welcomeAnim, now, { durationMs: animDuration(welcomeAnim, 1500), kind: 'welcome', audioEvent: 'welcome' });
-      setBubble('欢迎回来，亲爱的♪ 今晚也陪我喝一杯吗？', now, 4000);
+      setBubble('欢迎回来，Darling♪ 今晚也陪我喝一杯吗？', now, 4000);
       return { audioEvent: 'welcome', syncVoice: true };
     }
 
@@ -321,8 +329,8 @@
       if (ev === 'waiting') {
         state.host = 'waiting';
         state.override = null;
-        setBubble('亲爱的，轮到你签契约啦！', now, 4200);
-        return { audioEvent: 'proposal', syncVoice: false };
+        setBubble('Darling，轮到你签契约啦！', now, 4200);
+        return { audioEvent: 'proposal', syncVoice: true };
       }
 
       if (ev === 'approved') {
@@ -338,7 +346,7 @@
       if (ev === 'denied') {
         const aid = pickOne('denied') || 'standby_a_10';
         setOverride(aid, now, { durationMs: 2400, loop: true, kind: 'denied', audioEvent: 'reject' });
-        setBubble('诶……居然拒绝我吗，亲爱的？', now, 3200);
+        setBubble('诶……居然拒绝我吗，Darling？', now, 3200);
         if (state.drunk < 96) setDrunk(Math.min(96, state.drunk + 8));
         if (state.personaMode === 'auto') state.tempYamiUntil = Math.max(state.tempYamiUntil, now + 120_000);
         if (state.host === 'waiting') state.host = 'idle';
@@ -409,10 +417,10 @@
         setDrunk(0);
         state.tempYamiUntil = 0;
         state.activeAccumMs = 0;
-        const aid = pickCheersAnim('A');
-        setOverride(aid, now, { durationMs: animDuration(aid, 1200), kind: 'water', audioEvent: 'cheers' });
+        const aid = pickDrinkAnim('A', false);
+        setOverride(aid, now, { durationMs: animDuration(aid, 1800), kind: 'water', audioEvent: 'drinkWater' });
         setBubble('喝口清水歇好了，久坐与醉酒计时已复位♪', now, 3600);
-        return { audioEvent: 'cheers', puke: false, drunk: state.drunk, syncVoice: false, drinkEffect: 'rest-reset' };
+        return { audioEvent: 'drinkWater', puke: false, drunk: state.drunk, syncVoice: true, drinkEffect: 'rest-reset' };
       }
 
       const prevTier = drunkTierOf(state.drunk);
@@ -421,18 +429,19 @@
 
       if (nextDrunk >= 100) {
         triggerPukeSequence(now, '今天肝太狠啦，连我都撑不住了……起身喝口水歇 5 分钟吧！');
-        return { audioEvent: 'puke', puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true, drinkEffect: 'force-break' };
+        return { audioEvent: 'pukeStart', puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true, drinkEffect: 'force-break' };
       }
 
       if (drink.strong && nextDrunk >= 60 && state.personaMode === 'auto') {
         state.tempYamiUntil = Math.max(state.tempYamiUntil, now + 180_000);
       }
 
-      // Game behavior: Cheer -> Drink.Weak (low proof) or Drink.Strong (high proof)
+      // Game behavior: Cheer -> Drink.Weak (d-low voice) or Drink.Strong (d-high voice)
       const cheersId = pickCheersAnim(prevTier);
       const drinkId = pickDrinkAnim(prevTier, !!drink.strong);
+      const drinkEv = drink.strong ? 'drinkStrong' : 'drinkWeak';
       const q = drinkId && drinkId !== cheersId
-        ? [{ animId: drinkId, durationMs: animDuration(drinkId, 2600), kind: 'drink', audioEvent: 'drink' }]
+        ? [{ animId: drinkId, durationMs: animDuration(drinkId, 2600), kind: 'drink', audioEvent: drinkEv, audioPolicy: 'interrupt', syncVoice: true }]
         : [];
       setOverride(cheersId, now, { durationMs: animDuration(cheersId, 1100), kind: 'cheers', audioEvent: 'cheers', queue: q });
       return {
@@ -500,7 +509,7 @@
         const aid = pickOne('annoyed') || pickOne('denied') || 'standby_a_10';
         setOverride(aid, now, { durationMs: 2600, loop: true, kind: 'annoyed', audioEvent: 'reject' });
         if (state.personaMode === 'auto') state.tempYamiUntil = Math.max(state.tempYamiUntil, now + 90_000);
-        setBubble('喂……再戳我就要灌醉你咯，亲爱的。', now, 3200);
+        setBubble('喂……再戳我就要灌醉你咯，Darling。', now, 3200);
         return { audioEvent: 'reject', annoyed: true, syncVoice: true };
       }
 
@@ -509,7 +518,7 @@
       const aid = pickOne(poolKey) || pickOne('idleA') || 'standby_a_05';
       setOverride(aid, now, { durationMs: 2200, loop: true, kind: 'poke', audioEvent: 'chat' });
       const lines = [
-        '叫我吗，亲爱的？',
+        '叫我吗，Darling？',
         '今晚也陪我喝两杯吧♪',
         '别光顾着忙，偶尔歇口气嘛。',
       ];
@@ -555,7 +564,7 @@
       if (chosen === 'music_chill') {
         const animId = pickOne('musicChill', 0) || 'standby_a_closed';
         setOverride(animId, now, { durationMs: 12_000 + Math.floor(rand() * 6_000), loop: true, kind: 'music-chill' });
-        return { audioEvent: '', autonomousAction: '' };
+        return { audioEvent: rand() < 0.35 ? 'musicChill' : '', autonomousAction: '' };
       }
       if (chosen === 'self_drink') {
         const selfList = pickList('selfDrink');
@@ -565,10 +574,10 @@
           : (hasAnim('drink_a_01') ? 'drink_a_01' : (selfList[1] || pickDrinkAnim(tier, false)));
         if (state.drunk < 75) setDrunk(Math.min(75, state.drunk + 3));
         const q = drinkId && drinkId !== cheersId
-          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: 'drink' }]
+          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: 'drinkWeak' }]
           : [];
-        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : 'drink', queue: q });
-        return { audioEvent: q.length ? '' : 'drink', autonomousAction: '' };
+        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : 'drinkWeak', queue: q });
+        return { audioEvent: q.length ? '' : 'drinkWeak', autonomousAction: '' };
       }
       if (chosen === 'self_shuffle') {
         const shuffleId = hasAnim('shuffle_b') ? 'shuffle_b' : (pickOne('thinking', 0) || 'shuffle_b');
@@ -587,6 +596,8 @@
 
     function tick(now = Date.now(), hourFloat = null) {
       let triggeredAudio = '';
+      let triggeredPolicy = 'skipIfBusy';
+      let triggeredSyncVoice = false;
       let autonomousAction = '';
       if (state.bubble && now >= state.bubble.until) state.bubble = null;
       if (state.overlay && now >= state.overlay.until) state.overlay = null;
@@ -596,6 +607,8 @@
         if (q.length) {
           const next = q[0];
           triggeredAudio = next.audioEvent || '';
+          triggeredPolicy = next.audioPolicy || 'skipIfBusy';
+          triggeredSyncVoice = Boolean(next.syncVoice);
           setOverride(next.animId, now, {
             durationMs: next.durationMs,
             loop: !!next.loop,
@@ -636,7 +649,7 @@
         autonomousAction = actRes.autonomousAction || '';
       }
 
-      return { audioEvent: triggeredAudio, autonomousAction };
+      return { audioEvent: triggeredAudio, audioPolicy: triggeredPolicy, syncVoice: triggeredSyncVoice, autonomousAction };
     }
 
     function resolveVisual(now = Date.now(), hourFloat = null) {
@@ -734,15 +747,16 @@
       setDrunk(state.drunk + gain);
       if (state.drunk >= 100) {
         triggerPukeSequence(now, `她喝下了 ${hers}° 那杯……灵魂要溢出来啦！`);
-        return { mine, hers, gain, puke: true, audioEvent: 'puke', syncVoice: true };
+        return { mine, hers, gain, puke: true, audioEvent: 'pukeStart', syncVoice: true };
       }
       const drinkId = pickDrinkAnim(prevTier, hers >= 9);
+      const drinkEv = hers >= 9 ? 'drinkStrong' : 'drinkWeak';
       const resultId = pickOne('donePartial', prevTier === 'C' ? 2 : prevTier === 'B' ? 1 : 0);
       const q = resultId ? [{ animId: resultId, durationMs: animDuration(resultId, 700), kind: 'result' }] : [];
-      setOverride(drinkId, now, { durationMs: animDuration(drinkId, 2400), kind: 'drink', audioEvent: 'drink', queue: q });
+      setOverride(drinkId, now, { durationMs: animDuration(drinkId, 2400), kind: 'drink', audioEvent: drinkEv, queue: q });
       const verdict = mine < hers ? '你赢了这一轮' : mine > hers ? '你喝到烈的了' : '平手';
       setBubble(`你 ${mine}° · 她 ${hers}° —— ${verdict}`, now, 4200);
-      return { mine, hers, gain, puke: false, audioEvent: mine < hers ? 'victory' : 'drink', syncVoice: false };
+      return { mine, hers, gain, puke: false, audioEvent: drinkEv, syncVoice: false };
     }
 
     return {

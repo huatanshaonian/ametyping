@@ -495,16 +495,15 @@
       applyAudio('cheers', { syncVoice: false, now: nowWall });
     } else if (focusUntil === 0 && cfg.breakNag !== false && sm.state.host === 'idle' && nowWall - lastBreakNagAt > 55 * 60 * 1000) {
       lastBreakNagAt = nowWall;
-      sm.state.bubble = { text: '坐好久啦，亲爱的，喝口水伸个懒腰吧♪', until: nowWall + 5000 };
+      sm.state.bubble = { text: '坐好久啦，Darling，喝口水伸个懒腰吧♪', until: nowWall + 5000 };
     }
     if (propHover && propHover.startsWith('spell:') && window.PetBarDecor) {
       const sp = window.PetBarDecor.SPELL_CARDS.find((c) => c.id === propHover.slice(6));
       if (sp) sm.showBubble(sp.desc, nowWall, 900);
     }
-
     const tickRes = sm.tick(nowWall, fakeHour);
     if (tickRes.autonomousAction === 'coin') { const cr = sm.triggerCoinToss(nowWall, { overlay: false, silentBubble: true }); if (props) props.flipCoin(cr.yes); applyAudio('coin'); }
-    if (tickRes.audioEvent) applyAudio(tickRes.audioEvent, { syncVoice: false, now: nowWall, voicePolicy: 'skipIfBusy' });
+    if (tickRes.audioEvent) applyAudio(tickRes.audioEvent, { syncVoice: !!tickRes.syncVoice, now: nowWall, voicePolicy: tickRes.audioPolicy || 'skipIfBusy' });
     const visual = sm.resolveVisual(nowWall, fakeHour);
 
     const { w, h, cssW, cssH, dpr, scale } = syncCanvasSize();

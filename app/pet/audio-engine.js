@@ -331,6 +331,16 @@
       return phase <= 10;
     }
 
+    const EVENT_FALLBACK = {
+      drinkWeak: 'drink',
+      drinkStrong: 'drink',
+      drinkWater: 'drink',
+      pukeStart: 'puke',
+      pukeEnd: 'puke',
+      musicChill: 'chat',
+    };
+    const LAYERED_SFX_EVENTS = new Set(['cheers', 'drinkWeak', 'drinkStrong', 'drinkWater', 'puke', 'victory']);
+
     function playEvent(eventName, { cooldownMs = 900, preferVoice = true, drunkTier = '', yamiMode = false, voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70 } = {}) {
       if (muted || !eventName || !manifest || !manifest.audioBindings) return null;
       if (!seEnabled && !barSfxEnabled && !voiceEnabled) return null;
@@ -338,7 +348,12 @@
       const prev = lastPlayed.get(eventName) || 0;
       if (now - prev < cooldownMs) return null;
 
-      const ids = manifest.audioBindings[eventName];
+      let resolvedEvent = eventName;
+      let ids = manifest.audioBindings[resolvedEvent];
+      if ((!Array.isArray(ids) || !ids.length) && EVENT_FALLBACK[eventName]) {
+        resolvedEvent = EVENT_FALLBACK[eventName];
+        ids = manifest.audioBindings[resolvedEvent];
+      }
       if (!Array.isArray(ids) || !ids.length) return null;
 
       const eligible = ids.filter((id) => {
@@ -349,6 +364,7 @@
       if (!eligible.length) return null;
 
       let pool = eligible;
+      let layeredSeId = '';
       if (preferVoice && voiceEnabled) {
         const voices = eligible.filter((id) => manifest.audio[id].kind === 'voice');
         if (voices.length) {
@@ -359,10 +375,15 @@
             const tierPool = pool.filter((id) => matchesTierPhase(manifest.audio[id].phase, drunkTier, yamiMode));
             if (tierPool.length) pool = tierPool;
           }
+          if (LAYERED_SFX_EVENTS.has(eventName)) {
+            const nonVoices = eligible.filter((id) => manifest.audio[id].kind !== 'voice');
+            if (nonVoices.length) layeredSeId = nonVoices[Math.floor(Math.random() * nonVoices.length)];
+          }
         }
       }
       const chosen = pool[Math.floor(Math.random() * pool.length)];
       lastPlayed.set(eventName, now);
+      if (layeredSeId) playById(layeredSeId, eventName, { voicePolicy: 'interrupt', fadeMs: 0, breathMs: 0 });
       return playById(chosen, eventName, { voicePolicy, fadeMs, breathMs });
     }
 
@@ -388,7 +409,7 @@
       };
       const cat = catMap[emotion] || 'chat';
       const all = Object.entries(manifest.audio).filter(([, e]) => (
-        e && e.kind === 'voice' && e.ja && e.durationMs >= 2000 && e.durationMs <= 8000
+        e && e.kind === 'voice' && e.ja && e.durationMs >= 3200 && e.durationMs <= 8000
       ));
       let cands = all.filter(([, e]) => e.category === cat);
       if (drunkTier) {

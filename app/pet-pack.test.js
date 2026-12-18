@@ -666,7 +666,7 @@ test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_c
   smDrinkA.tick(tActA, 14);
   assert.equal(smDrinkA.resolveVisual(tActA, 14).animId, 'cheers_a_still');
   assert.equal(smDrinkA.state.drunk, 13);
-  assert.equal(smDrinkA.tick(tActA + 950, 14).audioEvent, 'drink');
+  assert.equal(smDrinkA.tick(tActA + 950, 14).audioEvent, 'drinkWeak');
   assert.equal(smDrinkA.resolveVisual(tActA + 950, 14).animId, 'drink_a_01');
 
   const smDrink = mk(0.1);
@@ -676,7 +676,7 @@ test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_c
   assert.equal(smDrink.resolveVisual(tAct, 14).animId, 'cheers_a_still');
   assert.equal(smDrink.state.drunk, 75);
   const tDrink2 = smDrink.tick(tAct + 950, 14);
-  assert.equal(tDrink2.audioEvent, 'drink');
+  assert.equal(tDrink2.audioEvent, 'drinkWeak');
   assert.equal(smDrink.resolveVisual(tAct + 950, 14).animId, 'drink_b_01');
   // Already >= 75 stays untouched
   smDrink.setDrunk(82, false);

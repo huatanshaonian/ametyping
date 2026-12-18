@@ -49,7 +49,7 @@
   const elPlPickerList = $('pl-picker-list');
   const elPlPickerClose = $('pl-picker-close');
 
-  let mode = 'local'; // 'local' | 'ncm'
+  let mode = 'ncm'; // 'local' | 'ncm' (default to NetEase Cloud Music)
   let state = null;
   let activeGroup = 'all';
   let lastTrackKey = '';
@@ -627,6 +627,7 @@
   elTitlebar.addEventListener('pointercancel', endDrag);
 
   if (window.bgmApi) window.bgmApi.onState(applyState);
+  setMode('ncm');
   window.__bgmApplyState = applyState;
   window.__bgmSetMode = setMode;
   window.__bgmDemoNcm = (demo) => {
