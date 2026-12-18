@@ -13,6 +13,8 @@ function buildRemoteComputeEnv(job) {
   if (typeof job.id === 'string' && job.id) env.AME_QJOB_ID = job.id;
   if (Array.isArray(job.assignedGpus) && job.assignedGpus.length) {
     const gpuStr = job.assignedGpus.join(',');
+    // the indexes come from nvidia-smi, which numbers by PCI bus; CUDA's default order (fastest first) need not match
+    env.CUDA_DEVICE_ORDER = 'PCI_BUS_ID';
     env.CUDA_VISIBLE_DEVICES = gpuStr;
     env.AME_ASSIGNED_GPUS = gpuStr;
   }
@@ -458,6 +460,14 @@ function createMeshHpc(ctx) {
     onDispatchRemote: dispatchRemoteComputeJob,
     onCancelRemote: cancelRemoteComputeJob,
     onChange: () => onChange(),
+    onHealthChange: (mName, h) => {
+      if (typeof notify !== 'function') return;
+      try {
+        notify(h.degraded
+          ? { title: `⚠ ${mName} 显卡异常，已暂停派发新的 GPU 作业`, body: `${h.reasons.join('；')}\n正在运行的作业不受影响。重启恢复后自动解除；确认换卡/减卡后可重置基线（set_slots resetGpuBaseline）。`, tag: `gpu-health-${mName}` }
+          : { title: `${mName} 显卡已恢复`, body: `应有 ${h.expectedGpus} 张卡均已在线，恢复派发 GPU 作业。`, tag: `gpu-health-${mName}` });
+      } catch {}
+    },
   });
 
   return {

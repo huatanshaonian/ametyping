@@ -481,7 +481,7 @@ function onAgentMessage(m, raw, ws) {
   if ((d.t === 'fs-res' || d.t === 'fs-chunk' || d.t === 'fs-end' || d.t === 'fs-up-ack' || d.t === 'fs-up-done') && typeof d.rid === 'string') return fsRelay.fromAgent(m, d);
   if (d.t === 'mesh-req' && typeof d.rid === 'string') return mesh.fromAgentRpc(m.name, d, ws);
   if (d.t === 'cli-update' && typeof d.tool === 'string') return mesh.onCliUpdate(m.name, d);
-  if (d.t === 'compute-probe' && d.probe && typeof d.probe === 'object') { m.computeProbe = d.probe; mesh.computeQueue.reconcile(); return; }
+  if (d.t === 'compute-probe' && d.probe && typeof d.probe === 'object') { m.computeProbe = d.probe; mesh.computeQueue.observeProbe(m.name, d.probe); mesh.computeQueue.reconcile(); return; }
   if (d.t === 'colab-status' && d.status && typeof d.status === 'object') { mesh.onColabStatus(m.name, d.status); return; }
   if (d.t === 'sugon-status' && d.status && typeof d.status === 'object') { mesh.onSugonStatus(m.name, d.status); return; }
   if (d.t === 'sugon-alert' && d.alert && typeof d.alert === 'object') { mesh.onSugonAlert(m.name, d.alert); return; }

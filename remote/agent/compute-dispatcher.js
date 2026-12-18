@@ -1,10 +1,8 @@
 'use strict';
 // Compute job dispatcher & telemetry probes (local compute, Google Colab, Sugon HPC, Codex rate-limit quota).
 
-const child_process = require('child_process');
-const fs = require('fs');
-const os = require('os');
-const { probeCompute } = require('./compute-probe');
+const { probeCompute, createXidWatcher } = require('./compute-probe');
+const { createQjobManager } = require('./qjob-manager');
 const { findColabBin, probeColabUsage, runColabJob } = require('./colab-runner');
 const {
   loadSugonConfig,
@@ -21,7 +19,8 @@ const { readAgyQuota } = require('./agy-quota');
 const COLAB_PROBE_INTERVAL_MS = 5 * 60 * 1000;
 const AGY_QUOTA_INTERVAL_MS = 5 * 60 * 1000; // `agy usage` is a ~8 s network call, keep it sparse
 
-function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota }) {
+function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota,
+  createQjobs = (o) => createQjobManager(o) }) {
   let lastProbeAt = 0;
   let lastProbeSig = '';
   let lastColabProbeAt = 0;
@@ -37,7 +36,9 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   let sugonScanBusy = false;
   const seenSugonFailures = new Set();
 
-  const remoteComputeProcs = new Map(); // jobId -> { child, hbTimer, startMs }
+  // local queue jobs run apart from this process and are picked up again after an agent restart (qjob-manager.js)
+  const qjobs = createQjobs({ sendJSON, isOnline });
+  const xidWatcher = createXidWatcher();
   const activeColabJobs = new Map();    // jobId -> AbortController
   const activeSugonJobs = new Map();    // jobId -> AbortController
 
@@ -141,8 +142,12 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     const now = Date.now();
     if (now - lastProbeAt >= 15000) {
       try {
+        xidWatcher.maybeRefresh();
         const probe = probeCompute();
-        const sig = `${probe.hasGpu}|${probe.gpuBusy}|${probe.cpuBusy}`;
+        probe.xid = xidWatcher.get();
+        const lastXid = probe.xid.length ? probe.xid[probe.xid.length - 1].at : 0;
+        // a lost GPU, an nvidia-smi error or a new Xid goes out at once
+        const sig = `${probe.hasGpu}|${probe.gpuBusy}|${probe.cpuBusy}|${(probe.gpus || []).length}|${probe.gpuError ? 1 : 0}|${lastXid}`;
         if (sig !== lastProbeSig || now - lastProbeAt >= 60000) {
           lastProbeSig = sig;
           lastProbeAt = now;
@@ -166,62 +171,13 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   function runRemoteCompute(d) {
     if (!controlOn()) return refuseNoControl(d.jobId);
     const jobId = String(d.jobId || '').trim();
-    const cmdStr = String(d.command || '').trim();
-    if (!jobId || !cmdStr) return;
-    const cwd = (typeof d.cwd === 'string' && d.cwd.trim() && fs.existsSync(d.cwd.trim())) ? d.cwd.trim() : os.homedir();
-    const extraEnv = (d.env && typeof d.env === 'object' && !Array.isArray(d.env)) ? d.env : {};
-    const startMs = Date.now();
-    const rolling = [];
-    const child = child_process.spawn(cmdStr, {
-      cwd,
-      shell: true,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...extraEnv },
-    });
-    const onChunk = (buf) => {
-      for (const l of buf.toString('utf8').split(/\r?\n/)) {
-        if (l.trim()) {
-          rolling.push(l);
-          if (rolling.length > 40) rolling.shift();
-        }
-      }
-    };
-    if (child.stdout) child.stdout.on('data', onChunk);
-    if (child.stderr) child.stderr.on('data', onChunk);
-    const hbTimer = setInterval(() => sendJSON({ t: 'compute-heartbeat', jobId }), 60000);
-    if (hbTimer.unref) hbTimer.unref();
-    remoteComputeProcs.set(jobId, { child, hbTimer, startMs });
-
-    let finished = false;
-    const finish = (code, errMsg = '') => {
-      if (finished) return;
-      finished = true;
-      clearInterval(hbTimer);
-      remoteComputeProcs.delete(jobId);
-      sendJSON({
-        t: 'compute-done',
-        jobId,
-        exitCode: code,
-        durationMs: Date.now() - startMs,
-        tail: rolling.join('\n'),
-        ...(errMsg ? { error: errMsg } : {}),
-      });
-    };
-    child.on('close', (code) => finish(code !== null ? code : 1));
-    child.on('error', (err) => finish(1, err && err.message ? err.message : '启动进程失败'));
+    if (!jobId || !String(d.command || '').trim()) return;
+    const r = qjobs.start(d);
+    if (!r.ok) sendJSON({ t: 'compute-done', jobId, exitCode: 1, durationMs: 0, error: r.error || '启动作业失败' });
   }
 
   function killRemoteCompute(jobId) {
-    const entry = remoteComputeProcs.get(String(jobId || ''));
-    if (!entry || !entry.child) return;
-    try {
-      if (process.platform === 'win32' && entry.child.pid) {
-        child_process.spawn('taskkill', ['/PID', String(entry.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      } else {
-        entry.child.kill('SIGTERM');
-      }
-    } catch {}
+    qjobs.kill(jobId);
   }
 
   function runRemoteColab(d) {

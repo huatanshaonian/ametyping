@@ -384,6 +384,7 @@ function createMeshRoutes(ctx) {
             resource: d.resource || 'gpu',
             gpus: d.gpus,
             numa: d.numa,
+            memGiB: d.memGiB,
             priority: d.priority || 'normal',
             mode: 'remote',
             providerType: provType,

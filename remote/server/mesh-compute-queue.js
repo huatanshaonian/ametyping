@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 const { cleanStr: cleanStrRaw } = require('./lib/http-util');
+const { createGpuHealth, memoryWait, parseMemGiB } = require('./compute-health');
 
 const RESOURCES = ['gpu', 'cpu'];
 const PRIORITIES = { urgent: 0, normal: 1, low: 2 };
@@ -41,11 +42,13 @@ function createComputeQueue({
   onDispatchRemote = null,
   onCancelRemote = null,
   onChange = () => {},
+  onHealthChange = null, // (machine, health, previous) -- a machine's GPUs went bad or came back
   now = () => Date.now(),
   leaseMs = DEFAULT_LEASE_MS,
 }) {
   const file = path.join(dataDir, 'mesh-compute-queue.json');
-  let state = { jobs: [], slots: {} }; // slots[machine] = { gpu: n, cpu: m }
+  // slots[machine] = { gpu: n, cpu: m }; gpuBaseline[machine] = { uuids: [...], maxCount, ackXidAt } (the GPUs it should have)
+  let state = { jobs: [], slots: {}, gpuBaseline: {} };
   const providers = new Map([
     ['local-agent', { id: 'local-agent', name: '局域网/Tailscale 算力机', status: 'active', note: '通过 AmeTyping Agent 实时探针与无头作业执行' }],
     ['colab', { id: 'colab', name: 'Google Colab (CLI)', status: 'planned', note: '已预留云算力接入槽位（支持 A100/L4/T4/G4）' }],
@@ -79,6 +82,7 @@ function createComputeQueue({
     if (raw && typeof raw === 'object') {
       state.jobs = Array.isArray(raw.jobs) ? raw.jobs : [];
       state.slots = (raw.slots && typeof raw.slots === 'object' && !Array.isArray(raw.slots)) ? raw.slots : {};
+      state.gpuBaseline = (raw.gpuBaseline && typeof raw.gpuBaseline === 'object' && !Array.isArray(raw.gpuBaseline)) ? raw.gpuBaseline : {};
     }
   }
 
@@ -178,6 +182,10 @@ function createComputeQueue({
     return { gpus, numaNodes, probeFresh: Boolean(probe) };
   }
 
+  // GPU baseline / lost-card / Xid health (compute-health.js); the baseline lives in state.gpuBaseline
+  const gpuHealth = createGpuHealth({ baselines: () => state.gpuBaseline, getFreshProbe, now, save, onHealthChange });
+  const { observeProbe, healthFor } = gpuHealth;
+
   function slotsFor(machine) {
     const topo = topologyFor(machine);
     return {
@@ -186,16 +194,19 @@ function createComputeQueue({
     };
   }
 
-  function setSlots({ machine, gpu, cpu } = {}) {
+  // resetGpuBaseline: the machine's cards changed on purpose (card removed / swapped), or an Xid was looked at and
+  // accepted without a reboot -- take what the latest probe shows as the new baseline and forget older Xids.
+  function setSlots({ machine, gpu, cpu, resetGpuBaseline = false } = {}) {
     const m = cleanStr(machine, 60);
     if (!m) return { ok: false, msg: '缺少 machine 参数' };
     const cur = { ...(state.slots[m] || {}) };
     if (gpu !== undefined && Number.isFinite(Number(gpu)) && Number(gpu) >= 1 && Number(gpu) <= 16) cur.gpu = Math.trunc(Number(gpu));
     if (cpu !== undefined && Number.isFinite(Number(cpu)) && Number(cpu) >= 1 && Number(cpu) <= 32) cur.cpu = Math.trunc(Number(cpu));
     state.slots[m] = cur;
+    if (resetGpuBaseline === true || resetGpuBaseline === 'true') gpuHealth.resetBaseline(m);
     reconcile();
     save();
-    return { ok: true, machine: m, slots: slotsFor(m) };
+    return { ok: true, machine: m, slots: slotsFor(m), health: healthFor(m) };
   }
 
   function reclaimStale() {
@@ -299,6 +310,11 @@ function createComputeQueue({
 
     for (const machine of machinesSet) {
       const topo = topologyFor(machine);
+      const probe = getFreshProbe(machine);
+      const gpuHealth = healthFor(machine);
+      let reservedGiB = state.jobs
+        .filter((j) => j.providerType !== 'colab' && j.providerType !== 'sugon' && j.machine === machine && j.status === 'running')
+        .reduce((s, j) => s + (Number(j.memGiB) || 0), 0);
 
       // ---- 1) GPU per-card scheduling with atomic multi-GPU + HoL anti-starvation ----
       const managedGpus = new Set();
@@ -315,6 +331,12 @@ function createComputeQueue({
         const totalGpus = topo.gpus.length;
         const reqCount = job.gpus === 'all' ? totalGpus : Math.max(1, Number(job.gpus) || 1);
 
+        // a lost card usually takes the "good" one down with it for CUDA/NCCL jobs (dell97, 12-15): send nothing new
+        if (gpuHealth.degraded) {
+          job.waitReason = `${machine} 显卡异常，暂停派发新的 GPU 作业：${gpuHealth.reasons.join('；')}`;
+          continue;
+        }
+
         if (reqCount > totalGpus) {
           job.waitReason = `${machine} 仅有 ${totalGpus} 张 GPU，无法满足 ${reqCount} 卡请求`;
           continue;
@@ -327,6 +349,12 @@ function createComputeQueue({
 
         const freeGpus = topo.gpus.filter((g) => !managedGpus.has(g.index) && !g.busy);
         const extBusyGpus = topo.gpus.filter((g) => !managedGpus.has(g.index) && g.busy);
+
+        const memWaitGpu = freeGpus.length >= reqCount ? memoryWait(machine, job, probe, reservedGiB) : '';
+        if (memWaitGpu) {
+          job.waitReason = memWaitGpu;
+          continue;
+        }
 
         if (freeGpus.length >= reqCount) {
           const picked = freeGpus.slice(0, reqCount);
@@ -351,6 +379,7 @@ function createComputeQueue({
           job.startedAt = now();
           job.heartbeatAt = job.startedAt;
           job.waitReason = '';
+          reservedGiB += Number(job.memGiB) || 0;
           for (const id of job.assignedGpus) managedGpus.add(id);
           if (job.mode === 'remote') newlyDispatched.push(job);
           changed = true;
@@ -397,6 +426,12 @@ function createComputeQueue({
         const freeNumas = topo.numaNodes.filter((n) => !managedNuma.has(n.id) && !n.busy);
         const extBusyNumas = topo.numaNodes.filter((n) => !managedNuma.has(n.id) && n.busy);
 
+        const memWaitCpu = freeNumas.length >= reqNuma ? memoryWait(machine, job, probe, reservedGiB) : '';
+        if (memWaitCpu) {
+          job.waitReason = memWaitCpu;
+          continue;
+        }
+
         if (freeNumas.length >= reqNuma) {
           const picked = freeNumas.slice(0, reqNuma);
           job.assignedNuma = picked.map((n) => n.id);
@@ -408,6 +443,7 @@ function createComputeQueue({
           job.startedAt = now();
           job.heartbeatAt = job.startedAt;
           job.waitReason = '';
+          reservedGiB += Number(job.memGiB) || 0;
           for (const id of job.assignedNuma) managedNuma.add(id);
           if (job.mode === 'remote') newlyDispatched.push(job);
           changed = true;
@@ -467,6 +503,7 @@ function createComputeQueue({
     nodeId = '',
     batchId = '',
     notifyMode = '',
+    memGiB,
     command = '',
   } = {}) {
     const provType = cleanStr(providerType, 32) || 'local-agent';
@@ -502,6 +539,9 @@ function createComputeQueue({
       reqNuma = parseSlotRequest(numa, 1, 32);
       if (reqNuma === null) return { ok: false, msg: 'numa 仅支持 1~32 的正整数或 "all"' };
     }
+    const mem = parseMemGiB(memGiB);
+    if (mem.error) return { ok: false, msg: mem.error };
+    const reqMemGiB = mem.value;
 
     const colabOpts = provType === 'colab' ? {
       colabGpu: cleanStr(colabGpu || gpu || 'A100', 24).toUpperCase() || 'A100',
@@ -555,6 +595,7 @@ function createComputeQueue({
       resource: r,
       gpus: reqGpus,
       numa: reqNuma,
+      ...(reqMemGiB > 0 ? { memGiB: reqMemGiB } : {}),
       priority: cleanPriority(priority),
       mode: mode === 'remote' ? 'remote' : 'local',
       providerType: provType,
@@ -672,7 +713,10 @@ function createComputeQueue({
     const r = cleanStr(resource, 20).toLowerCase();
     const jobs = state.jobs.filter((j) => (!m || j.machine === m) && (!r || j.resource === r));
     const result = { ok: true, jobs, slots: { ...state.slots }, providers: listProviders() };
-    if (m) result.topology = topologyFor(m);
+    if (m) {
+      result.topology = topologyFor(m);
+      result.health = healthFor(m);
+    }
     return result;
   }
 
@@ -689,6 +733,8 @@ function createComputeQueue({
     reconcile,
     slotsFor,
     topologyFor,
+    observeProbe,
+    healthFor,
     registerProvider,
     getProvider,
     listProviders,

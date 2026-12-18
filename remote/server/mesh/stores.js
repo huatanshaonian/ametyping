@@ -221,6 +221,8 @@ function createMeshStores(ctx) {
       queuedCount: queuedJobs.length,
       occupiedGpus,
       probeAt: (probe && probe.at) || 0,
+      ...(probe && Number(probe.memTotalMiB) > 0 ? { memTotalMiB: probe.memTotalMiB, memAvailMiB: probe.memAvailMiB } : {}),
+      gpuHealth: typeof computeQueue.healthFor === 'function' ? computeQueue.healthFor(mName) : undefined,
     };
   }
 
