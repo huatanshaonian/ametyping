@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('bgmApi', {
   onState: (fn) => ipcRenderer.on('bgm-state', (_, s) => fn(s)),
+  onShown: (fn) => ipcRenderer.on('bgm-panel-shown', () => fn()),
   cmd: (action, payload) => ipcRenderer.send('bgm-cmd', { action, payload }),
   togglePetMute: () => ipcRenderer.send('bgm-toggle-pet-mute'),
   close: () => ipcRenderer.send('bgm-close'),

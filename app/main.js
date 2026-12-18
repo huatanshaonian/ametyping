@@ -328,6 +328,7 @@ const ncmPanelApi = createNcmPanelApi({
   cacheFile: path.join(app.getPath('userData'), 'ncm-cache.json'),
   preferWinClient: isWin,
   openExternal: openOrpheusExternal,
+  getCachedMedia: () => (systemContext ? systemContext.getLatest().media : null),
   onPlaybackAction: scheduleMediaRefresh,
 });
 

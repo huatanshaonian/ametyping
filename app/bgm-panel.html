@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' pet-pack: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' pet-pack: data: https://*.music.126.net http://*.music.126.net">
 <link rel="stylesheet" href="pet/dialog-theme.css">
 <style>
   * { box-sizing: border-box; }
@@ -31,7 +31,9 @@
   /* Now Playing deck */
   #now { flex: none; padding: 10px 12px 9px; border-bottom: 1px solid var(--pd-border); background: linear-gradient(180deg, #1E1921 0%, #161318 100%); }
   .np-top { display: flex; align-items: center; gap: 11px; min-width: 0; }
-  .disc-wrap { position: relative; width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 1px solid #4A3942; background: #0E0C10; }
+  .disc-wrap { position: relative; width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 1px solid #4A3942; background: #0E0C10; overflow: hidden; }
+  .np-cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; z-index: 2; }
+  .np-cover.show { display: block; }
   .disc { width: 34px; height: 34px; border-radius: 50%; background:
     radial-gradient(circle at center, #0F0D10 0 3px, #A98B60 3.5px 5.5px, #5C2C3E 6px 9px, #1B171D 9.5px 11.5px, #2A232C 12px 13px, #17141A 13.5px 15.5px, #332A34 16px 17px);
     box-shadow: inset 0 0 0 1px rgba(169, 139, 96, 0.35);
@@ -151,12 +153,12 @@
 
     <div id="now">
       <div class="np-top">
-        <div class="disc-wrap"><div id="disc" class="disc"></div></div>
+        <div class="disc-wrap"><div id="disc" class="disc"></div><img id="np-cover" class="np-cover" alt=""></div>
         <div class="np-meta">
-          <div id="np-title" class="np-title">万魔殿吧台 · 序夜</div>
+          <div id="np-title" class="np-title">网易云音乐</div>
           <div class="np-sub">
-            <span id="np-grp" class="grp-tag">吧台氛围</span>
-            <span id="np-time" class="np-time">00:00 / 00:00</span>
+            <span id="np-grp" class="grp-tag">读取中</span>
+            <span id="np-time" class="np-time">桌面端</span>
           </div>
         </div>
       </div>
@@ -186,10 +188,10 @@
     </div>
 
     <div id="tabs">
-      <button class="tab on" data-g="all">全部</button>
-      <button class="tab" data-g="bar">吧台</button>
-      <button class="tab" data-g="battle">对酌</button>
-      <button class="tab" data-g="story">秘闻</button>
+      <button class="tab on" data-g="daily">日推</button>
+      <button class="tab" data-g="recPl">推荐歌单</button>
+      <button class="tab" data-g="myPl">我的歌单</button>
+      <button class="tab" data-g="search">搜索</button>
     </div>
 
     <div id="ncm-search-bar" class="ncm-search-bar">

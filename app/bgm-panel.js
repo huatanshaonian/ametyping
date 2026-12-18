@@ -21,6 +21,7 @@
 
   const $ = (id) => document.getElementById(id);
   const elDisc = $('disc');
+  const elCover = $('np-cover');
   const elTitle = $('np-title');
   const elGrp = $('np-grp');
   const elTime = $('np-time');
@@ -159,7 +160,27 @@
     });
   }
 
+  function setNowCover(rawUrl) {
+    if (!elCover) return;
+    const clean = String(rawUrl || '').trim();
+    if (!clean) {
+      elCover.classList.remove('show');
+      if (elCover.dataset.src) { elCover.dataset.src = ''; elCover.removeAttribute('src'); }
+      return;
+    }
+    const thumb = clean.includes('?') ? clean : `${clean}?param=120y120`;
+    if (elCover.dataset.src !== thumb) {
+      elCover.dataset.src = thumb;
+      elCover.src = thumb;
+    }
+    elCover.classList.add('show');
+  }
+  if (elCover) {
+    elCover.addEventListener('error', () => { elCover.classList.remove('show'); });
+  }
+
   function applyLocalNowPlaying(s) {
+    setNowCover('');
     const tr = s.track;
     elTitle.textContent = tr ? tr.title : '未载入原声唱片';
     elGrp.textContent = tr ? (GROUP_LABEL[tr.group] || '原声') : '离线';
@@ -199,6 +220,7 @@
     )) : null;
     const curLiked = Boolean((tr && tr.liked) || (matchedRow && matchedRow.liked));
     applyHeartBtn(elLikeNow, curLiked);
+    setNowCover((tr && tr.coverUrl) || (matchedRow && matchedRow.coverUrl) || '');
     const dur = Math.max(0, Number(st && st.durationSec) || 0);
     const cur = Math.max(0, Math.min(dur || 1e9, Number(st && st.positionSec) || 0));
     if (dur > 0) {
@@ -450,7 +472,7 @@
     ncmLoading = true;
     renderNcmList();
     let r;
-    if (ncmTab === 'daily') r = await ncmInvoke({ op: 'daily', force });
+    if (ncmTab === 'daily') r = await ncmInvoke({ op: 'daily', force, allowStale: !force });
     else if (ncmTab === 'recPl') r = await ncmInvoke({ op: 'recommendPlaylists', force });
     else r = await ncmInvoke({ op: 'myPlaylists', force });
     ncmLoading = false;
@@ -461,6 +483,15 @@
     } else if (ncmTab === 'daily') {
       ncmTracks = r.tracks || [];
       if (force) showToast('已刷新今日推荐');
+      else if (r.stale) {
+        // Show cached daily tracks immediately, then refresh today's list silently in background
+        ncmInvoke({ op: 'daily', force: true }).then((fresh) => {
+          if (fresh && fresh.ok && Array.isArray(fresh.tracks) && mode === 'ncm' && ncmTab === 'daily' && !ncmOpenPlaylist) {
+            ncmTracks = fresh.tracks;
+            renderNcmList();
+          }
+        }).catch(() => {});
+      }
     } else {
       ncmPlaylists = r.playlists || [];
       if (ncmTab === 'myPl') ncmMyPlaylists = ncmPlaylists;
@@ -469,13 +500,13 @@
     renderNcmList();
   }
 
-  async function refreshNcmStatus(reloadTab) {
-    const r = await ncmInvoke({ op: 'status' });
-    ncmStatus = r;
+  async function refreshNcmStatus(reloadTab, { fast = false } = {}) {
+    const r = await ncmInvoke({ op: 'status', fast });
+    if (r && (r.ok || r.needSetup)) ncmStatus = r;
     if (mode === 'ncm') {
       applyNcmNowPlaying();
       if (reloadTab) await loadNcmTab();
-      else if (r.needSetup) renderNcmList();
+      else if (r && r.needSetup) renderNcmList();
     }
   }
 
@@ -492,7 +523,10 @@
       lastRenderedIds = '';
       if (state) { applyLocalNowPlaying(state); renderLocalTrackList(); }
     } else {
-      refreshNcmStatus(true);
+      // Render NCM UI synchronously on frame 0 and fetch cached list + instant status in parallel
+      renderNcmList();
+      loadNcmTab(false);
+      refreshNcmStatus(false, { fast: true }).then(() => refreshNcmStatus(false, { fast: false }));
       ncmPollTimer = setInterval(() => refreshNcmStatus(false), 3000);
     }
   }
@@ -661,7 +695,16 @@
   elTitlebar.addEventListener('pointerup', endDrag);
   elTitlebar.addEventListener('pointercancel', endDrag);
 
-  if (window.bgmApi) window.bgmApi.onState(applyState);
+  if (window.bgmApi) {
+    window.bgmApi.onState(applyState);
+    if (window.bgmApi.onShown) {
+      window.bgmApi.onShown(() => {
+        if (mode === 'ncm') {
+          refreshNcmStatus(false, { fast: true }).then(() => refreshNcmStatus(false, { fast: false }));
+        }
+      });
+    }
+  }
   setMode('ncm');
   window.__bgmApplyState = applyState;
   window.__bgmSetMode = setMode;

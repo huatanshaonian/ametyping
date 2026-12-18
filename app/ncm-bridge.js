@@ -214,11 +214,16 @@ function normalizeTrack(t) {
     ? t.album.trim()
     : String((t.album && t.album.name) || (t.al && t.al.name) || t.albumName || '').trim();
   const visible = t.visible !== false && t.playable !== false;
+  const rawCover = String(
+    t.coverImgUrl || t.picUrl || (t.album && (t.album.picUrl || t.album.coverImgUrl)) || (t.al && t.al.picUrl) || ''
+  ).trim();
+  const coverUrl = rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : '';
   return {
     name: name || '未知歌曲',
     artists,
     artist: artists,
     album,
+    coverUrl,
     encryptedId,
     originalId,
     durationMs: Number(t.duration || 0) || 0,
@@ -290,8 +295,11 @@ function normalizePlaylist(p) {
     ? String(originalIdRaw).trim()
     : '';
   if (!encryptedId && !originalId) return null;
+  const rawCover = String(p.coverImgUrl || p.picUrl || '').trim();
+  const coverUrl = rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : '';
   return {
     name: String(p.name || p.playlistName || p.title || '').trim() || '网易云歌单',
+    coverUrl,
     encryptedId,
     originalId,
     specialType: Number(p.specialType || 0),

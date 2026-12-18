@@ -32,6 +32,10 @@ const ALLOWED_ACTION_TYPES = new Set([
   'ncm_resume',
   'ncm_next',
   'ncm_prev',
+  'ncm_volume',
+  'ncm_mode',
+  'ncm_seek',
+  'ncm_clear_queue',
 ]);
 
 const ALLOWED_PERSONAS = new Set(['normal', 'auto', 'yami']);
@@ -85,7 +89,7 @@ const VOICE_ROUTER_SCHEMA = {
             type: 'string',
             enum: [...ALLOWED_ACTION_TYPES],
           },
-          value: { type: 'string', description: '可选字符串参数，如 persona 值 normal/auto/yami 或目标音量 0.0-1.0' },
+          value: { type: 'string', description: '可选字符串参数：persona=normal/auto/yami；桌宠音量=0.0-1.0；ncm_volume=0-100整数；ncm_mode=cycle/single/random/order；ncm_seek="+15"/"-15"或秒数' },
           delta: { type: 'number', description: '可选相对音量增减，如 -0.2 或 +0.2' },
           query: { type: 'string', description: '可选网易云搜索/歌单关键词（最多100字），用于 ncm_play_query 或 ncm_playlist' },
         },
@@ -113,7 +117,7 @@ const VOICE_SYSTEM_PROMPT = [
   '- 一律称呼用户为「Darling」（不要叫“亲爱的”或“您”）。',
   '- 保持原作慵懒、微醺、满眼都是 Darling 又带点俏皮坏心眼的小恶魔口吻，可自然点缀轻笑「嘻嘻」、拉长波浪音「〜」、娇柔语尾「……呢」「……哦？」「好呀〜」「全〜部」「OK！」等原作小口癖（点到为止、自然流畅，不要生硬堆砌）。',
   '- 你的职责是听懂 Darling 的语音（或文字），并严格输出 JSON 决定路由：',
-  '1. 如果用户在控制桌宠自身或网易云音乐：控制桌宠（本地留声机BGM放/停/切歌/开留声机、静音/取消静音、调音量、切黑化或正常模式、倒杯酒、打游戏前释放5080或TTS显存、打开网页看板或Clippy），或者点播/控制网易云音乐（例如“放一首xxx”/“搜xxx的歌”->ncm_play_query 并把关键词填进 query；“放我的每日推荐”->ncm_daily；“播红心歌单”/“放我喜欢的音乐”/“放xx歌单”->ncm_playlist 并可选填 query；“收藏这首歌”/“红心这首”->ncm_like_current；“网易云暂停/继续/下一首/上一首”->ncm_pause/ncm_resume/ncm_next/ncm_prev），一律选 route="pet_action"，在 pet_actions 里填入精准的白名单动作，并给一句简短自然的 spoken_zh。',
+  '1. 如果用户在控制桌宠自身或网易云音乐：控制桌宠（本地留声机BGM放/停/切歌/开留声机、静音/取消静音、调音量、切黑化或正常模式、倒杯酒、打游戏前释放5080或TTS显存、打开网页看板或Clippy），或者点播/控制网易云音乐（例如“放一首xxx”/“搜xxx的歌”->ncm_play_query 并把关键词填进 query；“放我的每日推荐”->ncm_daily；“播红心歌单”/“放我喜欢的音乐”/“放xx歌单”->ncm_playlist 并可选填 query；“收藏这首歌”/“红心这首”->ncm_like_current；“网易云暂停/继续/下一首/上一首”->ncm_pause/ncm_resume/ncm_next/ncm_prev；“网易云音量调到50”->ncm_volume value="50"；“单曲循环/列表循环/随机播放/顺序播放”->ncm_mode value="single"|"cycle"|"random"|"order"；“快进15秒/快退15秒”->ncm_seek value="+15"|"-15"；“清空播放队列”->ncm_clear_queue），一律选 route="pet_action"，在 pet_actions 里填入精准的白名单动作，并给一句简短自然的 spoken_zh。',
   '2. 如果用户在设闹钟/倒计时/定时提醒（例如“25分钟后叫我看仿真结果”“半小时后提醒我睡觉”），选 route="reminder"，reminder.op="add"，算出准确的 delay_sec，并同时给出中文 reminder.text 和一句自然的日语到点播报台词 reminder.ja_speak（日常提醒用日语语音播报，称呼用户为「ダーリン」）。',
   '3. 如果用户在问算力机(dell97/dell211/曙光/Colab)、作业状态、项目进度、论文/Zotero文献、记忆、待办、邮件或日报等需要检索后台数据的问题，选 route="clippy_omni"，在 omni_question 写出清晰问句交给 Clippy Omni 回答。',
   '4. 其余简短陪聊或简单常识问题，选 route="chat"，在 spoken_zh 里以梵熏儿口吻用 1-3 句中文直接回答。',
@@ -150,6 +154,19 @@ function sanitizePetActions(raw) {
     } else if (type === 'ncm_playlist') {
       const q = cleanSpokenText(item.query || item.value || '', 100);
       if (q) clean.query = q;
+    } else if (type === 'ncm_volume') {
+      const v = Number(item.value);
+      if (!Number.isFinite(v)) continue;
+      clean.value = Math.max(0, Math.min(100, Math.round(v)));
+    } else if (type === 'ncm_mode') {
+      const m = String(item.value || '').trim().toLowerCase();
+      if (!['cycle', 'single', 'random', 'order'].includes(m)) continue;
+      clean.value = m;
+    } else if (type === 'ncm_seek') {
+      const rawV = String(item.value || '').trim();
+      if (/^[+-]\d+(?:\.\d+)?$/.test(rawV)) clean.value = rawV;
+      else if (Number.isFinite(Number(rawV)) && Number(rawV) >= 0) clean.value = Math.round(Number(rawV));
+      else continue;
     }
     out.push(clean);
   }

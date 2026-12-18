@@ -86,11 +86,15 @@ function createNcmPanelApi({
   openExternal = defaultOpenExternal,
   pollWinMedia = pollWindowsCloudMusic,
   controlWinMedia = controlWindowsCloudMusic,
+  getCachedMedia = null,
   onPlaybackAction = null,
 } = {}) {
   let cachedLoginOk = false;
   let cachedLoginAt = 0;
   let lastLaunchedTrack = null;
+  let lastWinMedia = null;
+  const metaLookupCache = new Map(); // "title|artist" -> { encryptedId, originalId, coverUrl, liked } | null
+  const metaLookupInFlight = new Set();
 
   let cache = { v: 1, daily: null, recPl: null, myPl: null, plTracks: {}, prefs: { winMode: 'cycle', winVolume: 50 } };
   if (cacheFile) {
@@ -109,6 +113,10 @@ function createNcmPanelApi({
             winVolume: typeof lp.winVolume === 'number' && Number.isFinite(lp.winVolume) ? Math.max(0, Math.min(100, Math.round(lp.winVolume))) : 50,
           },
         };
+        if (cache.daily || cache.myPl || cache.recPl) {
+          cachedLoginOk = true;
+          cachedLoginAt = now();
+        }
       }
     } catch {}
   }
@@ -203,50 +211,93 @@ function createNcmPanelApi({
     return titleOnlyHit;
   }
 
-  async function status() {
-    if (!cachedLoginOk || (now() - cachedLoginAt > 120_000)) {
+  function scheduleMetaEnrich(title, artist) {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) return;
+    const key = `${cleanTitle.toLowerCase()}|${String(artist || '').trim().toLowerCase()}`;
+    if (metaLookupCache.has(key) || metaLookupInFlight.has(key)) return;
+    metaLookupInFlight.add(key);
+    const kw = artist ? `${cleanTitle} ${artist}` : cleanTitle;
+    search(kw).then((sr) => {
+      if (sr && sr.ok && Array.isArray(sr.tracks) && sr.tracks.length) {
+        const hit = sr.tracks.find((x) => String(x.name || '').trim().toLowerCase() === cleanTitle.toLowerCase()) || sr.tracks[0];
+        metaLookupCache.set(key, hit ? {
+          encryptedId: String(hit.encryptedId || ''),
+          originalId: String(hit.originalId || ''),
+          coverUrl: String(hit.coverUrl || ''),
+          liked: Boolean(hit.liked),
+        } : null);
+      } else {
+        metaLookupCache.set(key, null);
+      }
+      if (metaLookupCache.size > 64) metaLookupCache.delete(metaLookupCache.keys().next().value);
+    }).catch(() => { metaLookupCache.set(key, null); }).finally(() => { metaLookupInFlight.delete(key); });
+  }
+
+  function buildWinStatus(wm) {
+    const prefMode = (cache.prefs && cache.prefs.winMode) || 'cycle';
+    const prefVol = cache.prefs && typeof cache.prefs.winVolume === 'number' ? cache.prefs.winVolume : 50;
+    if (wm && wm.found) {
+      let matched = findCachedTrackByMeta(wm.title, wm.artist);
+      const key = `${String(wm.title || '').trim().toLowerCase()}|${String(wm.artist || '').trim().toLowerCase()}`;
+      if ((!matched || !matched.coverUrl) && metaLookupCache.has(key)) {
+        const looked = metaLookupCache.get(key);
+        if (looked) matched = { ...(matched || {}), ...looked, liked: (matched && matched.liked) || looked.liked };
+      } else if ((!matched || !matched.coverUrl) && wm.title) {
+        scheduleMetaEnrich(wm.title, wm.artist);
+      }
+      return {
+        ok: true,
+        loggedIn: true,
+        backend: 'win-client',
+        playing: Boolean(wm.playing),
+        paused: !wm.playing,
+        playMode: prefMode,
+        volume: prefVol,
+        positionSec: 0,
+        durationSec: 0,
+        track: {
+          title: wm.title || (matched ? (matched.name || matched.title || '') : ''),
+          artist: wm.artist || (matched ? (matched.artist || matched.artists || '') : ''),
+          coverUrl: matched ? String(matched.coverUrl || '') : '',
+          encryptedId: matched ? String(matched.encryptedId || '') : '',
+          originalId: matched ? String(matched.originalId || '') : '',
+          liked: Boolean(matched && matched.liked),
+        },
+      };
+    }
+    return {
+      ok: true,
+      loggedIn: true,
+      backend: 'win-client',
+      playing: false,
+      paused: false,
+      playMode: prefMode,
+      volume: prefVol,
+      positionSec: 0,
+      durationSec: 0,
+      track: null,
+    };
+  }
+
+  async function status({ fast = false } = {}) {
+    if (!cachedLoginOk || (!preferWinClient && (now() - cachedLoginAt > 120_000))) {
       const st = ncmBridge ? await ncmBridge.status() : await run(['login', '--check', '--output', 'json']);
       if (!st.ok) return st;
       cachedLoginOk = true;
       cachedLoginAt = now();
     }
     if (preferWinClient) {
-      const wm = await pollWinMedia().catch(() => null);
-      const prefMode = (cache.prefs && cache.prefs.winMode) || 'cycle';
-      const prefVol = cache.prefs && typeof cache.prefs.winVolume === 'number' ? cache.prefs.winVolume : 50;
-      if (wm && wm.found) {
-        const matched = findCachedTrackByMeta(wm.title, wm.artist);
-        return {
-          ok: true,
-          loggedIn: true,
-          backend: 'win-client',
-          playing: Boolean(wm.playing),
-          paused: !wm.playing,
-          playMode: prefMode,
-          volume: prefVol,
-          positionSec: 0,
-          durationSec: 0,
-          track: {
-            title: wm.title || (matched ? (matched.name || matched.title || '') : ''),
-            artist: wm.artist || (matched ? (matched.artist || matched.artists || '') : ''),
-            encryptedId: matched ? String(matched.encryptedId || '') : '',
-            originalId: matched ? String(matched.originalId || '') : '',
-            liked: Boolean(matched && matched.liked),
-          },
-        };
+      if (fast) {
+        const bg = typeof getCachedMedia === 'function' ? getCachedMedia() : null;
+        if (bg && /cloudmusic|netease/i.test(String(bg.app || '')) && bg.title) {
+          return buildWinStatus({ found: true, playing: Boolean(bg.playing), paused: !bg.playing, app: bg.app, title: bg.title, artist: bg.artist || '' });
+        }
+        if (lastWinMedia) return buildWinStatus(lastWinMedia);
       }
-      return {
-        ok: true,
-        loggedIn: true,
-        backend: 'win-client',
-        playing: false,
-        paused: false,
-        playMode: prefMode,
-        volume: prefVol,
-        positionSec: 0,
-        durationSec: 0,
-        track: null,
-      };
+      const wm = await pollWinMedia().catch(() => null);
+      if (wm) lastWinMedia = wm;
+      return buildWinStatus(wm);
     }
     const ps = await run(['state', '--output', 'json']);
     if (!ps.ok) return { ...ps, loggedIn: !ps.needSetup };
@@ -284,17 +335,20 @@ function createNcmPanelApi({
     };
   }
 
-  async function daily({ force = false } = {}) {
+  async function daily({ force = false, allowStale = false } = {}) {
     const today = localDateKey(now());
     if (!force && cache.daily && cache.daily.date === today && Array.isArray(cache.daily.tracks)) {
-      return { ok: true, cached: true, tracks: cache.daily.tracks };
+      return { ok: true, cached: true, stale: false, tracks: cache.daily.tracks };
+    }
+    if (!force && allowStale && cache.daily && Array.isArray(cache.daily.tracks) && cache.daily.tracks.length) {
+      return { ok: true, cached: true, stale: true, tracks: cache.daily.tracks };
     }
     const r = await run(['recommend', 'daily', '--output', 'json']);
     if (!r.ok) return r;
     const tracks = extractTracks(r.parsed, r.stdout).all;
     cache.daily = { date: today, at: now(), tracks };
     saveCache();
-    return { ok: true, cached: false, tracks };
+    return { ok: true, cached: false, stale: false, tracks };
   }
 
   async function recommendPlaylists({ force = false } = {}) {
@@ -608,8 +662,8 @@ function createNcmPanelApi({
     if (!req || typeof req !== 'object') return { ok: false, msg: 'invalid request' };
     const force = Boolean(req.force);
     switch (req.op) {
-      case 'status': return status();
-      case 'daily': return daily({ force });
+      case 'status': return status({ fast: Boolean(req.fast) });
+      case 'daily': return daily({ force, allowStale: Boolean(req.allowStale) });
       case 'recommendPlaylists': return recommendPlaylists({ force });
       case 'myPlaylists': return myPlaylists({ force });
       case 'playlistTracks': return playlistTracks(req.playlist, { force });

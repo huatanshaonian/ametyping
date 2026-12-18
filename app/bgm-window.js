@@ -72,6 +72,7 @@ function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMute
     applyZOrder();
     w.show();
     pushToPanel();
+    try { w.webContents.send('bgm-panel-shown'); } catch {}
   }
 
   function hide() {
