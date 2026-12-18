@@ -7,6 +7,7 @@
   const NCM_MODE_LABEL = { cycle: '循环', single: '单曲', random: '随机', order: '顺序' };
   const PLAY_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><polygon points="3,1.8 10.5,6 3,10.2"/></svg>';
   const PAUSE_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="2.2" y="2" width="2.6" height="8"/><rect x="7.2" y="2" width="2.6" height="8"/></svg>';
+  const QUEUE_NEXT_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="1.2" y="2" width="6.2" height="1.3"/><rect x="1.2" y="5.1" width="4.4" height="1.3"/><rect x="1.2" y="8.2" width="4.4" height="1.3"/><polygon points="7.1,5.2 11,7.5 7.1,9.8"/></svg>';
 
   const $ = (id) => document.getElementById(id);
   const elDisc = $('disc');
@@ -351,7 +352,7 @@
       const btnQueue = document.createElement('button');
       btnQueue.className = 'tr-act';
       btnQueue.title = '下一首播放';
-      btnQueue.textContent = '⏭';
+      btnQueue.innerHTML = QUEUE_NEXT_SVG;
       btnQueue.addEventListener('click', async (e) => {
         e.stopPropagation();
         const r = await ncmInvoke({ op: 'queueNext', track: t });
