@@ -446,7 +446,25 @@ function formatAuditWarnings(auditRes) {
   return warnings;
 }
 
+// Codex's Windows sandbox denies SMB shares (\\host\share) even with network_access (measured 2026-12-19,
+// codex-cli 0.179: only danger-full-access can read them), so a node that works in or with such a path is
+// given another harness. Returns the UNC path that triggers it, or ''.
+const UNC_RE = /^(?:\\\\|\/\/)[^\\/]+[\\/]/;
+function uncWorkspaceOf(proj, machine, cwd = '') {
+  if (UNC_RE.test(String(cwd || ''))) return String(cwd);
+  const ws = ((proj && proj.workspaces) || []).find((w) => w && (!machine || !w.machine || w.machine === machine) && UNC_RE.test(String(w.path || '')));
+  return ws ? String(ws.path) : '';
+}
+
+// The router exclude keys ("harness|model") of every Codex candidate in a pool.
+function codexCandidateKeys(pools, poolName) {
+  const list = (pools && Array.isArray(pools[poolName])) ? pools[poolName] : [];
+  return list.filter((c) => c && String(c.harness || '').toLowerCase() === 'codex').map((c) => `${String(c.harness).trim()}|${String(c.model || '').trim()}`);
+}
+
 module.exports = {
+  uncWorkspaceOf,
+  codexCandidateKeys,
   MAX_PROJECTS,
   MAX_NODES,
   MAX_EDGES,

@@ -224,6 +224,21 @@ describe('2+3. spawn with explicit tool, spawn timeout', () => {
     assert.equal(mesh.getProject(proj.id).events.filter((e) => e.kind === 'SPAWN_TIMEOUT').length, 2, 'blocked node is not fired again');
   });
 
+  it('7. a project with an SMB share on the machine never gets Codex', async () => {
+    const { mesh, proj, calls } = setup();
+    mesh.modelRouter.savePools({ 'fast-coder': [{ harness: 'codex', model: 'gpt-x' }, { harness: 'claude', model: 'sonnet' }] });
+    mesh.configureWorkspaces({ projectId: proj.id, workspaces: [{ machine: 'pc-a', path: 'D:\\repo', mode: 'rw' }, { machine: 'pc-a', path: '\\\\192.168.114.6\\hpc_storage', mode: 'ro' }], _origin: 'ui' });
+    const p0 = mesh.getProject(proj.id);
+    assert.ok(p0.workspaces.some((w) => /^\\\\/.test(w.path)), 'UNC workspace stored: ' + JSON.stringify(p0.workspaces));
+    const bad = await mesh.spawnWorker({ projectId: proj.id, machine: 'pc-a', cwd: 'D:\\repo', tool: 'codex', goal: 'g', alias: 'cx' });
+    assert.equal(bad.ok, false);
+    assert.match(bad.msg, /SMB/);
+    const r = await mesh.spawnWorker({ projectId: proj.id, machine: 'pc-a', cwd: 'D:\\repo', pool: 'fast-coder', goal: 'g', alias: 'w7' });
+    assert.equal(r.ok, true, r.msg);
+    const launch = calls.filter((c) => c.t === 'launch').pop();
+    assert.equal(launch.tool, 'claude');
+  });
+
   it('launchPid survives the agent result relay', async () => {
     const sent = [];
     const sock = { readyState: 1, remoteControlAllowed: true, send: (s) => sent.push(JSON.parse(s)) };

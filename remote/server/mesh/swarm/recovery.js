@@ -10,6 +10,8 @@ const {
   mentionTokenOf,
   deliverPromptFor,
   pausedBy,
+  uncWorkspaceOf,
+  codexCandidateKeys,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -251,6 +253,12 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         : [];
 
       const excludeList = [...(Array.isArray(exclude) ? exclude : [])];
+      // Codex's Windows sandbox cannot read SMB shares: a successor working with one is never Codex.
+      const uncPath = uncWorkspaceOf(proj, targetMachine, relayCwd);
+      if (uncPath) {
+        if (cleanTool === 'codex') return { ok: false, msg: `该节点涉及局域网共享路径 ${uncPath}，Codex 的 Windows 沙箱会拒绝访问 SMB 共享；请改用其他 Harness 交接` };
+        for (const k of codexCandidateKeys(modelRouter.getPools(), effectivePool)) if (!excludeList.includes(k)) excludeList.push(k);
+      }
       // The predecessor's exact tool|model is skipped whichever pool is chosen (it is usually the exhausted one),
       // unless the caller pinned a tool/model explicitly.
       if (!cleanTool && !cleanModel && !excludeList.includes(prevKey)) {
