@@ -21,7 +21,7 @@ function createClassifier(rules = []) {
     const home = /^([a-z]:\/users\/[^/]+|\/home\/[^/]+|\/root|\/var\/services\/homes\/[^/]+|\/volume\d+\/homes\/[^/]+)$/.test(cwd);
     if (home) return { cat: 'chore', why: '在主目录里（不是某个项目）' };
     if (/\/(temp|tmp|downloads|下载)(\/|$)/.test(cwd)) return { cat: 'chore', why: '在临时 / 下载目录' };
-    if (d.userMsgs <= 2 && d.activeMin <= 10 && !d.files.length) return { cat: 'chore', why: '很短，没有改文件' };
+    if (!d.meshMsgs && d.userMsgs <= 2 && d.activeMin <= 10 && !d.files.length) return { cat: 'chore', why: '很短，没有改文件' };
     return { cat: null, why: '' };
   };
 }

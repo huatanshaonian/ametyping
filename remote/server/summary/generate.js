@@ -10,7 +10,11 @@ const SESSION_MAX = 120000;        // what one session summary may be given at m
 const DAY_MAX = 150000;            // the day's prompt: summarize more sessions until it fits
 
 // not artifacts: scratch space and the assistants' own folders (plans, memory, sessions)
-const NOT_ARTIFACT = /[\\/](\.claude|\.codex|tmp|temp|node_modules|__pycache__|\.git)([\\/]|$)/i;
+const NOT_ARTIFACT = /[\\/](\.claude|\.codex|\.gemini|\.opencode|\.kiro|\.agy|tmp|temp|node_modules|__pycache__|\.git)([\\/]|$)/i;
+// sessions started by AmeTyping itself, not by the user (a backup filter: they are launched ephemeral where the CLI allows)
+const BACKGROUND_FIRST = /^\s*你是只读的「记忆核查员」/;
+// a session working as an AmeMesh node other than the Master (the Master is the conversation the user talks to)
+const isAgent = (m) => Boolean(m && m.role !== 'master');
 const MAX_ARTIFACTS = 80;
 
 // calendar(from, to): the Google Calendar events in the window (google/index.js forReport; it also syncs 重要计划 ticked
@@ -18,7 +22,8 @@ const MAX_ARTIFACTS = 80;
 // ask(prompt, schema, task): one question to the model that job uses, the backup when it fails (ai/ask.js)
 // harness(from, to): new versions of the coding agents and what each computer updated in the window (fleet/index.js
 // digest): shown in the report as it is, the major changes the release notes have first
-function createGenerator({ store, reports, classify, ask, resumeCmd, log = () => {}, artifacts = null, todos = null, calendar = null, harness = null, backupBytes = 5e6 }) {
+// mesh: summary/mesh-digest.js (AmeMesh collaboration projects: which sessions are their nodes, what they did)
+function createGenerator({ store, reports, classify, ask, resumeCmd, log = () => {}, artifacts = null, todos = null, calendar = null, harness = null, mesh = null, backupBytes = 5e6 }) {
   // files the sessions wrote that git does not keep (no repository with a remote, or not committed): each machine's
   // agent checks them (only files that session wrote, not secrets) and sends copies of small ones. A machine that is
   // offline: its files are listed unchecked.
@@ -55,14 +60,18 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
   // the sessions active in the window, oldest first, as S1, S2, ...
   function collect(from, to) {
     const items = [];
+    let idx = null;
+    try { idx = mesh ? mesh.sessionIndex() : null; } catch (e) { log('日报：读取协作项目失败：' + e.message); }
     for (const [machine, list] of Object.entries(store.sessions())) {
       for (const e of list) {
         if (e.last < from || e.first >= to) continue;
         const recs = store.records(machine, e.id, from, to).filter((r) => r.role !== 'title');
         if (!recs.some((r) => r.role === 'user' || r.role === 'assistant')) continue;
+        const firstUser = recs.find((r) => r.role === 'user');
+        if (firstUser && BACKGROUND_FIRST.test(firstUser.text || '')) continue;
         const s = { machine, id: e.id, title: e.title, project: e.project, cwd: e.cwd };
         const d = digest(s, recs);
-        items.push({ s, recs, digest: d, hint: classify(d) });
+        items.push({ s, recs, digest: d, hint: classify(d), mesh: idx ? mesh.lookup(idx, machine, e.id) : null });
       }
     }
     items.sort((a, b) => a.digest.first - b.digest.first);
@@ -99,10 +108,13 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
       if (!it.summary && it.digest.text.length > 3000) await summarizeSession(it, from);
     }
     const arts = items.length ? await findArtifacts(items) : [];
-    const ans = items.length
-      ? await ask(dayPrompt({ from, to, sessions: items, todos: important, artifacts: arts, events, brief: !!job.brief }), DAY_SCHEMA, 'daily')
+    let meshProjects = [];
+    try { meshProjects = mesh ? mesh.forWindow(from, to) : []; } catch (e) { log('日报：读取协作项目失败：' + e.message); }
+    meshProjects.forEach((m, i) => { m.key = 'M' + (i + 1); });
+    const ans = items.length || meshProjects.length
+      ? await ask(dayPrompt({ from, to, sessions: items, todos: important, artifacts: arts, events, mesh: meshProjects, brief: !!job.brief }), DAY_SCHEMA, 'daily')
       : { headline: '这段时间没有 AI 会话记录', projects: [], open: [], plans: [], keywords: [], artifacts: [], todos: [], notes: [] };
-    const report = assemble(job, items, ans, arts, important);
+    const report = assemble(job, items, ans, arts, important, meshProjects);
     if (events.length) report.events = events;
     if (harness && !job.brief) { try { const hx = harness(from, to); if (hx) report.harness = hx; } catch (e) { log('日报：harness 更新没能写进去：' + e.message); } }
     // what the model found done is ticked off the list, with its reason
@@ -113,18 +125,28 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
     return report;
   }
 
-  function assemble({ from, to, date, draft, brief }, items, ans, arts = [], important = []) {
+  function assemble({ from, to, date, draft, brief }, items, ans, arts = [], important = [], meshProjects = []) {
     const byKey = new Map(items.map((it) => [it.key, it]));
+    const meshByKey = new Map(meshProjects.map((m) => [m.key, m]));
     // the model sometimes decorates a reference ("S1：/home/u/x", "O2 整理…"): only the number counts
     const ref = (v, letter) => { const m = new RegExp(letter + '\\d+').exec(String(v || '')); return m ? m[0] : ''; };
     const catOf = new Map();
+    // a session's time counts once, for the first project that lists it (the model may list it under several)
+    const timed = new Set();
     const projects = (ans.projects || []).map((p) => {
       const its = [...new Set((p.sessions || []).map((k) => ref(k, 'S')))].map((k) => byKey.get(k)).filter(Boolean);
       for (const it of its) if (!catOf.has(it.key)) catOf.set(it.key, p.category);
       const files = new Map();
       for (const it of its) for (const f of it.digest.files) files.set(it.s.machine + '|' + f.path, { machine: it.s.machine, ...f });
+      let minutes = 0, agentMinutes = 0;
+      for (const it of its) {
+        if (timed.has(it.key)) continue;
+        timed.add(it.key);
+        if (isAgent(it.mesh)) agentMinutes += it.digest.activeMin; else minutes += it.digest.activeMin;
+      }
+      const m = meshByKey.get(ref(p.mesh, 'M'));
       return { name: p.name, category: p.category, summary: p.summary, done: p.done, decisions: p.decisions, unfinished: p.unfinished,
-        sessions: its.map((it) => it.key), minutes: its.reduce((n, it) => n + it.digest.activeMin, 0), files: [...files.values()] };
+        sessions: its.map((it) => it.key), minutes, agentMinutes, files: [...files.values()], ...(m ? { mesh: m.id } : {}) };
     });
     // the day's own loose ends (starring one makes it an important item: todos.js)
     const openOut = (ans.open || []).map((o) => ({ text: o.text, project: o.project, status: 'open', since: date }));
@@ -146,15 +168,25 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
       const d = it.digest;
       return { note: notes.get(it.key) || null, key: it.key, machine: d.machine, id: d.id, title: d.title || d.project || '', project: d.project, cwd: d.cwd,
         minutes: d.activeMin, first: d.first, last: d.last, category: catOf.get(it.key) || it.hint.cat || '',
-        files: d.files, cmds: d.cmds, resume: resumeCmd ? resumeCmd(d.cwd, d.id) : '' };
+        files: d.files, cmds: d.cmds, resume: resumeCmd ? resumeCmd(d.cwd, d.id) : '',
+        ...(it.mesh ? { mesh: { projectId: it.mesh.projectId, role: it.mesh.role, alias: it.mesh.alias } } : {}) };
     });
+    // the collaboration projects as counted from the server's records (the posts themselves stay on the board)
+    const meshOut = meshProjects.map((m) => ({ id: m.id, name: m.name, status: m.status, postCount: m.postCount,
+      nodes: m.nodes.map((n) => ({ alias: n.alias, role: n.role, machine: n.machine, tool: n.tool, model: n.model, reviewStatus: n.reviewStatus, archived: n.archived })),
+      tasks: m.tasks, events: m.events, decisions: m.decisions,
+      sessions: sessions.filter((s) => s.mesh && s.mesh.projectId === m.id).map((s) => s.key) }));
+    const userSessions = sessions.filter((s) => !isAgent(s.mesh)), agentSessions = sessions.filter((s) => isAgent(s.mesh));
     return {
       date, draft: !!draft, brief: !!brief, from, to, generatedAt: Date.now(),
       headline: ans.headline || '', projects, open: openOut, todosDone,
       plans: (ans.plans || []).map((p) => ({ title: p.title, project: p.project, session: ref(p.session, 'S') })),
       keywords: ans.keywords || [], sessions,
+      ...(meshOut.length ? { mesh: meshOut } : {}),
       artifacts: arts.map((a) => ({ ...a, note: ((ans.artifacts || []).find((x) => ref(x.ref, 'A') === a.ref) || {}).note || '' })),
-      stats: { minutes: sessions.reduce((n, s) => n + s.minutes, 0), sessions: sessions.length,
+      // minutes: the user's own conversations; agentMinutes: AmeMesh nodes working (in parallel, so not added in)
+      stats: { minutes: userSessions.reduce((n, s) => n + s.minutes, 0), agentMinutes: agentSessions.reduce((n, s) => n + s.minutes, 0),
+        sessions: sessions.length, agentSessions: agentSessions.length,
         machines: new Set(sessions.map((s) => s.machine)).size, files: sessions.reduce((n, s) => n + s.files.length, 0), artifacts: arts.length },
     };
   }

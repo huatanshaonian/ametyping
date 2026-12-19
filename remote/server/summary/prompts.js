@@ -9,7 +9,8 @@ const cat = { type: 'string', enum: CATS };
 
 const DAY_SCHEMA = obj({
   headline: str,
-  projects: { type: 'array', items: obj({ name: str, category: cat, summary: str, done: strs, decisions: strs, unfinished: strs, sessions: strs }) },
+  // mesh: the collaboration project (M1...) this project is, or ''
+  projects: { type: 'array', items: obj({ name: str, category: cat, summary: str, done: strs, decisions: strs, unfinished: strs, sessions: strs, mesh: str }) },
   open: { type: 'array', items: obj({ ref: str, text: str, project: str, status: { type: 'string', enum: ['open', 'done', 'dropped'] } }) },
   todos: { type: 'array', items: obj({ ref: str, done: { type: 'boolean' }, evidence: str }) },
   plans: { type: 'array', items: obj({ title: str, project: str, session: str }) },
@@ -44,10 +45,33 @@ const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1,
 
 const hm = (iso) => { const d = new Date(iso); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
-function dayPrompt({ from, to, sessions, todos = [], artifacts = [], events = [], brief = false }) {
+const ROLE = { master: 'Master', worker: 'Worker', verifier: '验收', peer: '协作', reviewer: '评审' };
+const roleName = (r) => ROLE[r] || r || 'Worker';
+const TASK_ST = { pending: '待做', in_progress: '进行中', review: '待验收', done: '完成', blocked: '阻塞' };
+
+// the AmeMesh collaboration projects of the window (summary/mesh-digest.js), as the model reads them
+function meshSection(mesh) {
+  const parts = ['## 协作项目（AmeMesh：一个 Master 派活给多个 Agent 节点，以下是服务器上的黑板、任务和事件记录）'];
+  for (const m of mesh) {
+    const live = m.nodes.filter((n) => !n.archived);
+    parts.push('', `### ${m.key} · ${m.name}（${m.status === 'completed' ? '已结项' : '进行中'}）`);
+    parts.push(`节点：${live.map((n) => `${n.alias}（${roleName(n.role)}，${n.machine}，${n.tool}${n.model ? ':' + n.model : ''}${n.reviewStatus ? '，' + n.reviewStatus : ''}）`).join('；') || '无在岗节点'}`);
+    parts.push(`任务：共 ${m.tasks.total} 个，完成 ${m.tasks.done}${m.tasks.blocked ? `，阻塞 ${m.tasks.blocked}` : ''}`
+      + (m.tasks.changed.length ? `；这段时间有变化：${m.tasks.changed.map((t) => `${t.title}（${TASK_ST[t.status] || t.status}）`).join('；')}` : ''));
+    if (m.decisions.length) parts.push('等用户拍板：' + m.decisions.map((d) => d.title).join('；'));
+    if (m.events.length) parts.push('事件：' + m.events.map((e) => `${fmtTime(e.ts)} ${e.summary || e.kind}`).join('；'));
+    if (m.posts.length) {
+      parts.push(`黑板（这段时间 ${m.postCount} 帖${m.postCount > m.posts.length ? `，下面是最近 ${m.posts.length} 帖` : ''}）：`);
+      for (const p of m.posts) parts.push(`- #${p.seq} ${fmtTime(p.ts)} ${p.agent}${p.done ? '（交卷）' : ''}：${p.text}`);
+    }
+  }
+  return parts;
+}
+
+function dayPrompt({ from, to, sessions, todos = [], artifacts = [], events = [], mesh = [], brief = false }) {
   const parts = [
     ...(brief ? ['（这是补录的旧日报：写得简略些——每个项目 summary 一两句，done 最多 3 条，decisions 只写真正重要的；open 只列这一天新产生的未完成事项；产出物的说明照常写。）'] : []),
-    `下面是用户在 ${fmtTime(from)} 到 ${fmtTime(to)} 之间和 AI 编程助手（Claude Code / Codex）的全部会话摘录${todos.length ? '，以及用户标记为重要、还没完成的计划' : ''}。请写一份给用户自己看的工作日报。`,
+    `下面是用户在 ${fmtTime(from)} 到 ${fmtTime(to)} 之间和 AI 编程助手（Claude Code / Codex 等）的全部会话摘录${mesh.length ? '、协作项目的记录' : ''}${todos.length ? '，以及用户标记为重要、还没完成的计划' : ''}。请写一份给用户自己看的工作日报。`,
     '要求：',
     '- 按项目归类：同一个项目可能分散在多个会话、多台电脑，合并成一项；name 用简短好认的项目名。sessions 列出属于它的会话编号（如 S1）。',
     '- ' + CAT_HELP + ' 参考每个会话的「分类提示」，但以内容为准。杂活（chore）只写一句 summary，done / decisions / unfinished 留空。',
@@ -56,6 +80,9 @@ function dayPrompt({ from, to, sessions, todos = [], artifacts = [], events = []
     todos.length ? '- todos：逐条检查「重要计划」：这段时间的会话里明确做完了，done=true，evidence 写一句依据（在哪个会话做了什么）；没做、只做了一部分或看不出来，done=false、evidence 空。宁可不判完成，也不要误判。ref 只填编号如 T1。' : '- todos：返回空数组。',
     '- plans：只列摘录里明确出现「写了计划」的计划（标题、项目、会话编号），没有就返回空数组，不要把未完成事项当成计划。',
     '- 会话编号（sessions、plans 的 session）只填 S1 这样的编号本身。',
+    mesh.length
+      ? '- 「协作项目」是用户用 AmeMesh 让多个 Agent 并行做的项目。每个协作项目在 projects 里合并成一项，mesh 填它的编号（如 M1），sessions 列出它的 Master 和各节点会话；进展以黑板、任务和事件记录为准，节点会话摘录作补充。会话里标「（协同系统消息）」的是系统发给 Agent 的契约和通知，不是用户说的话。不是协作项目的，mesh 填空字符串。'
+      : '- mesh 一律填空字符串。',
     '- artifacts：给「产出物」里的每个文件写一句用途说明（note，不超过 30 字，例如「画 RCS 对比图的脚本」），ref 填编号如 A1；看不出用途就写空字符串。没有产出物就返回空数组。',
     '- notes：每个会话一条，给以后单独回顾这个会话用，要短：session 填编号；did 一两句说这个会话这段时间做了什么、结果如何；open 列出在这个会话里计划了或提到了但还没做的事（没有就空）；status：done=这个会话要做的事已经完全做完，ongoing=还在进行、之后要继续，paused=中断或搁置了；ideas 列出关键结论、重要发现或产生的新点子（没有就空，不要凑）。杂活会话只写 did 一句，open、ideas 留空。' + (brief ? '（补录：did 一句话，open、ideas 各最多 2 条。）' : ''),
     '- headline：一句话概括这段时间做了什么（不超过 40 字）。keywords：10～20 个方便以后搜索的关键词（项目名、文件名、技术名词，中英文都可以）。',
@@ -73,10 +100,13 @@ function dayPrompt({ from, to, sessions, todos = [], artifacts = [], events = []
     todos.forEach((t) => parts.push(`${t.ref}. [${t.project || '未分类'}] ${t.text}（${new Date(t.created).getMonth() + 1}月${new Date(t.created).getDate()}日记下${t.due ? '，' + t.due.slice(5) + ' 截止' : ''}）`));
     parts.push('');
   }
+  if (mesh.length) parts.push(...meshSection(mesh), '');
   parts.push('## 会话');
   for (const s of sessions) {
     const d = s.digest;
-    parts.push('', `### ${s.key} · ${d.title || d.project || '未命名'} · 电脑 ${d.machine} · 目录 ${d.cwd || '未知'} · 用时约 ${d.activeMin} 分钟${s.hint.cat ? ` · 分类提示：${NAMES[s.hint.cat]}（${s.hint.why}）` : ''}`);
+    const mm = s.mesh ? mesh.find((m) => m.id === s.mesh.projectId) : null;
+    const meshTag = s.mesh ? ` · 协作项目${mm ? ' ' + mm.key : ''}「${s.mesh.projectName}」的 ${roleName(s.mesh.role)}（${s.mesh.alias}）` : '';
+    parts.push('', `### ${s.key} · ${d.title || d.project || '未命名'}${meshTag} · 电脑 ${d.machine} · 目录 ${d.cwd || '未知'} · 用时约 ${d.activeMin} 分钟${s.hint.cat ? ` · 分类提示：${NAMES[s.hint.cat]}（${s.hint.why}）` : ''}`);
     if (d.files.length) parts.push('改动的文件：' + d.files.slice(0, 20).map((f) => f.path).join('、') + (d.files.length > 20 ? ` 等 ${d.files.length} 个` : ''));
     if (s.summary) {
       const m = s.summary;
