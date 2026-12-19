@@ -658,6 +658,7 @@ const MCP_TOOLS = [
         boundaries: { type: 'array', items: { type: 'string' }, description: '允许修改的文件或目录白名单' },
         doneWhen: { type: 'array', items: { type: 'string' }, description: '编号的可核对验收条件列表' },
         checks: { type: 'array', items: { type: 'string' }, description: '交卷前必跑的验证命令列表' },
+        verifierNodeId: { type: 'string', description: '可选，本任务的验收节点 ID 或别名（claim 时连同 boundaries/doneWhen/checks 一起同步到认领节点）' },
         boardRefs: { type: 'array', items: { type: 'number' }, description: '关联的黑板 #楼层号列表' },
         artifacts: { type: 'array', items: { type: 'string' }, description: '关联产出文件路径列表' },
         missionId: { type: 'string', description: '可选，绑定该父课题任务对应的子协作局 ID（子局结项时自动联动推进）' },

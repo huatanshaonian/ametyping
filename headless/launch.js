@@ -24,6 +24,7 @@ const { kiroBin, threadOf: kiroThreadOf } = require('./kiro');
 const { findUnixBin } = require('./cli-bin');
 const { cleanMeshEnv } = require('../app/cli-common');
 const { prepareCodexTrust } = require('../app/codex-trust');
+const { ensureClaudeTrust } = require('../app/claude-trust');
 const { isCodexTrustPrompt, codexTrustNeedsUp } = require('../app/codex-cli');
 const opencode = require('../app/opencode');
 const claudeApi = require('../app/claude-api');
@@ -127,6 +128,8 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     const viaProxy = hp ? `export ${['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map((k) => `${k}=${q(hp)}`).join(' ')} NO_PROXY=${q(harnessNoProxy)} no_proxy=${q(harnessNoProxy)}; ` : '';
     // every alias uses the default ~/.claude memory, even if launch.sh or a recent session set another one
     const codexTrust = codex ? prepareCodexTrust(cwd, { codexHome: (env && env.CODEX_HOME) || '' }) : null;
+    // a mesh worker's folder already passed the project's workspace check: trust it up front (answerTrust stays)
+    if (!codex && !agy && !kiro && !resume && mEnv) { try { ensureClaudeTrust(cwd, { file: path.join(os.homedir(), '.claude.json') }); } catch {} }
     const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod, trustArgs: codexTrust ? codexTrust.cliArgs : [] });
     const cmd = `. ${q(envFile)}; rm -f ${q(envFile)}; [ -f ${q(pre)} ] && . ${q(pre)}; unset CLAUDE_CONFIG_DIR; ${direct}${explicit}${viaProxy}exec ${q(bin)}${settings}${tail}`;
     newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {

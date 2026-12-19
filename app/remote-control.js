@@ -13,6 +13,7 @@ const { tidyScreen, plainScreen } = require('./screen-text');
 const { sleep, cleanMeshEnv } = require('./cli-common');
 const codexCli = require('./codex-cli');
 const { prepareCodexTrust } = require('./codex-trust');
+const { ensureClaudeTrust } = require('./claude-trust');
 const codexSessions = require('./codex-sessions');
 const agyCli = require('./agy-cli');
 const agySessions = require('./agy-sessions');
@@ -299,7 +300,7 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
       if (!pid) return { ok: false, msg: '启动失败' };
       if (ocThread) adoptOpenCode(resume, cwd).catch(() => {});
       else if (presetSid) adoptOpenCode(opencode.nsId(presetSid), cwd).catch(() => {});
-      return { ok: true, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个 OpenCode 会话（第一次有动静后出现在列表里）' : '已在这台电脑上打开一个新的命令行窗口启动 OpenCode' + modelNote };
+      return { ok: true, pid, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个 OpenCode 会话（第一次有动静后出现在列表里）' : '已在这台电脑上打开一个新的命令行窗口启动 OpenCode' + modelNote };
     }
     const codex = !!thread || (!resume && tool === 'codex');
     const agy = !!agyThread || (!resume && tool === 'agy');
@@ -316,6 +317,9 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     const viaCmdShim = Boolean(codex && cx && /cmd\.exe$/i.test(cx.exe));
     const codexTrust = codex ? prepareCodexTrust(cwd, { home: home(), cmdSafe: viaCmdShim }) : null;
     const codexFlags = ['-c', 'check_for_update_on_startup=false', ...(codexTrust ? codexTrust.cliArgs : [])];
+    // A mesh worker's folder was checked against the project's workspaces by the server: trust it up front
+    // (answerTrust below stays as the fallback for dashboard launches).
+    if (!codex && !agy && !kiro && !resume && mEnv) { try { ensureClaudeTrust(cwd, { home: home() }); } catch {} }
     const args = thread ? [...cx.args, ...codexFlags, 'resume', thread] : codex ? [...cx.args, ...codexFlags, ...modelArgs]
       : agyThread ? [...cx.args, '--conversation', agyThread] : agy ? [...cx.args, ...modelArgs]
       : kiroThread ? [...cx.args, 'chat', '--resume-id', kiroThread] : kiro ? [...cx.args, 'chat']
@@ -345,7 +349,7 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     if (thread) adoptCliWindow('codex', codexCli, codexSessions, resume, pid, cwd).catch(() => {});
     if (agyThread) adoptCliWindow('agy', agyCli, agySessions, resume, pid, cwd).catch(() => {});
     if (kiroThread) adoptCliWindow('kiro', kiroCli, kiroSessions, resume, pid, cwd).catch(() => {});
-    return { ok: true, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个对话' : '已在这台电脑上打开一个新的命令行窗口启动（新文件夹会自动确认信任）' };
+    return { ok: true, pid, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个对话' : '已在这台电脑上打开一个新的命令行窗口启动（新文件夹会自动确认信任）' };
   }
 
   return { chatSend, chatKey, chatScreen, launch, KEYS, btwList: (s) => (s && s.btw && s.btw.length ? btw.list(s) : undefined) };

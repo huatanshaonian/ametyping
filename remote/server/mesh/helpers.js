@@ -325,6 +325,10 @@ function normalizeBoundariesForRepo(boundaries, roots) {
   for (const r of Array.isArray(roots) ? roots : []) {
     const s = String(r || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
     if (s && !normRoots.includes(s)) normRoots.push(s);
+    // Git for Windows from an MSYS shell reports the root as /g/repo: also compare it as G:/repo.
+    const drive = /^\/([A-Za-z])(\/.*)?$/.exec(s);
+    const win = drive ? `${drive[1].toUpperCase()}:${drive[2] || ''}` : '';
+    if (win && !normRoots.includes(win)) normRoots.push(win);
   }
   const out = [];
   const pushUnique = (v) => { if (v && !out.includes(v)) out.push(v); };
@@ -404,7 +408,11 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
     finalOutOfBounds = peerRes.outOfBounds;
     peerChangedFiles = res.outOfBounds.filter((f) => !trueOobSet.has(f));
   }
-  const emptyChange = boundaries.length > 0 && ownChangedCount === 0;
+  // HEAD moved since the node's baseline but the agent could not list the commits (older agent, no diff base):
+  // the work was committed, so a clean tree is not "no changes".
+  const baseHead = node && node.gitBaseline && typeof node.gitBaseline.headSha === 'string' ? node.gitBaseline.headSha : '';
+  const committedUnlisted = Boolean(baseHead && gitAudit.headSha && baseHead !== gitAudit.headSha && !rawCommitted.length);
+  const emptyChange = boundaries.length > 0 && ownChangedCount === 0 && !committedUnlisted;
   return {
     checked: true,
     isGit: true,
@@ -412,6 +420,7 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
     outOfBounds: finalOutOfBounds,
     emptyChange,
     ...(baselineExcludedCount > 0 ? { baselineExcludedCount } : {}),
+    ...(committedUnlisted ? { committedUnlisted: true } : {}),
     ...(peerChangedFiles.length > 0 ? { peerChangedFiles: peerChangedFiles.slice(0, 100) } : {}),
     ok: finalOutOfBounds.length === 0 && !emptyChange,
   };
@@ -437,7 +446,25 @@ function formatAuditWarnings(auditRes) {
   return warnings;
 }
 
+// Codex's Windows sandbox denies SMB shares (\\host\share) even with network_access (measured 2026-12-19,
+// codex-cli 0.179: only danger-full-access can read them), so a node that works in or with such a path is
+// given another harness. Returns the UNC path that triggers it, or ''.
+const UNC_RE = /^(?:\\\\|\/\/)[^\\/]+[\\/]/;
+function uncWorkspaceOf(proj, machine, cwd = '') {
+  if (UNC_RE.test(String(cwd || ''))) return String(cwd);
+  const ws = ((proj && proj.workspaces) || []).find((w) => w && (!machine || !w.machine || w.machine === machine) && UNC_RE.test(String(w.path || '')));
+  return ws ? String(ws.path) : '';
+}
+
+// The router exclude keys ("harness|model") of every Codex candidate in a pool.
+function codexCandidateKeys(pools, poolName) {
+  const list = (pools && Array.isArray(pools[poolName])) ? pools[poolName] : [];
+  return list.filter((c) => c && String(c.harness || '').toLowerCase() === 'codex').map((c) => `${String(c.harness).trim()}|${String(c.model || '').trim()}`);
+}
+
 module.exports = {
+  uncWorkspaceOf,
+  codexCandidateKeys,
   MAX_PROJECTS,
   MAX_NODES,
   MAX_EDGES,

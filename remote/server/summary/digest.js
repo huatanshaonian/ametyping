@@ -7,6 +7,18 @@ const path = require('path');
 
 const GAP_MS = 15 * 60e3;          // pauses longer than this do not count as working time
 const USER_MAX = 1500, REPLY_MAX = 500, LAST_REPLY_MAX = 1500;
+// AmeMesh envelopes typed into a session as if by the user (contracts, board notices, watchdog, timers, job events)
+const MESH_MSG = /^\s*\[AmeMesh[ \]]/;
+const MESH_MAX = 200;
+// the envelope's header line, then the start of its body
+function meshLine(text) {
+  const s = String(text || '').trim();
+  const nl = s.indexOf('\n');
+  const head = nl < 0 ? s : s.slice(0, nl);
+  const body = nl < 0 ? '' : s.slice(nl + 1).replace(/\s+/g, ' ').trim();
+  const all = body ? `${head} ${body}` : head;
+  return all.length > MESH_MAX ? all.slice(0, MESH_MAX - 1) + '…' : all;
+}
 
 const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const short = (s, n) => { s = String(s || '').trim(); return s.length > n ? s.slice(0, Math.round(n * 0.7)) + ' … ' + s.slice(-Math.round(n * 0.3)) : s; };
@@ -41,7 +53,7 @@ function digest(s, recs, opts = {}) {
   const userMax = opts.userMax || USER_MAX, replyMax = opts.replyMax || REPLY_MAX;
   const files = new Map(), cmds = [], plans = [];
   let todos = null; const tasks = [];
-  let userMsgs = 0;
+  let userMsgs = 0, meshMsgs = 0;
   for (const r of recs) {
     const x = r.x;
     if (!x) continue;
@@ -64,7 +76,10 @@ function digest(s, recs, opts = {}) {
     if (r.role === 'tool') { tools.push(r); continue; }
     if (r.role === 'title') continue;
     flushTools();
-    if (r.role === 'user') { userMsgs++; out.push(`[${hhmm(r.t)}] 我：${short(r.text, userMax)}`); lastMid = null; }
+    if (r.role === 'user' && MESH_MSG.test(r.text || '')) {
+      // a contract, board notice, watchdog nudge... AmeMesh typed into the session: not the user's own words
+      meshMsgs++; out.push(`[${hhmm(r.t)}] （协同系统消息）${meshLine(r.text)}`); lastMid = null;
+    } else if (r.role === 'user') { userMsgs++; out.push(`[${hhmm(r.t)}] 我：${short(r.text, userMax)}`); lastMid = null; }
     else if (r.role === 'assistant') {
       const text = short(r.text, r === lastReply ? LAST_REPLY_MAX : replyMax);
       if (r.mid && r.mid === lastMid) out[out.length - 1] += ' ' + text;
@@ -79,7 +94,7 @@ function digest(s, recs, opts = {}) {
   return {
     machine: s.machine, id: s.id, title: s.title || '', project: s.project || '', cwd: s.cwd || '',
     first: recs.length ? recs[0].t : 0, last: recs.length ? recs[recs.length - 1].t : 0,
-    activeMin: activeMinutes(recs), userMsgs,
+    activeMin: activeMinutes(recs), userMsgs, meshMsgs,
     files: [...files].map(([p, op]) => ({ path: p, op })),
     cmds: cmds.length, cmdSamples: [...new Set(cmds.map((c) => oneLine(c, 150)))].slice(0, 15),
     todos: todoList || [], plans: plans.map((p) => ({ title: p.title, t: p.t })),

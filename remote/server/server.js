@@ -287,6 +287,7 @@ const fleet = createFleet({ dataDir: path.resolve(path.dirname(CONFIG), cfg.data
 const petPackServe = createPetPackServe({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), authAgent: authAgentReq, audit: (...a) => audit(...a) });
 const summary = createSummary({ magpie, store, dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'reports'), cfg: cfg.summary || {},
   resumeCmd, artifacts, todos, notes, searchIndex, embed, claudeApis, mail: () => { try { return mail.store; } catch { return null; } }, audit: (...a) => audit(...a), calendar: (from, to) => google.forReport(from, to), harness: (from, to) => fleet.digest(from, to),
+  mesh: { listProjects: () => mesh.listProjects(), readBoard: (projectId) => mesh.board.read(projectId, { limit: 200 }) },
   onDailyGenerated: ({ job, report }) => { if (CONTROL && knowledge && knowledge.autoBrief) return knowledge.autoBrief.mineAndRefreshBrief({ report, date: job && job.date }).catch((e) => console.error('夜间记忆简报刷新失败：' + e.message)); },
   beforeWeekly: () => (CONTROL && research && research.directories && typeof research.directories.refreshAllOverviews === 'function')
     ? research.directories.refreshAllOverviews({ force: false, log: console.error }).catch((e) => { console.error('周报前项目总览增量刷新失败：' + e.message); return []; })

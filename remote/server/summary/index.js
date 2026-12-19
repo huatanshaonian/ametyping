@@ -6,7 +6,8 @@
 //   proxies     HTTP proxies tried in order, e.g. ["http://<PC>:10810", "http://127.0.0.1:1057"] (the PC's v2rayN,
 //               then the AWS way out, deploy/nas/egress.sh); none = direct
 //   categories  [{ match, cat }] folder rules for 科研 / 个人小项目 / 杂活 (see classify.js)
-//   at "04:30", quietMin 30: when the morning report is written
+//   at "04:30", quietMin 30, maxWaitMin 240: when the morning report is written (quiet = the user's own
+//               conversations; at the latest maxWaitMin after "at")
 //   backupMaxMB 5: artifacts (files made outside a tracked repository) up to this size are copied to the NAS
 'use strict';
 const os = require('os');
@@ -15,6 +16,7 @@ const { createReports } = require('./reports');
 const { createGenerator } = require('./generate');
 const { createScheduler } = require('./scheduler');
 const { createClassifier } = require('./classify');
+const { createMeshDigest } = require('./mesh-digest');
 const { createEgress } = require('../egress');
 const { createSearch } = require('./search');
 const { createQA } = require('./qa');
@@ -26,7 +28,8 @@ const { readBody } = require('../lib/http-util');
 // (the pet's morning bubble)
 // calendar(from, to): Google Calendar events for a report's window (google/index.js forReport), or null
 // harness(from, to): the harnesses' new versions and updates in the window (fleet/index.js digest), or null
-function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, beforeWeekly = null, log = console.log, audit = () => {} }) {
+// mesh: { listProjects(), readBoard(projectId) } of AmeMesh (collaboration projects in the report), or null
+function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, mesh = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, beforeWeekly = null, log = console.log, audit = () => {} }) {
   if (cfg.enabled === false) return null;
   const reports = createReports(dir);
   const linux = process.platform === 'linux';
@@ -47,8 +50,20 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
   // which model / effort each job uses and the backup, asking Codex or Claude Code, both kept up to date
   // (控制面板 → AI 模型); cfg.codexHome / cfg.claudeHome: tests
   const ai = createAi({ dataDir: path.dirname(dir), codex, claude, egress, fallbackModel: codex.model, codexHome: cfg.codexHome, claudeHome: cfg.claudeHome, apiBase: cfg.claudeApiBase, claudeApis, magpie, embed, machine: 'nas', log, audit });
+  const meshDigest = mesh && typeof mesh.listProjects === 'function' ? createMeshDigest(mesh) : null;
   const gen = createGenerator({ store, reports, classify: createClassifier(cfg.categories), ask: ai.ask, resumeCmd, log,
-    artifacts, todos, calendar, harness, backupBytes: (cfg.backupMaxMB != null ? +cfg.backupMaxMB : 5) * 1e6 });
+    artifacts, todos, calendar, harness, mesh: meshDigest, backupBytes: (cfg.backupMaxMB != null ? +cfg.backupMaxMB : 5) * 1e6 });
+  // the user's own last activity: sessions that are not AmeMesh nodes (those may work through the night)
+  function userLastActivity() {
+    if (!meshDigest) return store.lastActivity();
+    let idx = null;
+    try { idx = meshDigest.sessionIndex(); } catch { return store.lastActivity(); }
+    let last = 0;
+    for (const [machine, list] of Object.entries(store.sessions())) {
+      for (const e of list) if (e.last > last && !meshDigest.lookup(idx, machine, e.id)) last = e.last;
+    }
+    return last;
+  }
   const weekly = createWeekly({ reports, ask: gen.ask, todos, beforeWeekly, log });
   // the short note for the pet: the latest daily report that is not a backfill, and its week when that is written
   function latestNote() {
@@ -62,7 +77,8 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
   }
   const [hh, mm] = String(cfg.at || '04:30').split(':').map(Number);
   const scheduler = createScheduler({ reports, store, generate: gen.generate, weekly, notify: () => { const n = latestNote(); if (n) onNote(n); }, onDailyGenerated, log,
-    at: [hh || 0, mm || 0], quietMs: (cfg.quietMin != null ? +cfg.quietMin : 30) * 60e3, tickMs: +process.env.AME_SUMMARY_TICK_MS || 60e3 });
+    at: [hh || 0, mm || 0], quietMs: (cfg.quietMin != null ? +cfg.quietMin : 30) * 60e3, tickMs: +process.env.AME_SUMMARY_TICK_MS || 60e3,
+    maxWaitMs: (cfg.maxWaitMin != null ? +cfg.maxWaitMin : 240) * 60e3, lastActivity: userLastActivity });
 
   // search over reports, artifacts and every stored conversation; 问一问 on top of it
   const search = createSearch({ storeDir: path.dirname(dir), reports, artifacts, notes, sessions: () => store.sessions(), index: searchIndex, embed, mail });

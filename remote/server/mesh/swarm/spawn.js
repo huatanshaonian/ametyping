@@ -6,6 +6,8 @@ const { resolveConcurrencyCaps, projectCapHit, capLabel } = require('../../mesh-
 const {
   TOOLS,
   SPAWN_ALLOWED_KEYS,
+  uncWorkspaceOf,
+  codexCandidateKeys,
   cleanStr,
   normalizeStrArray,
   idGen,
@@ -220,6 +222,13 @@ function createSwarmSpawn(ctx, { postBoard }) {
         msg: `不支持的 tool 值「${cleanTool}」（仅支持 ${TOOLS.join(' / ')}）；常规派活推荐不传 tool，直接传 pool（如 fast-coder / flagship / heavy-reasoner）。`,
       };
     }
+    const uncPath = uncWorkspaceOf(proj, machine, cwd);
+    if (cleanTool === 'codex' && uncPath) {
+      return {
+        ok: false,
+        msg: `该任务涉及局域网共享路径 ${uncPath}，Codex 的 Windows 沙箱会拒绝访问 SMB 共享；请改用其他 Harness（如 claude / agy），或传 pool 由系统自动避开 Codex。`,
+      };
+    }
     // Record the calling Master's own directory the first time it dispatches a job. This must (a) happen
     // only after parameter validation so a rejected call leaves state untouched, (b) rely solely on an
     // explicitly supplied callerCwd — never the worker's target `cwd`, which belongs to a different
@@ -282,6 +291,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       : {};
 
     const finalizeLaunchedWorker = (nr, launchRes, launchPromptText) => {
+      nr.node.launchAt = Date.now();
+      if (launchRes && Number.isInteger(launchRes.launchPid) && launchRes.launchPid > 0) nr.node.launchPid = launchRes.launchPid;
       if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreePath) {
         nr.node.cwd = cleanStr(launchRes.worktreePath, 500);
         nr.node.worktreePath = cleanStr(launchRes.worktreePath, 500);
@@ -347,7 +358,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
     };
 
     if (effectivePool) {
-      const exclude = [];
+      // Codex cannot reach an SMB share from its Windows sandbox: skip every Codex candidate of the pool.
+      const exclude = uncPath ? codexCandidateKeys(modelRouter.getPools(), effectivePool) : [];
       let nr = null;
       let lastErr = '';
       let launchPrompt = '';
@@ -498,7 +510,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       alias: cleanAlias || defaultAlias,
       role: cleanRole,
       tool: explicitTool,
-      pool: '',
+      // An explicit tool still records the role's default pool, so a later quota hit can hand off within it.
+      pool: (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
       model: cleanModel,
       cwd,
       goal,

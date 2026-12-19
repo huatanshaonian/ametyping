@@ -181,7 +181,30 @@ function createModelRouter({
 }) {
   const poolsFile = path.join(dataDir, 'mesh-pools.json');
   const boostsFile = path.join(dataDir, 'mesh-boosts.json');
+  const cooldownsFile = path.join(dataDir, 'mesh-cooldowns.json');
   const cooldowns = new Map(); // "harness|model" -> { status: 'cooldown', harness, model, reason, resetAt, updatedAt }
+  // Cooldowns survive a server restart: a 5h limit / 429 hit just before a restart must still gate spawns after it.
+  (function loadCooldowns() {
+    const raw = readJsonSafe(cooldownsFile);
+    const list = Array.isArray(raw && raw.cooldowns) ? raw.cooldowns : [];
+    const curTime = now();
+    for (const e of list) {
+      if (!e || typeof e.harness !== 'string' || !e.harness || !(Number(e.resetAt) > curTime)) continue;
+      cooldowns.set(candidateKey(e.harness, e.model || ''), {
+        status: 'cooldown',
+        harness: e.harness,
+        model: String(e.model || ''),
+        reason: String(e.reason || 'quota').slice(0, 200),
+        resetAt: Number(e.resetAt),
+        updatedAt: Number(e.updatedAt) || curTime,
+      });
+    }
+  })();
+  function saveCooldowns() {
+    try {
+      writeJsonAtomic(cooldownsFile, { cooldowns: [...cooldowns.values()].slice(0, 200) }, { indent: 2, trailingNewline: true, mode: 0o600, mkdirMode: 0o700 });
+    } catch {}
+  }
   const resetCardNotifiedAt = new Map(); // harness -> last notification timestamp
 
   function parseTimestamp(v) {
@@ -563,6 +586,7 @@ function createModelRouter({
       updatedAt: curTime,
     };
     cooldowns.set(key, entry);
+    saveCooldowns();
     maybeNotifyResetCardNeeded(harness, reason);
     return entry;
   }
@@ -570,16 +594,19 @@ function createModelRouter({
   function resetCooldown(harness, model) {
     if (!harness) {
       cooldowns.clear();
+      saveCooldowns();
       return { ok: true, cleared: 'all' };
     }
     if (typeof model === 'string') {
       cooldowns.delete(candidateKey(harness, model));
+      saveCooldowns();
       return { ok: true, cleared: candidateKey(harness, model) };
     }
     const prefix = `${String(harness).trim()}|`;
     for (const k of [...cooldowns.keys()]) {
       if (k.startsWith(prefix)) cooldowns.delete(k);
     }
+    saveCooldowns();
     return { ok: true, cleared: harness };
   }
 
@@ -698,7 +725,17 @@ function createModelRouter({
     const h = String(harness || '').trim().toLowerCase();
     const m = String(model || '').trim();
     const mp = inferMagpieProvider(h, m);
-    return evaluateCandidate({ harness: h, model: m, ...(mp ? { magpieProvider: mp } : {}) });
+    const res = evaluateCandidate({ harness: h, model: m, ...(mp ? { magpieProvider: mp } : {}) });
+    // An explicit tool with no model runs the harness default model, so any live cooldown of that
+    // harness (a 5h limit / 429 is per account) blocks it as well.
+    if (!m && res.status !== 'cooldown') {
+      const curTime = now();
+      const hit = [...cooldowns.values()].find((cd) => String(cd.harness || '').toLowerCase() === h && cd.resetAt > curTime);
+      if (hit) {
+        return { ...res, status: 'cooldown', healthy: false, quotaLevel: 'cooldown', quotaBand: 4, reason: hit.reason, resetAt: hit.resetAt, remainingMs: Math.max(0, hit.resetAt - curTime) };
+      }
+    }
+    return res;
   }
 
   return {

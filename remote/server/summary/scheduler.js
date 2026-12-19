@@ -1,5 +1,6 @@
-// When reports are written. Each morning after 4:30 -- once no machine has said anything for 30 minutes (so a late
-// night is not cut in half) -- the report for the day that just ended is written, covering everything since the
+// When reports are written. Each morning after 4:30 -- once the user's own conversations have been quiet for 30 minutes
+// (so a late night is not cut in half; AmeMesh nodes working on do not count), and at the latest 4 hours after 4:30 --
+// the report for the day that just ended is written, covering everything since the
 // previous report ended. A failure (proxy down, codex error) is retried every 30 minutes. 「总结到现在」 writes a
 // draft of the same kind on demand without moving the schedule on.
 'use strict';
@@ -9,8 +10,9 @@ const dayOf = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d
 
 // weekly (weekly.js, optional): after a Sunday's report, the week's; notify(): a new report or week is there
 // (the pet's morning bubble hears of it)
+// lastActivity(): when the user's own conversations last said something (default: any session, store.lastActivity)
 function createScheduler({ reports, store, generate, weekly = null, notify = () => {}, onDailyGenerated = null, log = () => {}, at = [4, 30], quietMs = 30 * 60e3,
-  retryMs = 30 * 60e3, tickMs = 60e3, now = () => Date.now() }) {
+  maxWaitMs = 4 * 3600e3, lastActivity = null, retryMs = 30 * 60e3, tickMs = 60e3, now = () => Date.now() }) {
   let running = null, lastError = null, lastErrorAt = 0;
 
   // the latest 4:30 at or before t
@@ -66,7 +68,10 @@ function createScheduler({ reports, store, generate, weekly = null, notify = () 
       try { await makeWeek(w); } finally { running = null; }
       return 'week';
     }
-    if (store.lastActivity() > t - quietMs) return 'busy';          // still working: wait for a quiet half hour
+    // still working: wait for a quiet half hour of the user's own conversations (AmeMesh nodes working through the
+    // night do not count), but no longer than maxWaitMs after the cutoff
+    const last = typeof lastActivity === 'function' ? lastActivity() : store.lastActivity();
+    if (last > t - quietMs && t < d.cut + maxWaitMs) return 'busy';
     if (lastError && t - lastErrorAt < retryMs) return 'retry-wait';
     const from = reports.state().lastTo || d.cut - 24 * 3600e3;
     await run({ from, to: t, date: d.date }).catch(() => {});

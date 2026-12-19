@@ -33,7 +33,7 @@ test('buildReadonlyCommand enforces read-only flags for each harness', () => {
   assert.equal(c1.stdin, 'check this');
 
   const c2 = buildReadonlyCommand('codex', '/usr/bin/codex', 'gpt-6.1-terra', 'check this');
-  assert.deepEqual(c2.args.slice(0, 3), ['exec', '--sandbox', 'read-only']);
+  assert.deepEqual(c2.args.slice(0, 4), ['exec', '--ephemeral', '--sandbox', 'read-only']);
   assert.equal(c2.stdin, 'check this');
 
   const c3 = buildReadonlyCommand('agy', '/usr/bin/agy', 'claude-sonnet-5-5-medium', 'check this');

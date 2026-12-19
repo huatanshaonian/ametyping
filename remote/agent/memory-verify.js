@@ -92,7 +92,8 @@ function buildReadonlyCommand(harnessId, bin, model, prompt) {
     return { bin, args, stdin: prompt };
   }
   if (h === 'codex') {
-    const args = ['exec', '--sandbox', 'read-only', '--color', 'never'];
+    // --ephemeral: no session file, so these background checks do not show up as conversations in the daily report
+    const args = ['exec', '--ephemeral', '--sandbox', 'read-only', '--color', 'never'];
     if (m) args.push('-m', m);
     args.push('-');
     return { bin, args, stdin: prompt };

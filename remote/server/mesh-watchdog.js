@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { activeFederationNodes } = require('./mesh/federation');
 const { pausedBy } = require('./mesh/helpers');
+const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -21,6 +22,7 @@ const DEFAULT_CONFIG = {
   mentionTimeoutMin: 10,
   swarmStallMin: 5,
   maxClaudePerProject: 2,
+  spawnTimeoutSec: 180, // launched worker without a session after this: window closed, handed off once (0 = off)
   expiringFirstHarnesses: ['codex', 'agy', 'claude'], subMasterHarnesses: ['agy'],
 };
 
@@ -100,6 +102,8 @@ function createWatchdog({
   postBoard = null,
   startupGraceMs = 45e3,
   reconnectGraceMs = 30e3,
+  hasPendingJobs = () => false, // (proj, node) -> a background compute job of this node is still queued/running
+  onSpawnTimeout = null,
 }) {
   const { getConfig, updateConfig } = loadMeshConfig(dataDir);
   const nodeTrack = new Map(); // key: "projectId|nodeId" -> tracking object
@@ -107,6 +111,7 @@ function createWatchdog({
   const machOfflineSince = new Map(); // machineName -> timestamp when first noticed offline
   const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
   const startedAt = now();
+  const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   let timer = null;
 
   function recordEvent(proj, event) {
@@ -261,6 +266,8 @@ function createWatchdog({
       }
     }
 
+    guards.sweepSpawnTimeouts(projects, machines, cfg, curTime);
+
     // 2. Evaluate rules for running nodes
     for (const proj of projects) {
       if (proj.watchdogPaused || proj.status === 'completed' || pausedBy(proj, projects)) {
@@ -273,22 +280,7 @@ function createWatchdog({
         const key = `${proj.id}|${node.id}`;
         let track = nodeTrack.get(key);
         if (!track) {
-          track = {
-            state: null,
-            stateCategory: null,
-            stateSince: curTime,
-            askingSince: 0,
-            lastProgressAt: curTime,
-            idleNudged: false,
-            activeAlerts: new Set(),
-            errorHistory: [],
-            exitTimestamps: [],
-            handlingExit: false,
-            lastErrorTs: 0,
-            mentionNudgeCount: 0,
-            lastMentionNudgedAt: 0,
-            quotaTriggeredSeq: 0,
-          };
+          track = newNodeTrack(curTime);
           nodeTrack.set(key, track);
         }
 
@@ -312,6 +304,7 @@ function createWatchdog({
         } else {
           category = liveState || 'unknown';
         }
+        guards.noteCategory(track, category);
 
         if (track.stateCategory !== category) {
           // Leaving idle
@@ -399,6 +392,7 @@ function createWatchdog({
           if (inStartupGrace || inReconnectGrace || masterWithNoActiveWorkers) {
             continue;
           }
+          if (guards.holdExit(track, proj, node, curTime)) continue; // never-seen-alive / other harness's session
           if (!track.handlingExit) {
             track.handlingExit = true;
             track.exitTimestamps = (track.exitTimestamps || []).filter((t) => curTime - t <= cfg.restartWindowMin * 60e3);

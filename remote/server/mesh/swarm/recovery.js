@@ -10,6 +10,8 @@ const {
   mentionTokenOf,
   deliverPromptFor,
   pausedBy,
+  uncWorkspaceOf,
+  codexCandidateKeys,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -97,7 +99,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       }
     }
     if (target.machine && typeof closeNodeForMachine === 'function') {
-      const killRes = await closeNodeForMachine(target.machine, target.id, target.role);
+      const killRes = await closeNodeForMachine(target.machine, target.id, target.role, target.launchPid ? { launchPid: target.launchPid } : {});
       nodeKilled = Boolean(killRes && killRes.closed);
     }
     const closed = exitClosed || nodeKilled;
@@ -251,6 +253,12 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         : [];
 
       const excludeList = [...(Array.isArray(exclude) ? exclude : [])];
+      // Codex's Windows sandbox cannot read SMB shares: a successor working with one is never Codex.
+      const uncPath = uncWorkspaceOf(proj, targetMachine, relayCwd);
+      if (uncPath) {
+        if (cleanTool === 'codex') return { ok: false, msg: `该节点涉及局域网共享路径 ${uncPath}，Codex 的 Windows 沙箱会拒绝访问 SMB 共享；请改用其他 Harness 交接` };
+        for (const k of codexCandidateKeys(modelRouter.getPools(), effectivePool)) if (!excludeList.includes(k)) excludeList.push(k);
+      }
       // The predecessor's exact tool|model is skipped whichever pool is chosen (it is usually the exhausted one),
       // unless the caller pinned a tool/model explicitly.
       if (!cleanTool && !cleanModel && !excludeList.includes(prevKey)) {
@@ -389,6 +397,8 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         });
 
         if (launchRes && launchRes.ok) {
+          newNode.launchAt = Date.now();
+          if (Number.isInteger(launchRes.launchPid) && launchRes.launchPid > 0) newNode.launchPid = launchRes.launchPid;
           // Ensure explicit handoff edge (including peer role) and master-worker edge
           if (typeof addEdge === 'function') {
             addEdge(proj.id, { from: target.id, to: newNode.id, type: 'handoff' });
@@ -520,6 +530,76 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     const has = (p, exact) => pools[p].some((c) => c && String(c.harness || '').toLowerCase() === h
       && (!exact || String(c.model || '').toLowerCase() === m));
     return (m && order.find((p) => has(p, true))) || order.find((p) => has(p, false)) || '';
+  }
+
+  // A launched worker whose window never bound a session within the timeout: close the empty window and, when the
+  // node has a pool, hand it once to the next candidate of that pool (a successor that times out again is not retried).
+  async function handleSpawnTimeout(proj, node, ageMs = 0) {
+    if (!proj || !node || node.archived || node.sessionId || node.role === 'master' || pausedBy(proj, data.projects)) return null;
+    if (pendingSpawns) {
+      for (const [spKey, arr] of [...pendingSpawns.entries()]) {
+        const rest = arr.filter((w) => w.nodeId !== node.id);
+        if (rest.length !== arr.length) {
+          if (rest.length) pendingSpawns.set(spKey, rest);
+          else pendingSpawns.delete(spKey);
+        }
+      }
+    }
+    const label = `${node.tool || 'claude'}${node.model ? ':' + node.model : ''}`;
+    const reason = `拉起超时（${Math.round(ageMs / 1000)} 秒内未回绑会话）`;
+    const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== node.id);
+    const masterMention = `${mentionTokenOf(masterNode)} `;
+    recordEvent(proj, {
+      source: 'watchdog',
+      kind: 'SPAWN_TIMEOUT',
+      machine: node.machine,
+      nodeId: node.id,
+      summary: `节点 ${node.alias || node.id} (${label}) ${reason}`,
+      payload: { ageMs, pool: node.pool || '', retryOf: node.spawnRetryOf || '' },
+    });
+
+    if (node.pool && !node.spawnRetryOf) {
+      const hr = await handoffNode({
+        proj,
+        target: node,
+        pool: node.pool,
+        exclude: [`${node.tool || 'claude'}|${node.model || ''}`],
+        reason,
+        closeTerminal: true,
+        auto: true,
+        summarize: false,
+      });
+      if (hr && hr.ok && hr.toNode) {
+        const succ = (proj.nodes || []).find((n) => n.id === hr.toNode.id);
+        if (succ) succ.spawnRetryOf = node.id;
+        save();
+        return hr;
+      }
+      if (hr && (hr.skipped || hr.inFlight)) return hr;
+    }
+
+    const cr = await closePredecessorTerminal(node);
+    node.reviewStatus = 'blocked';
+    node.terminalCloseFailed = !cr.closed;
+    node.lastAct = `${reason}${cr.closed ? '，已关闭空终端' : cr.msg}`;
+    node.watchdogAlert = { code: 'SPAWN_TIMEOUT', label: '拉起超时', at: Date.now() };
+    node.updatedAt = Date.now();
+    await postBoard({
+      projectId: proj.id,
+      agent: '看门狗',
+      kind: 'watchdog',
+      text: `${masterMention}[拉起超时] 节点 ${node.alias || node.id} (${label}) ${reason}${node.spawnRetryOf ? '，已是换人后的重拉，不再自动重试' : (node.pool ? '，模型池内没有可换的候选' : '，节点未指定模型池，无法自动换人')}${cr.closed ? '；空终端已关闭' : '；' + cr.msg}。可调用 mesh_review(action="handoff", nodeId="${node.id}", pool="...") 重新派活。`,
+    });
+    if (typeof notify === 'function') {
+      notify({
+        title: '看门狗 · 节点拉起超时',
+        body: `${proj.name} / ${node.alias || node.id} (${label}) ${reason}`,
+        tag: `spawn-timeout-${node.id}`,
+        url: `/#proj=${proj.id}`,
+      });
+    }
+    save();
+    return { ok: false, closed: cr.closed };
   }
 
   async function handleQuotaExhausted(proj, node, reason = 'quota') {
@@ -689,7 +769,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     return verdictRes;
   }
 
-  return { handoffNode, handleQuotaExhausted, handleL3Idle };
+  return { handoffNode, handleQuotaExhausted, handleSpawnTimeout, handleL3Idle };
 }
 
 module.exports = { createSwarmRecovery };

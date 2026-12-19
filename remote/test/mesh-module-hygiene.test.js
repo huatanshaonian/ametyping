@@ -20,12 +20,10 @@ const MESH_DIR = path.join(SERVER, 'mesh');
 const TARGET_LINES = 600;
 const HARD_LINES = 800;
 // Existing top-level files above the hard line: frozen at their current size (may only shrink).
-const LEGACY_LIMITS = {
-  'mesh-watchdog.js': 801,
-};
+const LEGACY_LIMITS = {};
 
 const EXPECTED_SWARM_KEYS = [
-  'deliverToNode', 'handleQuotaExhausted', 'handleL3Idle', 'postBoard', 'readBoard', 'manageChannel',
+  'deliverToNode', 'handleQuotaExhausted', 'handleSpawnTimeout', 'handleL3Idle', 'postBoard', 'readBoard', 'manageChannel',
   'manageTrack', 'manageTask', 'manageDecision', 'spawnWorker', 'checkNodeWorktree', 'removeNodeWorktree',
   'reviewNode', 'sendMessage', 'reportResult', 'flushInbox', 'resumeNodeTerminal', 'onMachineState',
   'onSessionMeta', 'syncAgentTriggers', 'upsertTrigger', 'removeTrigger', 'emitEvent',
@@ -218,9 +216,9 @@ describe('mesh module hygiene: relative require graph', () => {
 });
 
 describe('mesh module hygiene: facade export snapshots', () => {
-  it('createMeshSwarm exposes exactly the 23 original keys', () => {
+  it('createMeshSwarm exposes exactly the 24 expected keys (23 original + handleSpawnTimeout)', () => {
     const { createMeshSwarm } = require('../server/mesh/swarm');
-    assert.equal(EXPECTED_SWARM_KEYS.length, 23);
+    assert.equal(EXPECTED_SWARM_KEYS.length, 24);
     assert.deepEqual(Object.keys(createMeshSwarm({})), EXPECTED_SWARM_KEYS);
   });
 

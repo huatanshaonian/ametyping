@@ -115,6 +115,29 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
     return { proj: null, node: null };
   }
 
+  // Best-known start time of a session: live scanner t0 first, then the first stored record. 0 = unknown.
+  function sessionStartOf(machineName, sid) {
+    if (!machineName || !sid) return 0;
+    const machines = ctx.machines;
+    const m = machines && typeof machines.get === 'function' ? machines.get(machineName) : null;
+    const live = m && m.sessions && typeof m.sessions.get === 'function' ? m.sessions.get(sid) : null;
+    if (live && Number(live.t0) > 0) return Number(live.t0);
+    const store = ctx.store;
+    const saved = store && typeof store.sessions === 'function' ? (store.sessions()[machineName] || []).find((x) => x && x.id === sid) : null;
+    return saved && Number(saved.first) > 0 ? Number(saved.first) : 0;
+  }
+
+  // Late auto-binding must never attach a session of another harness, nor a session that already
+  // existed well before the node was created (e.g. a days-old agy session reusing the nodeId).
+  function autoBindRejectReason(node, cleanSid, targetMachine) {
+    const nodeTool = String(node.tool || '').toLowerCase();
+    if (nodeTool && inferToolFromSessionId(cleanSid) !== nodeTool) return 'tool_mismatch';
+    const createdAt = Number(node.createdAt) || 0;
+    const startedAt = sessionStartOf(targetMachine, cleanSid);
+    if (createdAt > 0 && startedAt > 0 && startedAt < createdAt - 15e3) return 'stale_session';
+    return '';
+  }
+
   function maybeBindNodeSession(matchedProj, node, rawSessionId, rawMachine) {
     if (!matchedProj || !node || node.sessionId) return;
     const cleanMach = cleanStr(rawMachine, 60);
@@ -123,6 +146,7 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
     const cleanSid = normSidFor(rawSessionId, targetMachine);
     if (!cleanSid) return;
     if (cleanSid === node.id || cleanSid === node.alias) return;
+    if (autoBindRejectReason(node, cleanSid, targetMachine)) return;
     const alreadyUsed = data.projects.some((p) => p && p.status !== 'completed' &&
       (p.nodes || []).some((n) => n !== node && !n.archived && (!targetMachine || n.machine === targetMachine) && sessionIdsMatch(n.sessionId, cleanSid))
     );
