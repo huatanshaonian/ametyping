@@ -56,7 +56,7 @@ describe('mesh-model-router boosts & reset cards', () => {
       assert.equal(pick1.candidate.boosted, true);
 
       // Cooldown/429 still overrides boost (never deadlocks) AND triggers reset-card notification once
-      router.markCooldown('codex', 'gpt-6.2-terra', '429 rate limit');
+      router.markCooldown('codex', pick1.candidate.model, '429 rate limit');
       const pick2 = router.selectCandidate('fast-coder');
       assert.equal(pick2.ok, true);
       assert.equal(pick2.candidate.harness, 'agy');

@@ -191,7 +191,7 @@ test('reviews may propose new project IDs, but registering them requires explici
     assert.throws(()=>f.review.manual({refs:[{kind:'memory',id:bad.id}],groups:[group([proj('global','n','b')])]}),/未知/);
   }finally{f.close();}
 });
-test('unrelated stale memory does not block other groups, while stale target group stays blocked and monthlyReview skips brief tier',async()=>{
+test('unrelated stale memory does not block other groups, while stale target group stays blocked and monthlyReview includes brief tier for cross-layer checks',async()=>{
   let sent='';
   const f=fixture(async(prompt)=>{
     sent=prompt;
@@ -208,7 +208,7 @@ test('unrelated stale memory does not block other groups, while stale target gro
     const b=f.memory.save({scope:'global',owner:'',name:'rule-b',body:'B-old',tier:'rule'});
     f.memory.save({scope:'global',owner:'',name:'近期态势简报',body:'每日自动简报',tier:'brief'});
     const res=await f.review.monthlyReview({month:'2026-12'});
-    assert.ok(!sent.includes('近期态势简报'));
+    assert.ok(sent.includes('近期态势简报'));
     // Externally update B after monthlyReview snapshot was taken
     f.memory.save({...b,body:'B-external-v2'});
     // Group 0 only touches A -> must succeed even though B changed

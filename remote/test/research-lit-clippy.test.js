@@ -135,7 +135,8 @@ test('Clippy askAssistant injects verified literature evidence, contradictions, 
     });
 
     const out = await dirs.askAssistant({ project: 'p1', scope: 'all', question: 'ADE-FDTD 等离子体平板误差是多少？' });
-    assert.ok(capturedPrompt.includes('输入 5：已核验的结构化文献证据表'), 'prompt should include section 5');
+    assert.ok(capturedPrompt.includes('输入 4：文献池'), 'prompt should include section 4 literature pool');
+    assert.ok(capturedPrompt.includes('输入 4b：跨论文分歧与物理基准复算'), 'prompt should include section 4b contradictions & benchmarks');
     assert.ok(capturedPrompt.includes('3CMZCDDL'), 'prompt should include zoteroKey');
     assert.ok(capturedPrompt.includes('bench_plasma_ade_fdtd_1d'), 'prompt should include benchmark');
     assert.equal(out.litEvidence.length, 1);
