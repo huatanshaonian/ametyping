@@ -116,6 +116,7 @@
 .inf-comp-card.off { opacity:0.65; }
 .inf-comp-card-hd { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .inf-comp-tag { font-size: var(--fs-xs); padding:1px 5px; background:var(--info-bg); border:1px solid var(--info-line); color:var(--info-fg); }
+.inf-comp-tag.excl { background:var(--warn-bg); border-color:var(--warn-line); color:var(--warn-fg); }
 .inf-comp-gpu { display:grid; grid-template-columns:76px 1fr auto; align-items:center; gap:6px; font-size: var(--fs-meta); }
 .inf-comp-glbl { font-family: var(--font-mono); font-weight:700; }
 .inf-comp-gval { font-family: var(--font-mono); font-size: var(--fs-xs); color:var(--ink); white-space:nowrap; }

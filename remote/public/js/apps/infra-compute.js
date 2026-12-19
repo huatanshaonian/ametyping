@@ -74,6 +74,8 @@ export function createComputeView({ say = () => {} } = {}) {
     const swIn = h('input', { class: 'field', type: 'text', value: m.software || '', placeholder: '如：Linux, Conda cem_occ, CuPy, PyTorch, numactl（或 Windows, FEKO）' });
     const noteIn = h('textarea', { class: 'field', rows: 3, placeholder: '能力边界、数据目录约定、使用注意事项（自动喂给 Master 决策）' });
     noteIn.value = m.note || '';
+    const exclIn = h('input', { type: 'checkbox' });
+    exclIn.checked = m.hpcExcluded === true;
 
     const done = () => wrap.remove();
     const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
@@ -83,6 +85,8 @@ export function createComputeView({ say = () => {} } = {}) {
         h('label', { class: 'xnote-lbl', text: '硬件配置（Hardware）：' }), hwIn,
         h('label', { class: 'xnote-lbl', text: '软件基建与求解环境（Software）：' }), swIn,
         h('label', { class: 'xnote-lbl', text: '能力边界与备注（Note）：' }), noteIn,
+        h('label', { class: 'xnote-lbl', style: 'display:flex;align-items:center;gap:6px;cursor:pointer' }, exclIn,
+          h('span', { text: '不用于 HPC（显卡另有用途，队列不再向这台机器派发作业）' })),
         h('div', { class: 'dlga' },
           h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
           h('button', { class: 'btn go', type: 'submit', text: '保存画像' })
@@ -98,6 +102,7 @@ export function createComputeView({ say = () => {} } = {}) {
         hardware: hwIn.value.trim(),
         software: swIn.value.trim(),
         note: noteIn.value.trim(),
+        hpcExcluded: exclIn.checked,
       });
       if (r && r.ok) {
         say(`已保存 ${m.machine} 能力画像`);
@@ -380,9 +385,10 @@ export function createComputeView({ say = () => {} } = {}) {
         h('span', { class: `inf-dot ${m.online ? 'on' : ''}` }),
         h('b', { text: m.machine }),
         h('span', { class: 'inf-comp-tag', text: m.role || (comp.hasGpu ? 'GPU 算力机' : '计算节点') }),
+        m.hpcExcluded ? h('span', { class: 'inf-comp-tag excl', text: '不用于 HPC' }) : null,
         h('span', { style: 'margin-left:auto;font-size:10px;color:var(--muted)', text: `运行 ${comp.runningCount || 0} / 排队 ${comp.queuedCount || 0}` }),
         h('button', { class: 'btn', type: 'button', style: 'padding:1px 6px;font-size:10px', text: '画像', onclick: () => openProfileDialog(m) }),
-        m.online && m.control
+        m.online && m.control && !m.hpcExcluded
           ? h('button', { class: 'btn', type: 'button', style: 'padding:1px 6px;font-size:10px', text: '投作业', onclick: () => openSubmitDialog(m.machine) })
           : null
       ),
@@ -552,6 +558,7 @@ export function createComputeView({ say = () => {} } = {}) {
         hardware: m.hardware || pf.hardware || '',
         software: m.software || pf.software || '',
         note: m.note || pf.note || '',
+        hpcExcluded: pf.hpcExcluded === true || m.hpcExcluded === true,
       });
     }
     for (const pf of profiles) {

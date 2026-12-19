@@ -40,6 +40,8 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     ok('probe report accepted', rep.status === 200, rep);
     const login = await post('/api/login', { user: 'u', password: 'pw-123456789012', code: auth.totpAt(JSON.parse(fs.readFileSync(CFG)).totpSecret, Math.floor(Date.now() / 30000)) }, { Origin: `http://127.0.0.1:${PORT}` });
     const [cname, cval] = String(login.h['set-cookie'] || '').split(';')[0].split('=');
+    // a machine known only by its profile still gets a card in 算力与作业 (used by the 不用于 HPC check below)
+    await post('/api/mesh/machine-profiles', { machine: 'gpu-box', role: '测试算力机' }, { Cookie: `${cname}=${cval}`, Origin: `http://127.0.0.1:${PORT}` });
 
     chrome = cp.spawn(process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe', ['--headless=new', '--disable-gpu', `--remote-debugging-port=${CDP}`,
       `--user-data-dir=${path.join(T, 'chrome')}`, '--no-first-run', '--no-proxy-server', 'about:blank'], { stdio: 'ignore' });
@@ -100,6 +102,21 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     ok('node detail quick-jump switches to 算力与作业 tab with unified machine profile',
       await evalJs("document.querySelector('.infra-hub .skp-tab.sel')?.dataset.tab === 'compute' && !!document.querySelector('.infra-hub .inf-comp')"));
     await shot('32-infra-compute.png');
+
+    // 画像 dialog: the "不用于 HPC" switch is sent, the card then shows the tag and drops 投作业
+    const card = await evalJs("(() => { const c = document.querySelector('.infra-hub .inf-comp-card'); return c ? c.dataset.machine : ''; })()");
+    ok('a machine card is listed in 算力与作业', !!card, card);
+    await evalJs(`(() => { const c = document.querySelector('.infra-hub .inf-comp-card[data-machine="${card}"]'); [...c.querySelectorAll('.btn')].find(b => b.textContent === '画像').click(); })()`);
+    await sleep(400);
+    ok('profile dialog has the 不用于 HPC switch, unchecked',
+      await evalJs("(() => { const l = [...document.querySelectorAll('.xnote-dlg label')].find(x => x.textContent.includes('不用于 HPC')); return !!l && l.querySelector('input[type=checkbox]').checked === false; })()"));
+    await evalJs("(() => { const l = [...document.querySelectorAll('.xnote-dlg label')].find(x => x.textContent.includes('不用于 HPC')); l.querySelector('input').click(); document.querySelector('.xnote-dlg [type=submit]').click(); })()");
+    await sleep(1500);
+    const prof = await (async () => { const r = await new Promise((res) => http.get({ host: '127.0.0.1', port: PORT, path: '/api/mesh/machine-profiles', headers: { Cookie: `${cname}=${cval}` } }, (s) => { let b = ''; s.on('data', (d) => b += d); s.on('end', () => res(b)); })); try { return JSON.parse(r); } catch { return {}; } })();
+    ok('saved profile carries hpcExcluded', (prof.machines || []).some((m) => m.machine === card && m.hpcExcluded === true), prof);
+    ok('card shows 不用于 HPC and no 投作业 button',
+      await evalJs(`(() => { const c = document.querySelector('.infra-hub .inf-comp-card[data-machine="${card}"]'); return !!c && !!c.querySelector('.inf-comp-tag.excl') && ![...c.querySelectorAll('.btn')].some(b => b.textContent === '投作业'); })()`));
+    await shot('33-infra-compute-hpc-excluded.png');
     ws.close();
   } catch (e) { errors.push('script: ' + e.stack); }
   finally {
