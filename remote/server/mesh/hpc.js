@@ -460,8 +460,10 @@ function createMeshHpc(ctx) {
     onDispatchRemote: dispatchRemoteComputeJob,
     onCancelRemote: cancelRemoteComputeJob,
     onChange: () => onChange(),
+    isExcluded: (mName) => typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName),
     onHealthChange: (mName, h) => {
       if (typeof notify !== 'function') return;
+      if (typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName)) return; // not an HPC machine: no GPU alerts
       try {
         notify(h.degraded
           ? { title: `⚠ ${mName} 显卡异常，已暂停派发新的 GPU 作业`, body: `${h.reasons.join('；')}\n正在运行的作业不受影响。重启恢复后自动解除；确认换卡/减卡后可重置基线（set_slots resetGpuBaseline）。`, tag: `gpu-health-${mName}` }

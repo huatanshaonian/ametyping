@@ -269,6 +269,7 @@ function createMeshStores(ctx) {
           hardware: prof.hardware || '',
           software: prof.software || '',
           note: prof.note || '',
+          hpcExcluded: prof.hpcExcluded === true,
           compute: computeSummaryForMachine(m.name, m),
           computeDirs: computeDirsForMachine(m.name),
           updatedAt: prof.updatedAt || 0,
@@ -288,6 +289,7 @@ function createMeshStores(ctx) {
         hardware: (prof && prof.hardware) || '',
         software: (prof && prof.software) || '',
         note: (prof && prof.note) || '',
+        hpcExcluded: Boolean(prof && prof.hpcExcluded === true),
         compute: computeSummaryForMachine(mName, null),
         computeDirs: computeDirsForMachine(mName),
         updatedAt: (prof && prof.updatedAt) || 0,
@@ -296,19 +298,27 @@ function createMeshStores(ctx) {
     return list;
   }
 
-  function saveMachineProfile({ machine, role = '', hardware = '', software = '', note = '' } = {}) {
+  // hpcExcluded: the machine takes no Mini-Slurm queue jobs (its GPU serves something else, e.g. remote3080's
+  // embedding models). Left out of a save (the dashboard form does not send it), the previous value stays.
+  function saveMachineProfile({ machine, role = '', hardware = '', software = '', note = '', hpcExcluded } = {}) {
     const mName = cleanStr(machine, 60);
     if (!mName) return { ok: false, msg: '缺少机器名' };
+    const prev = machineProfiles[mName] || {};
+    const excluded = hpcExcluded === undefined ? prev.hpcExcluded === true : (hpcExcluded === true || hpcExcluded === 'true');
     machineProfiles[mName] = {
       role: cleanStr(role, 120),
       hardware: cleanStr(hardware, 240),
       software: cleanStr(software, 400),
       note: cleanStr(note, 1000),
+      ...(excluded ? { hpcExcluded: true } : {}),
       updatedAt: Date.now(),
     };
     persistMachineProfiles();
+    if (ctx.computeQueue && typeof ctx.computeQueue.reconcile === 'function') { try { ctx.computeQueue.reconcile(); } catch {} }
     return { ok: true, profile: machineProfiles[mName], machines: machinesSummary() };
   }
+
+  const isHpcExcluded = (mName) => Boolean(machineProfiles[mName] && machineProfiles[mName].hpcExcluded === true);
 
   return {
     onLocalQuota,
@@ -320,6 +330,7 @@ function createMeshStores(ctx) {
     listCliUpdates,
     clearCliUpdate,
     saveMachineProfile,
+    isHpcExcluded,
     machinesSummary,
   };
 }

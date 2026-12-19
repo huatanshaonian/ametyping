@@ -43,6 +43,7 @@ function createComputeQueue({
   onCancelRemote = null,
   onChange = () => {},
   onHealthChange = null, // (machine, health, previous) -- a machine's GPUs went bad or came back
+  isExcluded = () => false, // (machine) -> true: marked "not for HPC", takes no local queue jobs
   now = () => Date.now(),
   leaseMs = DEFAULT_LEASE_MS,
 }) {
@@ -309,6 +310,10 @@ function createComputeQueue({
     const machinesSet = new Set(localQueued.map((x) => x.job.machine));
 
     for (const machine of machinesSet) {
+      if (isExcluded(machine)) {
+        for (const x of localQueued) if (x.job.machine === machine) x.job.waitReason = `${machine} 已标记为不用于 HPC，不派发作业（请取消或改投其他机器）`;
+        continue;
+      }
       const topo = topologyFor(machine);
       const probe = getFreshProbe(machine);
       const gpuHealth = healthFor(machine);
@@ -525,6 +530,7 @@ function createComputeQueue({
     const r = String(resource || 'gpu').trim().toLowerCase();
     if (!m) return { ok: false, msg: '缺少 machine 参数' };
     if (!RESOURCES.includes(r)) return { ok: false, msg: 'resource 仅支持 gpu 或 cpu' };
+    if (provType !== 'colab' && provType !== 'sugon' && isExcluded(m)) return { ok: false, msg: `${m} 已标记为不用于 HPC（显卡另有用途），请改投其他算力机` };
 
     let reqGpus = 0;
     let reqNuma = 0;
