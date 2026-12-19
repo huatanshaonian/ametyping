@@ -244,7 +244,11 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const hasExplicitTool = Boolean(cleanTool && TOOLS.includes(cleanTool));
     const cleanPool = cleanStr(pool, 60);
     const cleanModel = cleanStr(model, 120);
-    const effectivePool = cleanPool || (!hasExplicitTool ? ((roleDef && roleDef.defaultPool) || 'fast-coder') : '');
+    // OpenCode started with no model opens on whatever model its TUI used last (~/.local/state/opencode/model.json,
+    // shared by every window), not its configured default, and a harness-level quota check cannot see which: take
+    // the model from the pool instead, among its opencode candidates only
+    const ocNeedsModel = hasExplicitTool && cleanTool === 'opencode' && !cleanModel;
+    const effectivePool = cleanPool || ((!hasExplicitTool || ocNeedsModel) ? ((roleDef && roleDef.defaultPool) || 'fast-coder') : '');
 
     const workerNodeId = idGen('node');
 
@@ -365,9 +369,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
       let launchPrompt = '';
       let launched = false;
 
-      const allowedOverride = Array.isArray(rawParams && rawParams._allowedHarnesses) && rawParams._allowedHarnesses.length
-        ? rawParams._allowedHarnesses.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
-        : null;
+      const allowedOverride = ocNeedsModel ? ['opencode']
+        : Array.isArray(rawParams && rawParams._allowedHarnesses) && rawParams._allowedHarnesses.length
+          ? rawParams._allowedHarnesses.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+          : null;
 
       for (let attempt = 0; attempt < 15; attempt++) {
         const availHarnesses = machineHarnesses(machine);

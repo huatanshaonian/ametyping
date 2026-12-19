@@ -117,3 +117,38 @@ test('agent pushes the agy quota as local-quota through the harness binary + pro
   await new Promise((r) => setImmediate(r));
   assert.equal(none.length, 0);
 });
+
+// agy's background updater opens a visible console window on Windows (its `agy --version` child): the agent's
+// background agy calls turn the update check off, with the only value agy accepts ('true', lowercase)
+test('background agy calls (usage, models) run with AGY_CLI_DISABLE_AUTO_UPDATE=true', async () => {
+  const cp = require('child_process');
+  const { quietAgyEnv } = require('../agent/agy-quota');
+  const base = { PATH: 'x', HTTPS_PROXY: 'http://p:1' };
+  const q = quietAgyEnv(base);
+  assert.equal(q.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  assert.equal(q.HTTPS_PROXY, 'http://p:1');
+  assert.equal(base.AGY_CLI_DISABLE_AUTO_UPDATE, undefined); // the caller's env is not touched
+  assert.equal(quietAgyEnv().AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+
+  const seen = [];
+  const orig = cp.execFile;
+  cp.execFile = (bin, args, opts, cb) => { seen.push({ args, env: opts.env }); cb(null, args[0] === 'models' ? '' : '{}'); };
+  const quotaPath = require.resolve('../agent/agy-quota');
+  const catalogPath = require.resolve('../agent/model-catalog');
+  delete require.cache[quotaPath]; delete require.cache[catalogPath];   // agy-quota takes execFile at load time
+  try {
+    const { readAgyQuota } = require('../agent/agy-quota');
+    await readAgyQuota({ bin: 'agy.exe', env: base });
+    const { createModelCatalog } = require('../agent/model-catalog');
+    const harness = { find: () => 'agy.exe', proxyFor: () => '', childEnv: () => ({ ...base }) };
+    await createModelCatalog({ send: () => {}, harness }).refreshAgy(true);
+  } finally {
+    cp.execFile = orig;
+    delete require.cache[quotaPath]; delete require.cache[catalogPath];
+  }
+  assert.deepEqual(seen.map((s) => s.args[0]), ['usage', 'models']);
+  for (const s of seen) {
+    assert.equal(s.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+    assert.equal(s.env.HTTPS_PROXY, 'http://p:1');
+  }
+});

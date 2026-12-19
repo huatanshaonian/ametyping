@@ -8,6 +8,13 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
+// Every agy start checks for an update (at most once per 15 min); on Windows the background updater's
+// `agy --version` child opens a visible console window, which the agent's windowsHide cannot reach. Background
+// calls (usage, models) run with the check off; agy accepts only the exact lowercase value 'true' here.
+function quietAgyEnv(env) {
+  return { ...(env || process.env), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+}
+
 function findAgyBin(env = process.env, home = os.homedir()) {
   const isWin = process.platform === 'win32';
   const names = isWin ? ['agy.exe'] : ['agy'];
@@ -81,11 +88,11 @@ function readAgyQuota({ bin, env, timeoutMs = 45000 } = {}) {
   if (bin === undefined) bin = findAgyBin();
   return new Promise((resolve) => {
     if (!bin) return resolve(null);
-    execFile(bin, ['usage', '--json'], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, ...(env ? { env } : {}) }, (err, stdout) => {
+    execFile(bin, ['usage', '--json'], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, env: quietAgyEnv(env) }, (err, stdout) => {
       if (err && !stdout) return resolve(null);
       resolve(parseAgyUsage(stdout));
     });
   });
 }
 
-module.exports = { findAgyBin, parseAgyUsage, readAgyQuota };
+module.exports = { findAgyBin, parseAgyUsage, readAgyQuota, quietAgyEnv };

@@ -7,8 +7,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { quietAgyEnv } = require('./agy-quota');
 
-const ID = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
+const ID =/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
 const AGY_EVERY_MS = 6 * 3600e3;
 
 function codexModels(home = os.homedir(), env = process.env) {
@@ -40,7 +41,7 @@ function createModelCatalog({ send, harness, home = os.homedir(), env = process.
     try {
       const { execFile } = require('child_process');
       const proxy = typeof harness.proxyFor === 'function' ? harness.proxyFor('agy') : '';
-      const childEnv = typeof harness.childEnv === 'function' ? harness.childEnv(proxy) : env;
+      const childEnv = quietAgyEnv(typeof harness.childEnv === 'function' ? harness.childEnv(proxy) : env);
       const out = await new Promise((resolve) => execFile(bin, ['models'], { windowsHide: true, timeout: 60e3, env: childEnv, maxBuffer: 4e6 },
         (e, stdout) => resolve(e ? '' : String(stdout || ''))));
       const ids = parseAgyModels(out);
