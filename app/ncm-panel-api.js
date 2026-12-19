@@ -10,6 +10,7 @@ const {
   detectSetupError,
   extractTracks,
   extractPlaylists,
+  extractAlbums,
   resolveNcmCliEntry,
 } = require('./ncm-bridge');
 const {
@@ -475,12 +476,15 @@ function createNcmPanelApi({
     return { ok: true, cached: false, tracks };
   }
 
-  async function search(keyword) {
+  async function search(keyword, type = 'song') {
     const kw = String(keyword || '').trim().slice(0, 80);
-    if (!kw) return { ok: true, tracks: [] };
-    const r = await run(['search', 'song', '--keyword', kw, '--userInput', kw, '--output', 'json']);
+    const cleanType = type === 'playlist' || type === 'album' ? type : 'song';
+    if (!kw) return { ok: true, type: cleanType, tracks: [], playlists: [], albums: [] };
+    const r = await run(['search', cleanType, '--keyword', kw, '--userInput', kw, '--output', 'json']);
     if (!r.ok) return r;
-    return { ok: true, tracks: extractTracks(r.parsed, r.stdout).all };
+    if (cleanType === 'playlist') return { ok: true, type: 'playlist', playlists: extractPlaylists(r.parsed) };
+    if (cleanType === 'album') return { ok: true, type: 'album', albums: extractAlbums(r.parsed) };
+    return { ok: true, type: 'song', tracks: extractTracks(r.parsed, r.stdout).all };
   }
 
   async function playTrack(track) {
@@ -521,28 +525,28 @@ function createNcmPanelApi({
     return r;
   }
 
-  async function playPlaylist(pl) {
+  async function playPlaylist(pl, kind = 'playlist') {
     if (!pl || typeof pl !== 'object') return { ok: false, msg: '无效歌单' };
     const origId = String(pl.originalId || '').trim();
+    const resType = kind === 'album' || pl.type === 'album' ? 'album' : 'playlist';
+    const resLabel = resType === 'album' ? '专辑' : '歌单';
     if (preferWinClient && origId) {
-      const url = buildOrpheusUrl('playlist', origId);
+      const url = buildOrpheusUrl(resType, origId);
       if (url) {
         try {
           await openExternal(url);
           lastLaunchedTrack = null;
           if (typeof onPlaybackAction === 'function') onPlaybackAction();
-          return { ok: true, playlist: pl, backend: 'win-client', url, msg: `正在网易云桌面端播放歌单：${pl.name || ''} ♪` };
-        } catch (err) {
-          // Fall through to ncm-cli mpv if desktop client protocol failed
-        }
+          return { ok: true, playlist: pl, backend: 'win-client', url, msg: `正在网易云桌面端播放${resLabel}：${pl.name || ''} ♪` };
+        } catch {}
       }
     }
-    const args = ['play', '--playlist'];
+    const args = ['play', `--${resType}`];
     if (pl.encryptedId) args.push('--encrypted-id', String(pl.encryptedId));
     if (origId) args.push('--original-id', origId);
     args.push('--output', 'json');
     const r = await run(args);
-    if (r.ok) return { ok: true, playlist: pl, backend: 'mpv', msg: `正在播放歌单：${pl.name || ''} ♪` };
+    if (r.ok) return { ok: true, playlist: pl, backend: 'mpv', msg: `正在播放${resLabel}：${pl.name || ''} ♪` };
     return r;
   }
 
@@ -776,10 +780,10 @@ function createNcmPanelApi({
       case 'recommendPlaylists': return recommendPlaylists({ force });
       case 'myPlaylists': return myPlaylists({ force });
       case 'playlistTracks': return playlistTracks(req.playlist, { force });
-      case 'search': return search(req.keyword);
+      case 'search': return search(req.keyword, req.searchType || req.type || 'song');
       case 'lyric': return lyric(req.track);
       case 'playTrack': return playTrack(req.track);
-      case 'playPlaylist': return playPlaylist(req.playlist);
+      case 'playPlaylist': return playPlaylist(req.playlist || req.album, req.type || 'playlist');
       case 'playDailyAll': return playDailyAll(req.tracks);
       case 'queueNext': return queueNext(req.tracks || req.track);
       case 'download': return downloadItem(req.track || req.playlist, req.type || (req.playlist ? 'playlist' : 'song'));

@@ -90,10 +90,15 @@
   .tab.on { color: var(--pd-gold); background: var(--pd-elevated); box-shadow: inset 0 -2px 0 var(--pd-gold); font-weight: 600; }
 
   /* NetEase contextual sub-bars */
-  .ncm-search-bar { flex: none; display: none; padding: 6px 8px; gap: 6px; border-bottom: 1px solid var(--pd-border); background: #141016; }
+  .ncm-search-bar { flex: none; display: none; padding: 6px 8px; gap: 5px; border-bottom: 1px solid var(--pd-border); background: #141016; align-items: center; }
   .ncm-search-bar.show { display: flex; }
-  .ncm-inp { flex: 1; min-width: 0; height: 24px; padding: 0 8px; font: inherit; font-size: 11.5px; color: var(--pd-text); background: #0D0A0F; border: 1px solid #4A3942; outline: none; }
+  .ncm-inp { flex: 1; min-width: 0; height: 24px; padding: 0 7px; font: inherit; font-size: 11.5px; color: var(--pd-text); background: #0D0A0F; border: 1px solid #4A3942; outline: none; }
   .ncm-inp:focus { border-color: var(--pd-gold); }
+  .s-types { display: inline-flex; flex: none; border: 1px solid #4A3942; background: #0E0B10; }
+  .s-type { height: 22px; padding: 0 5px; font: inherit; font-size: 10.5px; color: var(--pd-text-muted); background: transparent; border: none; border-right: 1px solid #352730; cursor: pointer; white-space: nowrap; }
+  .s-type:last-child { border-right: none; }
+  .s-type:hover { color: var(--pd-text); }
+  .s-type.on { color: #F7EFE4; background: rgba(115, 57, 77, 0.58); font-weight: 600; }
   .ncm-subbar { flex: none; display: none; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--pd-border); background: #19141C; font-size: 11px; color: var(--pd-gold); min-width: 0; }
   .ncm-subbar.show { display: flex; }
   .ncm-subbar-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -206,7 +211,12 @@
     </div>
 
     <div id="ncm-search-bar" class="ncm-search-bar">
-      <input id="ncm-search-inp" class="ncm-inp" type="text" placeholder="搜索歌曲 / 歌手（回车）...">
+      <div id="ncm-search-types" class="s-types">
+        <button class="s-type on" data-st="song" type="button">单曲</button>
+        <button class="s-type" data-st="playlist" type="button">歌单</button>
+        <button class="s-type" data-st="album" type="button">专辑</button>
+      </div>
+      <input id="ncm-search-inp" class="ncm-inp" type="text" placeholder="搜索歌名 / 歌手 / 曲风…">
       <button id="ncm-search-go" class="cbtn" type="button">搜索</button>
     </div>
     <div id="ncm-subbar" class="ncm-subbar">

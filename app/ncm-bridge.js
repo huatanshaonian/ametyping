@@ -334,6 +334,38 @@ function extractPlaylists(parsed) {
   return [];
 }
 
+function extractAlbums(parsed) {
+  if (!parsed) return [];
+  const pools = [
+    Array.isArray(parsed) ? parsed : null,
+    parsed.albums,
+    parsed.data && parsed.data.records,
+    parsed.data && parsed.data.albums,
+    parsed.result && parsed.result.albums,
+    Array.isArray(parsed.data) ? parsed.data : null,
+  ];
+  for (const pool of pools) {
+    if (!Array.isArray(pool) || !pool.length) continue;
+    return pool.map((a) => {
+      if (!a || typeof a !== 'object') return null;
+      const encryptedId = String(a.encryptedId || (isHex32(a.id) ? a.id : '')).trim();
+      const origRaw = a.originalId ?? a.albumId ?? (isDigits(a.id) ? a.id : '');
+      const originalId = origRaw !== '' && origRaw !== null && origRaw !== undefined ? String(origRaw).trim() : '';
+      if (!encryptedId && !originalId) return null;
+      const rawCover = String(a.coverImgUrl || a.picUrl || '').trim();
+      return {
+        name: String(a.name || a.albumName || '').trim() || '网易云专辑',
+        artist: formatArtists(a.artists || a.artist),
+        coverUrl: rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : '',
+        encryptedId,
+        originalId,
+        type: 'album',
+      };
+    }).filter(Boolean);
+  }
+  return [];
+}
+
 function extractCurrentTrack(parsed) {
   if (!parsed || typeof parsed !== 'object') return null;
   const raw = parsed.current || parsed.track || parsed.song || (parsed.data && (parsed.data.current || parsed.data.track || parsed.data.song || parsed.data));
@@ -608,79 +640,70 @@ function createNcmBridge({
   async function playPlaylist(query) {
     const cleanQuery = String(query || '').trim().slice(0, 100);
     const wantLiked = !cleanQuery || LIKED_PLAYLIST_RE.test(cleanQuery);
-    const cmds = await discoverCommands();
-
-    const listCandidates = [];
-    const dynPl = cmds.find((c) => /^playlist\s+(list|collected|mine|user)$/i.test(c));
-    if (dynPl) listCandidates.push(dynPl.split(/\s+/));
-    listCandidates.push(['playlist', 'list'], ['playlist', 'collected']);
-
-    let playlists = [];
-    const tried = new Set();
-    for (const parts of listCandidates) {
-      const key = parts.join(' ');
-      if (tried.has(key)) continue;
-      tried.add(key);
-      const r = await invoke([...parts, '--userInput', `查找歌单 ${cleanQuery || '我喜欢的音乐'}`, '--output', 'json']);
-      const blocked = guardResult(r);
-      if (blocked) return blocked;
-      if (!r.failed) {
-        playlists = extractPlaylists(r.parsed);
-        if (playlists.length) break;
-      } else if (!isUnknownCommand(r.res, r.parsed)) {
-        break;
-      }
-    }
-
-    function pickMatch(list) {
+    const pickMatch = (list) => {
       if (!list.length) return null;
-      if (wantLiked) {
-        return list.find((p) => p.specialType === 5)
-          || list.find((p) => /我喜欢的音乐|红心|喜欢/i.test(p.name))
-          || list[0];
-      }
+      if (wantLiked) return list.find((p) => p.specialType === 5) || list.find((p) => /我喜欢的音乐|红心|喜欢/i.test(p.name)) || list[0];
       const lower = cleanQuery.toLowerCase();
-      return list.find((p) => p.name.toLowerCase() === lower)
-        || list.find((p) => p.name.toLowerCase().includes(lower))
-        || null;
-    }
+      return list.find((p) => p.name.toLowerCase() === lower) || list.find((p) => p.name.toLowerCase().includes(lower)) || null;
+    };
 
-    let target = pickMatch(playlists);
-
-    // If user asked for a named playlist not in their personal list, search public playlists
-    if (!target && !wantLiked) {
-      const sRes = await invoke([
-        'search', 'playlist',
-        '--keyword', cleanQuery,
-        '--userInput', `搜索歌单 ${cleanQuery}`,
-        '--output', 'json',
-      ]);
-      const blocked = guardResult(sRes);
-      if (blocked) return blocked;
-      if (!sRes.failed) {
-        const found = extractPlaylists(sRes.parsed);
-        target = pickMatch(found) || found[0] || null;
+    let target = null;
+    if (preferWinClient) {
+      if (wantLiked) {
+        const fav = await invoke(['user', 'favorite', '--output', 'json']);
+        const blocked = guardResult(fav);
+        if (blocked) return blocked;
+        if (!fav.failed) target = pickMatch(extractPlaylists(fav.parsed));
+      } else {
+        const [cr, co, pub] = await Promise.all([
+          invoke(['playlist', 'created', '--limit', '50', '--output', 'json']),
+          invoke(['playlist', 'collected', '--limit', '50', '--output', 'json']),
+          invoke(['search', 'playlist', '--keyword', cleanQuery, '--userInput', `搜索歌单 ${cleanQuery}`, '--output', 'json']),
+        ]);
+        const blocked = guardResult(pub) || guardResult(cr);
+        if (blocked) return blocked;
+        const mine = [...(cr.failed ? [] : extractPlaylists(cr.parsed)), ...(co.failed ? [] : extractPlaylists(co.parsed))];
+        target = pickMatch(mine);
+        if (!target && !pub.failed) {
+          const found = extractPlaylists(pub.parsed);
+          target = pickMatch(found) || found[0] || null;
+        }
+      }
+    } else {
+      const cmds = await discoverCommands();
+      const listCandidates = [];
+      const dynPl = cmds.find((c) => /^playlist\s+(list|collected|mine|user)$/i.test(c));
+      if (dynPl) listCandidates.push(dynPl.split(/\s+/));
+      listCandidates.push(['playlist', 'list'], ['playlist', 'collected']);
+      let playlists = [];
+      const tried = new Set();
+      for (const parts of listCandidates) {
+        const key = parts.join(' ');
+        if (tried.has(key)) continue;
+        tried.add(key);
+        const r = await invoke([...parts, '--userInput', `查找歌单 ${cleanQuery || '我喜欢的音乐'}`, '--output', 'json']);
+        const blocked = guardResult(r);
+        if (blocked) return blocked;
+        if (!r.failed) { playlists = extractPlaylists(r.parsed); if (playlists.length) break; }
+        else if (!isUnknownCommand(r.res, r.parsed)) break;
+      }
+      target = pickMatch(playlists);
+      if (!target && !wantLiked) {
+        const sRes = await invoke(['search', 'playlist', '--keyword', cleanQuery, '--userInput', `搜索歌单 ${cleanQuery}`, '--output', 'json']);
+        const blocked = guardResult(sRes);
+        if (blocked) return blocked;
+        if (!sRes.failed) { const found = extractPlaylists(sRes.parsed); target = pickMatch(found) || found[0] || null; }
       }
     }
-
-    if (!target) {
-      return { ok: false, msg: `没找到匹配「${cleanQuery || '我喜欢的音乐'}」的歌单呢 Darling〜` };
-    }
-
+    if (!target) return { ok: false, msg: `没找到匹配「${cleanQuery || '我喜欢的音乐'}」的歌单呢 Darling〜` };
     if (await tryWinOrpheus('playlist', target.originalId)) {
       return { ok: true, playlist: target, backend: 'win-client', msg: `已为 Darling 在网易云桌面端播放歌单《${target.name}》〜` };
     }
     const playRes = await invoke(buildPlayPlaylistArgs(target));
     const playBlocked = guardResult(playRes);
     if (playBlocked) return { ...playBlocked, playlist: target };
-    if (playRes.failed) {
-      return { ok: false, playlist: target, msg: `播放歌单《${target.name}》失败：${playRes.errMsg || '请检查本地 mpv/播放器配置'}` };
-    }
-    return {
-      ok: true,
-      playlist: target,
-      msg: `已为 Darling 播放歌单《${target.name}》〜`,
-    };
+    if (playRes.failed) return { ok: false, playlist: target, msg: `播放歌单《${target.name}》失败：${playRes.errMsg || '请检查本地 mpv/播放器配置'}` };
+    return { ok: true, playlist: target, msg: `已为 Darling 播放歌单《${target.name}》〜` };
   }
 
   async function likeCurrent() {
@@ -782,6 +805,7 @@ module.exports = {
   detectSetupError,
   extractTracks,
   extractPlaylists,
+  extractAlbums,
   resolveNcmCliEntry,
   createNcmBridge,
 };

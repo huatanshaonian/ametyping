@@ -49,6 +49,7 @@
   const elTitlebar = $('title');
   const elTabs = $('tabs');
   const elSearchBar = $('ncm-search-bar');
+  const elSearchTypes = $('ncm-search-types');
   const elSearchInp = $('ncm-search-inp');
   const elSearchGo = $('ncm-search-go');
   const elSubbar = $('ncm-subbar');
@@ -68,7 +69,9 @@
   let lastRenderedIds = '';
 
   // NetEase Cloud Music UI state
-  let ncmTab = 'daily'; // daily | recPl | myPl | search
+  let ncmTab = 'daily'; // daily | recPl | myPl | search | lyric
+  let ncmSearchType = 'song'; // song | playlist | album
+  let ncmAlbums = [];
   let ncmStatus = null;
   let ncmLoading = false;
   let ncmTracks = [];
@@ -325,10 +328,58 @@
 
     elTracks.innerHTML = '';
     if (ncmTab === 'lyric' && !ncmOpenPlaylist) { lyrics.render(); return; }
-    const showingPlaylists = !ncmOpenPlaylist && (ncmTab === 'recPl' || ncmTab === 'myPl');
+    const showingPlaylists = !ncmOpenPlaylist && (ncmTab === 'recPl' || ncmTab === 'myPl' || (ncmTab === 'search' && ncmSearchType === 'playlist'));
+    const showingAlbums = !ncmOpenPlaylist && ncmTab === 'search' && ncmSearchType === 'album';
+    if (showingAlbums) {
+      if (!ncmAlbums.length) {
+        elTracks.innerHTML = '<div class="ncm-empty">输入专辑名或歌手按回车搜索</div>';
+        return;
+      }
+      ncmAlbums.forEach((al, i) => {
+        const row = document.createElement('div');
+        row.className = 'tr';
+        const idx = document.createElement('span');
+        idx.className = 'tr-idx';
+        idx.textContent = String(i + 1).padStart(2, '0');
+        const name = document.createElement('span');
+        name.className = 'tr-name';
+        name.textContent = al.name || '未命名专辑';
+        if (al.artist) {
+          const sub = document.createElement('span');
+          sub.className = 'tr-sub';
+          sub.textContent = `- ${al.artist}`;
+          name.appendChild(sub);
+        }
+        const playBtn = document.createElement('button');
+        playBtn.className = 'tr-act';
+        playBtn.title = '播放整张专辑';
+        playBtn.textContent = '▶';
+        const dlBtn = document.createElement('button');
+        dlBtn.className = 'tr-act';
+        dlBtn.title = '在网易云客户端下载该专辑';
+        dlBtn.textContent = '↓';
+        const playAlbum = async (e) => {
+          if (e) e.stopPropagation();
+          const r = await ncmInvoke({ op: 'playPlaylist', album: al, type: 'album' });
+          showToast(r.msg || (r.ok ? '已开始播放专辑' : '播放失败'));
+          setTimeout(() => refreshNcmStatus(false), 1200);
+          setTimeout(() => refreshNcmStatus(false), 3800);
+        };
+        playBtn.addEventListener('click', playAlbum);
+        dlBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const r = await ncmInvoke({ op: 'download', playlist: al, type: 'album' });
+          showToast(r.msg || (r.ok ? '已开始下载专辑' : '下载失败'));
+        });
+        row.append(idx, name, playBtn, dlBtn);
+        row.addEventListener('click', playAlbum);
+        elTracks.appendChild(row);
+      });
+      return;
+    }
     if (showingPlaylists) {
       if (!ncmPlaylists.length) {
-        elTracks.innerHTML = '<div class="ncm-empty">暂无歌单数据</div>';
+        elTracks.innerHTML = `<div class="ncm-empty">${ncmTab === 'search' ? '输入曲风或歌单名按回车搜索（如 英伦摇滚）' : '暂无歌单数据'}</div>`;
         return;
       }
       ncmPlaylists.forEach((pl, i) => {
@@ -695,12 +746,24 @@
     if (!kw) return;
     ncmLoading = true;
     renderNcmList();
-    const r = await ncmInvoke({ op: 'search', keyword: kw });
+    const r = await ncmInvoke({ op: 'search', keyword: kw, searchType: ncmSearchType });
     ncmLoading = false;
     if (r.needSetup) ncmStatus = r;
     else if (!r.ok) showToast(r.msg || '搜索失败');
+    else if (ncmSearchType === 'playlist') ncmPlaylists = r.playlists || [];
+    else if (ncmSearchType === 'album') ncmAlbums = r.albums || [];
     else ncmTracks = r.tracks || [];
     renderNcmList();
+  }
+  if (elSearchTypes) {
+    elSearchTypes.querySelectorAll('.s-type').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ncmSearchType = btn.dataset.st || 'song';
+        elSearchTypes.querySelectorAll('.s-type').forEach((b) => b.classList.toggle('on', b === btn));
+        renderNcmList();
+        if (elSearchInp.value.trim()) doSearch();
+      });
+    });
   }
   elSearchGo.addEventListener('click', doSearch);
   elSearchInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
@@ -740,6 +803,12 @@
     if (demo.status) ncmStatus = demo.status;
     if (demo.tracks) ncmTracks = demo.tracks;
     if (demo.playlists) ncmPlaylists = demo.playlists;
+    if (demo.albums) ncmAlbums = demo.albums;
+    if (demo.searchType) {
+      ncmSearchType = demo.searchType;
+      if (elSearchTypes) elSearchTypes.querySelectorAll('.s-type').forEach((b) => b.classList.toggle('on', b.dataset.st === ncmSearchType));
+    }
+    if (demo.searchKeyword && elSearchInp) elSearchInp.value = demo.searchKeyword;
     if (demo.lyric) lyrics.setDemo(demo.lyric, demo.clockMs || 22500);
     ncmOpenPlaylist = demo.openPlaylist || null;
     ncmLoading = false;
