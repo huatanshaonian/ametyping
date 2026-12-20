@@ -259,7 +259,7 @@ function createMeshTransfer(ctx) {
 
     const listenPayload = mode === 'pull'
       ? { t: 'p2p-listen', xferId: item.id, mode: 'pull', host: listenHost, token, srcPath: item.fromPath }
-      : { t: 'p2p-listen', xferId: item.id, mode: 'push', host: listenHost, token, dstDir, dstName, size: item.size || 0, overwrite: true };
+      : { t: 'p2p-listen', xferId: item.id, mode: 'push', host: listenHost, token, dstDir, dstName, size: item.size || 0, overwrite: true, mkdir: true };
 
     if (!sendAgentFs(listenerMachine, mode === 'push', listenPayload)) {
       fallbackP2P(pst);
@@ -281,7 +281,7 @@ function createMeshTransfer(ctx) {
         ? {
           t: 'p2p-connect', xferId: pst.xferId, mode: 'pull',
           host: d.host || pst.listenHost, port: d.port, token: pst.token,
-          dstDir: pst.dstDir, dstName: pst.dstName, size: pst.item.size || 0, overwrite: true,
+          dstDir: pst.dstDir, dstName: pst.dstName, size: pst.item.size || 0, overwrite: true, mkdir: true,
         }
         : {
           t: 'p2p-connect', xferId: pst.xferId, mode: 'push',
@@ -366,6 +366,7 @@ function createMeshTransfer(ctx) {
           size: sz,
           mtime: st.mtime,
           overwrite: true,
+          mkdir: true, // a missing target folder is created on the target machine (inside its allowed roots)
           ...(st.toBin ? { bin: true } : {}),
         });
         if (!ok) {
