@@ -36,6 +36,7 @@ const { createMagpieKeys } = require('./magpie-keys');
 const { createReleases, cmp } = require('./releases');
 const { createEgress } = require('../egress');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
+const { DEFAULT_POLICY, normalizePolicy, policyHash, TARGETS: PERM_TARGETS } = require('../../agent/permissions-sync');
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const TARGETS = ['claude', 'opencode', 'codex'];
@@ -60,11 +61,12 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   const dir = path.join(dataDir, 'fleet'), bundleDir = path.join(dir, 'bundle'), stateFile = path.join(dir, 'state.json');
   // net: { machine: { proxy } }; harness: { machine: { id: { action, status, msg, before, after, notes, log, at } } }
   // harnessLog: [{ at, machine, id, action, before, after, ok, msg, by }] (newest first); daily: { date, at, msg }
-  let state = { settings: { auto: true, gateway: '', models: {}, proxy: '', daily: { on: true, at: '03:40' }, harnessOff: {} },
-    keys: {}, runs: {}, net: {}, harness: {}, synced: {}, harnessLog: [], daily: null };
+  let state = { settings: { auto: true, gateway: '', models: {}, proxy: '', daily: { on: true, at: '03:40' }, harnessOff: {}, permissions: normalizePolicy(DEFAULT_POLICY) },
+    keys: {}, runs: {}, net: {}, harness: {}, synced: {}, permissions: {}, harnessLog: [], daily: null };
   const loaded = readJsonSafe(stateFile);
   if (loaded && typeof loaded === 'object') state = { ...state, ...loaded, settings: { ...state.settings, ...(loaded.settings || {}) } };
-  for (const k of ['net', 'harness', 'synced']) if (!state[k] || typeof state[k] !== 'object') state[k] = {};
+  for (const k of ['net', 'harness', 'synced', 'permissions']) if (!state[k] || typeof state[k] !== 'object') state[k] = {};
+  state.settings.permissions = normalizePolicy(state.settings.permissions);
   if (!Array.isArray(state.harnessLog)) state.harnessLog = [];
   if (!state.settings.models || typeof state.settings.models !== 'object') state.settings.models = {};
   if (!state.settings.daily || typeof state.settings.daily !== 'object') state.settings.daily = { on: true, at: '03:40' };
@@ -204,10 +206,12 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   async function autoSyncMachine(name, { by = 'auto' } = {}) {
     if (syncing.has(name) || running.has(name)) return { ok: false, skipped: 'busy' };
     const b = bundle(), ws = socketOf(name), v = ws && ws.fleet;
-    if (!control || !state.settings.auto || !ws || !v || !v.control) return { ok: false, skipped: 'ineligible' };
+    const permPolicy = normalizePolicy(state.settings.permissions);
+    const wantPerms = permPolicy.autoSync === true;
+    if (!control || (!state.settings.auto && !wantPerms) || !ws || !v || !v.control) return { ok: false, skipped: 'ineligible' };
 
-    // 1) If agent code itself needs an auto-update, do that first; after restart it will reconnect and sync hooks/skills.
-    if (b && v.auto && v.commit !== b.commit) {
+    // 1) If agent code itself needs an auto-update, do that first; after restart it will reconnect and sync hooks/skills/permissions.
+    if (state.settings.auto && b && v.auto && v.commit !== b.commit) {
       const last = state.runs[name];
       if (!last || last.commit !== b.commit) {
         update(name, { by: 'auto' }).catch((e) => log('自动更新 ' + name + ' 出错：' + e.message));
@@ -215,7 +219,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       }
     }
 
-    // 2) Agent is up-to-date (or dev checkout skipping code update): catch up Skills & Hooks/MCP by fingerprint.
+    // 2) Agent is up-to-date (or dev checkout skipping code update): catch up Skills, Hooks/MCP & opted-in Permissions by fingerprint.
     syncing.add(name);
     try {
       const prev = (state.synced[name] && typeof state.synced[name] === 'object') ? state.synced[name] : {};
@@ -223,24 +227,38 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       let changed = false;
       const doneParts = [];
 
-      const snap = skillsSnapshot();
-      if (snap.items.length && next.skillsHash !== snap.hash) {
-        const sr = await syncSkillsOne(name, snap.items);
-        if (sr && sr.ok) {
-          next.skillsHash = snap.hash;
-          changed = true;
-          doneParts.push(`Skills(${snap.items.length})`);
+      if (state.settings.auto) {
+        const snap = skillsSnapshot();
+        if (snap.items.length && next.skillsHash !== snap.hash) {
+          const sr = await syncSkillsOne(name, snap.items);
+          if (sr && sr.ok) {
+            next.skillsHash = snap.hash;
+            changed = true;
+            doneParts.push(`Skills(${snap.items.length})`);
+          }
+        }
+
+        const targetCommit = (b && b.commit) || v.commit || '';
+        const hasMissingHook = Array.isArray(v.hooks) && v.hooks.some((h) => h && h.present && !h.installed);
+        if ((targetCommit && next.hooksCommit !== targetCommit) || hasMissingHook) {
+          const hr = await syncHooksOne(name);
+          if (hr && hr.ok) {
+            if (targetCommit) next.hooksCommit = targetCommit;
+            changed = true;
+            doneParts.push('Hook/MCP');
+          }
         }
       }
 
-      const targetCommit = (b && b.commit) || v.commit || '';
-      const hasMissingHook = Array.isArray(v.hooks) && v.hooks.some((h) => h && h.present && !h.installed);
-      if ((targetCommit && next.hooksCommit !== targetCommit) || hasMissingHook) {
-        const hr = await syncHooksOne(name);
-        if (hr && hr.ok) {
-          if (targetCommit) next.hooksCommit = targetCommit;
-          changed = true;
-          doneParts.push('Hook/MCP');
+      if (wantPerms) {
+        const pHash = policyHash(permPolicy);
+        if (next.permissionsHash !== pHash) {
+          const pr = await syncPermissionsOne(name, permPolicy, { dryRun: false, saveHash: false });
+          if (pr && pr.ok) {
+            next.permissionsHash = pHash;
+            changed = true;
+            doneParts.push('Permissions');
+          }
         }
       }
 
@@ -307,7 +325,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       setTimeout(() => autoSyncMachine(m.name, { by: 'pull' }).catch(() => {}), 1500).unref?.();
       return true;
     }
-    if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result'].includes(d.t) && typeof d.rid === 'string') {
+    if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result', 'fleet-sync-permissions-result'].includes(d.t) && typeof d.rid === 'string') {
       const p = pending.get(d.rid);
       if (p && p.ws === ws && (p.want === d.t || d.t === 'fleet-result')) p.done(d);
       return true;
@@ -578,19 +596,95 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     return syncSkillsOne(name, picked);
   }
 
+  // ---- 权限策略（Permission Mode）一键同步 ----
+  const permResultsOf = (list) => (Array.isArray(list) ? list.slice(0, 8).map((x) => ({
+    id: str(x && x.id, 20),
+    label: str(x && x.label, 40),
+    ok: !!(x && x.ok === true),
+    status: str(x && x.status, 20),
+    file: str(x && x.file, 300),
+    backup: str(x && x.backup, 300),
+    msg: str(x && x.msg, 300),
+    changes: Array.isArray(x && x.changes) ? x.changes.slice(0, 12).map((c) => str(c, 200)) : [],
+  })) : []);
+
+  async function syncPermissionsOne(name, policy, { dryRun = false, targets = null, saveHash = true } = {}) {
+    const ws = socketOf(name), v = ws && ws.fleet;
+    if (!ws) return { machine: name, ok: false, dryRun, msg: '这台电脑不在线，或 agent 版本太旧', results: [] };
+    if (!v.control) return { machine: name, ok: false, dryRun, msg: '这台电脑没开远程控制（agent.json "control": true）', results: [] };
+    const normPolicy = normalizePolicy(policy);
+    const wantedTargets = Array.isArray(targets) && targets.length ? PERM_TARGETS.filter((t) => targets.includes(t)) : null;
+    const msg = { t: 'fleet-sync-permissions', policy: normPolicy, dryRun: dryRun === true, ...(wantedTargets ? { targets: wantedTargets } : {}) };
+    const r = await ask(ws, msg, 'fleet-sync-permissions-result', 30e3);
+    const hash = str(r.hash, 40) || policyHash(normPolicy);
+    const results = permResultsOf(r.results);
+    const out = {
+      machine: name,
+      ok: r.ok === true,
+      dryRun: dryRun === true,
+      hash,
+      msg: str(r.msg, 300) || (r.ok ? (dryRun ? '预览完成' : '已同步') : '同步失败'),
+      results,
+      at: new Date().toISOString(),
+    };
+    if (!dryRun && !wantedTargets) {
+      state.permissions[name] = { ok: out.ok, hash: out.hash, msg: out.msg, at: out.at, results: out.results };
+      if (out.ok && saveHash && hash === policyHash(state.settings.permissions)) {
+        state.synced[name] = { ...(state.synced[name] || {}), permissionsHash: hash, at: out.at };
+      }
+      try { save(); } catch {}
+    }
+    return out;
+  }
+
+  async function syncPermissions(name, { dryRun = false, targets = null, policy = null } = {}, ip = '') {
+    const usePolicy = policy && typeof policy === 'object' ? normalizePolicy(policy) : normalizePolicy(state.settings.permissions);
+    const isCustom = !!(policy && typeof policy === 'object' && policyHash(usePolicy) !== policyHash(state.settings.permissions));
+    const opts = { dryRun: dryRun === true, targets, saveHash: !isCustom };
+    if (name === '*') {
+      const targetsMachines = [...machines.keys()].filter((n) => {
+        const ws = socketOf(n);
+        return ws && ws.fleet && ws.fleet.control;
+      });
+      if (!targetsMachines.length) return { ok: false, dryRun: opts.dryRun, msg: '没有在线且开启远程控制的电脑', machines: [] };
+      audit(opts.dryRun ? 'fleet-preview-permissions' : 'fleet-sync-permissions', ip, '*', targetsMachines.join(','));
+      const list = await Promise.all(targetsMachines.map((n) => syncPermissionsOne(n, usePolicy, opts)));
+      if (!opts.dryRun) onChange();
+      const okCount = list.filter((x) => x.ok).length;
+      const fail = list.filter((x) => !x.ok).map((x) => `${x.machine}（${x.msg}）`);
+      return {
+        ok: okCount === list.length,
+        dryRun: opts.dryRun,
+        hash: policyHash(usePolicy),
+        msg: fail.length
+          ? `${opts.dryRun ? '预览' : '权限同步'}：成功 ${okCount}/${list.length} 台；失败：${fail.join('；')}`
+          : `${opts.dryRun ? '已预览' : '已同步'} ${okCount} 台电脑的权限策略`,
+        machines: list,
+      };
+    }
+    audit(opts.dryRun ? 'fleet-preview-permissions' : 'fleet-sync-permissions', ip, name);
+    const r = await syncPermissionsOne(name, usePolicy, opts);
+    if (!opts.dryRun) onChange();
+    return { ...r, hash: r.hash || policyHash(usePolicy), machines: [r] };
+  }
+
   function view() {
     const b = bundle();
+    const permPolicy = normalizePolicy(state.settings.permissions);
+    const permHash = policyHash(permPolicy);
     const names = new Set([...machines.keys(), ...Object.keys(state.runs)]);
     const list = [...names].filter((n) => n !== 'nas').sort().map((name) => {
       const m = machines.get(name), ws = socketOf(name), v = (ws && ws.fleet) || (m && m.fleet) || null;
       return { name, online: !!(m && m.online), version: v, supported: !!ws, run: state.runs[name] || null,
         key: state.keys[name] || null, behind: !!(b && v && v.commit && v.commit !== b.commit),
         proxy: (state.net[name] && state.net[name].proxy) || '', effective: netOf(name), harness: state.harness[name] || {},
-        harnessBusy: harnessBusy.has(name), harnessOff: !!state.settings.harnessOff[name], behindHarness: v ? behindOn(v).filter((id) => rel.latestOf(id)) : [] };
+        harnessBusy: harnessBusy.has(name), harnessOff: !!state.settings.harnessOff[name], behindHarness: v ? behindOn(v).filter((id) => rel.latestOf(id)) : [],
+        permissions: state.permissions[name] || null };
     });
     let tpl = false; try { fs.accessSync(templateFile); tpl = true; } catch {}
     return { control, bundle: b ? { commit: b.commit, at: b.at || '', files: Object.keys(b.files).length, gitBundle: !!(b.gitBundle && b.gitBundle.file) } : null,
       settings: state.settings, magpie: magpieKeys.available(), template: tpl, models: models(), machines: list, targets: TARGETS, harnesses: HARNESSES,
+      permissionsPolicy: permPolicy, permissionsHash: permHash, permissionsTargets: PERM_TARGETS,
       releases: rel.view(), daily: state.daily, checking: !!checking };
   }
 
@@ -634,10 +728,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const p = url.pathname;
     if (!p.startsWith('/api/fleet')) return false;
     if (req.method === 'GET' && p === '/api/fleet') { json(res, 200, view()); return true; }
-    if (req.method !== 'POST' || !['/api/fleet/settings', '/api/fleet/update', '/api/fleet/configure', '/api/fleet/harness', '/api/fleet/check', '/api/fleet/netprobe', '/api/fleet/sync-hooks', '/api/fleet/sync-skills'].includes(p)) return false;
+    if (req.method !== 'POST' || !['/api/fleet/settings', '/api/fleet/update', '/api/fleet/configure', '/api/fleet/harness', '/api/fleet/check', '/api/fleet/netprobe', '/api/fleet/sync-hooks', '/api/fleet/sync-skills', '/api/fleet/sync-permissions'].includes(p)) return false;
     if (!control) { json(res, 200, { ok: false, msg: '服务器处于只读模式' }); return true; }
     if (!fresh()) { json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' }); return true; }
-    let d = {}; try { d = JSON.parse(await readBody(req, 20000)); } catch { json(res, 200, { ok: false, msg: '请求格式不正确' }); return true; }
+    let d = {}; try { d = JSON.parse(await readBody(req, 65536)); } catch { json(res, 200, { ok: false, msg: '请求格式不正确' }); return true; }
     if (p === '/api/fleet/settings') {
       const s = { ...state.settings };
       if (typeof d.auto === 'boolean') s.auto = d.auto;
@@ -662,9 +756,12 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         s.harnessOff = { ...s.harnessOff };
         if (d.harnessOff.off === true) s.harnessOff[d.harnessOff.machine] = true; else delete s.harnessOff[d.harnessOff.machine];
       }
+      if (d.permissions && typeof d.permissions === 'object') {
+        s.permissions = normalizePolicy(d.permissions);
+      }
       state.settings = s; save(); audit('fleet-settings', ip, s.auto ? 'auto' : 'manual'); onChange();
-      if (s.auto) for (const name of machines.keys()) maybeAuto(name);
-      json(res, 200, { ok: true, settings: s }); return true;
+      if (s.auto || (s.permissions && s.permissions.autoSync)) for (const name of machines.keys()) maybeAuto(name);
+      json(res, 200, { ok: true, settings: s, permissionsPolicy: s.permissions, permissionsHash: policyHash(s.permissions) }); return true;
     }
     if (p === '/api/fleet/check') {
       if (checking) { json(res, 200, { ok: false, msg: '正在检查' }); return true; }
@@ -687,6 +784,13 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       const names = Array.isArray(d.names) ? d.names : null;
       json(res, 200, await syncSkills(target, names, ip)); return true;
     }
+    if (p === '/api/fleet/sync-permissions') {
+      const target = name || '*';
+      if (target !== '*' && !NAME.test(target)) { json(res, 200, { ok: false, msg: '电脑名不对' }); return true; }
+      const targets = Array.isArray(d.targets) ? d.targets : null;
+      const policy = d.policy && typeof d.policy === 'object' ? d.policy : null;
+      json(res, 200, await syncPermissions(target, { dryRun: d.dryRun === true, targets, policy }, ip)); return true;
+    }
     if (p === '/api/fleet/harness') {
       const id = String(d.id || ''), action = String(d.action || '');
       if (name === '*') { json(res, 200, action === 'update' && id === '*' ? harnessAll(ip) : { ok: false, msg: '所有电脑只能一起更新全部 harness' }); return true; }
@@ -701,7 +805,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     json(res, 200, await configure(name, { targets: d.targets, reissue: d.reissue === true, proxy: typeof d.proxy === 'string' ? d.proxy : undefined }, ip)); return true;
   }
 
-  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, autoSyncMachine, bundle,
+  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, autoSyncMachine, bundle,
     close: () => { clearInterval(timer); clearInterval(dailyTimer); } };
 }
 

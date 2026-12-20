@@ -230,6 +230,7 @@ function onFleetMessage(d) {
     : d.t === 'harness-net-probe' ? 'harness-net-result'
     : d.t === 'fleet-sync-hooks' ? 'fleet-sync-hooks-result'
     : d.t === 'fleet-sync-skills' ? 'fleet-sync-skills-result'
+    : d.t === 'fleet-sync-permissions' ? 'fleet-sync-permissions-result'
     : 'fleet-result';
   if (!CONTROL) return reply(failType, { ok: false, msg: '这台电脑没开远程控制（agent.json "control": true）' });
   if (d.t === 'fleet-sync-hooks') {
@@ -243,6 +244,13 @@ function onFleetMessage(d) {
     try { r = fleet.syncSkills(d.skills); } catch (e) { r = { ok: false, msg: '下发出错：' + e.message }; }
     reply('fleet-sync-skills-result', r);
     sendCommands(true);
+    return;
+  }
+  if (d.t === 'fleet-sync-permissions') {
+    let r;
+    try { r = fleet.syncPermissions(d.policy, { dryRun: d.dryRun === true, targets: d.targets }); }
+    catch (e) { r = { ok: false, msg: '同步权限出错：' + e.message, results: [] }; }
+    reply('fleet-sync-permissions-result', r);
     return;
   }
   if (d.t === 'harness-run') {
@@ -328,7 +336,7 @@ setInterval(() => { if (ws) modelCatalog.report().catch(() => {}); }, 10 * 60e3)
 // ---- Server WebSocket connection ----
 const FLEET_MSG_TYPES = new Set([
   'fleet-check', 'fleet-files', 'fleet-apply', 'agent-config',
-  'harness-run', 'harness-net-probe', 'fleet-sync-hooks', 'fleet-sync-skills',
+  'harness-run', 'harness-net-probe', 'fleet-sync-hooks', 'fleet-sync-skills', 'fleet-sync-permissions',
 ]);
 const CONTROL_MSG_TYPES = new Set([
   'send', 'key', 'screen', 'decide', 'launch', 'resume', 'worktree-check', 'worktree-remove',

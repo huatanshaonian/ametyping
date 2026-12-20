@@ -5,6 +5,7 @@ import { h, ago } from '../util.js';
 import * as net from '../net.js';
 import { confirmBox } from '../dialog.js';
 import { cliBox } from './ai-cli.js';
+import { createPermissionsCard } from './fleet-perms.js';
 
 const short = (c) => (c ? c.slice(0, 7) : '—');
 const STATUS = { running: '更新中', restarting: '重启中', ok: '已更新', failed: '失败', blocked: '没更新' };
@@ -39,6 +40,7 @@ export function panel({ machine: initialMachine = '' } = {}) {
   let data = null, busy = false, destroyed = false, loadSeq = 0;
   let pendingFocusMachine = initialMachine;
   const say = (t) => { msg.textContent = t || ''; };
+  const permsCard = createPermissionsCard({ post, onSaved: () => load(), say });
   const act = async (path, bodyPayload, doing) => {
     busy = true; say(doing);
     const r = await post(path, bodyPayload);
@@ -139,6 +141,15 @@ export function panel({ machine: initialMachine = '' } = {}) {
       out.push(h('button', { class: 'btn', type: 'button', text: '配置 agent', onclick: () => configure(m) }));
       out.push(h('button', { class: 'btn', type: 'button', text: '同步 Hook/MCP', disabled: busy,
         onclick: () => act('sync-hooks', { machine: m.name }, `${m.name}：正在同步 Hook 与 MCP…`) }));
+      out.push(h('button', { class: 'btn', type: 'button', text: '同步权限', disabled: busy,
+        onclick: () => permsCard.syncMachine(m.name) }));
+    }
+    if (m.permissions && m.permissions.at) {
+      out.push(h('small', {
+        class: 'fleet-perm-rowstat' + (m.permissions.ok ? '' : ' bad'),
+        title: m.permissions.msg || '',
+        text: `权限：${m.permissions.ok ? '已同步' : '部分失败'}（${ago(m.permissions.at)}）`,
+      }));
     }
     return h('div', { class: 'fleet-act' }, ...out);
   }
@@ -238,10 +249,13 @@ export function panel({ machine: initialMachine = '' } = {}) {
           onclick: () => act('harness', { machine: '*', id: '*', action: 'update' }, '正在让所有电脑更新 harness…') }) : '',
         anyControllable ? h('button', { class: 'btn', type: 'button', text: '所有电脑：同步 Hook & MCP', disabled: busy,
           onclick: () => act('sync-hooks', { machine: '*' }, '正在同步所有电脑的 Hook 与 MCP…') }) : '',
+        anyControllable ? h('button', { class: 'btn', type: 'button', text: '所有电脑：同步权限策略', disabled: busy,
+          onclick: () => permsCard.syncAll() }) : '',
         h('small', { text: ' 电脑之间同时进行' })) : '',
       rows.length ? h('table', { class: 'mcp-t' }, h('thead', {}, h('tr', {}, h('th', { text: '电脑' }), h('th', { text: 'agent 版本' }), h('th', { text: '状态' }), h('th', { text: 'Harness' }), h('th', { text: '网络' }), h('th', { text: '' }))), h('tbody', {}, ...rows))
         : h('p', { class: 'ghint', text: '还没有电脑连上来。' }),
-      cfgBox, dailyBox(), settingsBox());
+      cfgBox, permsCard.root, dailyBox(), settingsBox());
+    permsCard.update(data, anyControllable);
     if (!data.control) say('服务器处于只读模式：只能看，不能更新或配置。');
     applyFocusMachine();
   }
