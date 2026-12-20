@@ -8,6 +8,7 @@ const {
   SPAWN_ALLOWED_KEYS,
   uncWorkspaceOf,
   codexCandidateKeys,
+  classifyLaunchFailure,
   cleanStr,
   normalizeStrArray,
   idGen,
@@ -368,6 +369,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       let lastErr = '';
       let launchPrompt = '';
       let launched = false;
+      let aborted = false;
 
       const allowedOverride = ocNeedsModel ? ['opencode']
         : Array.isArray(rawParams && rawParams._allowedHarnesses) && rawParams._allowedHarnesses.length
@@ -383,6 +385,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
             effectiveAvail = effectiveAvail.filter((h) => allowSet.has(String(h || '').toLowerCase()));
             if (!effectiveAvail.length) {
               lastErr = `目标电脑「${machine}」未安装允许的 Harness（${allowedOverride.join(' / ')}）`;
+              aborted = true;
               break;
             }
           } else {
@@ -459,7 +462,12 @@ function createSwarmSpawn(ctx, { postBoard }) {
         }
 
         lastErr = (launchRes && launchRes.msg) || '启动失败';
-        modelRouter.markCooldown(cand.harness, cand.model || '', lastErr);
+        const failureKind = classifyLaunchFailure(lastErr);
+        if (failureKind === 'abort') {
+          aborted = true;
+          break;
+        }
+        if (failureKind === 'quota') modelRouter.markCooldown(cand.harness, cand.model || '', lastErr);
         exclude.push(`${cand.harness}|${cand.model || ''}`);
       }
 
@@ -470,6 +478,16 @@ function createSwarmSpawn(ctx, { postBoard }) {
         if (nr && nr.node) {
           nr.node.reviewStatus = 'blocked';
           nr.node.lastAct = '启动失败：' + lastErr;
+        }
+        if (aborted) {
+          save();
+          return {
+            ok: false,
+            exhausted: false,
+            msg: lastErr || '在目标机器启动会话失败',
+            ...(nr && nr.node ? { node: nr.node } : {}),
+            project: enrichProject(proj),
+          };
         }
         await postBoard({
           projectId: proj.id,

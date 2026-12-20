@@ -12,6 +12,7 @@ const {
   pausedBy,
   uncWorkspaceOf,
   codexCandidateKeys,
+  classifyLaunchFailure,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -270,6 +271,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       const sinceSeq = Math.max(0, target.lastReadSeq || 0);
       const maxAttempts = cleanTool && !explicitPool ? 1 : 10;
       let lastErr = '';
+      let aborted = false;
       let brief;
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -502,10 +504,18 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         else pendingSpawns.delete(spKey);
         if (typeof removeNode === 'function') removeNode(proj.id, newNode.id);
         lastErr = (launchRes && launchRes.msg) || 'relay_launch_failed';
-        modelRouter.markCooldown(fb.harness, fbModel, lastErr);
+        const failureKind = classifyLaunchFailure(lastErr);
+        if (failureKind === 'abort') {
+          aborted = true;
+          break;
+        }
+        if (failureKind === 'quota') modelRouter.markCooldown(fb.harness, fbModel, lastErr);
         excludeList.push(fbKey);
       }
 
+      if (aborted || (cleanTool && !explicitPool)) {
+        return { ok: false, exhausted: false, msg: lastErr || '启动继任节点失败' };
+      }
       return {
         ok: false,
         exhausted: true,
@@ -629,6 +639,14 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         auto: true,
       });
       if (hr && (hr.ok || hr.skipped || hr.inFlight)) return;
+      if (hr && hr.exhausted === false) {
+        const failMsg = cleanStr(hr.msg || '启动继任节点失败', 120);
+        node.watchdogAlert = { code: 'HANDOFF_LAUNCH_FAILED', label: '自动交接启动失败', at: Date.now() };
+        recordEvent(proj, { source: 'watchdog', kind: 'HANDOFF_LAUNCH_FAILED', machine: node.machine, nodeId: node.id, summary: `自动交接启动失败：${failMsg}`, payload: { pool: group, reason: failMsg } });
+        await postBoard({ projectId: proj.id, agent: '模型路由', kind: 'watchdog', text: `${masterMention}[自动交接启动失败] 节点 ${node.alias || node.id} 触发额度回落后，拉起继任节点失败（原因：${failMsg}）；未将其余候选标记冷却。` });
+        save();
+        return;
+      }
 
       node.watchdogAlert = { code: 'POOL_EXHAUSTED', label: '模型池全部耗尽', at: Date.now() };
       recordEvent(proj, {

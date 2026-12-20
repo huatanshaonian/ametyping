@@ -456,6 +456,25 @@ function uncWorkspaceOf(proj, machine, cwd = '') {
   return ws ? String(ws.path) : '';
 }
 
+// Shared quota/rate-limit pattern (reused by mesh-watchdog and launch failure classification).
+const QUOTA_ERR_RE = /429|RESOURCE_EXHAUSTED|out of credits|credits exhausted|quota|usage limit|rate limit|limit reached|hit your limit|too many requests/i;
+// Deterministic machine / directory / worktree refusals checked before QUOTA_ERR_RE so stderr like "disk quota exceeded" never cools down models.
+const LAUNCH_FATAL_RE = /不在允许浏览的范围内|找不到这个文件或文件夹|找不到这个文件夹|这不是文件夹|路径不对|受保护，不能查看|没开放文件浏览|没开远程控制|未开启远程控制|不在线|机器响应超时|发送控制指令失败|糖糖没在运行|没勾「允许远程控制」|目标目录不是 Git 仓库|创建 git worktree 失败|启动入口格式已更新|无效请求/;
+const LAUNCH_CANDIDATE_MISSING_RE = /^找不到\s*(?:opencode|codex|agy|kiro-cli|claude\.exe)\b|本地启动入口不可用/i;
+
+// Classify a `launch` RPC failure:
+//   'quota' — rate limit / quota hit (cool down globally & try next candidate)
+//   'skip'  — CLI or local launch entry unavailable on this machine (skip in this call only, no global cooldown)
+//   'abort' — machine / directory / permission / control / worktree / unknown error (stop immediately, no cooldown, not pool exhaustion)
+function classifyLaunchFailure(msg) {
+  const text = String(msg || '').trim();
+  if (!text) return 'abort';
+  if (LAUNCH_FATAL_RE.test(text)) return 'abort';
+  if (LAUNCH_CANDIDATE_MISSING_RE.test(text)) return 'skip';
+  if (QUOTA_ERR_RE.test(text)) return 'quota';
+  return 'abort';
+}
+
 // The router exclude keys ("harness|model") of every Codex candidate in a pool.
 function codexCandidateKeys(pools, poolName) {
   const list = (pools && Array.isArray(pools[poolName])) ? pools[poolName] : [];
@@ -465,6 +484,8 @@ function codexCandidateKeys(pools, poolName) {
 module.exports = {
   uncWorkspaceOf,
   codexCandidateKeys,
+  QUOTA_ERR_RE,
+  classifyLaunchFailure,
   MAX_PROJECTS,
   MAX_NODES,
   MAX_EDGES,

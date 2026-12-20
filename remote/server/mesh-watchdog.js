@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { activeFederationNodes } = require('./mesh/federation');
-const { pausedBy } = require('./mesh/helpers');
+const { pausedBy, QUOTA_ERR_RE } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 
 const DEFAULT_CONFIG = {
@@ -25,8 +25,6 @@ const DEFAULT_CONFIG = {
   spawnTimeoutSec: 180, // launched worker without a session after this: window closed, handed off once (0 = off)
   expiringFirstHarnesses: ['codex', 'agy', 'claude'], subMasterHarnesses: ['agy'],
 };
-
-const QUOTA_ERR_RE = /429|RESOURCE_EXHAUSTED|out of credits|credits exhausted|quota|usage limit|rate limit|limit reached|hit your limit|too many requests/i;
 
 function normalizeErrorSig(str) {
   if (!str || typeof str !== 'string') return '';
