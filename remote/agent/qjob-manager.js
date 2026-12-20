@@ -143,7 +143,8 @@ function createQjobManager({
       unit = `ame-qjob-${jobId}`;
       try {
         execFileSync('systemd-run', ['--user', '--collect', '--quiet', '--unit', unit,
-          `--property=MemoryMax=${memoryMaxMiB()}M`, process.execPath, RUNNER, dir],
+          // OOMPolicy=continue: after an OOM kill systemd must not SIGTERM the runner too -- it would look like a cancel
+          `--property=MemoryMax=${memoryMaxMiB()}M`, '--property=OOMPolicy=continue', process.execPath, RUNNER, dir],
         { timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
         mode = 'systemd';
       } catch (e) {
@@ -168,12 +169,24 @@ function createQjobManager({
     return { ok: true, mode, ...(note ? { note } : {}) };
   }
 
+  // the queue asked for this job to stop (kept on disk: an agent restart in between must not forget it)
+  const cancelAsked = (j) => j.cancelRequested || fs.existsSync(path.join(j.dir, 'cancel.json'));
+
+  function reasonOf(j, ex, exitCode) {
+    if (typeof ex.error === 'string' && ex.error) return ex.error;
+    if (exitCode === 0) return '';
+    const peak = j.memPeakGiB ? `，内存峰值约 ${j.memPeakGiB} GiB` : '';
+    if (ex.oomKilled) return `被 OOM killer 杀掉（内存不足${peak}）`;
+    if (cancelAsked(j)) return '已取消';
+    if (ex.signal) return `作业被 ${ex.signal} 终止（不是队列取消，可能是手动 kill 或关机）`;
+    return '';
+  }
+
   function report(j, ex) {
     if (!isOnline()) return false; // retried on the next tick
     const out = path.join(j.dir, 'out.log');
     const exitCode = Number.isFinite(Number(ex.exitCode)) ? Number(ex.exitCode) : 1;
-    let error = typeof ex.error === 'string' ? ex.error : '';
-    if (j.cancelRequested && exitCode !== 0 && !error) error = '已取消';
+    const error = reasonOf(j, ex, exitCode);
     sendJSON({
       t: 'compute-done',
       jobId: j.jobId,
@@ -181,6 +194,8 @@ function createQjobManager({
       durationMs: Number(ex.durationMs) > 0 ? Number(ex.durationMs) : Math.max(0, now() - j.startedAt),
       tail: readTail(out),
       ...(error ? { error } : {}),
+      ...(ex.oomKilled ? { oomKilled: true } : {}),
+      ...(j.memPeakGiB ? { memPeakGiB: j.memPeakGiB } : {}),
     });
     try { writeJsonAtomic(path.join(j.dir, 'reported.json'), { at: now(), exitCode }); } catch {}
     jobs.delete(j.jobId);
@@ -197,19 +212,38 @@ function createQjobManager({
       const pid = (r && Number(r.runnerPid)) || j.runnerPid;
       if (pidAlive(pid)) continue;
       ex = readJSON(exitFile); // it may have been written just now
-      report(j, ex || { exitCode: 1, error: j.cancelRequested ? '已取消' : '作业进程意外退出，没有留下退出码（可能被 OOM killer 或手动杀掉）' });
+      report(j, ex || { exitCode: 1, error: cancelAsked(j) ? '已取消' : '作业进程意外退出，没有留下退出码（可能被 OOM killer 或手动杀掉）' });
+    }
+  }
+
+  // Linux systemd units only: what the job's cgroup holds now (page cache + pinned/shared memory included, as the
+  // OOM killer counts it) and its peak, in GiB. Windows jobs report nothing.
+  function sampleMem(j) {
+    if (j.mode !== 'systemd' || !j.unit) return null;
+    try {
+      const out = String(execFileSync('systemctl', ['--user', 'show', j.unit, '-p', 'MemoryCurrent', '-p', 'MemoryPeak'],
+        { timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+      const val = (k) => { const m = new RegExp(`^${k}=(\\d+)\\s*$`, 'm').exec(out); return m ? Math.round(Number(m[1]) / 1024 ** 3 * 10) / 10 : null; };
+      const cur = val('MemoryCurrent');
+      const peak = val('MemoryPeak');
+      if (cur === null) return null;
+      j.memPeakGiB = Math.max(j.memPeakGiB || 0, peak || 0, cur);
+      return { memUsedGiB: cur, memPeakGiB: j.memPeakGiB };
+    } catch {
+      return null;
     }
   }
 
   function heartbeat() {
     if (!isOnline()) return;
-    for (const j of jobs.values()) sendJSON({ t: 'compute-heartbeat', jobId: j.jobId });
+    for (const j of jobs.values()) sendJSON({ t: 'compute-heartbeat', jobId: j.jobId, ...(sampleMem(j) || {}) });
   }
 
   function kill(jobId) {
     const j = jobs.get(String(jobId || ''));
     if (!j) return false;
     j.cancelRequested = true;
+    try { writeJsonAtomic(path.join(j.dir, 'cancel.json'), { at: now() }); } catch {}
     const r = readJSON(path.join(j.dir, 'runner.json'));
     const pid = (r && Number(r.runnerPid)) || j.runnerPid;
     try {

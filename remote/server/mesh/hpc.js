@@ -307,6 +307,7 @@ function createMeshHpc(ctx) {
     const durationMs = Math.max(0, Number(d.durationMs) || 0);
     const tail = typeof d.tail === 'string' ? d.tail.slice(-2000) : '';
     const r = computeQueue.complete(jobId, {
+      memPeakGiB: d.memPeakGiB,
       ok,
       reason: ok ? '' : (cleanStr(d.error, 160) || `exit ${exitCode}`),
       exitCode,

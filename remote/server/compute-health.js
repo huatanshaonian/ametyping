@@ -122,7 +122,7 @@ function memoryWait(machine, job, probe, reservedGiB) {
   const cap = totalGiB * MEM_ADMIT_RATIO;
   if (want > cap) return `${machine} 内存 ${totalGiB.toFixed(0)} GiB，作业申报 ${want} GiB 超过可分配上限 ${cap.toFixed(0)} GiB`;
   if (reservedGiB + want > cap) {
-    return `${machine} 内存不足：运行中作业已申报 ${reservedGiB.toFixed(0)} GiB，加上本作业 ${want} GiB 超过 ${cap.toFixed(0)} GiB（总内存的 ${Math.round(MEM_ADMIT_RATIO * 100)}%），等待释放`;
+    return `${machine} 内存不足：运行中作业已占用/申报 ${reservedGiB.toFixed(0)} GiB（取两者较大），加上本作业 ${want} GiB 超过 ${cap.toFixed(0)} GiB（总内存的 ${Math.round(MEM_ADMIT_RATIO * 100)}%），等待释放`;
   }
   // nothing of ours reserved yet: still respect what other programs use right now
   const availGiB = (Number(probe.memAvailMiB) || 0) / 1024;

@@ -210,6 +210,17 @@ function createComputeQueue({
     return { ok: true, machine: m, slots: slotsFor(m), health: healthFor(m) };
   }
 
+  const gibOf = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v) * 10) / 10 : null);
+  function noteMem(job, { memUsedGiB, memPeakGiB } = {}) {
+    const cur = gibOf(memUsedGiB);
+    const peak = gibOf(memPeakGiB);
+    if (cur !== null) job.memUsedGiB = cur;
+    if (peak !== null || cur !== null) job.memPeakGiB = Math.max(Number(job.memPeakGiB) || 0, peak || 0, cur || 0);
+  }
+  // what a running job holds for the admission: its stated memGiB, or what it really uses when that is more
+  // (dell97 12-19: P0-063 stated 45 GiB and held 90.7 GB; two jobs let in beside it ended in global OOM kills)
+  const memHeldGiB = (j) => Math.max(Number(j.memGiB) || 0, Number(j.memUsedGiB) || 0);
+
   function reclaimStale() {
     const t = now();
     let changed = false;
@@ -319,7 +330,7 @@ function createComputeQueue({
       const gpuHealth = healthFor(machine);
       let reservedGiB = state.jobs
         .filter((j) => j.providerType !== 'colab' && j.providerType !== 'sugon' && j.machine === machine && j.status === 'running')
-        .reduce((s, j) => s + (Number(j.memGiB) || 0), 0);
+        .reduce((s, j) => s + memHeldGiB(j), 0);
 
       // ---- 1) GPU per-card scheduling with atomic multi-GPU + HoL anti-starvation ----
       const managedGpus = new Set();
@@ -384,7 +395,7 @@ function createComputeQueue({
           job.startedAt = now();
           job.heartbeatAt = job.startedAt;
           job.waitReason = '';
-          reservedGiB += Number(job.memGiB) || 0;
+          reservedGiB += memHeldGiB(job);
           for (const id of job.assignedGpus) managedGpus.add(id);
           if (job.mode === 'remote') newlyDispatched.push(job);
           changed = true;
@@ -448,7 +459,7 @@ function createComputeQueue({
           job.startedAt = now();
           job.heartbeatAt = job.startedAt;
           job.waitReason = '';
-          reservedGiB += Number(job.memGiB) || 0;
+          reservedGiB += memHeldGiB(job);
           for (const id of job.assignedNuma) managedNuma.add(id);
           if (job.mode === 'remote') newlyDispatched.push(job);
           changed = true;
@@ -650,20 +661,23 @@ function createComputeQueue({
     return { ok: true, job, granted: job.status === 'running', position };
   }
 
-  function heartbeat(jobId) {
+  // mem: { memUsedGiB, memPeakGiB } the agent measured for the job's unit (Linux); kept for the memory admission
+  function heartbeat(jobId, mem = {}) {
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, msg: '找不到作业' };
     if (job.status === 'running') {
       job.heartbeatAt = now();
+      noteMem(job, mem);
       save();
     }
     return { ok: true, job };
   }
 
-  function complete(jobId, { ok = true, reason = '', exitCode = null, durationMs = 0, tail = '' } = {}) {
+  function complete(jobId, { ok = true, reason = '', exitCode = null, durationMs = 0, tail = '', memPeakGiB } = {}) {
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, msg: '找不到作业' };
     if (job.status === 'queued' || job.status === 'running') {
+      noteMem(job, { memPeakGiB });
       job.status = ok ? 'done' : 'failed';
       job.reason = cleanStr(reason, 200);
       if (exitCode !== null && exitCode !== undefined) job.exitCode = Number(exitCode);

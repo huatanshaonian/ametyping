@@ -156,10 +156,32 @@ describe('memGiB admission', () => {
       assert.equal(a.granted, true);
       assert.equal(a.job.memGiB, 70);
       assert.equal(b.granted, false);
-      assert.match(b.job.waitReason, /内存不足.*已申报 70 GiB/);
+      assert.match(b.job.waitReason, /内存不足.*已占用\/申报 70 GiB/);
       const c = s.q.enqueue({ machine: 'dell97', resource: 'cpu', mode: 'remote', command: 'small' });
       assert.equal(c.granted, true, 'no memGiB: old behaviour');
       s.q.complete(a.job.id, { ok: true });
+      assert.equal(s.q.list({ machine: 'dell97' }).jobs.find((x) => x.id === b.job.id).status, 'running');
+    } finally { s.cleanup(); }
+  });
+
+  it('a running job that uses more than it stated is counted by its real use (agent heartbeat)', () => {
+    const s = setup({ p: probe });
+    try {
+      const a = s.q.enqueue({ machine: 'dell97', resource: 'gpu', mode: 'remote', command: 'p0-063', memGiB: 45 });
+      assert.equal(a.granted, true);
+      // stated 45 GiB, holds 90.7 (dell97 12-19)
+      s.q.heartbeat(a.job.id, { memUsedGiB: 90.7, memPeakGiB: 92.1 });
+      const b = s.q.enqueue({ machine: 'dell97', resource: 'gpu', mode: 'remote', command: 'p0-080', memGiB: 45 });
+      assert.equal(b.granted, false, '45 + 45 would pass on statements alone');
+      assert.match(b.job.waitReason, /已占用\/申报 91 GiB/);
+      const ja = s.q.list({ machine: 'dell97' }).jobs.find((x) => x.id === a.job.id);
+      assert.equal(ja.memPeakGiB, 92.1);
+      // a heartbeat without numbers (Windows, old agent) changes nothing
+      s.q.heartbeat(a.job.id, {});
+      assert.equal(s.q.list({ machine: 'dell97' }).jobs.find((x) => x.id === a.job.id).memUsedGiB, 90.7);
+      s.q.complete(a.job.id, { ok: false, reason: 'oom', memPeakGiB: 95.3 });
+      const done = s.q.list({ machine: 'dell97' }).jobs.find((x) => x.id === a.job.id);
+      assert.equal(done.memPeakGiB, 95.3);
       assert.equal(s.q.list({ machine: 'dell97' }).jobs.find((x) => x.id === b.job.id).status, 'running');
     } finally { s.cleanup(); }
   });

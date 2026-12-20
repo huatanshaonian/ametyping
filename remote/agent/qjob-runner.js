@@ -16,7 +16,21 @@ function writeJsonAtomic(file, obj) {
   fs.renameSync(tmp, file);
 }
 
-function runJob(dir, { spawnImpl = spawn, onExit = (code) => process.exit(code) } = {}) {
+// Linux cgroup v2: how many processes of this process's cgroup (the job's systemd unit) any OOM killer -- the unit's
+// MemoryMax or the global one -- has killed. null when it cannot be read (Windows, no cgroup v2).
+function readOomKills({ fsImpl = fs } = {}) {
+  try {
+    const m = /^0::(\/.*)$/m.exec(fsImpl.readFileSync('/proc/self/cgroup', 'utf8'));
+    if (!m) return null;
+    const ev = fsImpl.readFileSync(path.join('/sys/fs/cgroup', m[1].trim(), 'memory.events'), 'utf8');
+    const k = /^oom_kill\s+(\d+)/m.exec(ev);
+    return k ? Number(k[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function runJob(dir, { spawnImpl = spawn, onExit = (code) => process.exit(code), oomKills = readOomKills } = {}) {
   const specFile = path.join(dir, 'spec.json');
   const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
   // it carries the agent's whole environment: keep it on disk no longer than needed
@@ -24,10 +38,15 @@ function runJob(dir, { spawnImpl = spawn, onExit = (code) => process.exit(code) 
   const exitFile = path.join(dir, 'exit.json');
   const out = fs.openSync(path.join(dir, 'out.log'), 'a');
   const startedAt = Date.now();
+  const oomBase = oomKills();
   let done = false;
   const finish = (exitCode, extra = {}) => {
     if (done) return;
     done = true;
+    // A killed command (exit 137) or a SIGTERM from systemd after an OOM kill both end up here: the cgroup counter
+    // tells an OOM kill apart. Whether the queue asked for a cancel is for the agent to say (cancel.json), not us.
+    const oomNow = oomKills();
+    if (oomNow !== null && oomNow > (oomBase || 0)) extra = { ...extra, oomKilled: true };
     try { writeJsonAtomic(exitFile, { exitCode, durationMs: Date.now() - startedAt, endedAt: Date.now(), ...extra }); } catch {}
     try { fs.closeSync(out); } catch {}
     onExit(exitCode);
@@ -49,9 +68,9 @@ function runJob(dir, { spawnImpl = spawn, onExit = (code) => process.exit(code) 
   try { writeJsonAtomic(path.join(dir, 'runner.json'), { runnerPid: process.pid, childPid: child.pid || 0, startedAt }); } catch {}
   child.on('exit', (code, signal) => finish(code !== null ? code : 128 + (signal === 'SIGKILL' ? 9 : 15), signal ? { signal } : {}));
   child.on('error', (e) => finish(1, { error: '启动作业命令失败：' + (e && e.message) }));
-  // `systemctl --user stop` signals the whole unit at once; record the cancel before going down with it
+  // `systemctl --user stop` signals the whole unit at once; record how it ended before going down with it
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-    try { process.on(sig, () => { try { child.kill(sig); } catch {} finish(143, { signal: sig, cancelled: true }); }); } catch {}
+    try { process.on(sig, () => { try { child.kill(sig); } catch {} finish(143, { signal: sig }); }); } catch {}
   }
   return child;
 }
@@ -62,4 +81,4 @@ if (require.main === module) {
   runJob(path.resolve(dir));
 }
 
-module.exports = { runJob, writeJsonAtomic };
+module.exports = { runJob, writeJsonAtomic, readOomKills };

@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const { createQjobManager, readTail } = require('../agent/qjob-manager');
+const { runJob, readOomKills } = require('../agent/qjob-runner');
 
 const NODE = `"${process.execPath}"`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -158,6 +159,7 @@ describe('qjob-manager', () => {
     assert.equal(cmd, 'systemd-run');
     assert.ok(args.includes('--user'));
     assert.equal(args[args.indexOf('--unit') + 1], 'ame-qjob-qjob_t6');
+    assert.ok(args.includes('--property=OOMPolicy=continue'), 'no SIGTERM after an OOM kill');
     assert.ok(args.includes(`--property=MemoryMax=${Math.floor(128 * 1024 * 0.85)}M`), 'cap 85% of RAM, memGiB does not lower it');
     const meta = JSON.parse(fs.readFileSync(path.join(root, 'qjob_t6', 'meta.json'), 'utf8'));
     assert.equal(meta.mode, 'systemd');
@@ -190,6 +192,61 @@ describe('qjob-manager', () => {
     const { m } = mk(tmpRoot());
     assert.equal(m.start({ jobId: '../evil', command: 'echo hi' }).ok, false);
     assert.equal(m.start({ jobId: 'ok_id', command: '' }).ok, false);
+  });
+
+  it('an OOM kill is reported as such, with the memory peak, not as a cancel', () => {
+    const root = tmpRoot();
+    const dir = path.join(root, 'qjob_o1');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ jobId: 'qjob_o1', mode: 'systemd', unit: 'ame-qjob-qjob_o1', startedAt: Date.now() }));
+    // exactly what dell97 wrote on 12-19 before this fix, plus the cgroup's verdict
+    fs.writeFileSync(path.join(dir, 'exit.json'), JSON.stringify({ exitCode: 143, signal: 'SIGTERM', oomKilled: true }));
+    const { m, sent } = mk(root, {
+      useSystemd: true, platform: 'linux',
+      execFileSync: () => 'MemoryPeak=98892800000\nMemoryCurrent=97387053056\n', // order as systemd likes it
+    });
+    m.heartbeat();
+    const hb = sent.find((o) => o.t === 'compute-heartbeat');
+    assert.equal(hb.memUsedGiB, 90.7);
+    assert.equal(hb.memPeakGiB, 92.1);
+    m.tick();
+    const done = sent.find((o) => o.t === 'compute-done');
+    assert.equal(done.oomKilled, true);
+    assert.equal(done.memPeakGiB, 92.1);
+    assert.match(done.error, /OOM killer.*92\.1 GiB/);
+  });
+
+  it('a SIGTERM the queue did not ask for is not called a cancel; a cancel survives an agent restart', () => {
+    const root = tmpRoot();
+    for (const id of ['qjob_s1', 'qjob_s2']) {
+      const dir = path.join(root, id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ jobId: id, mode: 'detached', startedAt: Date.now(), runnerPid: 2147483 }));
+    }
+    const a = mk(root);
+    a.m.kill('qjob_s2'); // asked, then the agent restarts before the job ends
+    assert.ok(fs.existsSync(path.join(root, 'qjob_s2', 'cancel.json')));
+    for (const id of ['qjob_s1', 'qjob_s2']) fs.writeFileSync(path.join(root, id, 'exit.json'), JSON.stringify({ exitCode: 143, signal: 'SIGTERM' }));
+    const b = mk(root);
+    b.m.tick();
+    const by = Object.fromEntries(b.sent.filter((o) => o.t === 'compute-done').map((o) => [o.jobId, o.error]));
+    assert.match(by.qjob_s1, /SIGTERM 终止（不是队列取消/);
+    assert.equal(by.qjob_s2, '已取消');
+  });
+
+  it('the runner marks oomKilled from the cgroup counter', async () => {
+    const dir = path.join(tmpRoot(), 'qjob_r1');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ command: `${NODE} -e "process.exit(137)"` }));
+    const counts = [0, 1];
+    await new Promise((resolve) => runJob(dir, { oomKills: () => counts.shift(), onExit: resolve }));
+    const ex = JSON.parse(fs.readFileSync(path.join(dir, 'exit.json'), 'utf8'));
+    assert.equal(ex.exitCode, 137);
+    assert.equal(ex.oomKilled, true);
+    assert.equal(ex.cancelled, undefined);
+    const fsImpl = { readFileSync: (p) => (String(p).includes('cgroup') && !String(p).includes('memory.events') ? '0::/user.slice/x/ame-qjob-a.service\n' : 'low 0\nhigh 0\nmax 3\noom 1\noom_kill 2\n') };
+    assert.equal(readOomKills({ fsImpl }), 2);
+    assert.equal(readOomKills({ fsImpl: { readFileSync: () => { throw new Error('no'); } } }), null);
   });
 
   it('readTail keeps the last non-empty lines', () => {
