@@ -355,7 +355,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');
     if (d.source === 'run') {
-      envelopeText = `[AmeMesh 计算进程结束事件 | 项目：${proj.name} | 机器：${machLabel}]\n作业名称：${d.label || '后台作业'}\n退出码：${d.exitCode}（耗时 ${Math.round((d.durationMs || 0) / 1000)}s）\n${d.tail ? '日志末尾：\n' + d.tail + '\n' : ''}请检查计算结果并继续后续处理或调用 mesh_report 汇报。`;
+      envelopeText = `[AmeMesh 计算进程结束事件 | 项目：${proj.name} | 机器：${machLabel}]\n作业名称：${d.label || '后台作业'}\n退出码：${d.exitCode}（耗时 ${Math.round((d.durationMs || 0) / 1000)}s）\n${d.tail ? '日志末尾：\n' + d.tail + '\n' : ''}请检查计算结果并继续后续处理；契约目标全部达成时用 mesh_report 交卷，否则不必汇报。`;
     } else if (d.source === 'folder') {
       envelopeText = `[AmeMesh 目录文件就绪事件 | 项目：${proj.name} | 机器：${machLabel}]\n监听目录：${d.path}\n新增/变更文件：${(d.files || []).join(', ')}\n请读取上述文件继续任务。`;
     } else {
@@ -363,8 +363,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     }
 
     if (targetNode) {
-      if (targetNode.reviewStatus === 'blocked') {
+      if (targetNode.reviewStatus === 'blocked' || targetNode.reviewStatus === 'waiting') {
         targetNode.reviewStatus = 'running';
+        targetNode.waitingUntil = 0;
       }
       await deliverToNode(proj, targetNode, envelopeText);
     }

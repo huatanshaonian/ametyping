@@ -568,11 +568,23 @@ describe('mesh-watchdog', () => {
       wd.tick();
       assert.equal(boardPosts.length, 1);
 
-      // Worker resumes working -> stall episode resets; if it stalls again for 5 min, fires again
+      // Worker resumes working -> stall episode resets; stalling again with nothing changed is not reported again
       workerState = 'working';
       curTime += 30e3;
       wd.tick();
 
+      workerState = 'idle';
+      curTime += 10e3;
+      wd.tick();
+      curTime += 5 * 60e3;
+      wd.tick();
+      assert.equal(boardPosts.length, 1, 'same tasks, same nodes, no new post: not reported twice');
+
+      // something changed (a task moved) and it stalls again -> reported
+      proj.tasks[0].status = 'blocked';
+      workerState = 'working';
+      curTime += 30e3;
+      wd.tick();
       workerState = 'idle';
       curTime += 10e3;
       wd.tick();

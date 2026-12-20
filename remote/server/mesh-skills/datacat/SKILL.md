@@ -38,7 +38,7 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`、NAS `~/datacat`（只能�
 
 **请示对象是 Master，不是用户。** 由 Master 拍板，或由 Master 去和用户沟通。
 
-- 你在 AmeMesh 项目里当 Worker：`mesh_board_post` 发帖 `@master`，写清问题、证据（`#seq` 引用楼层、日志路径、数值）、你提议的做法；然后停下等回帖，不自行决定，也不直接去问用户。
+- 你在 AmeMesh 项目里当 Worker：`mesh_board_post` 发帖，开头写 `[blocked]`（会自动送达 Master），写清问题、证据（`#seq` 引用楼层、日志路径、数值）、你提议的做法；然后停下等回帖，不自行决定，也不直接去问用户。
 - 你就是 Master：能依据计划、总纲和已有裁定判断的自己定，并在黑板留痕；超出这些范围的（改科研判据、改划分、作废已验收结果）由你去问用户。
 - 没有 AmeMesh 项目、直接和用户对话的单会话：你就是 Master，按上一条办。
 

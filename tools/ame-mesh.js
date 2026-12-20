@@ -369,7 +369,7 @@ async function runBgMcp(args = {}, opts = {}) {
     pid: child.pid,
     label,
     logFile,
-    msg: '计算作业「' + label + '」已在后台脱离运行 (PID ' + child.pid + ')。日志写入 ' + logFile + '。计算结束后看门狗将自动向会话发送就绪事件唤醒。可随时调用 mesh_report(reviewStatus="blocked") 等待计算完成。',
+    msg: '计算作业「' + label + '」已在后台脱离运行 (PID ' + child.pid + ')。日志写入 ' + logFile + '。计算结束后会自动向会话发送就绪事件唤醒。现在可以结束本轮回复，期间不用汇报。',
   };
 }
 
@@ -494,17 +494,17 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_report',
-    description: 'Worker 节点达成停机条件（Stop Gate）或遇到阻塞时，向主控会话（Master）汇报结果摘要与产出文件路径，并进入等待 Review 状态（自动唤醒空闲的主控会话）。若相同结论已汇报且正等待主控批复（例如仅收到后台命令退出通知而无新进展），勿重复调用。',
+    description: '交卷专用：Worker 达成契约目标（Stop Gate）时提交结果摘要、产出文件路径和逐条验收自检，进入 waiting_review 状态，并自动送达验收节点或主控（同时自动发一帖黑板，不要再用 mesh_board_post 重复同一内容）。契约有 doneWhen 时，doneWhenStatus 必须按顺序逐条回填，少一条会被拒收。阻塞、待命、等算例不要用本工具：用 mesh_board_post，开头写 [blocked] 或 [waiting 至 HH:MM]。已交卷且正等待批复时勿重复调用。',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID' },
         fromNodeId: { type: 'string', description: '可选，当前节点 ID' },
         summary: { type: 'string', description: '执行结果摘要、关键数值指标或阻塞原因' },
-        reviewStatus: { type: 'string', enum: ['waiting_review', 'done', 'blocked'], description: '节点状态（默认 waiting_review）' },
+        reviewStatus: { type: 'string', enum: ['waiting_review', 'done', 'blocked'], description: '交卷状态（默认 waiting_review）；blocked 仅为兼容保留，阻塞请改用 mesh_board_post 开头写 [blocked]' },
         toParent: { type: 'boolean', description: 'Sub-Master 显式传 true 才向父课题上报' },
         artifacts: { type: 'array', items: { type: 'string' }, description: '产出的图表或数据文件路径列表' },
-        doneWhenStatus: { type: 'array', items: { type: 'string' }, description: '逐条回填 doneWhen 核对结果' },
+        doneWhenStatus: { type: 'array', items: { type: 'string' }, description: '按契约 doneWhen 的顺序逐条回填，每条写「通过 / 未通过 + 依据」（如 "1. 单测全绿：通过，node --test 42/42"）；契约有 doneWhen 时必填且条数不能少' },
         checksOutput: { type: 'string', description: '验证命令实际输出摘要' },
         boundaries: { type: 'array', items: { type: 'string' }, description: '可选，显式覆盖本次核对的文件边界白名单' },
       },
@@ -601,7 +601,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_board_post',
-    description: '向项目黑板发帖。默认本子局；回复父黑板须显式传 projectId="parent" 或父课题 ID。支持 @节点、@all 和 @#频道名。',
+    description: '向项目黑板发帖：进展、提问、阻塞、待命都用它。帖子开头写 [blocked] 表示需要主控裁定（自动送达主控）；写 [waiting 至 HH:MM] 或 [waiting 30m] 表示在等算例或别人（只上黑板，不打扰主控，到点恢复巡检）；不写标签是普通进展。交卷不用它：用 mesh_report（写 [done] 不算交卷）。默认本子局；回复父黑板须显式传 projectId="parent" 或父课题 ID。支持 @节点、@all 和 @#频道名。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -610,10 +610,6 @@ const MCP_TOOLS = [
         text: { type: 'string', description: '帖子内容（支持 @节点别名 / @all / @#频道名 点名，以及 #楼层号 引用）' },
         channel: { type: 'string', default: 'main', description: "频道名称（默认 'main'）" },
         artifacts: { type: 'array', items: { type: 'string' }, description: '可选，关联产物文件路径列表' },
-        done: { type: 'boolean', description: '可选，是否为交卷帖；done=true 时自动触发本机 git 改动边界对账' },
-        doneWhenStatus: { type: 'array', items: { type: 'string' }, description: '可选，逐条回填 doneWhen 核对结果' },
-        checksOutput: { type: 'string', description: '可选，验证命令实际输出摘要' },
-        boundaries: { type: 'array', items: { type: 'string' }, description: '可选，显式覆盖本次核对的文件边界白名单' },
       },
       required: ['text'],
     },

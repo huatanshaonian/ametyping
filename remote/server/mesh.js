@@ -193,7 +193,8 @@ function createMesh({
       const q = ctx.computeQueue;
       if (!q || typeof q.list !== 'function') return false;
       const jobs = (q.list({}).jobs || []);
-      return jobs.some((j) => j && j.projectId === proj.id && j.nodeId === node.id && (j.status === 'running' || j.status === 'queued'));
+      // node null: any job of the project (W8)
+      return jobs.some((j) => j && j.projectId === proj.id && (!node || j.nodeId === node.id) && (j.status === 'running' || j.status === 'queued'));
     },
     deliverToNode: ctx.deliverToNode,
     sendToAgent: ctx.sendToAgent,

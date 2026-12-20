@@ -400,7 +400,25 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     });
     if (!proj || !workerNode) return { ok: false, msg: '找不到汇报节点所属的项目拓扑' };
 
+    // mesh_report is the hand-in: every doneWhen item of the node's contract needs its own result line. A contract
+    // without doneWhen (older ones) only needs the summary. Blocked / waiting go on the board as post tags.
+    const handIn = !['blocked'].includes(reviewStatus);
+    const contractItems = Array.isArray(workerNode.doneWhen) ? workerNode.doneWhen.filter(Boolean) : [];
+    if (handIn && contractItems.length) {
+      const given = Array.isArray(doneWhenStatus)
+        ? doneWhenStatus.filter((x) => (typeof x === 'string' ? x.trim() : x && (x.item || x.title || typeof x.ok === 'boolean'))).length
+        : 0;
+      if (given < contractItems.length) {
+        return {
+          ok: false,
+          missingDoneWhen: contractItems.slice(given).map((t, i) => `${given + i + 1}. ${String(t).replace(/^\s*\d+[\.\)、]\s*/, '')}`),
+          msg: `交卷未完成：契约有 ${contractItems.length} 条验收条件（doneWhen），doneWhenStatus 只回填了 ${given} 条。请按顺序逐条写明「通过 / 未通过 + 依据」后再调用 mesh_report。还没做完或遇到阻塞时，改用 mesh_board_post 并在开头写 [blocked] 或 [waiting 至 HH:MM]。`,
+        };
+      }
+    }
+
     workerNode.reviewStatus = ['waiting_review', 'done', 'blocked', 'approved'].includes(reviewStatus) ? reviewStatus : 'waiting_review';
+    workerNode.waitingUntil = 0;
     let reportText = cleanStr(summary, 4000);
     if (Array.isArray(doneWhenStatus) && doneWhenStatus.length) {
       const statusText = doneWhenStatus
@@ -472,6 +490,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       audit: auditRes,
     });
     workerNode.lastPostSeq = entry.seq;
+    workerNode.lastPostAt = entry.ts;
     workerNode.lastReadSeq = Math.max(workerNode.lastReadSeq || 0, entry.seq);
     if (masterNode) {
       masterNode.lastMentionedSeq = entry.seq;

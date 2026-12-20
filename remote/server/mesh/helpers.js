@@ -96,7 +96,7 @@ function formatEnvelope({ project, fromNode, toNode, type, text, goal, stopCondi
     if (goal || toNode.goal) lines.push(`执行目标（Goal）：${goal || toNode.goal}`);
     lines.push(`具体指令：${text}`);
     if (stopCondition || toNode.stopCondition) {
-      lines.push(`停机与检视边界（Stop & Review Gate）：${stopCondition || toNode.stopCondition}（达成此条件或遇阻塞时请停止继续发散，调用 mesh_report 汇报并等待检视）`);
+      lines.push(`停机与检视边界（Stop & Review Gate）：${stopCondition || toNode.stopCondition}（达成此条件时用 mesh_report 交卷，遇阻塞时发帖并在开头写 [blocked]，然后停止继续发散、等待检视）`);
     }
   }
   return lines.join('\n');

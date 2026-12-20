@@ -1,5 +1,5 @@
-// AmeMesh watchdog guards: per-node tracking state, which ended sessions may be auto-revived (W5), and which
-// launched windows never bound a session (spawn timeout).
+// AmeMesh watchdog guards: per-node tracking state, which ended sessions may be auto-revived (W5), which
+// launched windows never bound a session (spawn timeout), W1's "posted this round", and [waiting …] expiry.
 'use strict';
 const { inferToolFromSessionId, pausedBy } = require('./helpers');
 
@@ -22,6 +22,7 @@ function newNodeTrack(curTime) {
     // Seen working/idle/asking by this watchdog instance: only then is "ended" an observed exit (W5).
     seenActive: false,
     firstLookHandled: false,
+    lastWorkStart: 0, // when the session last went from not-working to working
   };
 }
 
@@ -57,11 +58,34 @@ function spawnTimeoutCandidates(projects, curTime, timeoutMs) {
   return out;
 }
 
-function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = null, recordEvent = () => {}, save = () => {} } = {}) {
+const WORKING = ['working', 'thinking', 'reading', 'message'];
+
+function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = null, liveSessionOf = () => null, recordEvent = () => {}, save = () => {} } = {}) {
   const spawnTimeoutsInFlight = new Set();
 
-  function noteCategory(track, category) {
+  // called before track.stateCategory moves on: a switch into working starts a new round of work (W1 below)
+  function noteCategory(track, category, curTime = Date.now()) {
     if (['working', 'idle', 'asking'].includes(category)) track.seenActive = true;
+    if (category === 'working' && track.stateCategory !== 'working') track.lastWorkStart = curTime;
+  }
+
+  // W1 ("done but said nothing") does not apply to a node that posted on the board in this round of work: a
+  // post is speaking up, whether or not it went through mesh_report
+  function postedThisRound(node, track) {
+    const at = Number(node.lastPostAt) || 0;
+    return at > 0 && at >= (track.lastWorkStart || 0);
+  }
+
+  // a node that said [waiting …] is back to running when its time is up or when it works again (woken by a job
+  // event or a message); true when it changed
+  function resumeWaiting(node, curTime) {
+    if (!node || node.reviewStatus !== 'waiting') return false;
+    const live = node.sessionId ? liveSessionOf(node.machine, node.sessionId) : null;
+    const working = Boolean(live && live.online && WORKING.includes(live.state));
+    if (!working && (node.waitingUntil || 0) > curTime) return false;
+    node.reviewStatus = 'running';
+    node.waitingUntil = 0;
+    return true;
   }
 
   // true = do not auto-revive this ended session. A session never seen alive (server restart / watchdog resume)
@@ -106,7 +130,7 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     }
   }
 
-  return { noteCategory, holdExit, sweepSpawnTimeouts };
+  return { noteCategory, postedThisRound, resumeWaiting, holdExit, sweepSpawnTimeouts };
 }
 
 module.exports = { newNodeTrack, nodeHasPendingWork, sessionToolMismatch, spawnTimeoutCandidates, createWatchdogGuards };

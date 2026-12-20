@@ -76,7 +76,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const byCandidate = {};
     for (const p of data.projects) {
       for (const n of p.nodes || []) {
-        if (!n || n.archived || n.reviewStatus !== 'running') continue;
+        if (!n || n.archived || (n.reviewStatus !== 'running' && n.reviewStatus !== 'waiting')) continue; // waiting still holds a session
         const h = String(n.tool || '').trim();
         if (!h) continue;
         byHarness[h] = (byHarness[h] || 0) + 1;
@@ -269,13 +269,14 @@ function createSwarmSpawn(ctx, { postBoard }) {
       cat && cat.userNote ? `- 用户目录备注（请严格遵守）：${cat.userNote}` : null,
       cat && cat.aiNote ? `- AI 历史备注：${cat.aiNote}` : null,
       goal ? `- 本阶段目标（Goal）：${goal}` : null,
-      stopCondition ? `- 停机与检视边界（Stop & Review Gate）：${stopCondition}` : `- 停机与检视边界：完成指定目标或遇到阻塞时停下，汇报结果并等待主控会话 Review`,
+      stopCondition ? `- 停机与检视边界（Stop & Review Gate）：${stopCondition}` : `- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review`,
       normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
-      normDoneWhen.length ? `- 验收条件（Done When，交卷时逐条核对）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
+      normDoneWhen.length ? `- 验收条件（Done When；交卷时用 mesh_report 的 doneWhenStatus 按顺序逐条写「通过/未通过 + 依据」，少一条会被拒收）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
       normChecks.length ? `- 必跑验证命令（Checks）：${normChecks.join(' ; ')}` : null,
       '- 协作黑板约定：可通过 mesh_board_post 与成员公开协同（正文里用 at+节点别名 点名、用 #楼层号 引用历史帖子）；严禁擅自 git commit/push。',
-      '- 长时间计算约定：预计耗时超过 10 分钟的求解或跑批任务，请使用 mesh_run 工具或 `node tools/ame-mesh.js run --label "任务名" -- <命令>` 在后台脱离运行，随后可调用 mesh_report(reviewStatus="blocked") 等待计算结束自动唤醒。',
-      '- 汇报去重约定：同一阶段结论已通过 mesh_report 汇报且正等待主控批复时，若后续收到后台命令退出通知等无新变化事件，无需重复调用 mesh_report，直接静默等待主控回复即可。',
+      '- 发帖与交卷：进展、提问直接 mesh_board_post；需要主控裁定时帖子开头写 [blocked]（自动送达主控）；在等算例、等别人时写 [waiting 至 HH:MM]（只上黑板，不打扰主控）。交卷只用 mesh_report（它会自动发帖，不要再用 mesh_board_post 重复同一内容）；帖子写 [done] 不算交卷。',
+      '- 长时间计算约定：预计耗时超过 10 分钟的求解或跑批任务，请使用 mesh_run 工具或 `node tools/ame-mesh.js run --label "任务名" -- <命令>` 在后台脱离运行，然后结束本轮回复；计算结束会自动唤醒你，期间不用汇报。',
+      '- 汇报去重约定：已交卷且正等待主控批复时，收到后台命令退出通知等无新变化的事件，不要重复调用 mesh_report，静默等待主控回复即可。',
     ].filter(Boolean);
 
     const buildFullPrompt = (quirksText) => {
