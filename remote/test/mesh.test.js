@@ -391,8 +391,10 @@ test('caller identity injection, callerCwd resolution without sessionId, and aut
     const updatedProj = mesh.getProject(projId);
     const doneXfer = updatedProj.transfers.find((t) => t.id === xferRes.transfer.id);
     assert.equal(doneXfer.status, 'completed');
-    const targetNode = updatedProj.nodes.find((n) => n.id === workerNodeId);
-    assert.ok(targetNode.inbox.some((m) => /跨机文件已自动传输就位/.test(m.text)), 'Target worker node should receive handoff_ready notification');
+    // notices of transfers finishing together are batched for 3 s (mesh/transfer-notify.js)
+    await new Promise((r) => setTimeout(r, 3300));
+    const targetNode = mesh.getProject(projId).nodes.find((n) => n.id === workerNodeId);
+    assert.ok(targetNode.inbox.some((m) => /文件就位 ×1/.test(m.text) && /mesh_input\.bin/.test(m.text)), 'Target worker node should receive the file-ready notice');
 
     // d) > 50MB actual file reported in fs-res proceeds directly to up-open without converting to manual_disk
     fromSent.length = 0;

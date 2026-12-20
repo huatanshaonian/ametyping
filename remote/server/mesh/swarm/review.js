@@ -2,6 +2,7 @@
 'use strict';
 const { formatWakePrompt } = require('../../mesh-board');
 const { archiveGate } = require('../federation');
+const { checkSentArtifacts } = require('../transfer-notify');
 const {
   cleanStr,
   formatEnvelope,
@@ -432,6 +433,9 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     }
     const auditRes = evaluateGitAudit(workerNode, gitAudit, boundaries, collectPeerBoundaries(proj, workerNode));
     const warnings = formatAuditWarnings(auditRes);
+    // artifacts claimed on another machine must match a completed mesh_transfer (mesh/transfer-notify.js)
+    const notArrived = checkSentArtifacts(proj, workerNode, artifacts);
+    if (notArrived.length) warnings.push(`[产物核对] 以下跨机产物没有对应的完成传输：${notArrived.join('；')}`);
     if (warnings.length) {
       reportText += `\n${warnings.join('\n')}`;
     }
@@ -532,6 +536,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     const deliv = await deliverToNode(proj, masterNode, envelope, { seq: entry.seq });
     return {
       ok: true,
+      ...(notArrived.length ? { artifactsNotArrived: notArrived } : {}),
       masterDelivery: deliv,
       ...(parentSkipped ? { parentSkipped } : {}),
       entry,
