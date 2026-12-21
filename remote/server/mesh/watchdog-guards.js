@@ -60,7 +60,8 @@ function spawnTimeoutCandidates(projects, curTime, timeoutMs) {
 
 const WORKING = ['working', 'thinking', 'reading', 'message'];
 
-function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = null, liveSessionOf = () => null, recordEvent = () => {}, save = () => {} } = {}) {
+function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = null, onResumeNode = async () => ({ ok: false }), liveSessionOf = () => null,
+  recordEvent = () => {}, notify = () => {}, save = () => {} } = {}) {
   const spawnTimeoutsInFlight = new Set();
 
   // called before track.stateCategory moves on: a switch into working starts a new round of work (W1 below)
@@ -76,10 +77,51 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     return at > 0 && at >= (track.lastWorkStart || 0);
   }
 
+  // W1 is not for: a node that posted this round, one whose background job is still queued/running (the protocol
+  // says "end the turn, the job wakes you"), or a verifier with nothing handed in to it (idle is its normal state)
+  function skipW1(proj, node, track) {
+    if (postedThisRound(node, track) || hasPendingJobs(proj, node)) return true;
+    if (node.role !== 'verifier') return false;
+    return !(proj.nodes || []).some((n) => n && !n.archived && n.id !== node.id && n.reviewStatus === 'waiting_review'
+      && (n.verifierNodeId === node.id || (node.alias && n.verifierNodeId === node.alias)));
+  }
+
+  // W5 recovery: the session's window is opened again in the foreground (resume, the same path every other wake
+  // takes) with no message typed into it; the exit is recovered once the session is seen alive again, and reported
+  // as a failure when it is not within RESUME_CHECK_MS.
+  const RESUME_CHECK_MS = 120e3;
+  function resumeExited(proj, node, track, curTime) {
+    track.resumeAt = curTime;
+    track.resumeFailed = false;
+    node.watchdogAlert = { code: 'W5_RESTARTED', label: '意外退出，已重新打开窗口', at: curTime };
+    recordEvent(proj, { source: 'watchdog', kind: 'W5_RESTARTED', machine: node.machine, nodeId: node.id,
+      summary: '会话意外退出，看门狗已重新打开它的窗口（1/1）', payload: { restartCount: 1 } });
+    save();
+    Promise.resolve(onResumeNode(proj, node))
+      .then((r) => { if (!r || r.ok === false) resumeFailed(proj, node, track, Date.now(), (r && r.msg) || '没能重新打开'); })
+      .catch((e) => resumeFailed(proj, node, track, Date.now(), (e && e.message) || '没能重新打开'));
+  }
+  function resumeFailed(proj, node, track, curTime, why) {
+    if (track.resumeFailed) return;
+    track.resumeFailed = true;
+    node.watchdogAlert = { code: 'W5_RESUME_FAILED', label: '意外退出，重新打开失败', at: curTime };
+    recordEvent(proj, { source: 'watchdog', kind: 'W5_RESUME_FAILED', machine: node.machine, nodeId: node.id,
+      summary: `会话意外退出，重新打开失败：${String(why).slice(0, 120)}`, payload: { reason: String(why).slice(0, 200) } });
+    notify({ title: '看门狗 · 会话重新打开失败', body: `${proj.name} / ${node.alias || node.id} (${node.machine})：${String(why).slice(0, 100)}`,
+      tag: `wd-w5-${node.id}`, url: `/#proj=${proj.id}` });
+    save();
+  }
+  // called each tick while the session is still ended after a resume
+  function checkResume(proj, node, track, curTime) {
+    if (track.resumeAt && !track.resumeFailed && curTime - track.resumeAt >= RESUME_CHECK_MS) {
+      resumeFailed(proj, node, track, curTime, `${Math.round(RESUME_CHECK_MS / 1000)} 秒内没有重新上线`);
+    }
+  }
+
   // a node that said [waiting …] is back to running when its time is up or when it works again (woken by a job
-  // event or a message); true when it changed
+  // event or a message); true when it changed. An archived node stays as it is.
   function resumeWaiting(node, curTime) {
-    if (!node || node.reviewStatus !== 'waiting') return false;
+    if (!node || node.archived || node.reviewStatus !== 'waiting') return false;
     const live = node.sessionId ? liveSessionOf(node.machine, node.sessionId) : null;
     const working = Boolean(live && live.online && WORKING.includes(live.state));
     if (!working && (node.waitingUntil || 0) > curTime) return false;
@@ -130,7 +172,7 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     }
   }
 
-  return { noteCategory, postedThisRound, resumeWaiting, holdExit, sweepSpawnTimeouts };
+  return { noteCategory, postedThisRound, skipW1, resumeExited, checkResume, resumeWaiting, holdExit, sweepSpawnTimeouts };
 }
 
 module.exports = { newNodeTrack, nodeHasPendingWork, sessionToolMismatch, spawnTimeoutCandidates, createWatchdogGuards };

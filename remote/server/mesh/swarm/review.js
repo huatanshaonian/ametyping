@@ -364,6 +364,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     });
     if (fromNode) {
       fromNode.lastPostSeq = entry.seq;
+      fromNode.lastPostAt = entry.ts;      // a mesh_send reply is speaking up too (watchdog W1)
       fromNode.lastReadSeq = Math.max(fromNode.lastReadSeq || 0, entry.seq);
     }
     toNode.lastMentionedSeq = entry.seq;

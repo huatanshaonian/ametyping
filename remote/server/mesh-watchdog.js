@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { pausedBy, QUOTA_ERR_RE } = require('./mesh/helpers');
+const { pausedBy, looksLikeQuotaError, looksLikeErrorLine } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 const { createSwarmStall } = require('./mesh/watchdog-stall');
 
@@ -102,6 +102,7 @@ function createWatchdog({
   reconnectGraceMs = 30e3,
   hasPendingJobs = () => false, // (proj, node) -> a background compute job of this node is still queued/running
   onSpawnTimeout = null,
+  onResumeNode = null, // (proj, node) -> { ok } reopen a closed session's terminal (mesh: resumeNodeTerminal)
 }) {
   const { getConfig, updateConfig } = loadMeshConfig(dataDir);
   const nodeTrack = new Map(); // key: "projectId|nodeId" -> tracking object
@@ -109,7 +110,10 @@ function createWatchdog({
   const machOfflineSince = new Map(); // machineName -> timestamp when first noticed offline
   const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
   const startedAt = now();
-  const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, liveSessionOf, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
+  // W5 reopens a closed session's window (the same resume every wake uses); without a hook, a plain resume request
+  const resumeNode = onResumeNode || ((p, n) => sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id } }));
+  const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, onResumeNode: resumeNode, liveSessionOf,
+    recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   let timer = null;
 
@@ -342,7 +346,8 @@ function createWatchdog({
         }
 
         // Auto-clear stale W5 alerts once the session is healthy and active again (also clears alerts persisted across restarts)
-        if (['working', 'idle', 'asking'].includes(category) && node.watchdogAlert && (node.watchdogAlert.code === 'W5_RESTARTED' || node.watchdogAlert.code === 'W5_EXIT')) {
+        if (['working', 'idle', 'asking'].includes(category)) track.resumeAt = 0; // a reopened window came back
+        if (['working', 'idle', 'asking'].includes(category) && node.watchdogAlert && /^W5_(RESTARTED|EXIT|RESUME_FAILED)$/.test(node.watchdogAlert.code)) {
           track.activeAlerts.delete('W5_EXIT');
           track.handlingExit = false;
           node.watchdogAlert = null;
@@ -400,21 +405,7 @@ function createWatchdog({
 
             const allowRestart = cfg.autoRestart !== false && (node.role === 'master' ? proj.autoResumeMaster !== false : node.autoResumeClosed !== false);
             if (track.exitTimestamps.length === 1 && allowRestart) {
-              node.watchdogAlert = { code: 'W5_RESTARTED', label: '意外退出已自动恢复', at: curTime };
-              recordEvent(proj, {
-                source: 'watchdog',
-                kind: 'W5_RESTARTED',
-                machine: node.machine,
-                nodeId: node.id,
-                summary: '会话意外退出，看门狗已自动恢复（1/1）',
-                payload: { restartCount: 1 },
-              });
-              sendToAgent(node.machine, {
-                t: 'send',
-                id: node.sessionId,
-                text: `[AmeMesh Watchdog 自动恢复] 检测到会话在契约执行期间意外退出，已自动唤醒恢复（1/1）。请检查当前进度并继续完成目标：${node.goal || '契约任务'}`,
-              });
-              save();
+              guards.resumeExited(proj, node, track, curTime); // window reopened in the foreground, nothing typed
             } else {
               track.activeAlerts.add('W5_EXIT');
               node.watchdogAlert = { code: 'W5_EXIT', label: '多次意外退出', at: curTime };
@@ -434,7 +425,7 @@ function createWatchdog({
               });
               save();
             }
-          }
+          } else guards.checkResume(proj, node, track, curTime); // still closed after the reopen: report it
           continue;
         }
 
@@ -464,7 +455,7 @@ function createWatchdog({
         }
 
         // W4: 反复报同一个错
-        const isErr = /error|fail|exception|traceback|错误|失败|拒绝|enoent|eacces|timeout/i.test(live.lastAct || '') || liveState === 'error';
+        const isErr = looksLikeErrorLine(live.lastAct, liveState); // "在跑：<command with fail in it>" is no error
         if (isErr && live.lastAct) {
           const sig = normalizeErrorSig(live.lastAct);
           if (sig && live.last && live.last !== track.lastErrorTs) {
@@ -518,7 +509,7 @@ function createWatchdog({
         const lastPostSeq = node.lastPostSeq || 0;
 
         // First-turn or post-mention quota/rate-limit error detection on ANY idle/error non-master node
-        const hasQuotaErr = (isIdle || liveState === 'error') && QUOTA_ERR_RE.test(live.lastAct || '');
+        const hasQuotaErr = (isIdle || liveState === 'error') && looksLikeQuotaError(live.lastAct, liveState); // not plain prose mentioning "quota"
         if (node.role !== 'master' && hasQuotaErr) {
           const actSig = `${live.lastAct || ''}|${lastMentionedSeq}`;
           if (typeof onQuotaExhausted === 'function' && track.quotaTriggeredAct !== actSig) {
@@ -603,7 +594,7 @@ function createWatchdog({
 
         // W1: 干完忘了汇报 (仅适用于非主控执行节点)
         const hasInboxWork = (node.inbox && node.inbox.some((m) => !m.needsManualWake)) || (proj.timers || []).some((t) => t && t.nodeId === node.id); // a timer = waiting on purpose
-        if (node.role !== 'master' && isIdle && !hasInboxWork && !guards.postedThisRound(node, track)) { // a post is speaking up
+        if (node.role !== 'master' && isIdle && !hasInboxWork && !guards.skipW1(proj, node, track)) { // posted / job running / idle verifier
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
             track.idleNudged = true;
