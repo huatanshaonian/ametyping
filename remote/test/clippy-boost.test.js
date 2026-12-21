@@ -33,7 +33,7 @@ describe('mesh-model-router boosts & reset cards', () => {
         now: () => curTime,
       });
 
-      // Default primary in fast-coder is agy:gemini-helium-medium
+      // Default primary in fast-coder is agy:gemini-helium-high
       const pick0 = router.selectCandidate('fast-coder');
       assert.equal(pick0.ok, true);
       assert.equal(pick0.candidate.harness, 'agy');

@@ -52,10 +52,13 @@ describe('mesh_spawn tool=opencode without model', () => {
   });
 
   it('uses the opencode candidate of an explicitly given pool', async () => {
+    const pools = mesh.modelRouter.getPools();
+    pools.flagship = [...pools.flagship, { harness: 'opencode', model: 'magpie/kiro/claude-opus-5.5', magpieProvider: 'kiro' }];
+    mesh.modelRouter.savePools(pools);
     const res = await spawn({ tool: 'opencode', pool: 'flagship', alias: 'oc-f' });
     assert.equal(res.ok, true);
     assert.equal(res.node.tool, 'opencode');
-    assert.equal(launches[0].model, 'magpie/devin/gpt-6-astra');
+    assert.equal(launches[0].model, 'magpie/kiro/claude-opus-5.5');
   });
 
   it('refuses instead of launching on an unknown model when the pool has no usable opencode candidate', async () => {
