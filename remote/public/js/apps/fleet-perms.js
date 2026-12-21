@@ -1,0 +1,452 @@
+// Cross-machine & cross-harness permission policy card for 设备与算力 › Agent 与 Harness (Fleet).
+import { h, ago } from '../util.js';
+import { confirmBox } from '../dialog.js';
+
+const STATUS_LABEL = {
+  updated: '已更新',
+  'would-change': '将改动',
+  unchanged: '无变化',
+  skipped: '跳过',
+  error: '失败',
+};
+const MODE_LABEL = {
+  auto: '自动审查 (auto)',
+  'accept-edits': '自动改文件 (accept-edits)',
+  ask: '每次询问 (ask)',
+};
+
+const linesOf = (text) => String(text || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+const joinLines = (arr) => (Array.isArray(arr) ? arr.join('\n') : '');
+const short = (s) => (s ? String(s).slice(0, 8) : '—');
+
+function boolSelect(initial, { trueText, falseText, keepText = '不改动' }) {
+  const sel = h('select', { class: 'field' },
+    h('option', { value: 'keep', text: keepText }),
+    h('option', { value: 'true', text: trueText }),
+    h('option', { value: 'false', text: falseText }));
+  sel.value = initial === true ? 'true' : initial === false ? 'false' : 'keep';
+  return sel;
+}
+const readBoolSelect = (sel) => (sel.value === 'true' ? true : sel.value === 'false' ? false : null);
+
+function policySummary(p) {
+  if (!p) return '未加载策略';
+  const u = p.unified || {};
+  const cx = p.codex || {};
+  const extraLen = (cx.autoReviewExtraPolicy || '').length;
+  if (u.enabled) {
+    return [
+      `统一档位: ${MODE_LABEL[u.mode] || u.mode || 'auto'}`,
+      `工作区外读: ${u.allowReadOutsideWorkspace === false ? '阻止' : u.allowReadOutsideWorkspace === true ? '允许' : '不改'}`,
+      `shell 白名单: ${(u.shellAllow || []).length} 条`,
+      `Codex 审查规则: ${extraLen ? `${Math.round(extraLen / 1024)}KB` : '精简回退'}`,
+      `OpenCode: ${u.syncOpenCode ? '同步' : '跳过'}`,
+    ].join(' · ');
+  }
+  const cl = p.claude || {}, ag = p.agy || {}, kr = p.kiro || {}, oc = p.opencode || {};
+  const ocCount = oc.permission && typeof oc.permission === 'object' ? Object.keys(oc.permission).length : 0;
+  return [
+    `逐家模式`,
+    `Claude: allow ${(cl.allow || []).length} 条`,
+    `Codex: ${cx.approvalPolicy || '—'}/${cx.approvalsReviewer || '—'}`,
+    `agy: ${ag.agentMode || '—'}/${ag.toolPermission || '—'}`,
+    `Kiro: shell ${(kr.shellAllow || []).length} 条`,
+    `OpenCode: ${ocCount ? `${ocCount} 项` : '未设'}`,
+  ].join(' · ');
+}
+
+export function renderPermResults(box, payload) {
+  if (!payload) { box.replaceChildren(); return; }
+  const machines = Array.isArray(payload.machines) ? payload.machines : [];
+  const headCls = payload.ok ? '' : 'bad';
+  const headText = payload.msg || (payload.ok ? (payload.dryRun ? '预览完成' : '同步完成') : '同步失败');
+  box.replaceChildren(
+    h('p', { class: 'fleet-perm-res-head' + (headCls ? ' bad' : ''), text: headText }),
+    ...machines.map((m) => h('div', { class: 'fleet-perm-mach' },
+      h('div', { class: 'fleet-perm-mach-h' },
+        h('b', { text: m.machine || '—' }),
+        h('small', { class: m.ok ? '' : 'bad', text: ` ${m.msg || ''}${m.at ? ' · ' + ago(m.at) : ''}` })),
+      Array.isArray(m.results) && m.results.length
+        ? h('ul', { class: 'fleet-perm-list' }, ...m.results.map((r) => {
+          const stText = STATUS_LABEL[r.status] || r.status || (r.ok ? '完成' : '失败');
+          const cls = r.status === 'error' || !r.ok ? 'bad'
+            : r.status === 'updated' || r.status === 'would-change' ? 'fleet-perm-chg'
+              : '';
+          const detail = String(r.msg || '').replace(/^(将改动|已更新)：/, '');
+          return h('li', {},
+            h('span', { class: `fleet-perm-badge ${cls}`, text: stText }),
+            h('b', { class: 'fleet-perm-cli', text: r.label || r.id }),
+            h('small', { class: 'fleet-perm-detail' + (r.ok ? '' : ' bad'), text: `${detail}${r.backup ? `（备份：${r.backup}）` : ''}` }));
+        }))
+        : null
+    )).filter(Boolean)
+  );
+}
+
+export function createPermissionsCard({ post, onSaved, say }) {
+  const root = h('div', { class: 'mcp-card fleet-perm' });
+  const hashEl = h('small', { class: 'fleet-perm-meta' });
+  const summaryEl = h('div', { class: 'fleet-perm-summary' });
+  const dirtyEl = h('small', { class: 'fleet-perm-dirty', hidden: true, text: '有未保存的改动' });
+  const autoChk = h('input', { type: 'checkbox' });
+
+  // Unified cross-harness intent controls
+  const uEnabled = h('input', { type: 'checkbox' });
+  const uMode = h('select', { class: 'field' },
+    h('option', { value: 'auto', text: '自动审查（auto：Codex auto_review / agy always-proceed）' }),
+    h('option', { value: 'accept-edits', text: '仅自动改文件（accept-edits：命令仍审查）' }),
+    h('option', { value: 'ask', text: '每次询问（ask）' }));
+  const uReadOutside = boolSelect(true, { trueText: '允许（true）', falseText: '阻止（false）' });
+  const uWebSearch = h('input', { type: 'checkbox' });
+  const uSyncOpenCode = h('input', { type: 'checkbox' });
+  const uShell = h('textarea', { class: 'field fleet-perm-ta', rows: 4, spellcheck: 'false', placeholder: '每行一条通用命令，例如 git status *（自动翻译到 Claude Bash / Kiro shell / OpenCode bash）' });
+  const uReview = h('textarea', { class: 'field fleet-perm-ta', rows: 3, spellcheck: 'false', placeholder: '通用审查环境说明（不含本机盘符/密钥），$defaults 建议放第一行' });
+
+  // Claude Code fields
+  const clBlockReads = boolSelect(false, { trueText: '阻止（true）', falseText: '允许（false）' });
+  const clAllow = h('textarea', { class: 'field fleet-perm-ta', rows: 3, spellcheck: 'false', placeholder: '额外 Claude allow 规则（每行一条）' });
+  const clEnvMode = h('select', { class: 'field' },
+    h('option', { value: 'fill-if-empty', text: '仅空缺时填入（保留本机自定义，推荐）' }),
+    h('option', { value: 'merge', text: '合并追加到现有说明' }),
+    h('option', { value: 'keep', text: '不改动 autoMode.environment' }));
+  const clAutoEnv = h('textarea', { class: 'field fleet-perm-ta', rows: 3, spellcheck: 'false', placeholder: '每行一条，$defaults 建议放第一行' });
+
+  // Codex fields
+  const cxPolicyList = h('datalist', { id: 'fleet-codex-approval' },
+    ...['on-request', 'on-failure', 'untrusted', 'never'].map((v) => h('option', { value: v })));
+  const cxRevList = h('datalist', { id: 'fleet-codex-reviewer' },
+    ...['auto_review', 'user'].map((v) => h('option', { value: v })));
+  const cxApproval = h('input', { class: 'field', type: 'text', list: 'fleet-codex-approval', placeholder: '留空不改动' });
+  const cxReviewer = h('input', { class: 'field', type: 'text', list: 'fleet-codex-reviewer', placeholder: '留空不改动' });
+  const cxSandboxWin = h('input', { class: 'field', type: 'text', placeholder: '写入 [windows].sandbox，如 elevated' });
+  const cxSandboxLinux = h('input', { class: 'field', type: 'text', placeholder: '写入顶层 sandbox_mode，留空不动' });
+  const cxExtraMode = h('select', { class: 'field' },
+    h('option', { value: 'fill-if-empty', text: '仅空缺时填入（保留主力机完整版，推荐）' }),
+    h('option', { value: 'replace', text: '覆盖替换目标机的 extra_policy' }),
+    h('option', { value: 'keep', text: '不改动 [auto_review].extra_policy' }));
+  const cxExtractSel = h('select', { class: 'field', title: '选择一台在线电脑读取其 Codex extra_policy' });
+  const cxExtractBtn = h('button', { class: 'btn', type: 'button', text: '提取去路径规则' });
+  const cxExtraLen = h('small', { class: 'fleet-perm-meta' });
+  const cxExtra = h('textarea', { class: 'field fleet-perm-ta', rows: 4, spellcheck: 'false', placeholder: '可选：[auto_review].extra_policy 通用规则文本（留空则回退使用上方通用审查环境说明）' });
+
+  // Antigravity (agy) fields
+  const agModeList = h('datalist', { id: 'fleet-agy-mode' },
+    ...['accept-edits', 'default', 'plan'].map((v) => h('option', { value: v })));
+  const agPermList = h('datalist', { id: 'fleet-agy-perm' },
+    ...['always-proceed', 'ask-every-time', 'review-driven'].map((v) => h('option', { value: v })));
+  const agMode = h('input', { class: 'field', type: 'text', list: 'fleet-agy-mode', placeholder: '如 accept-edits，留空不改动' });
+  const agPerm = h('input', { class: 'field', type: 'text', list: 'fleet-agy-perm', placeholder: '如 always-proceed，留空不改动' });
+  const agNonWs = boolSelect(true, { trueText: '允许（true）', falseText: '禁止（false）' });
+  const agAllow = h('textarea', { class: 'field fleet-perm-ta', rows: 2, spellcheck: 'false', placeholder: '额外规则（每行一条，不要填本机路径）' });
+
+  // Kiro fields
+  const krShell = h('textarea', { class: 'field fleet-perm-ta', rows: 2, spellcheck: 'false', placeholder: '额外 shell allow 规则（每行一条）' });
+
+  // OpenCode fields
+  const ocPerm = h('textarea', { class: 'field fleet-perm-ta', rows: 2, spellcheck: 'false', placeholder: '留空不改动；若填写请用 JSON 对象，如 {"read":"allow"}' });
+
+  const uManagedNote = h('small', { class: 'fleet-perm-note', text: '当前已启用「跨 Harness 统一基线」：上方档位/工作区外读字段由统一基线自动编译覆盖；取消勾选可改为逐家独立设置。' });
+  const resBox = h('div', { class: 'fleet-perm-res' });
+  const saveBtn = h('button', { class: 'btn', type: 'button', text: '保存策略' });
+  const previewBtn = h('button', { class: 'btn', type: 'button', text: '预览所有电脑改动' });
+  const syncAllBtn = h('button', { class: 'btn go', type: 'button', text: '立即同步到所有电脑' });
+
+  let dirty = false;
+  let busy = false;
+  let canControl = false;
+  let hasControllable = false;
+
+  const updateExtraLen = () => {
+    const n = cxExtra.value.trim().length;
+    cxExtraLen.textContent = n ? `${n} 字符（${Math.round(n / 1024 * 10) / 10} KB）` : '未填（回退精简审查说明）';
+  };
+  const syncUnifiedLocks = () => {
+    const on = uEnabled.checked;
+    uMode.disabled = !on;
+    uReadOutside.disabled = !on;
+    uWebSearch.disabled = !on;
+    uSyncOpenCode.disabled = !on;
+    uShell.disabled = !on;
+    uReview.disabled = !on;
+    clBlockReads.disabled = on;
+    cxApproval.disabled = on;
+    cxReviewer.disabled = on;
+    agMode.disabled = on;
+    agPerm.disabled = on;
+    agNonWs.disabled = on;
+    uManagedNote.hidden = !on;
+  };
+  const markDirty = () => { dirty = true; dirtyEl.hidden = false; updateExtraLen(); syncUnifiedLocks(); };
+
+  for (const el of [autoChk, uEnabled, uMode, uReadOutside, uWebSearch, uSyncOpenCode, uShell, uReview,
+    clBlockReads, clAllow, clEnvMode, clAutoEnv,
+    cxApproval, cxReviewer, cxSandboxWin, cxSandboxLinux, cxExtraMode, cxExtra,
+    agMode, agPerm, agNonWs, agAllow, krShell, ocPerm]) {
+    el.addEventListener(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text') ? 'input' : 'change', markDirty);
+  }
+
+  function fill(policy, hash) {
+    const p = policy || {};
+    const u = p.unified || {}, cl = p.claude || {}, cx = p.codex || {}, ag = p.agy || {}, kr = p.kiro || {}, oc = p.opencode || {};
+    autoChk.checked = p.autoSync === true;
+    uEnabled.checked = u.enabled !== false;
+    uMode.value = u.mode || 'auto';
+    uReadOutside.value = u.allowReadOutsideWorkspace === true ? 'true' : u.allowReadOutsideWorkspace === false ? 'false' : 'keep';
+    uWebSearch.checked = u.webSearch !== false;
+    uSyncOpenCode.checked = u.syncOpenCode === true;
+    uShell.value = joinLines(u.shellAllow);
+    uReview.value = joinLines(u.reviewGuidelines);
+
+    clBlockReads.value = cl.blockReadsOutsideWorkingDirectories === true ? 'true' : cl.blockReadsOutsideWorkingDirectories === false ? 'false' : 'keep';
+    clAllow.value = joinLines(cl.allow);
+    clEnvMode.value = cl.autoModeEnvMode || 'fill-if-empty';
+    clAutoEnv.value = joinLines(cl.autoModeEnvironment);
+
+    cxApproval.value = cx.approvalPolicy || '';
+    cxReviewer.value = cx.approvalsReviewer || '';
+    cxSandboxWin.value = cx.sandboxWin || '';
+    cxSandboxLinux.value = cx.sandboxLinux || '';
+    cxExtraMode.value = cx.autoReviewMode || 'fill-if-empty';
+    cxExtra.value = cx.autoReviewExtraPolicy || '';
+
+    agMode.value = ag.agentMode || '';
+    agPerm.value = ag.toolPermission || '';
+    agNonWs.value = ag.allowNonWorkspaceAccess === true ? 'true' : ag.allowNonWorkspaceAccess === false ? 'false' : 'keep';
+    agAllow.value = joinLines(ag.allow);
+    krShell.value = joinLines(kr.shellAllow);
+    const ocObj = oc.permission && typeof oc.permission === 'object' ? oc.permission : {};
+    ocPerm.value = Object.keys(ocObj).length ? JSON.stringify(ocObj, null, 2) : '';
+
+    hashEl.textContent = `策略指纹 ${short(hash)} · 自动同步${p.autoSync ? '已开启' : '已关闭'}`;
+    summaryEl.textContent = policySummary(p);
+    dirty = false;
+    dirtyEl.hidden = true;
+    updateExtraLen();
+    syncUnifiedLocks();
+  }
+
+  function collect() {
+    let permission = {};
+    const ocRaw = ocPerm.value.trim();
+    if (ocRaw) {
+      let parsed;
+      try { parsed = JSON.parse(ocRaw); } catch { return { ok: false, msg: 'OpenCode permission 不是有效的 JSON 对象' }; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, msg: 'OpenCode permission 必须是 JSON 对象（例如 {"read":"allow"}）' };
+      }
+      permission = parsed;
+    }
+    return {
+      ok: true,
+      policy: {
+        autoSync: autoChk.checked,
+        unified: {
+          enabled: uEnabled.checked,
+          mode: uMode.value,
+          allowReadOutsideWorkspace: readBoolSelect(uReadOutside),
+          shellAllow: linesOf(uShell.value),
+          webSearch: uWebSearch.checked,
+          syncOpenCode: uSyncOpenCode.checked,
+          reviewGuidelines: linesOf(uReview.value),
+        },
+        claude: {
+          blockReadsOutsideWorkingDirectories: readBoolSelect(clBlockReads),
+          allow: linesOf(clAllow.value),
+          autoModeEnvMode: clEnvMode.value,
+          autoModeEnvironment: linesOf(clAutoEnv.value),
+        },
+        codex: {
+          approvalPolicy: cxApproval.value.trim(),
+          approvalsReviewer: cxReviewer.value.trim(),
+          sandboxWin: cxSandboxWin.value.trim(),
+          sandboxLinux: cxSandboxLinux.value.trim(),
+          autoReviewMode: cxExtraMode.value,
+          autoReviewExtraPolicy: cxExtra.value.trim(),
+        },
+        agy: {
+          agentMode: agMode.value.trim(),
+          toolPermission: agPerm.value.trim(),
+          allowNonWorkspaceAccess: readBoolSelect(agNonWs),
+          allow: linesOf(agAllow.value),
+        },
+        kiro: {
+          shellAllow: linesOf(krShell.value),
+        },
+        opencode: { permission },
+      },
+    };
+  }
+
+  function syncButtons() {
+    const dis = busy || !canControl;
+    saveBtn.disabled = dis;
+    previewBtn.disabled = dis || !hasControllable;
+    syncAllBtn.disabled = dis || !hasControllable;
+    cxExtractBtn.disabled = dis || !cxExtractSel.value;
+  }
+
+  async function extractFromMachine() {
+    const machine = cxExtractSel.value;
+    if (!machine) return;
+    busy = true; syncButtons(); say(`正在从 ${machine} 读取并剥离本机路径…`);
+    const r = await post('export-review-policy', { machine });
+    busy = false;
+    if (r && r.ok && typeof r.text === 'string') {
+      cxExtra.value = r.text;
+      markDirty();
+      say(`${machine}：${r.msg || '已提取通用审查规则'}（尚未保存，请核对后点「保存策略」）`);
+    } else {
+      say((r && r.msg) || '提取失败');
+    }
+    syncButtons();
+  }
+
+  async function savePolicy() {
+    const c = collect();
+    if (!c.ok) { say(c.msg); return null; }
+    busy = true; syncButtons(); say('正在保存权限策略…');
+    const r = await post('settings', { permissions: c.policy });
+    busy = false;
+    if (r && r.ok) {
+      fill(r.permissionsPolicy || c.policy, r.permissionsHash || '');
+      say('权限策略已保存');
+      if (onSaved) onSaved();
+    } else {
+      say((r && r.msg) || '保存权限策略失败');
+    }
+    syncButtons();
+    return r;
+  }
+
+  async function runSync(machine, { dryRun = false, useFormPolicy = false } = {}) {
+    let policy = null;
+    if (useFormPolicy) {
+      const c = collect();
+      if (!c.ok) { say(c.msg); return null; }
+      policy = c.policy;
+    }
+    if (!dryRun) {
+      const scope = machine === '*' ? '所有在线且开启远程控制的电脑' : machine;
+      const tip = useFormPolicy && dirty ? '\n（将使用表单中当前的策略，建议先保存）' : '';
+      const confirmed = await confirmBox(
+        `确定把统一权限策略合并写入「${scope}」的各 CLI 配置文件吗？\n只改权限相关字段，不碰密钥/代理/本机目录白名单，改动前自动备份。${tip}`,
+        { title: '同步权限策略', ok: '同步' }
+      );
+      if (!confirmed) return null;
+    }
+    busy = true; syncButtons();
+    say(dryRun ? '正在预览各电脑的权限改动…' : `正在同步权限策略到 ${machine === '*' ? '所有电脑' : machine}…`);
+    const body = { machine, dryRun, ...(policy ? { policy } : {}) };
+    const r = await post('sync-permissions', body);
+    busy = false; syncButtons();
+    if (r) {
+      renderPermResults(resBox, r);
+      say(r.msg || (r.ok ? '完成' : '失败'));
+      if (!dryRun && onSaved) onSaved();
+    } else {
+      say('请求失败');
+    }
+    return r;
+  }
+
+  cxExtractBtn.addEventListener('click', extractFromMachine);
+  saveBtn.addEventListener('click', savePolicy);
+  previewBtn.addEventListener('click', () => runSync('*', { dryRun: true, useFormPolicy: true }));
+  syncAllBtn.addEventListener('click', () => runSync('*', { dryRun: false, useFormPolicy: dirty }));
+
+  const fieldRow = (label, el) => h('label', { class: 'fleet-perm-row' }, h('span', { text: label }), el);
+  const details = h('details', { class: 'fleet-perm-details' },
+    h('summary', { text: '编辑统一基线与各 Harness 规则（Claude Code / Codex / Antigravity / Kiro / OpenCode）' }),
+    cxPolicyList, cxRevList, agModeList, agPermList,
+    h('fieldset', { class: 'fleet-perm-fs fleet-perm-unified' },
+      h('legend', { text: '跨 Harness 统一规则（写一次，自动翻译到 5 家 CLI）' }),
+      h('div', { class: 'fleet-perm-ugrid' },
+        fieldRow('通用 shell allow（每行一条）', uShell),
+        fieldRow('通用审查环境说明（不含本机路径）', uReview)),
+      h('div', { class: 'fleet-perm-uchecks' },
+        h('label', {}, uWebSearch, ' Claude 允许 WebSearch'),
+        h('label', {}, uSyncOpenCode, ' 同时将统一基线写入 OpenCode permission')),
+      uManagedNote),
+    h('div', { class: 'fleet-perm-grid' },
+      h('fieldset', { class: 'fleet-perm-fs' },
+        h('legend', { text: 'Claude Code (~/.claude/settings.json)' }),
+        fieldRow('工作区外读取（统一层启用时自动接管）', clBlockReads),
+        fieldRow('autoMode.environment 策略', clEnvMode),
+        fieldRow('额外 allow 规则', clAllow),
+        fieldRow('额外 autoMode 环境说明', clAutoEnv)),
+      h('fieldset', { class: 'fleet-perm-fs' },
+        h('legend', { text: 'Codex (~/.codex/config.toml)' }),
+        fieldRow('approval_policy（统一层启用时自动接管）', cxApproval),
+        fieldRow('approvals_reviewer（统一层启用时自动接管）', cxReviewer),
+        fieldRow('[windows].sandbox', cxSandboxWin),
+        fieldRow('sandbox_mode (Linux)', cxSandboxLinux)),
+      h('fieldset', { class: 'fleet-perm-fs fleet-perm-wide' },
+        h('legend', { text: 'Codex [auto_review].extra_policy（跨机共享自动审查规则）' }),
+        h('div', { class: 'fleet-perm-extract' },
+          fieldRow('写入策略', cxExtraMode),
+          h('div', { class: 'fleet-perm-row' },
+            h('span', { text: '从在线主机提取去路径规则（只读，不落盘）' }),
+            h('div', { class: 'fleet-perm-inline' }, cxExtractSel, cxExtractBtn))),
+        h('div', { class: 'fleet-perm-row' },
+          h('div', { class: 'fleet-perm-inline-head' }, h('span', { text: 'extra_policy 正文' }), cxExtraLen),
+          cxExtra)),
+      h('fieldset', { class: 'fleet-perm-fs' },
+        h('legend', { text: 'Antigravity (~/.gemini/antigravity-cli/settings.json)' }),
+        fieldRow('agentMode（统一层启用时自动接管）', agMode),
+        fieldRow('toolPermission（统一层启用时自动接管）', agPerm),
+        fieldRow('工作区外访问（统一层启用时自动接管）', agNonWs),
+        fieldRow('额外 permissions.allow', agAllow)),
+      h('fieldset', { class: 'fleet-perm-fs' },
+        h('legend', { text: 'Kiro (~/.kiro/settings/permissions.yaml)' }),
+        fieldRow('额外 shell allow', krShell)),
+      h('fieldset', { class: 'fleet-perm-fs fleet-perm-wide' },
+        h('legend', { text: 'OpenCode (~/.config/opencode/opencode.json)' }),
+        fieldRow('额外 permission JSON（合并覆盖）', ocPerm))));
+
+  root.append(
+    h('div', { class: 'mcp-h' },
+      h('b', { text: '统一权限策略（Permission Mode）' }),
+      h('div', { class: 'fleet-perm-head-r' }, dirtyEl, hashEl)),
+    summaryEl,
+    h('p', { class: 'ghint', text: '同一份统一策略自动编译到 Claude Code / Codex / Antigravity / Kiro（及可选 OpenCode），保留每台电脑的密钥、代理、模型与本机目录白名单（Read/additionalDirectories/trustedWorkspaces/trust_level）；改动前自动备份到 ~/.ametyping/config-backups/permissions。' }),
+    h('div', { class: 'fleet-perm-top' },
+      h('label', { class: 'fleet-perm-auto' }, uEnabled, ' 启用跨 Harness 统一基线'),
+      fieldRow('统一审批档位', uMode),
+      fieldRow('工作区外读取', uReadOutside)),
+    h('label', { class: 'fleet-perm-auto' }, autoChk, ' 上线或策略变更时自动同步到开启远程控制的电脑（默认关闭，需显式开启）'),
+    details,
+    h('div', { class: 'fleet-perm-acts' }, saveBtn, previewBtn, syncAllBtn),
+    resBox
+  );
+
+  return {
+    root,
+    update(data, controllable) {
+      canControl = !!(data && data.control);
+      hasControllable = !!controllable;
+      const online = ((data && data.machines) || []).filter((m) => m.online && m.version && m.version.control);
+      const prevSel = cxExtractSel.value;
+      cxExtractSel.replaceChildren(
+        ...(online.length
+          ? online.map((m) => h('option', { value: m.name, text: m.name }))
+          : [h('option', { value: '', text: '无在线主机' })])
+      );
+      if (prevSel && online.some((m) => m.name === prevSel)) cxExtractSel.value = prevSel;
+      if (data && data.permissionsPolicy && !dirty) {
+        fill(data.permissionsPolicy, data.permissionsHash || '');
+      } else if (data && data.permissionsHash) {
+        hashEl.textContent = `策略指纹 ${short(data.permissionsHash)} · 自动同步${autoChk.checked ? '已开启' : '已关闭'}`;
+      }
+      syncButtons();
+    },
+    syncMachine(machine) {
+      return runSync(machine, { dryRun: false, useFormPolicy: false });
+    },
+    syncAll() {
+      return runSync('*', { dryRun: false, useFormPolicy: dirty });
+    },
+    setDetailsOpen(open) {
+      details.open = !!open;
+    },
+  };
+}

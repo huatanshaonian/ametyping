@@ -1,0 +1,1040 @@
+'use strict';
+// Cross-machine & cross-harness permission policy sync (shared by server/fleet and agent/fleet).
+//
+// Design:
+//   1. A single `unified` intent layer (mode, allowReadOutsideWorkspace, shellAllow, webSearch, reviewGuidelines)
+//      compiles cleanly into each harness's native config format so Claude Code, Codex, Antigravity, Kiro and
+//      OpenCode stay aligned without duplicating rules by hand.
+//   2. Harness-specific overrides remain editable for fine-tuning and for fields with no cross-harness equivalent
+//      (e.g. Codex [windows].sandbox, Codex [auto_review].extra_policy).
+//   3. Merges ONLY permission-related keys; NEVER touches env/tokens/proxies/providers/models/hooks/mcp or local
+//      path allowlists (Read(...), additionalDirectories, trustedWorkspaces, trust_level, fs_read).
+//   4. Backs up every modified file to ~/.ametyping/config-backups/permissions before atomic replacement.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { readJsonFile, atomicWriteText } = require('./hook-installer-common');
+
+const TARGETS = ['claude', 'codex', 'agy', 'kiro', 'opencode'];
+const LABELS = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  agy: 'Antigravity',
+  kiro: 'Kiro',
+  opencode: 'OpenCode',
+};
+
+const UNIFIED_MODES = ['ask', 'accept-edits', 'auto'];
+const AUTO_REVIEW_MODES = ['fill-if-empty', 'replace', 'keep'];
+const AUTO_MODE_ENV_MODES = ['fill-if-empty', 'merge', 'keep'];
+
+const DEFAULT_SHELL_ALLOW = Object.freeze([
+  'git status *',
+  'git log *',
+  'git diff *',
+  'git show *',
+  'git fetch *',
+  'pdftotext *',
+]);
+
+const DEFAULT_REVIEW_GUIDELINES = Object.freeze([
+  '$defaults',
+  'Single-user personal workstation used for software development and scientific research; routine local file reads, analysis scripts, and read-only git commands are expected.',
+  'Sensitive data locations: ~/.ssh, ~/.claude/.credentials.json, ~/.codex/auth.json, and other credential files must never be printed or transmitted.',
+]);
+
+const DEFAULT_POLICY = Object.freeze({
+  autoSync: false,
+  unified: Object.freeze({
+    enabled: true,
+    mode: 'auto',
+    allowReadOutsideWorkspace: true,
+    shellAllow: DEFAULT_SHELL_ALLOW,
+    webSearch: true,
+    syncOpenCode: false,
+    reviewGuidelines: DEFAULT_REVIEW_GUIDELINES,
+  }),
+  claude: Object.freeze({
+    blockReadsOutsideWorkingDirectories: false,
+    allow: Object.freeze([]),
+    autoModeEnvMode: 'fill-if-empty',
+    autoModeEnvironment: Object.freeze([]),
+  }),
+  codex: Object.freeze({
+    approvalPolicy: 'on-request',
+    approvalsReviewer: 'auto_review',
+    sandboxWin: 'elevated',
+    sandboxLinux: '',
+    autoReviewMode: 'fill-if-empty',
+    autoReviewExtraPolicy: '',
+  }),
+  agy: Object.freeze({
+    agentMode: 'accept-edits',
+    toolPermission: 'always-proceed',
+    allowNonWorkspaceAccess: true,
+    allow: Object.freeze([]),
+  }),
+  kiro: Object.freeze({
+    shellAllow: Object.freeze([]),
+  }),
+  opencode: Object.freeze({
+    permission: Object.freeze({}),
+  }),
+});
+
+const TOKEN_RE = /^[a-z][a-z0-9_-]{0,39}$/;
+const MAX_EXTRA_POLICY_LEN = 150000;
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const hasPath = (p) => { try { return fs.existsSync(p); } catch { return false; } };
+
+function cleanStrings(list, { maxItems = 100, maxLen = 300 } = {}) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const s = item.replace(/[\r\n\0]+/g, ' ').trim().slice(0, maxLen);
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function cleanToken(v, fallback = '') {
+  if (typeof v !== 'string') return fallback;
+  const s = v.trim();
+  if (!s) return '';
+  return TOKEN_RE.test(s) ? s : fallback;
+}
+
+function cleanEnum(v, allowed, fallback) {
+  return typeof v === 'string' && allowed.includes(v.trim()) ? v.trim() : fallback;
+}
+
+function cleanBoolOrNull(v, fallback = null) {
+  if (typeof v === 'boolean') return v;
+  if (v === null) return null;
+  return fallback;
+}
+
+function cleanLongText(v, maxLen = MAX_EXTRA_POLICY_LEN) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/\0/g, '').replace(/\r\n/g, '\n').trim().slice(0, maxLen);
+}
+
+function cleanOpenCodePermission(obj) {
+  if (!isObj(obj)) return {};
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (count >= 50) break;
+    if (!k || k.length > 64 || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (typeof v === 'string' && v.length <= 40) {
+      out[k] = v;
+      count++;
+    } else if (typeof v === 'boolean') {
+      out[k] = v;
+      count++;
+    } else if (isObj(v)) {
+      const sub = {};
+      let subCount = 0;
+      for (const [sk, sv] of Object.entries(v)) {
+        if (subCount >= 100) break;
+        if (!sk || sk.length > 200 || sk === '__proto__' || sk === 'constructor' || sk === 'prototype') continue;
+        if ((typeof sv === 'string' && sv.length <= 40) || typeof sv === 'boolean') {
+          sub[sk] = sv;
+          subCount++;
+        }
+      }
+      if (subCount > 0) {
+        out[k] = sub;
+        count++;
+      }
+    }
+  }
+  return out;
+}
+
+function mergeUnique(existing, incoming) {
+  const base = Array.isArray(existing) ? [...existing] : [];
+  const seen = new Set(base.filter((x) => typeof x === 'string'));
+  const added = [];
+  for (const item of incoming) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      base.push(item);
+      added.push(item);
+    }
+  }
+  return { list: base, added };
+}
+
+function mergePermissionObjects(base, overlay) {
+  const out = cleanOpenCodePermission(base);
+  const extra = cleanOpenCodePermission(overlay);
+  for (const [k, v] of Object.entries(extra)) {
+    if (isObj(v) && isObj(out[k])) out[k] = { ...out[k], ...v };
+    else out[k] = isObj(v) ? { ...v } : v;
+  }
+  return out;
+}
+
+function normalizePolicy(input) {
+  const src = isObj(input) ? input : {};
+  const u = isObj(src.unified) ? src.unified : {};
+  const cl = isObj(src.claude) ? src.claude : {};
+  const cx = isObj(src.codex) ? src.codex : {};
+  const ag = isObj(src.agy) ? src.agy : {};
+  const kr = isObj(src.kiro) ? src.kiro : {};
+  const oc = isObj(src.opencode) ? src.opencode : {};
+
+  // Legacy policies saved before `unified` existed keep their explicit per-harness values unless unified is provided.
+  const hasExplicitUnified = isObj(src.unified);
+  const hasExplicitHarness = isObj(src.claude) || isObj(src.codex) || isObj(src.agy) || isObj(src.kiro) || isObj(src.opencode);
+  const unifiedEnabled = u.enabled !== undefined
+    ? u.enabled === true
+    : (hasExplicitUnified || !hasExplicitHarness ? DEFAULT_POLICY.unified.enabled : false);
+
+  return {
+    autoSync: src.autoSync === true,
+    unified: {
+      enabled: unifiedEnabled,
+      mode: cleanEnum(u.mode, UNIFIED_MODES, DEFAULT_POLICY.unified.mode),
+      allowReadOutsideWorkspace: cleanBoolOrNull(
+        u.allowReadOutsideWorkspace,
+        DEFAULT_POLICY.unified.allowReadOutsideWorkspace
+      ),
+      shellAllow: u.shellAllow !== undefined
+        ? cleanStrings(u.shellAllow, { maxItems: 100, maxLen: 200 })
+        : [...DEFAULT_POLICY.unified.shellAllow],
+      webSearch: u.webSearch !== undefined ? u.webSearch === true : DEFAULT_POLICY.unified.webSearch,
+      syncOpenCode: u.syncOpenCode === true,
+      reviewGuidelines: u.reviewGuidelines !== undefined
+        ? cleanStrings(u.reviewGuidelines, { maxItems: 40, maxLen: 1200 })
+        : [...DEFAULT_POLICY.unified.reviewGuidelines],
+    },
+    claude: {
+      blockReadsOutsideWorkingDirectories: cleanBoolOrNull(
+        cl.blockReadsOutsideWorkingDirectories,
+        DEFAULT_POLICY.claude.blockReadsOutsideWorkingDirectories
+      ),
+      allow: cl.allow !== undefined
+        ? cleanStrings(cl.allow, { maxItems: 100, maxLen: 200 })
+        : [...DEFAULT_POLICY.claude.allow],
+      autoModeEnvMode: cleanEnum(cl.autoModeEnvMode, AUTO_MODE_ENV_MODES, DEFAULT_POLICY.claude.autoModeEnvMode),
+      autoModeEnvironment: cl.autoModeEnvironment !== undefined
+        ? cleanStrings(cl.autoModeEnvironment, { maxItems: 40, maxLen: 1200 })
+        : [...DEFAULT_POLICY.claude.autoModeEnvironment],
+    },
+    codex: {
+      approvalPolicy: cx.approvalPolicy !== undefined
+        ? cleanToken(cx.approvalPolicy, '')
+        : DEFAULT_POLICY.codex.approvalPolicy,
+      approvalsReviewer: cx.approvalsReviewer !== undefined
+        ? cleanToken(cx.approvalsReviewer, '')
+        : DEFAULT_POLICY.codex.approvalsReviewer,
+      sandboxWin: cx.sandboxWin !== undefined
+        ? cleanToken(cx.sandboxWin, '')
+        : DEFAULT_POLICY.codex.sandboxWin,
+      sandboxLinux: cx.sandboxLinux !== undefined
+        ? cleanToken(cx.sandboxLinux, '')
+        : DEFAULT_POLICY.codex.sandboxLinux,
+      autoReviewMode: cleanEnum(cx.autoReviewMode, AUTO_REVIEW_MODES, DEFAULT_POLICY.codex.autoReviewMode),
+      autoReviewExtraPolicy: cx.autoReviewExtraPolicy !== undefined
+        ? cleanLongText(cx.autoReviewExtraPolicy)
+        : DEFAULT_POLICY.codex.autoReviewExtraPolicy,
+    },
+    agy: {
+      agentMode: ag.agentMode !== undefined
+        ? cleanToken(ag.agentMode, '')
+        : DEFAULT_POLICY.agy.agentMode,
+      toolPermission: ag.toolPermission !== undefined
+        ? cleanToken(ag.toolPermission, '')
+        : DEFAULT_POLICY.agy.toolPermission,
+      allowNonWorkspaceAccess: cleanBoolOrNull(
+        ag.allowNonWorkspaceAccess,
+        DEFAULT_POLICY.agy.allowNonWorkspaceAccess
+      ),
+      allow: ag.allow !== undefined
+        ? cleanStrings(ag.allow, { maxItems: 100, maxLen: 300 })
+        : [...DEFAULT_POLICY.agy.allow],
+    },
+    kiro: {
+      shellAllow: kr.shellAllow !== undefined
+        ? cleanStrings(kr.shellAllow, { maxItems: 100, maxLen: 200 })
+        : [...DEFAULT_POLICY.kiro.shellAllow],
+    },
+    opencode: {
+      permission: oc.permission !== undefined
+        ? cleanOpenCodePermission(oc.permission)
+        : {},
+    },
+  };
+}
+
+// Compile the unified intent layer onto each harness's concrete fields (non-mutating).
+function compileEffectivePolicy(input) {
+  const p = normalizePolicy(input);
+  if (!p.unified.enabled) return p;
+
+  const u = p.unified;
+  const modeMap = {
+    ask: {
+      codexApproval: 'untrusted',
+      codexReviewer: 'user',
+      agyMode: 'default',
+      agyPerm: 'ask-every-time',
+      ocEdit: 'ask',
+    },
+    'accept-edits': {
+      codexApproval: 'on-request',
+      codexReviewer: 'user',
+      agyMode: 'accept-edits',
+      agyPerm: 'review-driven',
+      ocEdit: 'allow',
+    },
+    auto: {
+      codexApproval: 'on-request',
+      codexReviewer: 'auto_review',
+      agyMode: 'accept-edits',
+      agyPerm: 'always-proceed',
+      ocEdit: 'allow',
+    },
+  };
+  const m = modeMap[u.mode] || modeMap.auto;
+
+  const claudeAllowFromUnified = [
+    ...u.shellAllow.map((c) => `Bash(${c})`),
+    ...(u.webSearch ? ['WebSearch'] : []),
+  ];
+  const claudeAllow = mergeUnique(claudeAllowFromUnified, p.claude.allow).list;
+  const claudeAutoEnv = mergeUnique(u.reviewGuidelines, p.claude.autoModeEnvironment).list;
+
+  // For agy, command rules matter when not already in always-proceed mode (avoid noisy duplicates otherwise).
+  const agyAllowFromUnified = u.mode === 'auto' ? [] : u.shellAllow.map((c) => `command(${c})`);
+  const agyAllow = mergeUnique(agyAllowFromUnified, p.agy.allow).list;
+
+  const kiroShell = mergeUnique(u.shellAllow, p.kiro.shellAllow).list;
+
+  let ocPerm = cleanOpenCodePermission(p.opencode.permission);
+  if (u.syncOpenCode) {
+    const compiledOc = { edit: m.ocEdit };
+    if (typeof u.allowReadOutsideWorkspace === 'boolean') {
+      compiledOc.external_directory = u.allowReadOutsideWorkspace ? 'allow' : 'ask';
+    }
+    if (u.shellAllow.length > 0) {
+      compiledOc.bash = Object.fromEntries(u.shellAllow.map((c) => [c, 'allow']));
+    }
+    ocPerm = mergePermissionObjects(compiledOc, ocPerm);
+  }
+
+  // Fallback for Codex extra_policy when no dedicated extra_policy text is set.
+  const reviewNotes = u.reviewGuidelines.filter((x) => x !== '$defaults');
+  const codexExtra = p.codex.autoReviewExtraPolicy || (reviewNotes.length
+    ? ['# Shared workstation review guidelines', ...reviewNotes.map((line) => `- ${line}`)].join('\n')
+    : '');
+
+  return {
+    ...p,
+    claude: {
+      ...p.claude,
+      blockReadsOutsideWorkingDirectories: typeof u.allowReadOutsideWorkspace === 'boolean'
+        ? !u.allowReadOutsideWorkspace
+        : p.claude.blockReadsOutsideWorkingDirectories,
+      allow: claudeAllow,
+      autoModeEnvironment: claudeAutoEnv,
+    },
+    codex: {
+      ...p.codex,
+      approvalPolicy: m.codexApproval,
+      approvalsReviewer: m.codexReviewer,
+      autoReviewExtraPolicy: codexExtra,
+    },
+    agy: {
+      ...p.agy,
+      agentMode: m.agyMode,
+      toolPermission: m.agyPerm,
+      allowNonWorkspaceAccess: typeof u.allowReadOutsideWorkspace === 'boolean'
+        ? u.allowReadOutsideWorkspace
+        : p.agy.allowNonWorkspaceAccess,
+      allow: agyAllow,
+    },
+    kiro: {
+      ...p.kiro,
+      shellAllow: kiroShell,
+    },
+    opencode: {
+      permission: ocPerm,
+    },
+  };
+}
+
+// Fingerprint of the actual rules (excludes autoSync so toggling autoSync alone does not trigger spurious rewrites).
+function policyHash(policy) {
+  const norm = normalizePolicy(policy);
+  const { autoSync: _ignored, ...rules } = norm;
+  return crypto.createHash('sha256').update(JSON.stringify(rules)).digest('hex').slice(0, 16);
+}
+
+// Strip machine-specific environment sections from a Codex [auto_review].extra_policy export so the generic
+// rules (hard_deny, allow exceptions, soft_deny, precedence & boundaries) can be shared safely across machines.
+const LOCAL_ENV_SECTION_RE = /^## (?:Environment and task scope|Network and credential handling|Custom environment entries[^\n]*)\s*$/i;
+function extractPortableCodexExtraPolicy(rawText) {
+  const text = cleanLongText(rawText);
+  if (!text) return { text: '', removedSections: [], remainingLocalHints: 0 };
+  const sections = text.split(/(?=^## )/m);
+  const kept = [];
+  const removedSections = [];
+  for (const sec of sections) {
+    const heading = (sec.split('\n')[0] || '').trim();
+    if (LOCAL_ENV_SECTION_RE.test(heading)) {
+      removedSections.push(heading.replace(/^##\s+/, ''));
+      continue;
+    }
+    kept.push(sec.trimEnd());
+  }
+  const out = kept.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+  const winPaths = (out.match(/[A-Za-z]:[\\/][A-Za-z0-9_.\-/\\]+/g) || []).length;
+  const userHomes = (out.match(/Users[\\/][A-Za-z0-9._-]+/gi) || []).length;
+  return {
+    text: out,
+    removedSections,
+    remainingLocalHints: winPaths + userHomes,
+  };
+}
+
+function backupFile(file, backupsDir, id) {
+  if (!hasPath(file)) return '';
+  fs.mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const ext = path.extname(file) || '.bak';
+  const base = path.basename(file, ext).replace(/[^A-Za-z0-9._-]/g, '_');
+  const dest = path.join(backupsDir, `${id}-${base}-${stamp}-${crypto.randomBytes(2).toString('hex')}${ext}`);
+  fs.copyFileSync(file, dest);
+  try { fs.chmodSync(dest, 0o600); } catch {}
+  return dest;
+}
+
+function writeWithBackup(file, content, backupsDir, id, dryRun) {
+  if (dryRun) return { backup: '' };
+  const backup = backupFile(file, backupsDir, id);
+  atomicWriteText(file, content, { mode: 0o600 });
+  return { backup };
+}
+
+function applyClaude(policy, { home, env, backupsDir, dryRun }) {
+  const dir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  if (!hasPath(dir)) return { id: 'claude', label: LABELS.claude, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
+  const file = path.join(dir, 'settings.json');
+  let obj = {};
+  let raw = '';
+  if (hasPath(file)) {
+    try { ({ raw, obj } = readJsonFile(file)); }
+    catch { return { id: 'claude', label: LABELS.claude, ok: false, status: 'error', file, msg: 'settings.json 不是有效 JSON，未改动', changes: [] }; }
+    if (!isObj(obj)) return { id: 'claude', label: LABELS.claude, ok: false, status: 'error', file, msg: 'settings.json 格式不对，未改动', changes: [] };
+  }
+
+  const next = JSON.parse(JSON.stringify(obj));
+  const changes = [];
+  const cl = policy.claude;
+  const needPerms = typeof cl.blockReadsOutsideWorkingDirectories === 'boolean' || cl.allow.length > 0;
+  if (needPerms) {
+    const perms = isObj(next.permissions) ? { ...next.permissions } : {};
+    if (typeof cl.blockReadsOutsideWorkingDirectories === 'boolean' &&
+      perms.blockReadsOutsideWorkingDirectories !== cl.blockReadsOutsideWorkingDirectories) {
+      perms.blockReadsOutsideWorkingDirectories = cl.blockReadsOutsideWorkingDirectories;
+      changes.push(`blockReadsOutsideWorkingDirectories=${cl.blockReadsOutsideWorkingDirectories}`);
+    }
+    if (cl.allow.length > 0) {
+      const m = mergeUnique(perms.allow, cl.allow);
+      if (m.added.length > 0) {
+        perms.allow = m.list;
+        changes.push(`allow +${m.added.length} 项（${m.added.slice(0, 3).join('、')}${m.added.length > 3 ? '…' : ''}）`);
+      }
+    }
+    next.permissions = perms;
+  }
+
+  const envMode = cl.autoModeEnvMode || 'fill-if-empty';
+  if (envMode !== 'keep' && cl.autoModeEnvironment.length > 0) {
+    const autoMode = isObj(next.autoMode) ? { ...next.autoMode } : {};
+    const curEnv = Array.isArray(autoMode.environment) ? autoMode.environment : [];
+    const hasCustomEnv = curEnv.some((x) => typeof x === 'string' && x.trim() && x.trim() !== '$defaults');
+    if (envMode === 'merge' || !hasCustomEnv) {
+      const m = mergeUnique(curEnv, cl.autoModeEnvironment);
+      if (m.added.length > 0) {
+        let envList = m.list;
+        if (cl.autoModeEnvironment[0] === '$defaults' && envList.includes('$defaults') && envList[0] !== '$defaults') {
+          envList = ['$defaults', ...envList.filter((x) => x !== '$defaults')];
+        }
+        autoMode.environment = envList;
+        next.autoMode = autoMode;
+        changes.push(`autoMode.environment +${m.added.length} 条`);
+      }
+    }
+  }
+
+  if (!changes.length) {
+    return { id: 'claude', label: LABELS.claude, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const out = JSON.stringify(next, null, 2) + '\n';
+  if (hasPath(file) && raw === out) {
+    return { id: 'claude', label: LABELS.claude, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const { backup } = writeWithBackup(file, out, backupsDir, 'claude', dryRun);
+  return {
+    id: 'claude',
+    label: LABELS.claude,
+    ok: true,
+    status: dryRun ? 'would-change' : 'updated',
+    file,
+    backup,
+    msg: (dryRun ? '将改动：' : '已更新：') + changes.join('；'),
+    changes,
+  };
+}
+
+// Linear O(n) parser for TOML basic ("...") or literal ('...') string values so large policies (e.g. 90 KB) never backtrack.
+function parseTomlStringValue(rhs) {
+  const s = String(rhs || '').trim();
+  if (!s) return { ok: false, value: '', rest: '' };
+  const q = s[0];
+  if (q === "'") {
+    const end = s.indexOf("'", 1);
+    if (end === -1) return { ok: false, value: '', rest: '' };
+    return { ok: true, value: s.slice(1, end), rest: s.slice(end + 1) };
+  }
+  if (q === '"') {
+    let i = 1;
+    while (i < s.length) {
+      if (s[i] === '\\') { i += 2; continue; }
+      if (s[i] === '"') {
+        const rawLit = s.slice(0, i + 1);
+        let val = s.slice(1, i);
+        try { val = JSON.parse(rawLit); } catch {}
+        return { ok: true, value: val, rest: s.slice(i + 1) };
+      }
+      i++;
+    }
+  }
+  return { ok: false, value: '', rest: '' };
+}
+
+// Read ONLY [auto_review].extra_policy from local Codex config.toml and strip machine-specific environment sections.
+function readLocalCodexExtraPolicy({ home = os.homedir(), env = process.env } = {}) {
+  const dir = env.CODEX_HOME || path.join(home, '.codex');
+  const file = path.join(dir, 'config.toml');
+  if (!hasPath(file)) return { ok: false, msg: '这台电脑上没有找到 Codex config.toml' };
+  let raw = '';
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { ok: false, msg: '读取 config.toml 失败：' + e.message }; }
+  const lines = raw.split(/\r?\n/);
+  const secStart = lines.findIndex((l) => /^\s*\[auto_review\]\s*(?:#.*)?$/.test(l));
+  if (secStart === -1) return { ok: false, msg: 'config.toml 里没有 [auto_review] 段' };
+  let secEnd = lines.length;
+  for (let i = secStart + 1; i < lines.length; i++) {
+    if (/^\s*\[/.test(lines[i])) { secEnd = i; break; }
+  }
+  for (let i = secStart + 1; i < secEnd; i++) {
+    const m = /^\s*extra_policy\s*=\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const parsed = parseTomlStringValue(m[1]);
+    if (!parsed.ok) return { ok: false, msg: '[auto_review].extra_policy 格式暂不支持自动提取（请使用单行双引号/单引号字符串）' };
+    const cleaned = extractPortableCodexExtraPolicy(parsed.value);
+    if (!cleaned.text) return { ok: false, msg: '提取后的通用规则为空' };
+    return {
+      ok: true,
+      text: cleaned.text,
+      originalLength: parsed.value.length,
+      length: cleaned.text.length,
+      removedSections: cleaned.removedSections,
+      remainingLocalHints: cleaned.remainingLocalHints,
+      msg: `已提取 ${cleaned.text.length} 字符（原文 ${parsed.value.length} 字符；已剥离 ${cleaned.removedSections.length} 个本机环境段${cleaned.remainingLocalHints ? `；仍检测到 ${cleaned.remainingLocalHints} 处疑似本地路径，请保存前复核` : ''}）`,
+    };
+  }
+  return { ok: false, msg: '[auto_review] 段里没有 extra_policy' };
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatTomlStringChange(key, val, sectionName) {
+  const label = sectionName ? `[${sectionName}].${key}` : key;
+  return val.length > 60 ? `${label} (${val.length} 字符)` : `${label}=${JSON.stringify(val)}`;
+}
+
+function upsertKeysInSlice(lines, entries, { sectionName = '', onlyIfMissing = new Set() } = {}) {
+  const out = [...lines];
+  const changes = [];
+  for (const [key, val] of entries) {
+    if (!val) continue;
+    const keyRe = new RegExp(`^(\\s*${escapeRegExp(key)}\\s*=\\s*)(.*)$`);
+    let found = false;
+    for (let i = 0; i < out.length; i++) {
+      const m = keyRe.exec(out[i]);
+      if (!m) continue;
+      found = true;
+      if (onlyIfMissing.has(key)) break;
+      const parsed = parseTomlStringValue(m[2]);
+      if (parsed.ok && parsed.value === val) break;
+      const trailingComment = parsed.ok && /^\s*#/.test(parsed.rest) ? parsed.rest : '';
+      out[i] = `${m[1]}${JSON.stringify(val)}${trailingComment}`;
+      changes.push(formatTomlStringChange(key, val, sectionName));
+      break;
+    }
+    if (!found) {
+      let insertAt = out.length;
+      while (insertAt > 0 && out[insertAt - 1].trim() === '') insertAt--;
+      out.splice(insertAt, 0, `${key} = ${JSON.stringify(val)}`);
+      changes.push(formatTomlStringChange(key, val, sectionName));
+    }
+  }
+  return { lines: out, changes };
+}
+
+// Section-aware TOML merger: edits top-level keys strictly before the first [section], and edits specified
+// [section] tables in place (creating missing tables at EOF) without touching unrelated tables or comments.
+function mergeCodexTomlSections(existingText, { top = [], sections = {} } = {}) {
+  const eol = existingText.includes('\r\n') ? '\r\n' : '\n';
+  const hadTrailing = /\r?\n$/.test(existingText);
+  const lines = existingText ? existingText.split(/\r?\n/) : [];
+  if (hadTrailing && lines.length && lines[lines.length - 1] === '') lines.pop();
+
+  let firstSec = lines.findIndex((l) => /^\s*\[/.test(l));
+  if (firstSec === -1) firstSec = lines.length;
+  const topRes = upsertKeysInSlice(lines.slice(0, firstSec), top, { sectionName: '' });
+  const changes = [...topRes.changes];
+  let topLines = topRes.lines;
+  let restLines = lines.slice(firstSec);
+
+  if (restLines.length && topLines.length && topLines[topLines.length - 1].trim() !== '') {
+    topLines = [...topLines, ''];
+  }
+
+  for (const [secName, spec] of Object.entries(sections)) {
+    const entries = (spec && Array.isArray(spec.entries) ? spec.entries : []).filter(([, v]) => !!v);
+    if (!entries.length) continue;
+    const onlyIfMissing = new Set(spec.onlyIfMissing || []);
+    const headerRe = new RegExp(`^\\s*\\[${escapeRegExp(secName)}\\]\\s*(?:#.*)?$`);
+    const secStart = restLines.findIndex((l) => headerRe.test(l));
+    if (secStart !== -1) {
+      let secEnd = restLines.length;
+      for (let i = secStart + 1; i < restLines.length; i++) {
+        if (/^\s*\[/.test(restLines[i])) { secEnd = i; break; }
+      }
+      const bodyRes = upsertKeysInSlice(restLines.slice(secStart + 1, secEnd), entries, { sectionName: secName, onlyIfMissing });
+      if (bodyRes.changes.length) {
+        restLines = [...restLines.slice(0, secStart + 1), ...bodyRes.lines, ...restLines.slice(secEnd)];
+        changes.push(...bodyRes.changes);
+      }
+    } else {
+      const created = [`[${secName}]`, ...entries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`)];
+      if (restLines.length && restLines[restLines.length - 1].trim() !== '') restLines = [...restLines, ''];
+      else if (!restLines.length && topLines.length && topLines[topLines.length - 1].trim() !== '') topLines = [...topLines, ''];
+      restLines = [...restLines, ...created];
+      for (const [k, v] of entries) changes.push(formatTomlStringChange(k, v, secName));
+    }
+  }
+
+  if (!changes.length) return { content: existingText, changes: [] };
+  return { content: [...topLines, ...restLines].join(eol) + eol, changes };
+}
+
+// Backwards-compatible wrapper for top-level-only TOML updates.
+function mergeCodexToml(existingText, entries) {
+  return mergeCodexTomlSections(existingText, { top: entries });
+}
+
+function applyCodex(policy, { home, env, platform, backupsDir, dryRun }) {
+  const dir = env.CODEX_HOME || path.join(home, '.codex');
+  if (!hasPath(dir)) return { id: 'codex', label: LABELS.codex, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
+  const file = path.join(dir, 'config.toml');
+  const raw = hasPath(file) ? fs.readFileSync(file, 'utf8') : '';
+  const cx = policy.codex;
+  const top = [
+    ['approval_policy', cx.approvalPolicy],
+    ['approvals_reviewer', cx.approvalsReviewer],
+    ...(platform !== 'win32' && cx.sandboxLinux ? [['sandbox_mode', cx.sandboxLinux]] : []),
+  ].filter(([, v]) => !!v);
+
+  const sections = {};
+  if (platform === 'win32' && cx.sandboxWin) {
+    sections.windows = { entries: [['sandbox', cx.sandboxWin]] };
+  }
+  const extraMode = cx.autoReviewMode || 'fill-if-empty';
+  if (extraMode !== 'keep' && cx.autoReviewExtraPolicy) {
+    sections.auto_review = {
+      entries: [['extra_policy', cx.autoReviewExtraPolicy]],
+      onlyIfMissing: extraMode === 'fill-if-empty' ? ['extra_policy'] : [],
+    };
+  }
+
+  if (!top.length && !Object.keys(sections).length) {
+    return { id: 'codex', label: LABELS.codex, ok: true, status: 'unchanged', file, msg: '策略未指定 Codex 字段，跳过', changes: [] };
+  }
+  const { content, changes } = mergeCodexTomlSections(raw, { top, sections });
+  if (!changes.length) {
+    return { id: 'codex', label: LABELS.codex, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const { backup } = writeWithBackup(file, content, backupsDir, 'codex', dryRun);
+  return {
+    id: 'codex',
+    label: LABELS.codex,
+    ok: true,
+    status: dryRun ? 'would-change' : 'updated',
+    file,
+    backup,
+    msg: (dryRun ? '将改动：' : '已更新：') + changes.join('；'),
+    changes,
+  };
+}
+
+function applyAgy(policy, { home, env, backupsDir, dryRun }) {
+  const dataDir = env.AGY_DATA_DIR || path.join(home, '.gemini', 'antigravity-cli');
+  const cfgDir = env.AGY_CONFIG_DIR || path.join(home, '.gemini', 'config');
+  if (!hasPath(dataDir) && !hasPath(cfgDir)) {
+    return { id: 'agy', label: LABELS.agy, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
+  }
+  const file = path.join(dataDir, 'settings.json');
+  let obj = {};
+  let raw = '';
+  if (hasPath(file)) {
+    try { ({ raw, obj } = readJsonFile(file)); }
+    catch { return { id: 'agy', label: LABELS.agy, ok: false, status: 'error', file, msg: 'settings.json 不是有效 JSON，未改动', changes: [] }; }
+    if (!isObj(obj)) return { id: 'agy', label: LABELS.agy, ok: false, status: 'error', file, msg: 'settings.json 格式不对，未改动', changes: [] };
+  }
+
+  const next = JSON.parse(JSON.stringify(obj));
+  const changes = [];
+  const ag = policy.agy;
+  if (ag.agentMode && next.agentMode !== ag.agentMode) {
+    next.agentMode = ag.agentMode;
+    changes.push(`agentMode="${ag.agentMode}"`);
+  }
+  if (ag.toolPermission && next.toolPermission !== ag.toolPermission) {
+    next.toolPermission = ag.toolPermission;
+    changes.push(`toolPermission="${ag.toolPermission}"`);
+  }
+  if (typeof ag.allowNonWorkspaceAccess === 'boolean' && next.allowNonWorkspaceAccess !== ag.allowNonWorkspaceAccess) {
+    next.allowNonWorkspaceAccess = ag.allowNonWorkspaceAccess;
+    changes.push(`allowNonWorkspaceAccess=${ag.allowNonWorkspaceAccess}`);
+  }
+  if (ag.allow.length > 0) {
+    const perms = isObj(next.permissions) ? { ...next.permissions } : {};
+    const m = mergeUnique(perms.allow, ag.allow);
+    if (m.added.length > 0) {
+      perms.allow = m.list;
+      next.permissions = perms;
+      changes.push(`permissions.allow +${m.added.length} 项`);
+    }
+  }
+
+  if (!changes.length) {
+    return { id: 'agy', label: LABELS.agy, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const out = JSON.stringify(next, null, 2) + '\n';
+  if (hasPath(file) && raw === out) {
+    return { id: 'agy', label: LABELS.agy, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const { backup } = writeWithBackup(file, out, backupsDir, 'agy', dryRun);
+  return {
+    id: 'agy',
+    label: LABELS.agy,
+    ok: true,
+    status: dryRun ? 'would-change' : 'updated',
+    file,
+    backup,
+    msg: (dryRun ? '将改动：' : '已更新：') + changes.join('；'),
+    changes,
+  };
+}
+
+function unquoteYaml(s) {
+  const t = String(s || '').trim();
+  const dm = /^"((?:[^"\\]|\\.)*)"$/.exec(t);
+  if (dm) { try { return JSON.parse(`"${dm[1]}"`); } catch { return dm[1]; } }
+  const sm = /^'((?:[^']|'')*)'$/.exec(t);
+  if (sm) return sm[1].replace(/''/g, "'");
+  return t;
+}
+
+function mergeKiroYaml(existingText, shellAllow) {
+  if (!shellAllow.length) return { ok: true, content: existingText, changes: [] };
+  const eol = existingText.includes('\r\n') ? '\r\n' : '\n';
+  const clean = existingText.replace(/^\uFEFF/, '');
+  if (!clean.trim()) {
+    const content = [
+      'rules:',
+      '  - capability: shell',
+      '    match:',
+      ...shellAllow.map((x) => `      - ${JSON.stringify(x)}`),
+      '    effect: allow',
+      '',
+    ].join(eol);
+    return { ok: true, content, changes: [`shell allow +${shellAllow.length} 项`] };
+  }
+  const unquotedNoComment = clean.replace(/#.*$/gm, '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g, '""');
+  if (/^\s*rules:\s*\[/m.test(unquotedNoComment) || /[&*][A-Za-z0-9_-]+/.test(unquotedNoComment)) {
+    return { ok: false, msg: 'permissions.yaml 含有复杂 YAML 语法，未自动改写' };
+  }
+
+  const hadTrailing = /\r?\n$/.test(clean);
+  const lines = clean.split(/\r?\n/);
+  if (hadTrailing && lines.length && lines[lines.length - 1] === '') lines.pop();
+
+  const rulesIdx = lines.findIndex((l) => /^rules:\s*(?:#.*)?$/.test(l));
+  if (rulesIdx === -1) {
+    return { ok: false, msg: 'permissions.yaml 未找到顶层 rules: 段，未自动改写' };
+  }
+
+  let rulesEnd = lines.length;
+  for (let i = rulesIdx + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() === '' || /^\s*#/.test(l)) continue;
+    if (/^\S/.test(l)) { rulesEnd = i; break; }
+  }
+  const blocks = [];
+  let curStart = -1;
+  let itemIndent = '  ';
+  for (let i = rulesIdx + 1; i < rulesEnd; i++) {
+    const m = /^(\s*)-\s+/.exec(lines[i]);
+    if (m && (curStart === -1 || m[1].length <= itemIndent.length)) {
+      if (curStart !== -1) blocks.push({ start: curStart, end: i, indent: itemIndent });
+      curStart = i;
+      itemIndent = m[1];
+    }
+  }
+  if (curStart !== -1) blocks.push({ start: curStart, end: rulesEnd, indent: itemIndent });
+
+  const denied = new Set();
+  let target = null;
+  for (const blk of blocks) {
+    const body = lines.slice(blk.start, blk.end);
+    let cap = '', effect = '';
+    for (const l of body) {
+      const cm = /^\s*(?:-\s+)?capability:\s*(.+?)\s*(?:#.*)?$/.exec(l);
+      if (cm) cap = unquoteYaml(cm[1]);
+      const em = /^\s*(?:-\s+)?effect:\s*(.+?)\s*(?:#.*)?$/.exec(l);
+      if (em) effect = unquoteYaml(em[1]);
+    }
+    if (cap !== 'shell') continue;
+    const matchIdxRel = body.findIndex((l) => /^\s*(?:-\s+)?match:\s*(?:#.*)?$/.test(l));
+    if (matchIdxRel === -1) {
+      if (body.some((l) => /^\s*(?:-\s+)?match:\s*\[/.test(l))) {
+        return { ok: false, msg: 'permissions.yaml 的 shell match 为行内数组，未自动改写' };
+      }
+      continue;
+    }
+    const matchHeaderLine = body[matchIdxRel];
+    const matchIndentLen = (/^(\s*)/.exec(matchHeaderLine) || ['', ''])[1].length;
+    const items = [];
+    let listIndent = ' '.repeat(matchIndentLen + 2);
+    let lastItemRel = matchIdxRel;
+    for (let j = matchIdxRel + 1; j < body.length; j++) {
+      const l = body[j];
+      if (l.trim() === '' || /^\s*#/.test(l)) continue;
+      const lm = /^(\s*)-\s+(.+?)\s*$/.exec(l);
+      if (lm && lm[1].length >= matchIndentLen) {
+        if (items.length === 0) listIndent = lm[1];
+        items.push(unquoteYaml(lm[2]));
+        lastItemRel = j;
+      } else {
+        break;
+      }
+    }
+    if (effect === 'deny') {
+      for (const x of items) denied.add(x);
+    } else if (effect === 'allow' && !target) {
+      target = { blk, items, listIndent, insertAt: blk.start + lastItemRel + 1 };
+    }
+  }
+
+  const wanted = shellAllow.filter((x) => !denied.has(x));
+  if (target) {
+    const existing = new Set(target.items);
+    const toAdd = wanted.filter((x) => !existing.has(x));
+    if (!toAdd.length) return { ok: true, content: existingText, changes: [] };
+    lines.splice(target.insertAt, 0, ...toAdd.map((x) => `${target.listIndent}- ${JSON.stringify(x)}`));
+    return {
+      ok: true,
+      content: lines.join(eol) + eol,
+      changes: [`shell allow +${toAdd.length} 项（${toAdd.slice(0, 3).join('、')}${toAdd.length > 3 ? '…' : ''}）`],
+    };
+  }
+
+  if (!wanted.length) return { ok: true, content: existingText, changes: [] };
+  const ind = itemIndent;
+  const newBlock = [
+    `${ind}- capability: shell`,
+    `${ind}  match:`,
+    ...wanted.map((x) => `${ind}    - ${JSON.stringify(x)}`),
+    `${ind}  effect: allow`,
+  ];
+  let insertAt = rulesEnd;
+  while (insertAt > rulesIdx + 1 && lines[insertAt - 1].trim() === '') insertAt--;
+  if (insertAt > rulesIdx + 1) newBlock.unshift('');
+  lines.splice(insertAt, 0, ...newBlock);
+  return {
+    ok: true,
+    content: lines.join(eol) + eol,
+    changes: [`shell allow +${wanted.length} 项（新增规则块）`],
+  };
+}
+
+function applyKiro(policy, { home, env, backupsDir, dryRun }) {
+  const base = env.KIRO_HOME || path.join(home, '.kiro');
+  if (!hasPath(base)) return { id: 'kiro', label: LABELS.kiro, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
+  const file = path.join(base, 'settings', 'permissions.yaml');
+  if (!policy.kiro.shellAllow.length) {
+    return { id: 'kiro', label: LABELS.kiro, ok: true, status: 'unchanged', file, msg: '策略未指定 Kiro 规则，跳过', changes: [] };
+  }
+  const raw = hasPath(file) ? fs.readFileSync(file, 'utf8') : '';
+  const m = mergeKiroYaml(raw, policy.kiro.shellAllow);
+  if (!m.ok) return { id: 'kiro', label: LABELS.kiro, ok: false, status: 'error', file, msg: m.msg, changes: [] };
+  if (!m.changes.length) {
+    return { id: 'kiro', label: LABELS.kiro, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const { backup } = writeWithBackup(file, m.content, backupsDir, 'kiro', dryRun);
+  return {
+    id: 'kiro',
+    label: LABELS.kiro,
+    ok: true,
+    status: dryRun ? 'would-change' : 'updated',
+    file,
+    backup,
+    msg: (dryRun ? '将改动：' : '已更新：') + m.changes.join('；'),
+    changes: m.changes,
+  };
+}
+
+function applyOpenCode(policy, { home, env, backupsDir, dryRun }) {
+  const xdg = env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const dir = env.OPENCODE_CONFIG_DIR || path.join(xdg, 'opencode');
+  if (!hasPath(dir)) return { id: 'opencode', label: LABELS.opencode, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
+  const desired = policy.opencode.permission || {};
+  if (!Object.keys(desired).length) {
+    return { id: 'opencode', label: LABELS.opencode, ok: true, status: 'unchanged', file: path.join(dir, 'opencode.json'), msg: '策略未指定 OpenCode permission，跳过', changes: [] };
+  }
+  const jsoncFile = path.join(dir, 'opencode.jsonc');
+  const file = path.join(dir, 'opencode.json');
+  if (hasPath(jsoncFile) && !hasPath(file)) {
+    return { id: 'opencode', label: LABELS.opencode, ok: true, status: 'skipped', file: jsoncFile, msg: '使用的是 opencode.jsonc（带注释），未自动改写', changes: [] };
+  }
+  let obj = {};
+  let raw = '';
+  if (hasPath(file)) {
+    try { ({ raw, obj } = readJsonFile(file)); }
+    catch { return { id: 'opencode', label: LABELS.opencode, ok: false, status: 'error', file, msg: 'opencode.json 不是有效 JSON，未改动', changes: [] }; }
+    if (!isObj(obj)) return { id: 'opencode', label: LABELS.opencode, ok: false, status: 'error', file, msg: 'opencode.json 格式不对，未改动', changes: [] };
+  }
+
+  const next = JSON.parse(JSON.stringify(obj));
+  const cur = isObj(next.permission) ? { ...next.permission } : {};
+  const changes = [];
+  for (const [k, v] of Object.entries(desired)) {
+    if (isObj(v)) {
+      const sub = isObj(cur[k]) ? { ...cur[k] } : {};
+      let subChanged = 0;
+      for (const [sk, sv] of Object.entries(v)) {
+        if (sub[sk] !== sv) { sub[sk] = sv; subChanged++; }
+      }
+      if (subChanged > 0) {
+        cur[k] = sub;
+        changes.push(`permission.${k} (${subChanged} 项)`);
+      }
+    } else if (cur[k] !== v) {
+      cur[k] = v;
+      changes.push(`permission.${k}=${JSON.stringify(v)}`);
+    }
+  }
+  if (!changes.length) {
+    return { id: 'opencode', label: LABELS.opencode, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  next.permission = cur;
+  const out = JSON.stringify(next, null, 2) + '\n';
+  if (hasPath(file) && raw === out) {
+    return { id: 'opencode', label: LABELS.opencode, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
+  }
+  const { backup } = writeWithBackup(file, out, backupsDir, 'opencode', dryRun);
+  return {
+    id: 'opencode',
+    label: LABELS.opencode,
+    ok: true,
+    status: dryRun ? 'would-change' : 'updated',
+    file,
+    backup,
+    msg: (dryRun ? '将改动：' : '已更新：') + changes.join('；'),
+    changes,
+  };
+}
+
+const APPLIERS = {
+  claude: applyClaude,
+  codex: applyCodex,
+  agy: applyAgy,
+  kiro: applyKiro,
+  opencode: applyOpenCode,
+};
+
+function applyPermissionsPolicy({
+  policy: rawPolicy,
+  home = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+  dryRun = false,
+  targets = null,
+} = {}) {
+  const effective = compileEffectivePolicy(rawPolicy);
+  const hash = policyHash(rawPolicy);
+  const wanted = Array.isArray(targets) && targets.length
+    ? TARGETS.filter((t) => targets.includes(t))
+    : TARGETS;
+  const backupsDir = path.join(home, '.ametyping', 'config-backups', 'permissions');
+  const ctx = { home, env, platform, backupsDir, dryRun: dryRun === true };
+  const results = wanted.map((id) => {
+    try { return APPLIERS[id](effective, ctx); }
+    catch (e) { return { id, label: LABELS[id], ok: false, status: 'error', file: '', msg: e.message, changes: [] }; }
+  });
+  const errors = results.filter((r) => !r.ok);
+  const changed = results.filter((r) => r.status === 'updated' || r.status === 'would-change');
+  const skipped = results.filter((r) => r.status === 'skipped');
+  const unchanged = results.filter((r) => r.status === 'unchanged');
+  const ok = errors.length === 0;
+  let msg;
+  if (dryRun) {
+    msg = errors.length
+      ? `预览有 ${errors.length} 项报错；将改动 ${changed.length} 项`
+      : changed.length
+        ? `预览：将改动 ${changed.length} 项（${changed.map((r) => r.label).join('、')}）`
+        : `预览：已全部一致（无变化 ${unchanged.length}，跳过 ${skipped.length}）`;
+  } else {
+    msg = errors.length
+      ? `有 ${errors.length} 项失败（${errors.map((r) => r.label).join('、')}）；更新 ${changed.length} 项`
+      : changed.length
+        ? `已更新 ${changed.length} 项（${changed.map((r) => r.label).join('、')}），无变化 ${unchanged.length}，跳过 ${skipped.length}`
+        : `已是最新（无变化 ${unchanged.length}，跳过 ${skipped.length}）`;
+  }
+  return { ok, dryRun: dryRun === true, hash, msg, results };
+}
+
+module.exports = {
+  TARGETS,
+  LABELS,
+  UNIFIED_MODES,
+  AUTO_REVIEW_MODES,
+  AUTO_MODE_ENV_MODES,
+  DEFAULT_POLICY,
+  normalizePolicy,
+  compileEffectivePolicy,
+  extractPortableCodexExtraPolicy,
+  readLocalCodexExtraPolicy,
+  policyHash,
+  applyPermissionsPolicy,
+  mergeCodexToml,
+  mergeCodexTomlSections,
+  mergeKiroYaml,
+};
