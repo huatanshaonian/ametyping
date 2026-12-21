@@ -187,6 +187,7 @@ test('bindPendingSpawn refuses cross-tool/stale sessions and formatWakePrompt st
       machine: 'pc',
       cwd: 'G:/neural_em/datacat',
       tool: 'agy',
+      model: 'gemini-4-neon-medium',
       alias: 'worker-qa-agy',
       prompt: 'qa',
       _origin: 'ui',

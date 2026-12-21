@@ -9,6 +9,9 @@ const {
   uncWorkspaceOf,
   codexCandidateKeys,
   classifyLaunchFailure,
+  MODEL_REQUIRED_TOOLS,
+  toolModelsByPool,
+  toolPoolHint,
   cleanStr,
   normalizeStrArray,
   idGen,
@@ -75,6 +78,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const byHarness = {};
     const byCandidate = {};
     for (const p of data.projects) {
+      if (!p || p.status === 'completed') continue;            // a finished project's Master still says "running"
       for (const n of p.nodes || []) {
         if (!n || n.archived || (n.reviewStatus !== 'running' && n.reviewStatus !== 'waiting')) continue; // waiting still holds a session
         const h = String(n.tool || '').trim();
@@ -227,7 +231,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
     if (cleanTool === 'codex' && uncPath) {
       return {
         ok: false,
-        msg: `该任务涉及局域网共享路径 ${uncPath}，Codex 的 Windows 沙箱会拒绝访问 SMB 共享；请改用其他 Harness（如 claude / agy），或传 pool 由系统自动避开 Codex。`,
+        msg: `该任务涉及局域网共享路径 ${uncPath}，Codex 的 Windows 沙箱会拒绝访问 SMB 共享；请只传 pool，由系统在组里自动避开 Codex（要指定其他 Agent 时用 tool + pool）。`,
       };
     }
     // Record the calling Master's own directory the first time it dispatches a job. This must (a) happen
@@ -245,11 +249,29 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const hasExplicitTool = Boolean(cleanTool && TOOLS.includes(cleanTool));
     const cleanPool = cleanStr(pool, 60);
     const cleanModel = cleanStr(model, 120);
-    // OpenCode started with no model opens on whatever model its TUI used last (~/.local/state/opencode/model.json,
-    // shared by every window), not its configured default, and a harness-level quota check cannot see which: take
-    // the model from the pool instead, among its opencode candidates only
-    const ocNeedsModel = hasExplicitTool && cleanTool === 'opencode' && !cleanModel;
-    const effectivePool = cleanPool || ((!hasExplicitTool || ocNeedsModel) ? ((roleDef && roleDef.defaultPool) || 'fast-coder') : '');
+    // OpenCode / agy started with no model open on whatever model they used last, not a configured default, and no
+    // quota check can see which: an explicit one needs a model, or a pool to pick its model from. The Master chooses
+    // the tier (tasks differ), the system does not guess it.
+    if (hasExplicitTool && MODEL_REQUIRED_TOOLS.includes(cleanTool) && !cleanModel && !cleanPool) {
+      return {
+        ok: false,
+        exhausted: false,
+        needsPoolOrModel: true,
+        msg: `tool=${cleanTool} 没有指定模型：${cleanTool} 不带模型启动时会沿用它上次用的模型。请再调用一次，补上 pool（在该组里只挑 ${cleanTool} 的模型）或直接写 model。各组里 ${cleanTool} 的候选：\n${toolPoolHint(modelRouter.getPools(), cleanTool)}`,
+      };
+    }
+    // tool + pool: that harness's candidates of the pool only (quota, cooldown and fallback apply among them)
+    const toolInPool = hasExplicitTool && Boolean(cleanPool) && !cleanModel;
+    if (toolInPool && !(toolModelsByPool(modelRouter.getPools(), cleanTool)[cleanPool] || []).length) {
+      return {
+        ok: false,
+        exhausted: false,
+        needsPoolOrModel: true,
+        msg: `模型池「${cleanPool}」里没有 ${cleanTool} 的候选。各组里 ${cleanTool} 的候选：\n${toolPoolHint(modelRouter.getPools(), cleanTool)}\n请换一个组，或直接写 model，或只传 pool 不传 tool。`,
+      };
+    }
+    // tool + model: exactly that (a pool passed too is only recorded); otherwise the pool picks
+    const effectivePool = hasExplicitTool && cleanModel ? '' : (cleanPool || (!hasExplicitTool ? ((roleDef && roleDef.defaultPool) || 'fast-coder') : ''));
 
     const workerNodeId = idGen('node');
 
@@ -372,7 +394,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       let launched = false;
       let aborted = false;
 
-      const allowedOverride = ocNeedsModel ? ['opencode']
+      const allowedOverride = toolInPool ? [cleanTool]
         : Array.isArray(rawParams && rawParams._allowedHarnesses) && rawParams._allowedHarnesses.length
           ? rawParams._allowedHarnesses.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
           : null;
@@ -439,6 +461,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
           nr.node.pool = effectivePool;
           nr.node.updatedAt = Date.now();
         }
+        nr.node.route = { by: 'pool', pool: effectivePool, ...(toolInPool ? { toolOnly: cleanTool } : {}),
+          picked: `${cand.harness}|${cand.model || ''}`, ranked: pick.ranked || [], skipped: (pick.skipped || []).slice(0, 12), at: Date.now() };
 
         const list = pendingSpawns.get(spKey) || [];
         if (!list.some((x) => x.nodeId === nr.node.id)) {
@@ -534,8 +558,9 @@ function createSwarmSpawn(ctx, { postBoard }) {
       alias: cleanAlias || defaultAlias,
       role: cleanRole,
       tool: explicitTool,
-      // An explicit tool still records the role's default pool, so a later quota hit can hand off within it.
-      pool: (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
+      // An explicit tool still records a pool (the one passed, else the role's default), so a later quota hit can
+      // hand off within it; node.route says the model was the Master's choice, not the pool's
+      pool: cleanPool || (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
       model: cleanModel,
       cwd,
       goal,
@@ -551,6 +576,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
     });
     if (!nr.ok) return nr;
+    nr.node.route = { by: 'explicit', at: Date.now() };
 
     const list = pendingSpawns.get(spKey) || [];
     list.push({ projectId: proj.id, nodeId: nr.node.id, t0: Date.now() });

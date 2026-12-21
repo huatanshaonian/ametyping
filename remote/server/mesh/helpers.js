@@ -507,6 +507,41 @@ function classifyLaunchFailure(msg) {
   return 'abort';
 }
 
+// Harnesses that, started with no model, open on whatever model they used last (OpenCode: its TUI's model.json;
+// agy: its last session's model) rather than a configured default: an explicit spawn of one needs a model or a pool.
+const MODEL_REQUIRED_TOOLS = ['opencode', 'agy'];
+
+// pool name -> the models a harness has in it ({} when none)
+function toolModelsByPool(pools, tool) {
+  const out = {};
+  const h = String(tool || '').toLowerCase();
+  for (const [name, list] of Object.entries(pools || {})) {
+    const models = (Array.isArray(list) ? list : []).filter((c) => c && String(c.harness || '').toLowerCase() === h).map((c) => c.model || '(默认)');
+    if (models.length) out[name] = models;
+  }
+  return out;
+}
+function toolPoolHint(pools, tool) {
+  const by = toolModelsByPool(pools, tool);
+  const lines = Object.entries(by).map(([name, models]) => `  ${name}：${models.join('、')}`);
+  return lines.length ? lines.join('\n') : `  （没有哪个模型池含 ${tool} 的候选）`;
+}
+
+// How a handoff picks its successor's harness and model:
+//   tool + model -> exactly that (direct);  tool alone -> that harness directly, except agy / opencode, which would
+//   open on their last model: they take a model from the predecessor's pool among their own candidates (same tier);
+//   tool + pool -> that harness's candidates of the pool only;  no tool -> the pool.
+function handoffRoutePlan({ tool = '', model = '', pool = '', pools = {}, fallbackPool = 'fast-coder' } = {}) {
+  const needsPool = Boolean(tool && !model && MODEL_REQUIRED_TOOLS.includes(tool));
+  const direct = Boolean(tool && (model || (!pool && !needsPool)));
+  const toolInPool = Boolean(tool && !direct);
+  const effectivePool = direct ? '' : (pool || fallbackPool);
+  if (toolInPool && !(toolModelsByPool(pools, tool)[effectivePool] || []).length) {
+    return { error: `模型池「${effectivePool}」里没有 ${tool} 的候选，交接没有进行。各组里 ${tool} 的候选：\n${toolPoolHint(pools, tool)}\n请指定 pool 或 model 再交接。` };
+  }
+  return { direct, toolInPool, pool: effectivePool };
+}
+
 // The router exclude keys ("harness|model") of every Codex candidate in a pool.
 function codexCandidateKeys(pools, poolName) {
   const list = (pools && Array.isArray(pools[poolName])) ? pools[poolName] : [];
@@ -514,6 +549,10 @@ function codexCandidateKeys(pools, poolName) {
 }
 
 module.exports = {
+  handoffRoutePlan,
+  MODEL_REQUIRED_TOOLS,
+  toolModelsByPool,
+  toolPoolHint,
   MACHINE_PATH_RE,
   uncWorkspaceOf,
   codexCandidateKeys,

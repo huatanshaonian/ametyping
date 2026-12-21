@@ -81,6 +81,7 @@ describe('Task 1: Dynamic agy cwd backfill & store.info cwd binding', () => {
         machine: 'pc-win',
         cwd: workDir1,
         tool: 'agy',
+        model: 'gemini-4-neon-medium',
         alias: 'worker-agy-1',
         goal: '测试首轮 cwd=null 次轮补绑',
       });
@@ -165,6 +166,7 @@ describe('Task 1: Dynamic agy cwd backfill & store.info cwd binding', () => {
         machine: 'pc-win',
         cwd: workDir2,
         tool: 'agy',
+        model: 'gemini-4-neon-medium',
         alias: 'worker-agy-2',
         goal: '测试 store.info.cwd 兜底绑定',
       });
