@@ -9,7 +9,7 @@ const MAX_POSTS = 40;          // per project, the newest in the window
 const POST_CHARS = 260;
 const MAX_EVENTS = 30;
 // project events worth a line in the report (routine nudges are left out)
-const EVENT_KINDS = /^(HANDOFF|SPAWN_TIMEOUT|QUOTA_EXHAUSTED|POOL_EXHAUSTED|W5_RESTARTED|W5_EXIT|W5_TOOL_MISMATCH|W6_OFFLINE|W4_LOOP|PROJECT_PAUSED|PROJECT_RESUMED|L3_AUTO_CONTINUE|L3_AUTO_STOP)$/;
+const EVENT_KINDS = /^(HANDOFF|SPAWN_TIMEOUT|SPAWN_STALL|QUOTA_EXHAUSTED|POOL_EXHAUSTED|W5_RESTARTED|W5_EXIT|W5_TOOL_MISMATCH|W6_OFFLINE|W4_LOOP|PROJECT_PAUSED|PROJECT_RESUMED|L3_AUTO_CONTINUE|L3_AUTO_STOP)$/;
 
 const oneLine = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const bareSid = (sid) => String(sid || '').replace(/^(?:agy|codex|opencode|kiro):/i, '').toLowerCase();

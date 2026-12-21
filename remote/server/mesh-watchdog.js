@@ -103,6 +103,7 @@ function createWatchdog({
   hasPendingJobs = () => false, // (proj, node) -> a background compute job of this node is still queued/running
   onSpawnTimeout = null,
   onResumeNode = null, // (proj, node) -> { ok } reopen a closed session's terminal (mesh: resumeNodeTerminal)
+  onIdleReply = null, // (proj, node) -> { ok } a worker stopped unreported: hand its last reply to the Master (W1)
 }) {
   const { getConfig, updateConfig } = loadMeshConfig(dataDir);
   const nodeTrack = new Map(); // key: "projectId|nodeId" -> tracking object
@@ -314,6 +315,7 @@ function createWatchdog({
           // Leaving idle
           if (track.stateCategory === 'idle') {
             track.idleNudged = false;
+            track.replyForwarded = false;
             track.activeAlerts.delete('W1_IDLE');
             if (node.watchdogAlert && (node.watchdogAlert.code === 'W1_NUDGE' || node.watchdogAlert.code === 'W1_IDLE')) {
               node.watchdogAlert = null;
@@ -608,23 +610,30 @@ function createWatchdog({
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
             track.idleNudged = true;
-            node.watchdogAlert = { code: 'W1_NUDGE', label: '已提醒汇报', at: curTime };
-            recordEvent(proj, {
-              source: 'watchdog',
-              kind: 'W1_NUDGE',
-              machine: node.machine,
-              nodeId: node.id,
-              summary: '已提醒节点提交阶段汇报',
-              payload: { idleDurationMin: Math.round(idleDuration / 60e3) },
-            });
-            sendToAgent(node.machine, {
-              t: 'send',
-              id: node.sessionId,
-              text: '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。',
-            });
-            save();
+            const nudge = () => {
+              node.watchdogAlert = { code: 'W1_NUDGE', label: '已提醒汇报', at: curTime };
+              recordEvent(proj, { source: 'watchdog', kind: 'W1_NUDGE', machine: node.machine, nodeId: node.id,
+                summary: '已提醒节点提交阶段汇报', payload: { idleDurationMin: Math.round(idleDuration / 60e3) } });
+              sendToAgent(node.machine, {
+                t: 'send',
+                id: node.sessionId,
+                text: '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。',
+              });
+              save();
+            };
+            // Its last reply goes to the Master instead (mesh/last-reply.js); the nudge only when there is none.
+            if (typeof onIdleReply !== 'function') nudge();
+            else {
+              Promise.resolve(onIdleReply(proj, node)).catch(() => null).then((r) => {
+                if (!(r && r.ok)) return nudge();
+                track.replyForwarded = true;
+                recordEvent(proj, { source: 'watchdog', kind: 'W1_FORWARD', machine: node.machine, nodeId: node.id,
+                  summary: `节点停下未汇报，已把最后回复转交 Master${r.seq ? '（#' + r.seq + '）' : ''}`, payload: { seq: r.seq || 0 } });
+                save();
+              });
+            }
           }
-          if (idleDuration >= (cfg.idleNudgeMin + cfg.idleAlertMin) * 60e3 && !track.activeAlerts.has('W1_IDLE')) {
+          if (idleDuration >= (cfg.idleNudgeMin + cfg.idleAlertMin) * 60e3 && !track.replyForwarded && !track.activeAlerts.has('W1_IDLE')) {
             track.activeAlerts.add('W1_IDLE');
             node.watchdogAlert = { code: 'W1_IDLE', label: '干完未汇报', at: curTime };
             recordEvent(proj, {

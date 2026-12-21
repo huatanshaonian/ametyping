@@ -440,6 +440,7 @@ function handleServerMessage(socket, raw, isBinary) {
         id: d.id,
         closed: !!r.closed,
         count: +r.count || 0,
+        gone: !!r.closed || (r.ok !== false && r.gone !== false),   // closed, or looked and found nothing of it left
         detail: String(r.detail || '').slice(0, 200),
       }))
       .catch((e) => sendJSON({

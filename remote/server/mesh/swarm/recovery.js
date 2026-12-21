@@ -12,6 +12,7 @@ const {
   pausedBy,
   uncWorkspaceOf,
   codexCandidateKeys,
+  launchStageNote,
   classifyLaunchFailure,
   handoffRoutePlan,
 } = require('../helpers');
@@ -61,7 +62,7 @@ function formatBoardLine(e) {
   return `  - #${e.seq} [${e.agent}]: ${String(e.text || '').replace(/\s+/g, ' ').slice(0, 200)}`;
 }
 
-function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses }) {
+function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, closeNodeWindow }) {
   const {
     data,
     dataDir,
@@ -91,24 +92,9 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     if (!target || target.role === 'master') {
       return { closed: false, msg: '（安全保护：禁止关闭主控会话终端）' };
     }
-    let exitClosed = false;
-    let nodeKilled = false;
-    if (target.sessionId && target.machine) {
-      const live = liveSessionOf(target.machine, target.sessionId);
-      if (live && live.online && live.state !== 'history' && live.state !== 'ended') {
-        const exitRes = await sendToAgent(target.machine, { t: 'send', id: target.sessionId, text: '/exit' });
-        exitClosed = Boolean(exitRes && exitRes.ok);
-      }
-    }
-    if (target.machine && typeof closeNodeForMachine === 'function') {
-      const killRes = await closeNodeForMachine(target.machine, target.id, target.role, target.launchPid ? { launchPid: target.launchPid } : {});
-      nodeKilled = Boolean(killRes && killRes.closed);
-    }
-    const closed = exitClosed || nodeKilled;
-    const msg = closed
-      ? (exitClosed && nodeKilled ? '，已发送 /exit 并清理前任终端进程' : (nodeKilled ? '，已关闭前任终端进程' : '，已发送 /exit 优雅退出前任会话'))
-      : '（前任终端未能自动关闭，请手动关闭窗口）';
-    return { closed, msg };
+    const r = await closeNodeWindow(target);
+    const msg = r.closed ? '，已关闭前任终端' : `（前任终端未能自动关闭：${r.detail || '原因不明'}，请手动关闭窗口）`;
+    return { closed: r.closed, msg, detail: r.detail };
   }
 
   function masterContextBlock(proj, target) {
@@ -461,6 +447,9 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
             terminalClosed = cr.closed;
             closeMsg = cr.msg;
             target.terminalCloseFailed = !terminalClosed;
+            if (!terminalClosed && typeof notify === 'function') {   // a window left on the desktop: tell the user
+              notify({ title: '前任终端未能自动关闭', body: `${proj.name} / ${target.alias || target.id}：${cr.detail || '原因不明'}，请手动关闭窗口`, tag: `close-fail-${target.id}`, url: `/#proj=${proj.id}` });
+            }
           } else {
             target.terminalCloseFailed = false;
           }
@@ -474,7 +463,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           const postRes = await postBoard({
             projectId: proj.id,
             ...(auto ? { agent: '模型路由', kind: 'watchdog' } : { fromNodeId: callerNode ? callerNode.id : (masterNode ? masterNode.id : undefined) }),
-            text: `[${isMaster ? '主控交接' : '标准化交接'}] 节点 ${target.alias || target.id} (${target.tool || 'claude'}${target.model ? ':' + target.model : ''}) → 继任 ${newNode.alias || newNode.id} (${fbTool}${fbModel ? ':' + fbModel : ''})${effectivePool ? `（模型池 ${effectivePool}）` : ''}｜原因：${cleanStr(reason || note, 120) || '接力续做'}${taskSummary}${refSummary}${briefSummary}`,
+            text: `[${isMaster ? '主控交接' : '标准化交接'}] 节点 ${target.alias || target.id} (${target.tool || 'claude'}${target.model ? ':' + target.model : ''}) → 继任 ${newNode.alias || newNode.id} (${fbTool}${fbModel ? ':' + fbModel : ''})${effectivePool ? `（模型池 ${effectivePool}）` : ''}｜原因：${cleanStr(reason || note, 120) || '接力续做'}${taskSummary}${refSummary}${briefSummary}${target.terminalCloseFailed ? closeMsg : ''}`,
             skipWake: true,
           });
           recordEvent(proj, {
@@ -560,16 +549,29 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       }
     }
     const label = `${node.tool || 'claude'}${node.model ? ':' + node.model : ''}`;
-    const reason = `拉起超时（${Math.round(ageMs / 1000)} 秒内未回绑会话）`;
+    const st = launchStageNote(node);
+    const reason = `拉起超时（${Math.round(ageMs / 1000)} 秒内未回绑会话；${st.text}）`;
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== node.id);
     const masterMention = `${mentionTokenOf(masterNode)} `;
+    // The contract reached a live window: a slow start, not a dead one. Tell the Master once and give it another
+    // round before handing the work on (12-21: such a window was replaced while it still held the task).
+    if (st.stage === 'sent' && !node.spawnStallWarned) {
+      node.spawnStallWarned = Date.now();
+      node.launchAt = Date.now();
+      recordEvent(proj, { source: 'watchdog', kind: 'SPAWN_STALL', machine: node.machine, nodeId: node.id, summary: `节点 ${node.alias || node.id} (${label}) ${reason}`, payload: { ageMs } });
+      await postBoard({ projectId: proj.id, agent: '看门狗', kind: 'watchdog',
+        text: `${masterMention}[拉起未开工] 节点 ${node.alias || node.id} (${label}) ${reason}。窗口还在，可能是网络慢或 CLI 卡住；再等一轮仍不开工就按模型池换人。要现在就换，调用 mesh_review(action="handoff", nodeId="${node.id}", pool="...")。` });
+      if (typeof notify === 'function') notify({ title: '看门狗 · 节点拉起未开工', body: `${proj.name} / ${node.alias || node.id} (${label})：${st.text}`, tag: `spawn-stall-${node.id}`, url: `/#proj=${proj.id}` });
+      save();
+      return { ok: true, stalled: true };
+    }
     recordEvent(proj, {
       source: 'watchdog',
       kind: 'SPAWN_TIMEOUT',
       machine: node.machine,
       nodeId: node.id,
       summary: `节点 ${node.alias || node.id} (${label}) ${reason}`,
-      payload: { ageMs, pool: node.pool || '', retryOf: node.spawnRetryOf || '' },
+      payload: { ageMs, pool: node.pool || '', retryOf: node.spawnRetryOf || '', stage: st.stage },
     });
 
     if (node.pool && !node.spawnRetryOf) {

@@ -96,7 +96,7 @@ test('Windows launch keeps direct exe/args without meshEnv and wraps in PowerShe
     assert.equal(calls[4][0], 'powershell.exe');
     const psArgs5 = calls[4][1];
     const cmd5 = Buffer.from(psArgs5[psArgs5.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
-    assert.match(cmd5, /^\$env:AME_PROJECT_ID = 'p9'; \$env:AME_NODE_ID = 'n9'; & /);
+    assert.match(cmd5, /^Remove-Item Env:NO_COLOR [^\n]*; \$env:AME_PROJECT_ID = 'p9'; \$env:AME_NODE_ID = 'n9'; & /);   // colours kept (mesh-launch.js)
     assert.ok(cmd5.includes(`'${opencodeExe}' '--prompt' 'fix bug'`));
 
     // 6) Claude with local API profile + meshEnv: $env:* prepended before profile windowCommand
@@ -113,7 +113,7 @@ test('Windows launch keeps direct exe/args without meshEnv and wraps in PowerShe
     const psArgs6 = calls[5][1];
     assert.ok(psArgs6.includes('Bypass'));
     const cmd6 = Buffer.from(psArgs6[psArgs6.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
-    assert.match(cmd6, /^\$env:AME_PROJECT_ID = 'p_api'; \$env:AME_NODE_ID = 'n_api'; \$windosePreviousApi=/);
+    assert.match(cmd6, /^Remove-Item Env:NO_COLOR [^\n]*; \$env:AME_PROJECT_ID = 'p_api'; \$env:AME_NODE_ID = 'n_api'; \$windosePreviousApi=/);
     assert.match(cmd6, /Start-CC\.ps1/);
   } finally {
     process.env.PATH = oldPath;

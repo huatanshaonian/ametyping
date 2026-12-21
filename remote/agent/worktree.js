@@ -441,6 +441,7 @@ async function closeNodeTerminalWin32(nodeId) {
     ok: true,
     closed: closedCount > 0,
     count: closedCount,
+    ...(closedCount > 0 ? {} : { gone: false }),
     pids: targetPids,
     detail: closedCount > 0 ? `已按 AME_NODE_ID 终止 ${closedCount} 个节点进程` : '未能终止目标节点进程',
   };
@@ -553,6 +554,7 @@ async function closeNodeTerminalUnix(nodeId) {
     ok: true,
     closed: closedCount > 0,
     count: closedCount,
+    ...(closedCount > 0 ? {} : { gone: false }),
     pids: targetPids,
     detail: closedCount > 0 ? `已按 AME_NODE_ID 终止 ${closedCount} 个节点进程` : '未能终止目标节点进程',
   };
@@ -583,7 +585,7 @@ async function closeByLaunchPidWin32(launchPid, { exec = execFileAsync, alive = 
   const deadline = Date.now() + 1000;
   while (Date.now() < deadline && alive(launchPid)) await sleepMs(50);
   const closed = !alive(launchPid);
-  return { ok: true, closed, count: closed ? 1 : 0, detail: closed ? `已按启动窗口 PID ${launchPid} 关闭终端` : `未能关闭启动窗口 PID ${launchPid}` };
+  return { ok: true, closed, count: closed ? 1 : 0, ...(closed ? {} : { gone: false }), detail: closed ? `已按启动窗口 PID ${launchPid} 关闭终端` : `未能关闭启动窗口 PID ${launchPid}` };
 }
 
 async function closeNodeTerminal({ nodeId, role = '', launchPid = 0 } = {}) {
@@ -599,7 +601,7 @@ async function closeNodeTerminal({ nodeId, role = '', launchPid = 0 } = {}) {
     // recorded at launch, so a window that never bound a session can still be closed.
     if (!r.closed && Number.isInteger(launchPid) && launchPid > 0) {
       const byPid = await closeByLaunchPidWin32(launchPid);
-      return byPid.closed ? byPid : { ...r, detail: `${r.detail}；${byPid.detail}` };
+      return byPid.closed ? byPid : { ...r, ...(byPid.gone === false || byPid.ok === false ? { gone: false } : {}), detail: `${r.detail}；${byPid.detail}` };
     }
     return r;
   }

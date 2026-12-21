@@ -11,7 +11,7 @@ const {
   formatAuditWarnings,
 } = require('../helpers');
 
-function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode }) {
+function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow }) {
   const {
     data,
     notify,
@@ -71,6 +71,14 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     }
 
     if (act === 'archive') {
+      // A worker's window closes with its archive unless closeTerminal:false keeps it (to look at it). Explicit
+      // closeTerminal:true on a node still running is refused (forceClose overrides); by default it is archived and
+      // the window left open, saying so.
+      let keptBusy = false;
+      if (closeTerminal === undefined && target.role !== 'master' && archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose)) {
+        closeTerminal = false;
+        keptBusy = true;
+      } else if (closeTerminal === undefined) closeTerminal = target.role !== 'master';
       if (closeTerminal === true) {
         const blocked = archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose);
         if (blocked) return blocked;
@@ -87,36 +95,22 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
           closeMsg = '（安全保护：禁止关闭主控会话终端）';
           target.terminalCloseFailed = false;
         } else {
-          let exitClosed = false;
-          let nodeKilled = false;
-          if (target.sessionId && target.machine) {
-            const live = liveSessionOf(target.machine, target.sessionId);
-            if (live && live.online && live.state !== 'history' && live.state !== 'ended') {
-              const exitRes = await sendToAgent(target.machine, { t: 'send', id: target.sessionId, text: '/exit' });
-              exitClosed = Boolean(exitRes && exitRes.ok);
-            }
-          }
-          if (target.machine && typeof closeNodeForMachine === 'function') {
-            const killRes = await closeNodeForMachine(target.machine, target.id, target.role, target.launchPid ? { launchPid: target.launchPid } : {});
-            nodeKilled = Boolean(killRes && killRes.closed);
-          }
-          terminalClosed = exitClosed || nodeKilled;
+          const cr = await closeNodeWindow(target);
+          terminalClosed = cr.closed;
           target.terminalCloseFailed = !terminalClosed;
-          if (terminalClosed) {
-            closeMsg = exitClosed && nodeKilled
-              ? '，已发送 /exit 并清理节点终端进程'
-              : (nodeKilled ? '，已按节点标识关闭终端进程' : '，已发送 /exit 优雅退出会话');
-          } else {
-            closeMsg = manualHint;
+          closeMsg = terminalClosed ? '，已关闭节点终端' : `（终端未能自动关闭：${cr.detail || '原因不明'}，请手动关闭窗口）`;
+          if (!terminalClosed && typeof notify === 'function') {
+            notify({ title: '归档节点的终端未能自动关闭', body: `${proj.name} / ${target.alias || target.id}：${cr.detail || '原因不明'}，请手动关闭窗口`, tag: `close-fail-${target.id}`, url: `/#proj=${proj.id}` });
           }
         }
       } else {
         target.terminalCloseFailed = false;
+        if (keptBusy) closeMsg = '（节点仍在运行，窗口保留未关；确认要关时传 closeTerminal:true, forceClose:true）';
       }
       if (closeTerminal === true && target.role !== 'master' && !terminalClosed) {
         target.lastAct = cleanNote
-          ? `已归档退役：${cleanNote.slice(0, 120)}${manualHint}`
-          : `已归档退役（保留拓扑痕迹）${manualHint}`;
+          ? `已归档退役：${cleanNote.slice(0, 120)}${closeMsg || manualHint}`
+          : `已归档退役（保留拓扑痕迹）${closeMsg || manualHint}`;
       } else {
         target.lastAct = cleanNote
           ? `已归档退役：${cleanNote.slice(0, 120)}${terminalClosed ? '（已退出会话）' : ''}`

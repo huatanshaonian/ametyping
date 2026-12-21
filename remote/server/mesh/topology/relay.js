@@ -35,6 +35,7 @@ function createTopologyRelay(ctx) {
         ok: !!(r && r.ok),
         closed: Boolean(r && r.closed),
         count: +(r && r.count) || 0,
+        ...(r && typeof r.gone === 'boolean' ? { gone: r.gone } : {}),
         detail: cleanStr((r && (r.detail || r.msg)) || '', 200),
       }));
     }
@@ -49,8 +50,8 @@ function createTopologyRelay(ctx) {
     const id = 'mesh-close-' + crypto.randomBytes(8).toString('hex');
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
-        if (pendingActions.delete(id)) resolve({ ok: false, closed: false, count: 0, detail: '机器响应超时' });
-      }, 12000);
+        if (pendingActions.delete(id)) resolve({ ok: false, closed: false, count: 0, detail: '机器 30 秒内没有回应关闭结果' });
+      }, 30000);   // listing processes alone may take 10 s on a busy Windows machine, then the window-PID fallback
       if (timer.unref) timer.unref();
       pendingActions.set(id, { machine: machineName, resolve, timer });
       try {
@@ -100,6 +101,7 @@ function createTopologyRelay(ctx) {
         ok: true,
         closed: !!d.closed,
         count: +d.count || 0,
+        ...(typeof d.gone === 'boolean' ? { gone: d.gone } : {}),
         detail: cleanStr(d.detail, 200),
       });
       return true;

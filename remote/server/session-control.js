@@ -75,7 +75,7 @@ function createSessionControl({
         if (closeNodePending.delete(id)) {
           resolve({ ok: false, closed: false, count: 0, detail: '机器关闭节点终端超时' });
         }
-      }, 12000);
+      }, 30000);   // listing processes alone may take 10 s on a busy Windows machine, then the window-PID fallback
       if (timer.unref) timer.unref();
       closeNodePending.set(id, { machine: m.name, resolve, timer });
       try {
@@ -98,6 +98,7 @@ function createSessionControl({
       ok: true,
       closed: !!d.closed,
       count: +d.count || 0,
+      ...(typeof d.gone === 'boolean' ? { gone: d.gone } : {}),   // agents before 12-21 do not say
       detail: str(d.detail, 200),
     });
     return true;
