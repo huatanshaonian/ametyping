@@ -50,6 +50,36 @@ A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん
 | **Antigravity (`agy`)** | `node install-agy-hooks.js` | 支持（含 `THINKING` 推理链、`brain/` 产物与子代理） | 支持（含 `ask_question` 多选卡） | 终端注入 / `agy --conversation <id> -p` | [Antigravity 支持说明](docs/agy-support.md) |
 | **Kiro CLI (`kiro-cli`)** | `node install-kiro-hooks.js` | 支持（跳过 `subagent` 噪音） | 终端内审批（看板按键辅助） | 终端注入 / `kiro-cli chat --resume-id <id>` | [Kiro 支持说明](docs/kiro-support.md) |
 
+### 桌宠音乐与网易云音乐接入（留声机 · 专辑挂画 · 语音点歌）
+
+桌宠内置哥特留声机面板（支持本地原声唱片与 **网易云音乐** 双音源，默认打开即进入「☁ 网易云」），并配有自动同步专辑封面的墙面挂画（16:9 位于留声机上方、1:1 保留于人物左后方，单击直接播放/暂停，可在留声机顶栏 `画框:开/关` 切换）。
+
+#### 1. 双通道原理（Windows 桌面端优先）
+| 能力分类 | 底层通道 | 说明 |
+| --- | --- | --- |
+| 日推 / 雷达与个人歌单 / 单曲·歌单·专辑搜索 / 歌词与翻译 / 红心与加歌单 | `@music163/ncm-cli`（开放平台 API） | 结果持久化缓存于 `%APPDATA%\AmeTyping\ncm-cache.json`（日推每日首开自动更新、歌单永久缓存并支持 `↻` 手动刷新、红心/加歌单自动回刷） |
+| 指定播单曲·歌单·专辑 / 下一首插队 / 连播日推 / 音量 / 循环模式 / 快进快退与点词跳转 / 下载 | `orpheus://<base64-JSON>` 协议 | 直接驱动本机 Windows 网易云客户端（`cloudmusic.exe`），规避 `ncm-cli v0.1.7` Windows 守护进程 3 秒超时问题 |
+| 实时歌名读取 / 暂停·继续·上一首·下一首 | Windows WinRT SMTC | 仅匹配 `cloudmusic\|netease` 会话，后台静默执行不抢焦点 |
+
+#### 2. 首次接入步骤（Windows）
+1. **准备开放平台凭证**：在网易云音乐开放平台创建应用，获取 `AppID`、`AppSecret` 与 RSA `PrivateKey`，将私钥保存为 `%USERPROFILE%\.config\ncm-cli\private_key.pem`（**切勿提交至 Git**）。
+2. **安装本机网易云桌面客户端**（确保已注册 `orpheus://` 协议；非 Windows 环境可改用 `mpv`）。
+3. **安装 CLI 并完成一次绑定与扫码**：
+   ```powershell
+   npm install -g @music163/ncm-cli
+   ncm-cli configure                      # 依次填入 AppID、AppSecret 与 private_key.pem 路径；默认播放器选“稍后配置”即可
+   ncm-cli login                          # 手机网易云音乐 APP 扫码授权
+   ncm-cli login --check --output json    # 返回 {"success":true,...} 即完成接入
+   ```
+4. **防弹窗小技巧（推荐）**：Windows 版网易云客户端收到 `orpheus://` 时会在自身所在桌面触发 `showWindow`。将网易云主窗口移到**另一个 Windows 虚拟桌面**常驻，即可实现全程零弹窗、零抢焦点的后台无感点歌与播控。
+
+#### 3. 其他电脑复用接入
+在新电脑安装网易云桌面端并运行 `npm install -g @music163/ncm-cli` 后，将本机 `%USERPROFILE%\.config\ncm-cli\` 下的 `private_key.pem`、`credentials.enc.json`、`tokens.enc.json`、`config.json` 拷贝到目标电脑同路径即可免重配（若令牌过期，重新执行一次 `ncm-cli login` 扫码即可）。
+
+#### 4. 留声机与语音控制速查
+- **留声机面板**：支持日推（含一键 `▶ 连播日推`）、推荐歌单、我的歌单、`单曲 | 歌单 | 专辑` 三模搜索、每曲 `下一首插队 / 空心↔实心红心 / 加入歌单 / 下载`、循环模式与松手生效音量条、以及「歌词」页签（桌面端不向 SMTC 上报精确秒数，歌词通过本地切歌计时器自动滚动，**点击任意一行歌词**即可 `seek` 跳转并瞬间精准对齐，并支持 `-1s / +1s / 0:00` 微调）。
+- **梵梵语音指令**（全局热键 `Ctrl+Shift+Space` 或点击小鬼火）：支持「放几首 Oasis 的歌」（歌手多首连播）、「放点英伦摇滚 / 爵士」（曲风歌单点播）、「放我的每日推荐」、「播红心歌单」、「收藏这首歌」、「网易云暂停/继续/上一首/下一首」、「网易云音量调到 50」、「单曲循环/随机播放」、「快进 15 秒」、「清空播放队列」。
+
 ---
 
 ## 二、Windose 远程桌面全功能模块导览
@@ -171,6 +201,7 @@ node --test remote/test/mesh-module-hygiene.test.js remote/test/mesh-model-route
 node --test remote/test/clippy-omni.test.js remote/test/knowledge.test.js remote/test/sound-events.test.js
 node --test agy-hook.test.js codex-hook.test.js kiro-hook.test.js install-mesh-mcp.test.js
 node --test app/agy-support.test.js app/codex-support.test.js app/kiro-support.test.js app/opencode.test.js opencode-plugin/protocol.test.mjs
+node --test app/ncm-bridge.test.js app/ncm-panel-api.test.js app/pet-pack.test.js remote/test/pet-pack-sync.test.js
 
 # 3. 隔离环境端到端与无头 Chrome 界面测试
 node remote/test/e2e-knowledge.js
