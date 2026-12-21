@@ -94,7 +94,10 @@ function buildReadonlyCommand(harnessId, bin, model, prompt) {
   if (h === 'codex') {
     // --ephemeral: no session file, so these background checks do not show up as conversations in the daily report
     const args = ['exec', '--ephemeral', '--sandbox', 'read-only', '--color', 'never'];
-    if (m) args.push('-m', m);
+    // a pool model may carry its reasoning effort as a suffix (gpt-6.3-astra-high): Codex takes it as a setting
+    const e = /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(m || '');
+    if (e) args.push('-m', e[1], '-c', `model_reasoning_effort="${e[2].toLowerCase()}"`);
+    else if (m) args.push('-m', m);
     args.push('-');
     return { bin, args, stdin: prompt };
   }

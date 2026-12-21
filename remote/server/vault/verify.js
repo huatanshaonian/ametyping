@@ -6,9 +6,10 @@
 const crypto = require('crypto');
 
 const VERIFY_POOL = 'fast-coder';
+// only when the model router is not there; normally the fast-coder pool decides (AI 与额度 › 模型路由)
 const DEFAULT_FALLBACK_CANDIDATES = [
   { harness: 'claude', model: 'sonnet' },
-  { harness: 'codex', model: 'gpt-6.1-terra' },
+  { harness: 'codex', model: 'gpt-6.2-sol' },
 ];
 const RPC_TIMEOUT_MS = 150e3;
 // 只用能强制只读的 harness（claude: plan + 只读工具白名单；codex: --sandbox read-only；agy: plan 审批模式）。

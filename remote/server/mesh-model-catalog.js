@@ -59,6 +59,14 @@ function seriesOf(raw) {
   return id.toLowerCase().replace(EFFORT, '');
 }
 
+// x (an id offered, parsed q) as a candidate for p: the same line and effort; or, when the catalog lists the model
+// without efforts (Codex: gpt-6.3-astra) and p names one (gpt-6.3-astra-high), that model at p's effort
+function asCandidate(x, q, p) {
+  if (!q || !p) return null;
+  if (q.sig === p.sig) return x;
+  return p.effort && !q.effort && q.series === p.series ? `${x}-${p.effort}` : null;
+}
+
 function cmpNums(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] || 0, y = b[i] || 0;
@@ -82,7 +90,8 @@ function planUpgrades(pools, catalogs, { seen = new Set(), baselined = {}, loose
       if (!p) continue;
       let best = null;
       for (const x of parsed[h]) {
-        if (x.p.sig === p.sig && cmpNums(x.p.nums, p.nums) > 0 && (!best || cmpNums(x.p.nums, best.p.nums) > 0)) best = x;
+        const id = asCandidate(x.model, x.p, p);
+        if (id && cmpNums(x.p.nums, p.nums) > 0 && (!best || cmpNums(x.p.nums, best.p.nums) > 0)) best = { model: id, p: x.p };
       }
       if (!best) continue;
       const dup = list.some((o) => o && String(o.harness || '').toLowerCase() === h && String(o.model || '').toLowerCase() === best.model.toLowerCase());
@@ -119,10 +128,15 @@ function planUpgrades(pools, catalogs, { seen = new Set(), baselined = {}, loose
 // newer, takes its place) or 'gone' (nothing of its line is offered).
 function followLive(id, live) {
   const want = String(id || '').trim(), set = [...(live || [])].map(String);
-  const exact = set.find((x) => x.toLowerCase() === want.toLowerCase());
   const p = parseModel(want);
+  let exact = set.find((x) => x.toLowerCase() === want.toLowerCase());
   let best = null;
-  if (p) for (const x of set) { const q = parseModel(x); if (q && q.sig === p.sig && (!best || cmpNums(q.nums, best.q.nums) > 0)) best = { x, q }; }
+  if (p) for (const x of set) {
+    const q = parseModel(x), id = asCandidate(x, q, p);
+    if (!id) continue;
+    if (!exact && id.toLowerCase() === want.toLowerCase()) exact = id;
+    if (!best || cmpNums(q.nums, best.q.nums) > 0) best = { x: id, q };
+  }
   if (exact) return best && cmpNums(best.q.nums, p.nums) > 0 ? { status: 'upgrade', to: best.x } : { status: 'ok', to: exact };
   return best ? { status: 'replace', to: best.x } : { status: 'gone', to: null };
 }

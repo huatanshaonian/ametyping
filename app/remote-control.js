@@ -314,7 +314,10 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     const api = (codex || agy || kiro) ? null : claudeApi.localApi(apiArg);
     if (!codex && !agy && !kiro && apiArg && !api) return { ok: false, msg: '这台电脑的本地启动入口不可用，请检查 cc-environments 配置' };
     const first = String(prompt || '').trim();
-    const modelArgs = (!resume && model) ? ['--model', model] : [];
+    // a Codex pool model may carry its reasoning effort as a suffix (gpt-6.3-astra-high): the model is passed without
+    // it and the effort as model_reasoning_effort (Codex has no separate model id per effort)
+    const codexEffort = !resume && model && (tool === 'codex') ? /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(String(model)) : null;
+    const modelArgs = (!resume && model) ? (codexEffort ? ['--model', codexEffort[1], '-c', `model_reasoning_effort="${codexEffort[2].toLowerCase()}"`] : ['--model', model]) : [];
     // (Codex/agy/kiro first message is typed into it once it is up, not passed along: it may be started through
     // cmd.exe, where a sentence with quotes or an & in it does not survive as an argument)
     const viaCmdShim = Boolean(codex && cx && /cmd\.exe$/i.test(cx.exe));
