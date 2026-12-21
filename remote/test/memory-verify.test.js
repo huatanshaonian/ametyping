@@ -35,6 +35,8 @@ test('buildReadonlyCommand enforces read-only flags for each harness', () => {
   const c2 = buildReadonlyCommand('codex', '/usr/bin/codex', 'gpt-6.1-terra', 'check this');
   assert.deepEqual(c2.args.slice(0, 4), ['exec', '--ephemeral', '--sandbox', 'read-only']);
   assert.equal(c2.stdin, 'check this');
+  const c2e = buildReadonlyCommand('codex', '/usr/bin/codex', 'gpt-6.3-astra-high', 'check this');
+  assert.deepEqual(c2e.args.slice(-5), ['-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="high"', '-']);
 
   const c3 = buildReadonlyCommand('agy', '/usr/bin/agy', 'claude-sonnet-5-5-medium', 'check this');
   assert.ok(c3.args.includes('--approval-mode'));
