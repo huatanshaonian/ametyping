@@ -26,6 +26,8 @@
     petBarSfx: true,
     petVoice: true,
     petMuted: false,
+    petAutoVoiceVol: 0.65,
+    petAutoVoiceFreq: 'normal',
     alwaysOnTop: true,
     personaMode: 'auto',
     packId: 'femme-soule',
@@ -134,13 +136,20 @@
   // Play audio event and, when syncVoice is requested, sync the bubble to the exact official
   // Chinese translation of the voice line being spoken.
   const FAST_COOLDOWN = { click: 100, coin: 220, bell: 300 };
-  function applyAudio(ev, { syncVoice = false, now = Date.now(), cooldownMs, voicePolicy = 'interrupt' } = {}) {
+  const AUTO_VOICE_EVENTS = new Set(['murmur', 'selfDrink', 'musicChill']);
+  function applyAudio(ev, { syncVoice = false, now = Date.now(), cooldownMs, voicePolicy = 'interrupt', volumeScale } = {}) {
     if (!ev) return null;
     const tier = window.PetStateMachine.drunkTierOf(sm.state.drunk);
     const yamiMode = sm.isYamiActive(now, fakeHour);
     const cd = typeof cooldownMs === 'number' ? cooldownMs : (FAST_COOLDOWN[ev] ?? 900);
-    const res = audio.playEvent(ev, { cooldownMs: cd, drunkTier: tier, yamiMode, voicePolicy });
-    if (res && res.kind === 'voice') {
+    const autoScale = typeof cfg.petAutoVoiceVol === 'number' && Number.isFinite(cfg.petAutoVoiceVol)
+      ? Math.max(0, Math.min(1, cfg.petAutoVoiceVol))
+      : 0.65;
+    const vs = typeof volumeScale === 'number'
+      ? volumeScale
+      : (AUTO_VOICE_EVENTS.has(ev) ? autoScale : 1);
+    const res = audio.playEvent(ev, { cooldownMs: cd, drunkTier: tier, yamiMode, voicePolicy, volumeScale: vs });
+    if (res && res.kind === 'voice' && res.played) {
       if (bgm) bgm.duck(Math.max(1600, res.durationMs || 2400));
       if (res.durationMs > 0 && sm.extendOverrideForAudio) {
         if (ev === 'cheers') sm.extendOverrideForAudio('cheers', res.durationMs, now);
@@ -389,6 +398,7 @@
         stageReveal = null;
       }
       if (typeof cfg.drunk === 'number') sm.setDrunk(cfg.drunk, false);
+      if (cfg.petAutoVoiceFreq && sm.setAutoVoiceFreq) sm.setAutoVoiceFreq(cfg.petAutoVoiceFreq, Date.now());
       if (cfg.personaMode) {
         const pr = sm.setPersonaMode(cfg.personaMode, Date.now(), { announce: false });
         if (props) props.setActiveKey(pr.activeKey);

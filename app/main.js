@@ -56,7 +56,7 @@ const settings = {
   scale: 1.0, petScaleV2: true, x: null, y: null, clickThrough: false, alwaysOnTop: true, debug: false,
   panelMode: 'popup', remoteControl: false,
   dashboardUrl: 'https://win98.huatan.org',
-  petSound: true, petBarSfx: true, petVoice: true, petMuted: false, personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
+  petSound: true, petBarSfx: true, petVoice: true, petMuted: false, petAutoVoiceVol: 0.65, petAutoVoiceFreq: 'normal', personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
   bgmVolume: 0.35, bgmLoopMode: 'list', bgmTrackId: '', bgmSourceId: '', soundtrackDir: packLoader.DEFAULT_SOUNDTRACK_DIR,
   albumFrame: true,
   quotaBubble: true, shade: '',
@@ -104,6 +104,12 @@ const cfg = () => ({
   petBarSfx: settings.petBarSfx !== false,
   petVoice: settings.petVoice !== false,
   petMuted: !!settings.petMuted,
+  petAutoVoiceVol: typeof settings.petAutoVoiceVol === 'number' && Number.isFinite(settings.petAutoVoiceVol)
+    ? Math.max(0, Math.min(1, settings.petAutoVoiceVol))
+    : 0.65,
+  petAutoVoiceFreq: ['off', 'low', 'normal', 'high'].includes(settings.petAutoVoiceFreq)
+    ? settings.petAutoVoiceFreq
+    : 'normal',
   alwaysOnTop: settings.alwaysOnTop !== false,
   personaMode: ['normal', 'auto', 'yami'].includes(settings.personaMode) ? settings.personaMode : 'auto',
   packId: settings.packId || 'femme-soule',
@@ -731,6 +737,49 @@ function buildMenuTemplate() {
         {
           label: '角色语音（Voice）', type: 'checkbox', checked: settings.petVoice !== false,
           click: (m) => { settings.petVoice = m.checked; save(); if (win) win.webContents.send('config', cfg()); },
+        },
+        {
+          label: `自言自语音量（${Math.round((typeof settings.petAutoVoiceVol === 'number' ? settings.petAutoVoiceVol : 0.65) * 100)}%）`,
+          submenu: [
+            [1.0, '100%（与主语音同大）'],
+            [0.85, '85%（清晰）'],
+            [0.65, '65%（适中 · 默认）'],
+            [0.40, '40%（轻声）'],
+            [0.20, '20%（极轻）'],
+            [0.0, '0%（仅气泡字幕，不出声）'],
+          ].map(([v, label]) => ({
+            label,
+            type: 'radio',
+            checked: Math.abs((typeof settings.petAutoVoiceVol === 'number' ? settings.petAutoVoiceVol : 0.65) - v) < 0.03,
+            click: () => {
+              settings.petAutoVoiceVol = v;
+              save();
+              buildMenu();
+              if (win && !win.isDestroyed()) {
+                win.webContents.send('config', cfg());
+                if (v > 0) win.webContents.send('pet-action', { type: 'sound-test', event: 'murmur' });
+              }
+            },
+          })),
+        },
+        {
+          label: `自言自语频率（${({ off: '关闭', low: '低', normal: '中', high: '高' })[settings.petAutoVoiceFreq || 'normal'] || '中'}）`,
+          submenu: [
+            ['off', '关闭（不主动自言自语）'],
+            ['low', '低（安静陪伴 · 约 3–5 分钟）'],
+            ['normal', '中（默认 · 约 1–2 分钟）'],
+            ['high', '高（话痨模式 · 约 30–50 秒）'],
+          ].map(([v, label]) => ({
+            label,
+            type: 'radio',
+            checked: (settings.petAutoVoiceFreq || 'normal') === v,
+            click: () => {
+              settings.petAutoVoiceFreq = v;
+              save();
+              buildMenu();
+              if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+            },
+          })),
         },
         { type: 'separator' },
         {

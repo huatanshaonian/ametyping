@@ -907,3 +907,57 @@ test('live femme-soule manifest removes standby_c_04 from idleC and balances B/C
   assert.ok(inTierB('proposal') >= 3, 'proposal needs B-tier voices');
   assert.ok(inTierB('chat') >= 20, 'chat needs rich B-tier voices');
 });
+
+test('autoVoiceFreq profiles and volumeScale control autonomous chatter cadence and volume', () => {
+  const vm = require('node:vm');
+  const t0 = 1_700_000_000_000;
+
+  // 1. State machine frequency profiles: off suppresses self_murmur & selfDrink/musicChill voice; low vs high intervals differ
+  const smOff = createStateMachine({ manifest: sampleManifest(), now: t0, autoVoiceFreq: 'off', random: () => 0.1 });
+  smOff.onClaude('idle', t0);
+  smOff.state.override = null;
+  const t1 = smOff.state.nextAutoActionAt + 10;
+  smOff.tick(t1, 14);
+  assert.equal(smOff.resolveVisual(t1, 14).animId, 'cheers_a_still');
+  const r2 = smOff.tick(t1 + 950, 14);
+  assert.equal(r2.audioEvent, '', 'off profile must suppress autonomous selfDrink voice');
+
+  const smFreq = createStateMachine({ manifest: sampleManifest(), now: t0, random: () => 0.5 });
+  smFreq.setAutoVoiceFreq('low', t0);
+  const lowDelta = smFreq.state.nextAutoActionAt - t0;
+  assert.ok(lowDelta >= 160_000 && lowDelta <= 280_000, `expected low interval 160-280s, got ${lowDelta}`);
+  smFreq.setAutoVoiceFreq('high', t0);
+  const highDelta = smFreq.state.nextAutoActionAt - t0;
+  assert.ok(highDelta >= 25_000 && highDelta <= 55_000, `expected high interval 25-55s, got ${highDelta}`);
+
+  // 2. Audio engine volumeScale scales volume and supports 0% text-only silent mode
+  const audios = [];
+  class FakeAudio {
+    constructor(src) { this.src = src; this.volume = 1; audios.push(this); }
+    addEventListener() {}
+    play() { return Promise.resolve(); }
+    pause() {}
+  }
+  const sandbox = { window: {}, Audio: FakeAudio };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'pet', 'audio-engine.js'), 'utf8'), sandbox);
+  const eng = sandbox.PetAudioEngine.createAudioEngine();
+  eng.configure({
+    packId: 'femme-soule',
+    manifest: {
+      audio: { m1: { file: 'audio/m1.ogg', kind: 'voice', category: 'chat', durationMs: 2000, zh: '梵梵梵梵。' } },
+      audioBindings: { murmur: ['m1'] },
+    },
+    voice: true,
+    vol: 0.8,
+  });
+
+  const silent = eng.playEvent('murmur', { cooldownMs: 0, volumeScale: 0 });
+  assert.ok(silent && silent.silentTextOnly === true && silent.played === false && silent.zh === '梵梵梵梵。');
+  assert.equal(audios.length, 0, '0% volumeScale must not spawn an Audio element');
+
+  const soft = eng.playEvent('murmur', { cooldownMs: 0, volumeScale: 0.4 });
+  assert.ok(soft && soft.played === true);
+  assert.equal(audios.length, 1);
+  assert.ok(Math.abs(audios[0].volume - 0.32) < 1e-6, `expected 0.8 * 0.4 = 0.32, got ${audios[0].volume}`);
+});

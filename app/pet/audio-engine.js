@@ -216,9 +216,11 @@
       return barSfxEnabled;
     }
 
-    function playBufferInstant(buf, entry, offsetSec) {
+    function playBufferInstant(buf, entry, offsetSec, volumeScale = 1) {
       const ctx = ensureAudioCtx();
       if (!ctx || !buf) return false;
+      const vs = Math.max(0, Math.min(1, Number.isFinite(volumeScale) ? volumeScale : 1));
+      if (vs <= 0.001) return false;
       try {
         if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
           ctx.resume().catch(() => {});
@@ -226,10 +228,10 @@
         const src = ctx.createBufferSource();
         src.buffer = buf;
         const gain = ctx.createGain();
-        gain.gain.value = entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85);
+        gain.gain.value = (entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85)) * vs;
         src.connect(gain);
         gain.connect(ctx.destination);
-        const handle = { src, gain, kind: entry.kind };
+        const handle = { src, gain, kind: entry.kind, volumeScale: vs };
         activeNodes.add(handle);
         src.onended = () => {
           activeNodes.delete(handle);
@@ -243,7 +245,7 @@
       }
     }
 
-    function playById(audioId, eventName = '', { voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70 } = {}) {
+    function playById(audioId, eventName = '', { voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70, volumeScale = 1 } = {}) {
       if (muted || !manifest || !manifest.audio || !packId) return null;
       const entry = manifest.audio[audioId];
       if (!entry || !entry.file) return null;
@@ -252,25 +254,32 @@
         return null;
       }
 
+      const vs = Math.max(0, Math.min(1, Number.isFinite(volumeScale) ? volumeScale : 1));
       const trimMs = (typeof entry.trimStartMs === 'number' && entry.trimStartMs > 0) ? entry.trimStartMs : 0;
       const offsetSec = trimMs / 1000;
       const result = {
-        played: true,
+        played: vs > 0.001,
+        silentTextOnly: vs <= 0.001,
         audioId,
         kind: entry.kind,
         category: entry.category || '',
         phase: typeof entry.phase === 'number' ? entry.phase : null,
         durationMs: Math.max(0, (entry.durationMs || 0) - trimMs),
         trimStartMs: trimMs,
+        volumeScale: vs,
         ja: entry.ja || '',
         zh: entry.zh || '',
         en: entry.en || '',
       };
 
+      if (vs <= 0.001) {
+        return entry.kind === 'voice' ? result : null;
+      }
+
       // Fast path: pre-decoded Web Audio buffer (<10ms instant acoustic response)
       if (entry.kind === 'se') {
         const cached = seBuffers.get(audioId);
-        if (cached && playBufferInstant(cached, entry, offsetSec)) {
+        if (cached && playBufferInstant(cached, entry, offsetSec, vs)) {
           return result;
         }
         decodeIntoCache(audioId, preloadGen);
@@ -288,7 +297,7 @@
           if (entry.kind === 'voice' && myVoiceGen !== voiceGen) return;
           if (muted) return;
           const el = new Audio(`pet-pack://${packId}/${entry.file}`);
-          el.volume = entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85);
+          el.volume = (entry.kind === 'voice' ? volume : Math.min(1, volume * 0.85)) * vs;
           active.add(el);
           if (entry.kind === 'voice') activeVoices.add(el);
           const cleanup = () => {
@@ -383,7 +392,7 @@
       'puke', 'pukeFall', 'pukeYami', 'victory', 'keySwitch', 'trick',
     ]);
 
-    function playEvent(eventName, { cooldownMs = 900, preferVoice = true, drunkTier = '', yamiMode = false, voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70 } = {}) {
+    function playEvent(eventName, { cooldownMs = 900, preferVoice = true, drunkTier = '', yamiMode = false, voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70, volumeScale = 1 } = {}) {
       if (muted || !eventName || !manifest || !manifest.audioBindings) return null;
       if (!seEnabled && !barSfxEnabled && !voiceEnabled) return null;
       const now = Date.now();
@@ -426,8 +435,8 @@
       const bagKey = `${resolvedEvent}|${drunkTier || ''}|${yamiMode ? 'y' : 'n'}|${preferVoice ? 'v' : 's'}`;
       const chosen = pickFromBag(bagKey, pool);
       lastPlayed.set(eventName, now);
-      if (layeredSeId) playById(layeredSeId, eventName, { voicePolicy: 'interrupt', fadeMs: 0, breathMs: 0 });
-      return playById(chosen, eventName, { voicePolicy, fadeMs, breathMs });
+      if (layeredSeId) playById(layeredSeId, eventName, { voicePolicy: 'interrupt', fadeMs: 0, breathMs: 0, volumeScale });
+      return playById(chosen, eventName, { voicePolicy, fadeMs, breathMs, volumeScale });
     }
 
     /**

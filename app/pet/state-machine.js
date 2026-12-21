@@ -41,6 +41,14 @@
   const GAME_WARMUP_MS = 40 * 60 * 1000;         // first 40 min gaming de-stresses; >40 min adds fatigue
   const GAME_COOLDOWN_MS = 10 * 60 * 1000;       // 10 min away/relax resets continuous gaming streak
 
+  // Autonomous self-talk cadence profiles (off / low / normal / high)
+  const AUTO_VOICE_PROFILES = {
+    off:    { minMs: 85_000,  spanMs: 90_000,  murmurW: 0,  musicVoiceProb: 0,    selfDrinkVoice: false },
+    low:    { minMs: 160_000, spanMs: 120_000, murmurW: 16, musicVoiceProb: 0.25, selfDrinkVoice: true },
+    normal: { minMs: 55_000,  spanMs: 70_000,  murmurW: 22, musicVoiceProb: 0.45, selfDrinkVoice: true },
+    high:   { minMs: 25_000,  spanMs: 30_000,  murmurW: 36, musicVoiceProb: 0.70, selfDrinkVoice: true },
+  };
+
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const drunkTierOf = (drunk) => (drunk >= 80 ? 'C' : drunk >= 40 ? 'B' : 'A');
 
@@ -79,6 +87,7 @@
       activityCategory: 'work',
       mediaPlaying: false,
       lastActivityAt: initNow,
+      autoVoiceFreq: AUTO_VOICE_PROFILES[opts.autoVoiceFreq] ? opts.autoVoiceFreq : 'normal',
       nextAutoActionAt: initNow + 55_000 + Math.floor(rand() * 55_000),
       shot: null,
     };
@@ -206,8 +215,24 @@
       return { personaMode: state.personaMode, activeKey: state.activeKey };
     }
 
-    function scheduleNextAutoAction(now, minMs = 50_000, spanMs = 70_000) {
-      state.nextAutoActionAt = now + minMs + Math.floor(rand() * spanMs);
+    function autoVoiceProfile() {
+      return AUTO_VOICE_PROFILES[state.autoVoiceFreq] || AUTO_VOICE_PROFILES.normal;
+    }
+
+    function scheduleNextAutoAction(now, minMs, spanMs) {
+      const p = autoVoiceProfile();
+      const lo = typeof minMs === 'number' ? minMs : p.minMs;
+      const sp = typeof spanMs === 'number' ? spanMs : p.spanMs;
+      state.nextAutoActionAt = now + lo + Math.floor(rand() * sp);
+    }
+
+    function setAutoVoiceFreq(freq, now = Date.now()) {
+      const next = AUTO_VOICE_PROFILES[freq] ? freq : 'normal';
+      if (state.autoVoiceFreq !== next) {
+        state.autoVoiceFreq = next;
+        scheduleNextAutoAction(now);
+      }
+      return state.autoVoiceFreq;
     }
     function clearSoftAutoOverride() {
       if (state.override && (state.override.kind === 'day-nap' || state.override.kind === 'music-chill')) state.override = null;
@@ -611,6 +636,7 @@
 
     function runAutonomousAction(now, h) {
       scheduleNextAutoAction(now);
+      const prof = autoVoiceProfile();
       const tier = drunkTierOf(state.drunk);
       const idleDur = Math.max(0, now - (state.lastActiveAt || now));
       const items = [];
@@ -622,7 +648,7 @@
         ? 14
         : ((state.activityCategory === 'relax' || state.activityCategory === 'game' || state.mediaPlaying) ? 32 : 26);
       items.push({ id: 'self_drink', w: drinkW });
-      items.push({ id: 'self_murmur', w: 22 });
+      if (prof.murmurW > 0) items.push({ id: 'self_murmur', w: prof.murmurW });
       items.push({ id: 'self_shuffle', w: 20 });
       items.push({ id: 'self_coin', w: 14 });
 
@@ -642,7 +668,8 @@
       if (chosen === 'music_chill') {
         const animId = pickOne('musicChill', 0) || 'standby_a_closed';
         setOverride(animId, now, { durationMs: 12_000 + Math.floor(rand() * 6_000), loop: true, kind: 'music-chill' });
-        return { audioEvent: rand() < 0.45 ? 'musicChill' : '', syncVoice: true, autonomousAction: '' };
+        const speak = prof.musicVoiceProb > 0 && rand() < prof.musicVoiceProb;
+        return { audioEvent: speak ? 'musicChill' : '', syncVoice: speak, autonomousAction: '' };
       }
       if (chosen === 'self_murmur') {
         const yami = isYamiActive(now, h);
@@ -663,11 +690,12 @@
           ? 'drink_b_01'
           : (hasAnim('drink_a_01') ? 'drink_a_01' : (selfList[1] || pickDrinkAnim(tier, false)));
         if (state.drunk < 75) setDrunk(Math.min(75, state.drunk + 3));
+        const drinkEv = prof.selfDrinkVoice ? 'selfDrink' : '';
         const q = drinkId && drinkId !== cheersId
-          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: 'selfDrink', syncVoice: true }]
+          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: drinkEv, syncVoice: Boolean(drinkEv) }]
           : [];
-        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : 'selfDrink', queue: q });
-        return { audioEvent: q.length ? '' : 'selfDrink', syncVoice: true, autonomousAction: '' };
+        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : drinkEv, queue: q });
+        return { audioEvent: q.length ? '' : drinkEv, syncVoice: Boolean(drinkEv), autonomousAction: '' };
       }
       if (chosen === 'self_shuffle') {
         const shuffleId = hasAnim('shuffle_b') ? 'shuffle_b' : (pickOne('thinking', 0) || 'shuffle_b');
@@ -872,11 +900,11 @@
       setManifest, setDrunk, drinkNameOf, keyInfoOf,
       startWelcome, onClaude, onPanel, setDragging,
       feedDrink, triggerCoinToss, reactCoinLanded, selectKey,
-      setPersonaMode, isYamiActive, onSystemActivity, setMediaPlaying,
+      setPersonaMode, isYamiActive, onSystemActivity, setMediaPlaying, setAutoVoiceFreq,
       onClick, collectSoul, pickShot, showBubble, syncVoiceLine, extendOverrideForAudio,
       tick, resolveVisual,
     };
   }
 
-  return { createStateMachine, DRINK_CATALOG, SHOT_DRUNK_GAIN, KEY_TO_PERSONA, PERSONA_TO_KEY, drunkTierOf };
+  return { createStateMachine, DRINK_CATALOG, SHOT_DRUNK_GAIN, KEY_TO_PERSONA, PERSONA_TO_KEY, AUTO_VOICE_PROFILES, drunkTierOf };
 });
