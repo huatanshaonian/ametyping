@@ -28,6 +28,7 @@ function sampleManifest() {
       standby_a_closed: { file: 'anims/standby_a_closed.webm', durationMs: 2000, loop: true },
       standby_b_01: { file: 'anims/standby_b_01.webm', durationMs: 1000, loop: true },
       standby_c_01: { file: 'anims/standby_c_01.webm', durationMs: 250, loop: true },
+      standby_c_03: { file: 'anims/standby_c_03.webm', durationMs: 250, loop: true },
       standby_c_07: { file: 'anims/standby_c_07.webm', durationMs: 1000, loop: true },
       doze_nod: { file: 'anims/doze_nod.webm', durationMs: 2000, loop: true },
       doze_table: { file: 'anims/doze_table.webm', durationMs: 2000, loop: true },
@@ -42,6 +43,8 @@ function sampleManifest() {
       drink_a_key: { file: 'anims/drink_a_key.webm', durationMs: 2400, loop: false },
       puke_03: { file: 'anims/puke_03.webm', durationMs: 1000, loop: false },
       puke_04: { file: 'anims/puke_04.webm', durationMs: 4959, loop: false },
+      puke_05: { file: 'anims/puke_05.webm', durationMs: 1000, loop: false },
+      puke_06: { file: 'anims/puke_06.webm', durationMs: 5500, loop: false },
       victory_b: { file: 'anims/victory_b.webm', durationMs: 500, loop: true },
       result_a_02: { file: 'anims/result_a_02.webm', durationMs: 542, loop: false },
       player_coin_toss: { file: 'anims/player_coin_toss.webm', durationMs: 1250, loop: false },
@@ -51,7 +54,7 @@ function sampleManifest() {
       idleA: ['standby_a_blink', 'standby_a_01'],
       idleYami: ['standby_a_12', 'standby_a_10'],
       idleB: ['standby_b_01'],
-      idleC: ['standby_c_01', 'standby_c_07'],
+      idleC: ['standby_c_03', 'standby_c_01', 'standby_c_07'],
       thinking: ['shuffle_b', 'standby_b_01', 'standby_a_09'],
       waiting: ['proposal_a'],
       approved: ['proposal_accepted_a'],
@@ -64,7 +67,10 @@ function sampleManifest() {
       drinkWeakA: ['drink_a_01'],
       drinkStrongA: ['drink_a_02'],
       drinkKey: ['drink_a_key'],
-      puke: ['puke_03', 'puke_04'],
+      puke: ['puke_03', 'puke_05'],
+      pukeFall: ['puke_04'],
+      pukeYami: ['puke_06'],
+      pukeRecover: ['standby_c_03'],
       drag: ['standby_a_14'],
       sleep: ['doze_nod', 'doze_table'],
       selfDrink: ['cheers_a_still', 'drink_a_01', 'drink_b_01'],
@@ -169,10 +175,12 @@ test('state-machine covers host states, approval feedback, drunk tiers, puke res
   assert.equal(vPuke.animId, 'puke_03');
   assert.equal(vPuke.spawnSouls, 4);
 
-  // Advance through the puke queue (puke_03 -> puke_04 -> reset drunk to 0)
+  // Advance through the 3-stage puke queue (puke_03 -> puke_05 waterfall -> standby_c_03 recover -> reset drunk to 0)
   sm.tick(t0 + 74_000, 14);
-  assert.equal(sm.resolveVisual(t0 + 74_000).animId, 'puke_04');
-  sm.tick(t0 + 80_000, 14);
+  assert.equal(sm.resolveVisual(t0 + 74_000).animId, 'puke_05');
+  sm.tick(t0 + 77_000, 14);
+  assert.equal(sm.resolveVisual(t0 + 77_000).animId, 'standby_c_03');
+  sm.tick(t0 + 80_500, 14);
   assert.equal(sm.state.drunk, 0);
   assert.ok(drunkHistory.includes(100) && drunkHistory[drunkHistory.length - 1] === 0);
 
@@ -659,14 +667,16 @@ test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_c
     return sm;
   };
 
-  // 1. self_drink (tier A -> drink_a_01, tier B -> drink_b_01, capped at 75 & never pukes)
+  // 1. self_drink (tier A -> drink_a_01, tier B -> drink_b_01, capped at 75 & never pukes, uses 'selfDrink' + syncVoice)
   const smDrinkA = mk(0.1);
   smDrinkA.setDrunk(10, false);
   const tActA = smDrinkA.state.nextAutoActionAt + 10;
   smDrinkA.tick(tActA, 14);
   assert.equal(smDrinkA.resolveVisual(tActA, 14).animId, 'cheers_a_still');
   assert.equal(smDrinkA.state.drunk, 13);
-  assert.equal(smDrinkA.tick(tActA + 950, 14).audioEvent, 'drinkWeak');
+  const rSelfA = smDrinkA.tick(tActA + 950, 14);
+  assert.equal(rSelfA.audioEvent, 'selfDrink');
+  assert.equal(rSelfA.syncVoice, true);
   assert.equal(smDrinkA.resolveVisual(tActA + 950, 14).animId, 'drink_a_01');
 
   const smDrink = mk(0.1);
@@ -676,7 +686,8 @@ test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_c
   assert.equal(smDrink.resolveVisual(tAct, 14).animId, 'cheers_a_still');
   assert.equal(smDrink.state.drunk, 75);
   const tDrink2 = smDrink.tick(tAct + 950, 14);
-  assert.equal(tDrink2.audioEvent, 'drinkWeak');
+  assert.equal(tDrink2.audioEvent, 'selfDrink');
+  assert.equal(tDrink2.syncVoice, true);
   assert.equal(smDrink.resolveVisual(tAct + 950, 14).animId, 'drink_b_01');
   // Already >= 75 stays untouched
   smDrink.setDrunk(82, false);
@@ -684,8 +695,16 @@ test('autonomous bar life: self_drink (cap 75), self_shuffle, self_coin, music_c
   smDrink.tick(smDrink.state.nextAutoActionAt + 10, 14);
   assert.equal(smDrink.state.drunk, 82);
 
+  // 1b. self_murmur -> triggers 'murmur' with syncVoice
+  const smMur = mk(0.45);
+  const tMur = smMur.state.nextAutoActionAt + 10;
+  const rMur = smMur.tick(tMur, 14);
+  assert.equal(rMur.audioEvent, 'murmur');
+  assert.equal(rMur.syncVoice, true);
+  assert.equal(smMur.resolveVisual(tMur, 14).moodTag, 'self-murmur');
+
   // 2. self_shuffle -> shuffle_b ('shuffle' audio) -> standby_a_09
-  const smShuf = mk(0.55);
+  const smShuf = mk(0.70);
   const tShuf = smShuf.state.nextAutoActionAt + 10;
   const rShuf = smShuf.tick(tShuf, 14);
   assert.equal(rShuf.audioEvent, 'shuffle');
@@ -804,4 +823,87 @@ test('audio-engine enforces single-channel voice mutex across native Ogg voices 
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(tts1.paused, true, 'active TTS must fade out and pause when a new voice triggers');
   await speakP;
+});
+
+test('audio-engine shuffle-bag visits every item per cycle and never repeats consecutively across refills', () => {
+  const { createAudioEngine } = require('./pet/audio-engine');
+  let seed = 42;
+  const rng = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+  const engine = createAudioEngine({ random: rng });
+  const pool = ['a', 'b', 'c', 'd', 'e'];
+  const picks = [];
+  for (let i = 0; i < 25; i++) picks.push(engine.pickFromBag('chat|A', pool));
+
+  // Every 5-item cycle must be an exact permutation of pool
+  for (let c = 0; c < 5; c++) {
+    assert.deepEqual([...picks.slice(c * 5, c * 5 + 5)].sort(), pool);
+  }
+  // Zero consecutive duplicates even across cycle boundaries
+  for (let i = 1; i < picks.length; i++) {
+    assert.notEqual(picks[i], picks[i - 1], `consecutive duplicate at index ${i}: ${picks[i]}`);
+  }
+});
+
+test('puke timelines align cues with collapse (puke_04) & Level 4 overkill (puke_06), plus extendOverrideForAudio & keySwitch', () => {
+  const t0 = 1_700_000_000_000;
+
+  // 1. Level 4 Yami mode triggers puke_06 with timed pukeYami cue at 2500ms -> standby_c_03 pukeEnd
+  const smYami = createStateMachine({ manifest: sampleManifest(), now: t0, personaMode: 'yami', random: () => 0.8 });
+  smYami.setDrunk(85, false);
+  const rYami = smYami.feedDrink('bottle_hellspiritus', t0);
+  assert.equal(rYami.puke, true);
+  assert.equal(rYami.audioEvent, 'pukeYamiStart');
+  assert.equal(smYami.resolveVisual(t0, 14).animId, 'puke_06');
+  assert.equal(smYami.tick(t0 + 2000, 14).audioEvent, '');
+  const cueYami = smYami.tick(t0 + 2550, 14);
+  assert.equal(cueYami.audioEvent, 'pukeYami');
+  assert.equal(cueYami.syncVoice, true);
+  assert.equal(smYami.resolveVisual(t0 + 2550, 14).animId, 'puke_06', 'puke_06 must stay continuous when cue fires');
+  const recYami = smYami.tick(t0 + 5600, 14);
+  assert.equal(recYami.audioEvent, 'pukeEnd');
+  assert.equal(smYami.resolveVisual(t0 + 5600, 14).animId, 'standby_c_03');
+  smYami.tick(t0 + 8500, 14);
+  assert.equal(smYami.state.drunk, 0);
+
+  // 2. Normal mode 30% collapse variant triggers puke_04 with timed pukeFall cue at 3150ms
+  const smFall = createStateMachine({ manifest: sampleManifest(), now: t0, personaMode: 'normal', random: () => 0.1 });
+  smFall.setDrunk(85, false);
+  const rFall = smFall.feedDrink('bottle_hellspiritus', t0);
+  assert.equal(rFall.audioEvent, 'pukeStart');
+  assert.equal(smFall.resolveVisual(t0, 14).animId, 'puke_04');
+  assert.equal(smFall.tick(t0 + 2800, 14).audioEvent, '');
+  const cueFall = smFall.tick(t0 + 3200, 14);
+  assert.equal(cueFall.audioEvent, 'pukeFall');
+  assert.equal(smFall.resolveVisual(t0 + 3200, 14).animId, 'puke_04');
+
+  // 3. extendOverrideForAudio prevents cheers_a (1000ms) from cutting off a 2200ms cheers voice
+  const smCh = createStateMachine({ manifest: sampleManifest(), now: t0, personaMode: 'normal', random: () => 0.8 });
+  smCh.feedDrink('bottle_hellmouth', t0);
+  const beforeUntil = smCh.state.override.until;
+  assert.equal(smCh.extendOverrideForAudio('cheers', 2200, t0), true);
+  assert.ok(smCh.state.override.until >= t0 + 2300 && smCh.state.override.until > beforeUntil);
+
+  // 4. selectKey uses keySwitch audioEvent (not click)
+  const rKey = smCh.selectKey('key_goddess', t0 + 5000);
+  assert.equal(rKey.audioEvent, 'keySwitch');
+});
+
+test('live femme-soule manifest removes standby_c_04 from idleC and balances B/C voice pools', () => {
+  const mPath = 'D:/ametyping-pet-packs/femme-soule/manifest.json';
+  if (!fs.existsSync(mPath)) return;
+  const m = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+  assert.ok(!m.bindings.idleC.includes('standby_c_04'), 'Level 4 abstract silhouette must not loop in regular idleC');
+  assert.ok(!m.audioBindings.drinkWeak.includes('custom_selfdrink_01'), 'self-drink line must not leak into drinkWeak');
+  assert.ok(m.audioBindings.selfDrink.includes('custom_selfdrink_01'));
+  assert.ok(m.audioBindings.murmur.includes('voice_bar_talk_challenge_101_000'));
+  assert.ok(!m.audioBindings.puke.includes('se_level4_overkill_puke_se'), 'overkill SFX belongs only in pukeYami');
+  assert.ok(m.audioBindings.pukeYami.includes('se_level4_overkill_puke_se'));
+  // B-tier (10 <= phase <= 30) must have real coverage in drinkWeak, proposal, and chat
+  const inTierB = (ev) => (m.audioBindings[ev] || []).filter((id) => {
+    const e = m.audio[id];
+    return e && e.kind === 'voice' && typeof e.phase === 'number' && e.phase >= 10 && e.phase <= 30;
+  }).length;
+  assert.ok(inTierB('drinkWeak') >= 2, 'drinkWeak needs B-tier voices');
+  assert.ok(inTierB('proposal') >= 3, 'proposal needs B-tier voices');
+  assert.ok(inTierB('chat') >= 20, 'chat needs rich B-tier voices');
 });

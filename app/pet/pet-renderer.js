@@ -140,8 +140,12 @@
     const yamiMode = sm.isYamiActive(now, fakeHour);
     const cd = typeof cooldownMs === 'number' ? cooldownMs : (FAST_COOLDOWN[ev] ?? 900);
     const res = audio.playEvent(ev, { cooldownMs: cd, drunkTier: tier, yamiMode, voicePolicy });
-    if (res && res.kind === 'voice' && bgm) {
-      bgm.duck(Math.max(1600, res.durationMs || 2400));
+    if (res && res.kind === 'voice') {
+      if (bgm) bgm.duck(Math.max(1600, res.durationMs || 2400));
+      if (res.durationMs > 0 && sm.extendOverrideForAudio) {
+        if (ev === 'cheers') sm.extendOverrideForAudio('cheers', res.durationMs, now);
+        else if (ev === 'pukeStart') sm.extendOverrideForAudio('puke', res.durationMs, now);
+      }
     }
     if (res && syncVoice && res.zh) {
       sm.syncVoiceLine(res.zh, now, Math.max(3600, (res.durationMs || 0) + 900));
@@ -232,7 +236,7 @@
           getFocusUntil: () => focusUntil, setFocusUntil: (v) => { focusUntil = v; }, resetBreakNag: (t) => { lastBreakNagAt = t; },
         });
       }
-      applyAudio('click');
+      applyAudio('trick', { syncVoice: false, now, cooldownMs: 500 });
       return true;
     }
     if (ph.startsWith('drink:')) {
@@ -263,13 +267,14 @@
       const r = sm.selectKey(kid, now);
       cfg.personaMode = r.personaMode;
       if (window.pet && window.pet.setPersonaMode) window.pet.setPersonaMode(r.personaMode);
-      applyAudio(r.audioEvent);
+      applyAudio(r.audioEvent, { syncVoice: !!r.syncVoice, now, cooldownMs: 400 });
       return true;
     }
     if (ph === 'bell') {
       if (stageReveal) return true;
       props.ringBell();
       applyAudio('bell');
+      if (Math.random() < 0.4) applyAudio('bellVoice', { syncVoice: true, now, cooldownMs: 4000 });
       const isFull = cfg.barMode === 'full';
       const isWideCanvas = logicalSize().w / logicalSize().h >= 1.35;
       if (isFull) {
@@ -445,7 +450,7 @@
           volume: audio.getVolume ? audio.getVolume() : 0.65,
           personaMode: sm.state.personaMode || 'auto',
           drunk: sm.state.drunk || 0,
-          drunkTier: sm.drunkTier ? sm.drunkTier() : 'A',
+          drunkTier: window.PetStateMachine.drunkTierOf(sm.state.drunk || 0),
           bgmPlaying: Boolean(bgm && bgm.getState && bgm.getState().playing),
           bgmVolume: bgm && bgm.getState ? bgm.getState().volume : 0.35,
         }),

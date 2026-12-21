@@ -1,7 +1,11 @@
-(function (root) {
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(typeof globalThis !== 'undefined' ? globalThis : {});
+  else root.PetAudioEngine = factory(root);
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : {}), function (root) {
   'use strict';
 
-  function createAudioEngine() {
+  function createAudioEngine(opts = {}) {
+    const rand = typeof opts.random === 'function' ? opts.random : Math.random;
     let packId = '';
     let manifest = null;
     let seEnabled = true;      // AI host notification SFX/ME (paired with panel sound; muteable when web dashboard is open)
@@ -11,6 +15,7 @@
     let volume = 0.65;
     let ttsEndpoint = '';
     const lastPlayed = new Map();
+    const shuffleBags = new Map(); // bagKey -> { sig, queue, last }
     const active = new Set();
     const activeVoices = new Set(); // strictly single-channel voice elements (native Ogg voices + TTS)
     const activeNodes = new Set(); // Web Audio { src, gain, kind }
@@ -86,6 +91,7 @@
         preloadGen += 1;
         seBuffers.clear();
         seLoading.clear();
+        shuffleBags.clear();
         preloadBoundSe();
       }
     }
@@ -331,15 +337,51 @@
       return phase <= 10;
     }
 
+    function pickFromBag(bagKey, pool) {
+      if (!Array.isArray(pool) || !pool.length) return '';
+      if (pool.length === 1) return pool[0];
+      const sig = pool.join('\u0001');
+      let bag = shuffleBags.get(bagKey);
+      if (!bag || bag.sig !== sig) {
+        bag = { sig, queue: [], last: bag ? bag.last : '' };
+        shuffleBags.set(bagKey, bag);
+      }
+      if (!bag.queue.length) {
+        const next = pool.slice();
+        for (let i = next.length - 1; i > 0; i--) {
+          const j = Math.floor(rand() * (i + 1));
+          [next[i], next[j]] = [next[j], next[i]];
+        }
+        if (bag.last && next.length > 1 && next[0] === bag.last) {
+          const swapIdx = 1 + Math.floor(rand() * (next.length - 1));
+          [next[0], next[swapIdx]] = [next[swapIdx], next[0]];
+        }
+        bag.queue = next;
+      }
+      const chosen = bag.queue.shift();
+      bag.last = chosen;
+      return chosen;
+    }
+
     const EVENT_FALLBACK = {
+      selfDrink: 'drinkWeak',
       drinkWeak: 'drink',
       drinkStrong: 'drink',
       drinkWater: 'drink',
       pukeStart: 'puke',
+      pukeFall: 'puke',
+      pukeYamiStart: 'pukeStart',
+      pukeYami: 'puke',
       pukeEnd: 'puke',
       musicChill: 'chat',
+      murmur: 'chat',
+      keySwitch: 'accept',
+      bellVoice: 'trick',
     };
-    const LAYERED_SFX_EVENTS = new Set(['cheers', 'drinkWeak', 'drinkStrong', 'drinkWater', 'puke', 'victory']);
+    const LAYERED_SFX_EVENTS = new Set([
+      'cheers', 'selfDrink', 'drinkWeak', 'drinkStrong', 'drinkWater',
+      'puke', 'pukeFall', 'pukeYami', 'victory', 'keySwitch', 'trick',
+    ]);
 
     function playEvent(eventName, { cooldownMs = 900, preferVoice = true, drunkTier = '', yamiMode = false, voicePolicy = 'interrupt', fadeMs = 120, breathMs = 70 } = {}) {
       if (muted || !eventName || !manifest || !manifest.audioBindings) return null;
@@ -377,11 +419,12 @@
           }
           if (LAYERED_SFX_EVENTS.has(eventName)) {
             const nonVoices = eligible.filter((id) => manifest.audio[id].kind !== 'voice');
-            if (nonVoices.length) layeredSeId = nonVoices[Math.floor(Math.random() * nonVoices.length)];
+            if (nonVoices.length) layeredSeId = pickFromBag(`${resolvedEvent}|se`, nonVoices);
           }
         }
       }
-      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      const bagKey = `${resolvedEvent}|${drunkTier || ''}|${yamiMode ? 'y' : 'n'}|${preferVoice ? 'v' : 's'}`;
+      const chosen = pickFromBag(bagKey, pool);
       lastPlayed.set(eventName, now);
       if (layeredSeId) playById(layeredSeId, eventName, { voicePolicy: 'interrupt', fadeMs: 0, breathMs: 0 });
       return playById(chosen, eventName, { voicePolicy, fadeMs, breathMs });
@@ -635,6 +678,7 @@
       setVolume,
       playEvent,
       playById,
+      pickFromBag,
       pickReferenceVoice,
       splitSpokenSegments,
       speak,
@@ -644,5 +688,5 @@
     };
   }
 
-  root.PetAudioEngine = { createAudioEngine };
-})(window);
+  return { createAudioEngine };
+});

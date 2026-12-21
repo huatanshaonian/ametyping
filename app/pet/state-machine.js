@@ -117,9 +117,34 @@
       setBubble(clean, now, ms);
     }
 
-    function setOverride(animId, now, { durationMs, loop = false, kind = 'temp', audioEvent = '', queue = [] } = {}) {
+    function setOverride(animId, now, { durationMs, loop = false, kind = 'temp', audioEvent = '', queue = [], cues = [] } = {}) {
       const dur = durationMs || animDuration(animId, 1600);
-      state.override = { animId, loop, until: now + dur, kind, audioEvent, queue };
+      state.override = {
+        animId,
+        loop,
+        startedAt: now,
+        until: now + dur,
+        kind,
+        audioEvent,
+        queue,
+        cues: Array.isArray(cues) ? cues.map((c) => ({ ...c, fired: false })) : [],
+      };
+    }
+
+    function extendOverrideForAudio(kind, audioDurationMs, now = Date.now()) {
+      const ov = state.override;
+      if (!ov || ov.kind !== kind || !(audioDurationMs > 0)) return false;
+      const base = ov.startedAt || now;
+      if (kind === 'cheers') {
+        const cap = Math.min(2800, audioDurationMs + 120);
+        const target = base + cap;
+        if (target > ov.until) { ov.until = target; return true; }
+      } else if (kind === 'puke' && ov.animId === 'puke_03') {
+        const cap = Math.min(1800, audioDurationMs + 80);
+        const target = base + cap;
+        if (target > ov.until) { ov.until = target; return true; }
+      }
+      return false;
     }
 
     function setManifest(m) { manifest = m || null; }
@@ -277,21 +302,73 @@
     }
 
     function triggerPukeSequence(now, bubbleLine) {
-      const pukeSeq = pickList('puke');
-      const first = pukeSeq[0] || 'puke_03';
-      // Original game puke flow: puke_03 (pre-gag: pukeStart) -> puke_04 (main vomit: puke) -> puke_05 (after-breath: pukeEnd)
-      const rest = pukeSeq.slice(1).map((id, idx) => ({
-        animId: id,
-        durationMs: animDuration(id, idx === 0 ? 4959 : 1800),
+      // Only use Level 4 abstract overkill vomit (puke_06) when explicitly in Level 4 (yami / 女神碎片) persona;
+      // in normal/auto mode drunk===100 always crosses drunk>=80, so it must NOT hijack standard puke into abstract horror.
+      const isLevel4Yami = state.personaMode === 'yami';
+      const recoverAnim = pickOne('pukeRecover', 0) || (hasAnim('standby_c_03') ? 'standby_c_03' : 'standby_a_blink');
+      const recoverStep = {
+        animId: recoverAnim,
+        durationMs: 2800,
+        loop: true,
         kind: 'puke',
-        audioEvent: idx === 0 ? 'puke' : 'pukeEnd',
+        audioEvent: 'pukeEnd',
         audioPolicy: 'interrupt',
         syncVoice: true,
-      }));
+      };
       state.pendingPukeReset = true;
       state.pendingSouls = 4;
-      setOverride(first, now, { durationMs: animDuration(first, 1000), kind: 'puke', audioEvent: 'pukeStart', queue: rest });
       if (bubbleLine) setBubble(bubbleLine, now, 4500);
+
+      // Level 4 / yami overkill vomit: puke_06 (0-2.5s black abstract morph -> 2.5s black beam vomit + overkill SFX)
+      const yamiAnim = pickOne('pukeYami', 0) || (hasAnim('puke_06') ? 'puke_06' : '');
+      if (isLevel4Yami && yamiAnim) {
+        setOverride(yamiAnim, now, {
+          durationMs: animDuration(yamiAnim, 5500),
+          loop: false,
+          kind: 'puke',
+          audioEvent: 'pukeYamiStart',
+          cues: [{ atMs: 2500, audioEvent: 'pukeYami', audioPolicy: 'interrupt', syncVoice: true }],
+          queue: [recoverStep],
+        });
+        return 'pukeYamiStart';
+      }
+
+      // Occasional full collapse variant: puke_04 (0-3.15s trembling -> 3.15s fall behind bar + collapse SFX/voice)
+      const fallAnim = pickOne('pukeFall', 0) || (hasAnim('puke_04') ? 'puke_04' : '');
+      if (fallAnim && rand() < 0.30) {
+        setOverride(fallAnim, now, {
+          durationMs: animDuration(fallAnim, 4959),
+          loop: false,
+          kind: 'puke',
+          audioEvent: 'pukeStart',
+          cues: [{ atMs: 3150, audioEvent: 'pukeFall', audioPolicy: 'interrupt', syncVoice: true }],
+          queue: [recoverStep],
+        });
+        return 'pukeStart';
+      }
+
+      // Standard puke flow: puke_03 (pre-gag 1.2s) -> puke_05 (waterfall vomit loop 2.45s aligned with 2.33s SFX) -> recover (pukeEnd)
+      const preAnim = hasAnim('puke_03') ? 'puke_03' : (pickOne('puke', 0) || 'puke_03');
+      const mainAnim = hasAnim('puke_05') ? 'puke_05' : (pickOne('puke', 1) || 'puke_05');
+      setOverride(preAnim, now, {
+        durationMs: Math.max(1150, animDuration(preAnim, 1000)),
+        loop: false,
+        kind: 'puke',
+        audioEvent: 'pukeStart',
+        queue: [
+          {
+            animId: mainAnim,
+            durationMs: 2450,
+            loop: true,
+            kind: 'puke',
+            audioEvent: 'puke',
+            audioPolicy: 'interrupt',
+            syncVoice: true,
+          },
+          recoverStep,
+        ],
+      });
+      return 'pukeStart';
     }
 
     function startWelcome(now = Date.now()) {
@@ -428,8 +505,8 @@
       setBubble(`${labelName} — ${drink.line}`, now, 3800);
 
       if (nextDrunk >= 100) {
-        triggerPukeSequence(now, '今天肝太狠啦，连我都撑不住了……起身喝口水歇 5 分钟吧！');
-        return { audioEvent: 'pukeStart', puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true, drinkEffect: 'force-break' };
+        const startEv = triggerPukeSequence(now, '今天肝太狠啦，连我都撑不住了……起身喝口水歇 5 分钟吧！');
+        return { audioEvent: startEv, puke: true, burst: 'puke', drunk: state.drunk, syncVoice: true, drinkEffect: 'force-break' };
       }
 
       if (drink.strong && nextDrunk >= 60 && state.personaMode === 'auto') {
@@ -488,11 +565,11 @@
       const info = keyInfoOf(state.activeKey);
       const keyAnim = pickOne('drinkKey', 0);
       if (keyAnim) {
-        setOverride(keyAnim, now, { durationMs: animDuration(keyAnim, 2400), kind: 'key', audioEvent: 'accept' });
+        setOverride(keyAnim, now, { durationMs: animDuration(keyAnim, 2400), kind: 'key', audioEvent: 'keySwitch' });
       }
       const line = info.modeLabel ? `${info.zh} · ${info.modeLabel}（${info.descZh}）` : info.zh;
       setBubble(line, now, 3800);
-      return { keyId: state.activeKey, personaMode: state.personaMode, info, audioEvent: 'click' };
+      return { keyId: state.activeKey, personaMode: state.personaMode, info, audioEvent: 'keySwitch', syncVoice: false };
     }
 
     function showBubble(text, now = Date.now(), ms = 3600) { setBubble(text, now, ms); }
@@ -543,10 +620,11 @@
       if (state.mediaPlaying) items.push({ id: 'music_chill', w: 32 });
       const drinkW = tier === 'C'
         ? 14
-        : ((state.activityCategory === 'relax' || state.activityCategory === 'game' || state.mediaPlaying) ? 34 : 28);
+        : ((state.activityCategory === 'relax' || state.activityCategory === 'game' || state.mediaPlaying) ? 32 : 26);
       items.push({ id: 'self_drink', w: drinkW });
-      items.push({ id: 'self_shuffle', w: 24 });
-      items.push({ id: 'self_coin', w: 16 });
+      items.push({ id: 'self_murmur', w: 22 });
+      items.push({ id: 'self_shuffle', w: 20 });
+      items.push({ id: 'self_coin', w: 14 });
 
       const totalW = items.reduce((s, it) => s + it.w, 0);
       let r = rand() * totalW;
@@ -559,12 +637,24 @@
       if (chosen === 'day_nap') {
         const animId = pickOne('sleep', rand() < 0.7 ? 0 : 1) || pickOne('sleep', 0) || 'doze_nod';
         setOverride(animId, now, { durationMs: 45_000 + Math.floor(rand() * 30_000), loop: true, kind: 'day-nap' });
-        return { audioEvent: '', autonomousAction: '' };
+        return { audioEvent: '', syncVoice: false, autonomousAction: '' };
       }
       if (chosen === 'music_chill') {
         const animId = pickOne('musicChill', 0) || 'standby_a_closed';
         setOverride(animId, now, { durationMs: 12_000 + Math.floor(rand() * 6_000), loop: true, kind: 'music-chill' });
-        return { audioEvent: rand() < 0.35 ? 'musicChill' : '', autonomousAction: '' };
+        return { audioEvent: rand() < 0.45 ? 'musicChill' : '', syncVoice: true, autonomousAction: '' };
+      }
+      if (chosen === 'self_murmur') {
+        const yami = isYamiActive(now, h);
+        const murmurAnim = tier === 'C'
+          ? (hasAnim('standby_c_03') ? 'standby_c_03' : (pickOne('idleC', 0) || 'standby_c_03'))
+          : yami
+            ? (pickOne('idleYami') || 'standby_a_12')
+            : tier === 'B'
+              ? (pickOne('idleB') || 'standby_b_01')
+              : (pickOne('poke') || pickOne('idleA') || 'standby_a_05');
+        setOverride(murmurAnim, now, { durationMs: 3200, loop: true, kind: 'self-murmur', audioEvent: 'murmur' });
+        return { audioEvent: 'murmur', syncVoice: true, autonomousAction: '' };
       }
       if (chosen === 'self_drink') {
         const selfList = pickList('selfDrink');
@@ -574,10 +664,10 @@
           : (hasAnim('drink_a_01') ? 'drink_a_01' : (selfList[1] || pickDrinkAnim(tier, false)));
         if (state.drunk < 75) setDrunk(Math.min(75, state.drunk + 3));
         const q = drinkId && drinkId !== cheersId
-          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: 'drinkWeak' }]
+          ? [{ animId: drinkId, durationMs: 2400, loop: false, kind: 'self-drink', audioEvent: 'selfDrink', syncVoice: true }]
           : [];
-        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : 'drinkWeak', queue: q });
-        return { audioEvent: q.length ? '' : 'drinkWeak', autonomousAction: '' };
+        setOverride(cheersId, now, { durationMs: 900, loop: true, kind: 'self-drink', audioEvent: q.length ? '' : 'selfDrink', queue: q });
+        return { audioEvent: q.length ? '' : 'selfDrink', syncVoice: true, autonomousAction: '' };
       }
       if (chosen === 'self_shuffle') {
         const shuffleId = hasAnim('shuffle_b') ? 'shuffle_b' : (pickOne('thinking', 0) || 'shuffle_b');
@@ -589,9 +679,9 @@
           audioEvent: 'shuffle',
           queue: [{ animId: thinkId, durationMs: 2200, loop: true, kind: 'self-think' }],
         });
-        return { audioEvent: 'shuffle', autonomousAction: '' };
+        return { audioEvent: 'shuffle', syncVoice: false, autonomousAction: '' };
       }
-      return { audioEvent: '', autonomousAction: 'coin' };
+      return { audioEvent: '', syncVoice: false, autonomousAction: 'coin' };
     }
 
     function tick(now = Date.now(), hourFloat = null) {
@@ -601,6 +691,20 @@
       let autonomousAction = '';
       if (state.bubble && now >= state.bubble.until) state.bubble = null;
       if (state.overlay && now >= state.overlay.until) state.overlay = null;
+
+      if (state.override && Array.isArray(state.override.cues) && state.override.cues.length) {
+        const elapsed = Math.max(0, now - (state.override.startedAt || now));
+        for (const cue of state.override.cues) {
+          if (!cue.fired && elapsed >= (cue.atMs || 0)) {
+            cue.fired = true;
+            if (!triggeredAudio && cue.audioEvent) {
+              triggeredAudio = cue.audioEvent;
+              triggeredPolicy = cue.audioPolicy || 'interrupt';
+              triggeredSyncVoice = Boolean(cue.syncVoice);
+            }
+          }
+        }
+      }
 
       if (state.override && now >= state.override.until) {
         const q = state.override.queue || [];
@@ -615,6 +719,7 @@
             kind: next.kind || 'temp',
             audioEvent: next.audioEvent || '',
             queue: q.slice(1),
+            cues: next.cues || [],
           });
         } else {
           const wasPuke = state.override.kind === 'puke';
@@ -645,7 +750,10 @@
 
       if (state.host === 'idle' && !state.dragging && !state.override && !state.sleeping && now >= state.nextAutoActionAt) {
         const actRes = runAutonomousAction(now, h);
-        if (!triggeredAudio && actRes.audioEvent) triggeredAudio = actRes.audioEvent;
+        if (!triggeredAudio && actRes.audioEvent) {
+          triggeredAudio = actRes.audioEvent;
+          triggeredSyncVoice = Boolean(actRes.syncVoice);
+        }
         autonomousAction = actRes.autonomousAction || '';
       }
 
@@ -746,8 +854,8 @@
       const prevTier = drunkTierOf(state.drunk);
       setDrunk(state.drunk + gain);
       if (state.drunk >= 100) {
-        triggerPukeSequence(now, `她喝下了 ${hers}° 那杯……灵魂要溢出来啦！`);
-        return { mine, hers, gain, puke: true, audioEvent: 'pukeStart', syncVoice: true };
+        const startEv = triggerPukeSequence(now, `她喝下了 ${hers}° 那杯……灵魂要溢出来啦！`);
+        return { mine, hers, gain, puke: true, audioEvent: startEv, syncVoice: true };
       }
       const drinkId = pickDrinkAnim(prevTier, hers >= 9);
       const drinkEv = hers >= 9 ? 'drinkStrong' : 'drinkWeak';
@@ -765,7 +873,7 @@
       startWelcome, onClaude, onPanel, setDragging,
       feedDrink, triggerCoinToss, reactCoinLanded, selectKey,
       setPersonaMode, isYamiActive, onSystemActivity, setMediaPlaying,
-      onClick, collectSoul, pickShot, showBubble, syncVoiceLine,
+      onClick, collectSoul, pickShot, showBubble, syncVoiceLine, extendOverrideForAudio,
       tick, resolveVisual,
     };
   }
