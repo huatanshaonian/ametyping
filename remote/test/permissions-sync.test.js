@@ -81,10 +81,10 @@ describe('permissions-sync module', () => {
     assert.equal(eff.codex.approvalPolicy, 'on-request');
     assert.equal(eff.codex.approvalsReviewer, 'auto_review');
     assert.ok(eff.codex.autoReviewExtraPolicy.includes('Shared guideline'));
-    assert.equal(eff.agy.agentMode, 'accept-edits');
-    assert.equal(eff.agy.toolPermission, 'always-proceed');
+    assert.equal(eff.agy.agentMode, 'auto');
+    assert.equal(eff.agy.toolPermission, 'proceed-in-sandbox');
     assert.equal(eff.agy.allowNonWorkspaceAccess, true);
-    assert.equal(eff.agy.allow.length, 0); // not duplicated under always-proceed
+    assert.equal(eff.agy.allow.length, 0); // not duplicated under auto mode
     assert.ok(eff.kiro.shellAllow.includes('pytest *'));
     assert.equal(eff.opencode.permission.edit, 'allow');
     assert.equal(eff.opencode.permission.external_directory, 'allow');
@@ -102,7 +102,7 @@ describe('permissions-sync module', () => {
     const effEdit = compileEffectivePolicy({ unified: { enabled: true, mode: 'accept-edits', allowReadOutsideWorkspace: false, shellAllow: ['git diff *'], webSearch: false, syncOpenCode: false } });
     assert.equal(effEdit.claude.blockReadsOutsideWorkingDirectories, true);
     assert.equal(effEdit.codex.approvalsReviewer, 'user');
-    assert.equal(effEdit.agy.toolPermission, 'review-driven');
+    assert.equal(effEdit.agy.toolPermission, 'request-review');
     assert.equal(effEdit.agy.allowNonWorkspaceAccess, false);
     assert.deepEqual(effEdit.agy.allow, ['command(git diff *)']);
     assert.deepEqual(effEdit.opencode.permission, {});
@@ -508,8 +508,8 @@ describe('permissions-sync module', () => {
       '',
     ].join('\n'));
     write(agyFile, JSON.stringify({
-      agentMode: 'accept-edits',
-      toolPermission: 'always-proceed',
+      agentMode: 'auto',
+      toolPermission: 'proceed-in-sandbox',
       allowNonWorkspaceAccess: true,
       trustedWorkspaces: ['D:\\existing\\'],
     }, null, 2));

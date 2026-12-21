@@ -71,8 +71,8 @@ const DEFAULT_POLICY = Object.freeze({
     autoReviewExtraPolicy: '',
   }),
   agy: Object.freeze({
-    agentMode: 'accept-edits',
-    toolPermission: 'always-proceed',
+    agentMode: 'auto',
+    toolPermission: 'proceed-in-sandbox',
     allowNonWorkspaceAccess: true,
     allow: Object.freeze([]),
   }),
@@ -427,21 +427,21 @@ function compileEffectivePolicy(input) {
       codexApproval: 'untrusted',
       codexReviewer: 'user',
       agyMode: 'default',
-      agyPerm: 'ask-every-time',
+      agyPerm: 'strict',
       ocEdit: 'ask',
     },
     'accept-edits': {
       codexApproval: 'on-request',
       codexReviewer: 'user',
       agyMode: 'accept-edits',
-      agyPerm: 'review-driven',
+      agyPerm: 'request-review',
       ocEdit: 'allow',
     },
     auto: {
       codexApproval: 'on-request',
       codexReviewer: 'auto_review',
-      agyMode: 'accept-edits',
-      agyPerm: 'always-proceed',
+      agyMode: 'auto',
+      agyPerm: 'proceed-in-sandbox',
       ocEdit: 'allow',
     },
   };
@@ -1716,9 +1716,9 @@ function buildTemplateFromLocal({
       const { obj } = readJsonFile(agyFile);
       if (isObj(obj)) {
         foundAny = true;
-        if (obj.toolPermission === 'always-proceed') agyModeInferred = 'auto';
-        else if (obj.toolPermission === 'ask-every-time') agyModeInferred = 'ask';
-        else if (obj.agentMode === 'accept-edits') agyModeInferred = 'accept-edits';
+        if (obj.agentMode === 'auto' || obj.toolPermission === 'always-proceed') agyModeInferred = 'auto';
+        else if (obj.toolPermission === 'strict') agyModeInferred = 'ask';
+        else if (obj.agentMode === 'accept-edits' || obj.toolPermission === 'request-review') agyModeInferred = 'accept-edits';
         if (agyModeInferred) imported.push(`Antigravity：${obj.agentMode || '—'} / ${obj.toolPermission || '—'} → ${agyModeInferred}`);
         if (typeof obj.allowNonWorkspaceAccess === 'boolean') {
           if (allowReadOutside === null) {
