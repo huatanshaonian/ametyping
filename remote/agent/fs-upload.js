@@ -50,7 +50,8 @@ function createFsUpload(files, send) {
     const size = d.size, mtime = d.mtime;
     if (!Number.isSafeInteger(size) || size < 0) return fail(d.rid, '无效请求');
     let t;
-    try { t = await files.target(d.path, d.name); } catch (e) { return fail(d.rid, e); }
+    // mkdir: an AmeMesh transfer may create a missing target folder (files.js makeFolder, same root rules)
+    try { t = await files.target(d.path, d.name, { mkdir: d.mkdir === true }); } catch (e) { return fail(d.rid, e); }
     if (t.exists && d.overwrite !== true) return fail(d.rid, '那里已经有同名的文件', { exists: true });
     const part = path.join(t.dir, `.${d.name}.${size}.ame-upload`);
     let have = 0;

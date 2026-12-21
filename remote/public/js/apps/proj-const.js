@@ -15,6 +15,7 @@ export const REVIEW_NAMES = {
   approved: ['done', '已批准'],
   done: ['done', '已完成'],
   blocked: ['err', '受阻'],
+  waiting: ['wait', '等待中（不需处理）'],
 };
 
 export const TASK_STATUSES = [

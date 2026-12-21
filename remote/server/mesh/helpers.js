@@ -72,6 +72,9 @@ function isSubPath(parentPath, childPath) {
   return c.startsWith(prefix);
 }
 
+// "machine:path" (a file on another computer, e.g. huatanshaonian:C:/x/y.png) -- a drive letter is not a machine
+const MACHINE_PATH_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]{1,59}):(?!\/\/)(.+)$/;
+
 // Format a structured message envelope injected into a coding agent's terminal or resume prompt
 function formatEnvelope({ project, fromNode, toNode, type, text, goal, stopCondition, artifacts }) {
   const senderLabel = fromNode ? `${fromNode.alias || fromNode.id} (${fromNode.machine})` : '项目管理中心';
@@ -79,10 +82,13 @@ function formatEnvelope({ project, fromNode, toNode, type, text, goal, stopCondi
   if (type === 'report') {
     lines.push(`[AmeMesh 节点汇报 | 项目：${project.name} | 来自：${senderLabel} -> ${toNode.alias || toNode.id}]`);
     lines.push(`汇报内容：${text}`);
-    if (Array.isArray(artifacts) && artifacts.length) {
-      lines.push(`产出文件/图表：${artifacts.join(', ')}`);
-    }
-    lines.push(`请检视（Review）上述结果并决定下一步操作。`);
+    // the same file is often listed both where it was made and where it was sent ("machine:path"): keep the copy
+    const all = [...new Set((Array.isArray(artifacts) ? artifacts : []).filter(Boolean).map(String))];
+    const base = (a) => a.split(/[\\/]/).pop().toLowerCase();
+    const sentNames = new Set(all.filter((a) => MACHINE_PATH_RE.test(a)).map(base));
+    const arts = all.filter((a) => MACHINE_PATH_RE.test(a) || !sentNames.has(base(a)));
+    if (arts.length) lines.push(`产出文件：${arts.slice(0, 8).join(', ')}${arts.length > 8 ? ` 等 ${arts.length} 个` : ''}`);
+    lines.push('→ 检视后 mesh_review(action="approve" / "reject")');
   } else if (type === 'cowork') {
     lines.push(`[AmeMesh 平级协同消息 (Cowork) | 项目：${project.name} | 来自：${senderLabel}]`);
     if (goal) lines.push(`协同目标：${goal}`);
@@ -96,7 +102,7 @@ function formatEnvelope({ project, fromNode, toNode, type, text, goal, stopCondi
     if (goal || toNode.goal) lines.push(`执行目标（Goal）：${goal || toNode.goal}`);
     lines.push(`具体指令：${text}`);
     if (stopCondition || toNode.stopCondition) {
-      lines.push(`停机与检视边界（Stop & Review Gate）：${stopCondition || toNode.stopCondition}（达成此条件或遇阻塞时请停止继续发散，调用 mesh_report 汇报并等待检视）`);
+      lines.push(`停机与检视边界（Stop & Review Gate）：${stopCondition || toNode.stopCondition}（达成此条件时用 mesh_report 交卷，遇阻塞时发帖并在开头写 [blocked]，然后停止继续发散、等待检视）`);
     }
   }
   return lines.join('\n');
@@ -482,6 +488,7 @@ function codexCandidateKeys(pools, poolName) {
 }
 
 module.exports = {
+  MACHINE_PATH_RE,
   uncWorkspaceOf,
   codexCandidateKeys,
   QUOTA_ERR_RE,

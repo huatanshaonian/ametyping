@@ -16,6 +16,7 @@ const {
   normFolderPath,
   formatEnvelope,
 } = require('./helpers');
+const { createTransferNotifier, noticeTarget } = require('./transfer-notify');
 
 function createMeshTransfer(ctx) {
   const {
@@ -29,6 +30,8 @@ function createMeshTransfer(ctx) {
 
   const activeTransfers = new Map(); // readRid | upRid -> transfer state
   const activeP2P = new Map();       // xferId -> p2p transfer state
+  // ctx.deliverToNode is created later (swarm): read at call time
+  const notifier = createTransferNotifier({ deliver: (p, n, text) => ctx.deliverToNode(p, n, text) });
 
   function agentFileSock(machineName, needUpload = false) {
     const m = machines && machines.get(machineName);
@@ -77,18 +80,9 @@ function createMeshTransfer(ctx) {
       machine: item.toMachine,
       summary: `跨机文件自动传输完成${via === 'p2p' ? '（LAN P2P 直传）' : ''}：` + dstName,
     });
-    const targetNode = (item.notifyNodeId && proj.nodes.find((n) => n.id === item.notifyNodeId)) ||
-      proj.nodes.find((n) => n.machine === item.toMachine) ||
-      proj.nodes.find((n) => n.role === 'master');
-    if (targetNode) {
-      const msg = formatEnvelope({
-        project: proj,
-        toNode: targetNode,
-        type: 'handoff_ready',
-        text: `跨机文件已自动传输就位：源 [${item.fromMachine}:${item.fromPath}] -> 目标 [${item.toMachine}:${finalPath || item.toPath}]。请直接读取该路径继续后续任务。`,
-      });
-      ctx.deliverToNode(proj, targetNode, msg).catch(() => {});
-    }
+    if (finalPath) item.finalPath = cleanStr(finalPath, 600);
+    // the requester hears of it, transfers finishing together in one short notice (mesh/transfer-notify.js)
+    notifier.notify(proj, item, { ok: true, finalPath: finalPath || item.toPath });
   }
 
   function cleanupTransfer(st) {
@@ -106,6 +100,8 @@ function createMeshTransfer(ctx) {
     st.item.error = cleanStr(reason || '传输失败', 300);
     st.item.updatedAt = Date.now();
     save();
+    // the requester learns it failed (it used to stay silent, and a report could claim the file had arrived)
+    if (st.proj) notifier.notify(st.proj, st.item, { ok: false, error: st.item.error });
   }
 
   function touchTransfer(st) {
@@ -263,7 +259,7 @@ function createMeshTransfer(ctx) {
 
     const listenPayload = mode === 'pull'
       ? { t: 'p2p-listen', xferId: item.id, mode: 'pull', host: listenHost, token, srcPath: item.fromPath }
-      : { t: 'p2p-listen', xferId: item.id, mode: 'push', host: listenHost, token, dstDir, dstName, size: item.size || 0, overwrite: true };
+      : { t: 'p2p-listen', xferId: item.id, mode: 'push', host: listenHost, token, dstDir, dstName, size: item.size || 0, overwrite: true, mkdir: true };
 
     if (!sendAgentFs(listenerMachine, mode === 'push', listenPayload)) {
       fallbackP2P(pst);
@@ -285,7 +281,7 @@ function createMeshTransfer(ctx) {
         ? {
           t: 'p2p-connect', xferId: pst.xferId, mode: 'pull',
           host: d.host || pst.listenHost, port: d.port, token: pst.token,
-          dstDir: pst.dstDir, dstName: pst.dstName, size: pst.item.size || 0, overwrite: true,
+          dstDir: pst.dstDir, dstName: pst.dstName, size: pst.item.size || 0, overwrite: true, mkdir: true,
         }
         : {
           t: 'p2p-connect', xferId: pst.xferId, mode: 'push',
@@ -370,6 +366,7 @@ function createMeshTransfer(ctx) {
           size: sz,
           mtime: st.mtime,
           overwrite: true,
+          mkdir: true, // a missing target folder is created on the target machine (inside its allowed roots)
           ...(st.toBin ? { bin: true } : {}),
         });
         if (!ok) {
@@ -444,6 +441,7 @@ function createMeshTransfer(ctx) {
     size = 0,
     mode = '',
     notifyNodeId = '',
+    requesterNodeId = '',
     note = '',
   }) {
     const proj = projectId ? data.projects.find((x) => x.id === projectId) : data.projects[0];
@@ -471,6 +469,7 @@ function createMeshTransfer(ctx) {
       mode: finalMode,
       status: 'pending',
       notifyNodeId: cleanStr(notifyNodeId, 40),
+      requesterNodeId: cleanStr(requesterNodeId, 40),
       note: cleanStr(note, 500),
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -539,9 +538,7 @@ function createMeshTransfer(ctx) {
     xfer.updatedAt = Date.now();
     save();
 
-    const targetNode = (xfer.notifyNodeId && proj.nodes.find((n) => n.id === xfer.notifyNodeId)) ||
-      proj.nodes.find((n) => n.machine === xfer.toMachine) ||
-      proj.nodes.find((n) => n.role === 'master');
+    const targetNode = noticeTarget(proj, xfer);
 
     if (wake && targetNode) {
       const msg = formatEnvelope({

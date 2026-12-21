@@ -2,9 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { activeFederationNodes } = require('./mesh/federation');
 const { pausedBy, QUOTA_ERR_RE } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
+const { createSwarmStall } = require('./mesh/watchdog-stall');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -109,7 +109,8 @@ function createWatchdog({
   const machOfflineSince = new Map(); // machineName -> timestamp when first noticed offline
   const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
   const startedAt = now();
-  const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
+  const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, liveSessionOf, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
+  const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   let timer = null;
 
   function recordEvent(proj, event) {
@@ -273,6 +274,7 @@ function createWatchdog({
         continue;
       }
       for (const node of proj.nodes || []) {
+        if (guards.resumeWaiting(node, curTime)) save(); // [waiting …] ran out or the node is working again
         if (node.reviewStatus !== 'running' || !node.sessionId) continue;
 
         const key = `${proj.id}|${node.id}`;
@@ -302,7 +304,7 @@ function createWatchdog({
         } else {
           category = liveState || 'unknown';
         }
-        guards.noteCategory(track, category);
+        guards.noteCategory(track, category, curTime);
 
         if (track.stateCategory !== category) {
           // Leaving idle
@@ -489,7 +491,7 @@ function createWatchdog({
               sendToAgent(node.machine, {
                 t: 'send',
                 id: node.sessionId,
-                text: '[AmeMesh Watchdog 提醒] 检测到短时间内反复出现相同错误。请停止盲目重试，调用 mesh_report(reviewStatus="blocked") 汇报错误详情等待检视。',
+                text: '[AmeMesh Watchdog 提醒] 检测到短时间内反复出现相同错误。请停止盲目重试，用 mesh_board_post 发帖、开头写 [blocked]，附上错误详情等待检视。',
               });
             }
             recordEvent(proj, {
@@ -601,7 +603,7 @@ function createWatchdog({
 
         // W1: 干完忘了汇报 (仅适用于非主控执行节点)
         const hasInboxWork = (node.inbox && node.inbox.some((m) => !m.needsManualWake)) || (proj.timers || []).some((t) => t && t.nodeId === node.id); // a timer = waiting on purpose
-        if (node.role !== 'master' && isIdle && !hasInboxWork) {
+        if (node.role !== 'master' && isIdle && !hasInboxWork && !guards.postedThisRound(node, track)) { // a post is speaking up
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
             track.idleNudged = true;
@@ -617,7 +619,7 @@ function createWatchdog({
             sendToAgent(node.machine, {
               t: 'send',
               id: node.sessionId,
-              text: '[AmeMesh Watchdog 提醒] 检测到当前节点已处于空闲状态，但尚未提交阶段汇报。若已完成当前契约目标，请立即调用 mesh_report 汇报结果；若遇到阻塞，请调用 mesh_report(reviewStatus="blocked") 说明原因。',
+              text: '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。',
             });
             save();
           }
@@ -673,57 +675,13 @@ function createWatchdog({
         }
       }
 
-      // W8: 全组停滞 (存在未完成任务，但全部未归档的非主控节点均处于 idle/waiting/ended)
-      const hasPendingTasks = !(proj.timers || []).length && Array.isArray(proj.tasks) && proj.tasks.some((t) => t && t.status !== 'done'); // pending timer: waiting on a clock, not stalled
-      const nonMasterNodes = [...(proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master'),
-        ...activeFederationNodes(projects, proj)];
+      // W8: 全组停滞 -- only a stall that no job, timer, waiting node, verifier or working Master explains (mesh/watchdog-stall.js)
       let pt = projTrack.get(proj.id);
       if (!pt) {
         pt = { stallSince: 0, stallAlerted: false };
         projTrack.set(proj.id, pt);
       }
-      const hasMissions = !proj.independentMissions && projects.some((p) => p.parentId === proj.id && p.status !== 'completed');
-      const workingCandidates = hasMissions ? [...nonMasterNodes, ...(proj.nodes || []).filter((n) => n && !n.archived && n.role === 'master')] : nonMasterNodes;
-      const anyWorking = workingCandidates.some((n) => {
-        if (!n.sessionId) return false;
-        const live = liveSessionOf(n.machine, n.sessionId);
-        return !!(live && live.online && ['working', 'thinking', 'reading', 'message'].includes(live.state));
-      });
-      if (hasPendingTasks && nonMasterNodes.length > 0 && !anyWorking) {
-        if (!pt.stallSince) pt.stallSince = curTime;
-        if (curTime - pt.stallSince >= cfg.swarmStallMin * 60e3 && !pt.stallAlerted) {
-          pt.stallAlerted = true;
-          recordEvent(proj, {
-            source: 'watchdog',
-            kind: 'W8_SWARM_STALL',
-            summary: `项目仍有未完成任务，但全部 ${nonMasterNodes.length} 个非主控节点已停滞超过 ${cfg.swarmStallMin} 分钟`,
-            payload: {
-              unfinishedTasks: proj.tasks.filter((t) => t && t.status !== 'done').length,
-              stallDurationMin: Math.round((curTime - pt.stallSince) / 60e3),
-            },
-          });
-          if (typeof postBoard === 'function') {
-            const masterNode = (proj.nodes || []).find((n) => n.role === 'master');
-            const masterMention = masterNode ? `@${masterNode.alias || masterNode.id} ` : '@master ';
-            Promise.resolve(postBoard({
-              projectId: proj.id,
-              agent: '看门狗',
-              kind: 'watchdog',
-              text: `${masterMention}[W8] 蜂群全组停滞告警：项目仍有未完成任务，但全部非主控节点已空闲/等待超过 ${cfg.swarmStallMin} 分钟，请介入协调或收官。`,
-            })).catch(() => {});
-          }
-          notify({
-            title: '看门狗 · 蜂群全组停滞',
-            body: `${proj.name} 仍有未完成任务，但所有非主控节点已停滞超过 ${cfg.swarmStallMin} 分钟`,
-            tag: `wd-w8-${proj.id}`,
-            url: `/#proj=${proj.id}`,
-          });
-          save();
-        }
-      } else {
-        pt.stallSince = 0;
-        pt.stallAlerted = false;
-      }
+      stall.check(proj, projects, curTime, cfg, pt);
 
       // L3 Auto-Mode Judge: when deliveryGate==='L3' and Master + all active Workers are idle, invoke pure-API judge
       if (typeof onL3Idle === 'function' && proj.deliveryGate === 'L3' && proj.autoJudgeDone !== true) {

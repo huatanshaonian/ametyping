@@ -199,7 +199,8 @@ describe('mesh module hygiene: relative require graph', () => {
     assert.ok(has('mesh/swarm.js', 'mesh/swarm/delivery.js'), 'mesh/swarm.js -> mesh/swarm/delivery.js 未被扫描到');
     assert.ok(has('mesh/topology.js', 'mesh/topology/relay.js'), 'mesh/topology.js -> mesh/topology/relay.js 未被扫描到');
     assert.ok(has('mesh/helpers.js', 'mesh-board.js'), 'mesh/helpers.js -> ../mesh-board.js 未被扫描到');
-    assert.ok(has('mesh-watchdog.js', 'mesh/federation.js'), 'mesh-watchdog.js -> ./mesh/federation.js 未被扫描到');
+    assert.ok(has('mesh-watchdog.js', 'mesh/watchdog-stall.js'), 'mesh-watchdog.js -> ./mesh/watchdog-stall.js 未被扫描到');
+    assert.ok(has('mesh/watchdog-stall.js', 'mesh/federation.js'), 'mesh/watchdog-stall.js -> ./federation.js 未被扫描到');
     assert.ok(has('mesh/swarm/spawn.js', 'mesh-model-router.js'), 'mesh/swarm/spawn.js -> ../../mesh-model-router.js 未被扫描到');
     const cycles = findCycles(graph);
     assert.deepEqual(cycles, [], `发现循环依赖：\n${cycles.join('\n')}`);

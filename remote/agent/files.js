@@ -139,13 +139,42 @@ function createFiles(cfg) {
     return real;
   }
 
+  const badName = (name) => typeof name !== 'string' || !name || name.length > 255 || /[\\/\u0000]/.test(name) || name === '.' || name === '..' ||
+    (WIN && (/[<>:"|?*\u0001-\u001f]/.test(name) || /[. ]$/.test(name)));
+  // dir does not exist yet (an AmeMesh transfer into a new folder): create it under the nearest folder that does, and
+  // only there -- that folder must be inside a writable root, and every new folder name must be one that may be seen
+  async function makeFolder(dir) {
+    if (typeof dir !== 'string' || !dir || dir.length > 4096 || !path.isAbsolute(dir)) throw new Error('路径不对');
+    const missing = [];
+    let base = path.resolve(dir);
+    for (;;) {
+      try { if ((await fsp.stat(base)).isDirectory()) break; throw new Error('那里有同名的文件，不是文件夹'); }
+      catch (e) { if (e && e.message === '那里有同名的文件，不是文件夹') throw e; }
+      const up = path.dirname(base);
+      if (up === base || missing.length >= 8) throw new Error('找不到这个文件或文件夹');
+      missing.unshift(path.basename(base));
+      base = up;
+    }
+    const realBase = await folder(base);
+    const at = await rootOf(realBase);
+    if (at.r.readOnly) throw new Error('这个位置只读，不能新建文件夹');
+    for (let i = 0; i < missing.length; i++) {
+      const seg = missing[i];
+      if (badName(seg) || denied(seg) || hidden(at.r, path.join(at.rel, ...missing.slice(0, i + 1)))) throw new Error('这个文件夹名受保护，不能新建');
+    }
+    await fsp.mkdir(path.join(realBase, ...missing), { recursive: true });
+    return folder(path.join(realBase, ...missing));          // checked again as it now is (a link raced in is refused)
+  }
+
   // where an upload named name into the folder dir goes (fs-upload.js): { dir, path, exists } -- under the same rules
-  // as what may be seen (inside a root, nothing hidden or secret), and a plain file name, not a path
-  async function target(dir, name) {
+  // as what may be seen (inside a root, nothing hidden or secret), and a plain file name, not a path.
+  // mkdir: a folder that does not exist yet is created (makeFolder), for AmeMesh transfers
+  async function target(dir, name, { mkdir = false } = {}) {
     if (!canUpload) throw new Error('这台电脑没开放上传（agent.json 的 "files" 里设 "upload": true）');
-    if (typeof name !== 'string' || !name || name.length > 255 || /[\\/\u0000]/.test(name) || name === '.' || name === '..' ||
-      (WIN && (/[<>:"|?*\u0001-\u001f]/.test(name) || /[. ]$/.test(name))) || /\.ame-upload$/.test(name)) throw new Error('文件名不能用');
-    const real = await folder(dir);
+    if (badName(name) || /\.ame-upload$/.test(name)) throw new Error('文件名不能用');
+    let real;
+    try { real = await folder(dir); }
+    catch (e) { if (!mkdir || !e || e.message !== '找不到这个文件或文件夹') throw e; real = await makeFolder(dir); }
     const at = await rootOf(real);
     if (at.r.readOnly) throw new Error('这个位置只读，不能上传');
     if (denied(name) || hidden(at.r, path.join(at.rel, name))) throw new Error('这个文件名受保护，不能上传');
