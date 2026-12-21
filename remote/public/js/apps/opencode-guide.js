@@ -131,31 +131,30 @@ function createGenerator(urls) {
     const list = h('datalist', { id: 'ocg-claude-models' });
     const inputs = KEYS.map(([k, label]) => { const i = h('input', { class: 'field', type: 'text', size: 32, list: 'ocg-claude-models', placeholder: '不填：用 Claude Code 自带的模型名', dataset: { k } }); return [k, i, h('label', { class: 'ocg-claude-row' }, h('span', { text: 'Claude ' + label + ' ' }), i)]; });
     const note = h('span', { class: 'ocg-copy-note', 'aria-live': 'polite' });
-    const save = async (push) => {
+    const save = async () => {
       const models = {}; for (const [k, i] of inputs) if (i.value.trim()) models[k] = i.value.trim();
       note.textContent = '正在保存…';
       const r = await net.post('/api/fleet/settings', { opencode: config(), models });
       if (!r.ok) { note.textContent = r.msg || '保存失败'; return; }
       fleet.saved = true; base = config(); baseModels = base.providers.magpie.models;
-      if (!push) { note.textContent = '已保存。以后用 Fleet 配置电脑时都写这一份。'; return; }
-      note.textContent = '已保存，正在写到所有在线电脑…';
-      const c = await net.post('/api/fleet/configure', { machine: '*', targets: ['claude', 'opencode'] });
-      note.textContent = c.ok ? `已写到 ${(c.machines || []).map((m) => m.machine).join('、')}。已经开着的 Claude Code / OpenCode 重开后生效。`
-        : '有的电脑没写成：' + (c.msg || '');
+      note.textContent = '已保存，正在写到所有配置过的在线电脑（离线的上线后补上）。已经开着的 Claude Code / OpenCode 重开后生效。';
     };
-    const btnSave = h('button', { class: 'btn', type: 'button', text: '保存为所有电脑的配置', onclick: () => save(false) });
-    const btnPush = h('button', { class: 'btn go', type: 'button', text: '保存并写到所有在线电脑', onclick: () => save(true) });
+    const btnPush = h('button', { class: 'btn go', type: 'button', text: '保存并写到所有电脑', onclick: save });
     const head = h('p', { class: 'ghint' });
+    const recent = h('ul', { class: 'ocg-recent' });
     const box = h('section', { class: 'ocg-unified' },
       h('h3', { text: '所有电脑统一使用' }), head, list, ...inputs.map((x) => x[2]),
-      h('div', { class: 'ocg-code-head' }, btnSave, btnPush, note),
-      h('p', { class: 'ghint', text: '写入时每台电脑用自己的 Magpie 密钥；OpenCode 的 Magpie 模型、主模型和子 Agent 模型整段换成这一份（各电脑单独加的模型不保留），MCP 和插件不动；Claude Code 只改网关、密钥和上面的模型映射。单台电脑的密钥和代理在「设备与算力 › Agent 与 Harness」里配。' }));
+      h('div', { class: 'ocg-code-head' }, btnPush, note),
+      h('p', { class: 'ghint', text: '写入时每台电脑用自己的 Magpie 密钥；OpenCode 的 Magpie 模型、主模型和子 Agent 模型整段换成这一份（各电脑单独加的模型不保留），MCP 和插件不动；Claude Code 只改网关、密钥和上面的模型映射。单台电脑的密钥和代理在「设备与算力 › Agent 与 Harness」里配。' }),
+      h('p', { class: 'ghint', text: '自动跟随 Magpie：同系列出了新版本立刻换上；某个模型 Magpie 连续 6 小时不再提供，就换成同系列现有的最新版，没有就移出（主模型、子 Agent 模型跟着改）。每次改动都会写到所有电脑，AmeMesh 模型池按同一规则调整。' }),
+      recent);
     unified.render = () => {
       for (const [k, i] of inputs) i.value = fleet.models[k] || '';
       list.replaceChildren(...state.gateway.filter((m) => m.anthropic).map((m) => h('option', { value: m.id, label: m.name || m.id })));
-      btnSave.disabled = btnPush.disabled = !fleet.control;
-      head.textContent = !fleet.control ? '看板处于只读模式，只能看。' : fleet.saved ? '上面的模型选择就是所有电脑现在用的那份；改完点保存。'
-        : '还没有保存过统一配置：Fleet 现在用的是内置默认模板。';
+      btnPush.disabled = !fleet.control;
+      head.textContent = !fleet.control ? '看板处于只读模式，只能看。' : fleet.saved ? `上面的模型选择就是所有电脑现在用的那份（第 ${fleet.rev || 0} 版）；改完点保存。`
+        : '还没有保存过统一配置：现在用的是内置默认模板。';
+      recent.replaceChildren(...(fleet.log || []).map((e) => h('li', {}, h('small', { text: `${new Date(e.at).toLocaleString()} · ${e.by === 'auto' ? '跟随 Magpie' : '手动保存'}：${(e.changes || []).join('；') || '模型选择有改动'}` }))));
     };
     return box;
   }
@@ -205,6 +204,7 @@ function createGenerator(urls) {
       const f = await net.getJson('/api/fleet');
       const saved = f && f.settings && f.settings.opencode;
       fleet.control = !!(f && f.control); fleet.models = (f && f.settings && f.settings.models) || {};
+      fleet.rev = (f && f.client && f.client.rev) || 0; fleet.log = (f && f.client && f.client.log) || [];
       if (saved && saved.providers && saved.providers.magpie && saved.providers.magpie.models) { fleet.saved = true; base = saved; baseModels = saved.providers.magpie.models; reset(); }
     } catch {}
     state.rows = modelRows(base, state.gateway);

@@ -231,7 +231,7 @@ function login() {
     chk('the generator API rejects anonymous clients', (await new Promise((ok) => http.get(`http://127.0.0.1:${PORT}/api/magpie/opencode-models`, (r) => { r.resume(); ok(r.statusCode); }))) === 401);
     const uni = await evalJs("(() => { const u=document.querySelector('.ocg-unified'); return u ? { text: u.textContent, inputs: u.querySelectorAll('input[list=ocg-claude-models]').length, opts: document.querySelectorAll('#ocg-claude-models option').length, btns: [...u.querySelectorAll('button')].map(b=>b.textContent+(b.disabled?'(off)':'')) } : null; })()");
     chk('所有电脑统一使用: Claude model mapping, save and write-to-all, says no saved config yet', uni && uni.inputs === 4 && uni.opts > 0 && /还没有保存过统一配置/.test(uni.text) &&
-      uni.btns.join() === '保存为所有电脑的配置,保存并写到所有在线电脑', uni);
+      uni.btns.join() === '保存并写到所有电脑' && /连续 6 小时/.test(uni.text), uni);
     await evalJs("document.querySelector('.ocg-unified').scrollIntoView()"); await sleep(150);
     await shot('81-control-opencode-unified.png');
     await evalJs("document.querySelector('.ocg-gen').scrollIntoView()"); await sleep(100);

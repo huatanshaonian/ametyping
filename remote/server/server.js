@@ -284,6 +284,8 @@ const fleet = createFleet({ dataDir: path.resolve(path.dirname(CONFIG), cfg.data
   getSkills: () => (mesh && typeof mesh.listSkills === 'function' ? mesh.listSkills() : []),
   // the daily harness check: newest versions and release notes through the NAS's way out, condensed by the model
   egressProxies: (cfg.summary || {}).proxies || [], aiAsk: (prompt, schema, task) => { if (!summary) throw new Error('AI 功能未启用'); return summary.ask(prompt, schema, task); } });
+// the client configuration every computer gets follows the same live model catalog as the AmeMesh pools
+if (mesh.modelCatalog && typeof mesh.modelCatalog.setLiveHook === 'function') mesh.modelCatalog.setLiveHook((cats, labels) => fleet.syncClientModels(cats, labels));
 const petPackServe = createPetPackServe({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), authAgent: authAgentReq, audit: (...a) => audit(...a) });
 const summary = createSummary({ magpie, store, dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'reports'), cfg: cfg.summary || {},
   resumeCmd, artifacts, todos, notes, searchIndex, embed, claudeApis, mail: () => { try { return mail.store; } catch { return null; } }, audit: (...a) => audit(...a), calendar: (from, to) => google.forReport(from, to), harness: (from, to) => fleet.digest(from, to),
