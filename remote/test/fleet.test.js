@@ -518,6 +518,31 @@ test('统一配置: the saved OpenCode configuration and Claude models go to eve
   assert.doesNotMatch(fs.readFileSync(path.join(s.dataDir, 'fleet', 'state.json'), 'utf8'), /sk-machine-secret/);
 });
 
+test('客户端配置跟随 Magpie: an upgrade goes to every configured computer at once; one offline gets it when back', async () => {
+  const s = setup({ magpieKeys: { available: () => ({ ok: true }), usable: async () => true, issue: async (name) => ({ id: 'k-' + name, name, secret: 'sk-machine-secret', rotated: false }) } });
+  await s.hello();
+  const post = async (url, body) => { const a = {}; await s.fleet.handle({ method: 'POST' }, null, new URL('http://x' + url), '', (_r, _c, v) => Object.assign(a, v), async () => JSON.stringify(body), () => true); return a; };
+  const oc = { model: 'magpie/kiro/claude-opus-5.5', providers: { magpie: { settings: { apiKey: '{file:~/k}' }, models: { 'kiro/claude-opus-5.5': { name: 'Opus' }, 'group/x': {} } } } };
+  assert.equal((await post('/api/fleet/settings', { opencode: oc })).ok, true);
+  assert.equal(s.fleet.view().client.rev, 1); assert.deepEqual(s.fleet.view().client.behind, []);   // (never configured: not pushed)
+  assert.equal((await s.fleet.configure('dell97', { targets: ['opencode'] })).ok, true);
+  const file = path.join(s.home, '.config', 'opencode', 'opencode.json');
+  // nothing new offered: nothing changes
+  assert.equal(s.fleet.syncClientModels({ opencode: ['magpie/kiro/claude-opus-5.5', 'magpie/group/x'] }), null);
+  const r = s.fleet.syncClientModels({ opencode: ['magpie/kiro/claude-opus-5.6', 'magpie/kiro/claude-opus-5.5', 'magpie/group/x'] }, { 'opencode|magpie/kiro/claude-opus-5.6': 'Opus 5.6' });
+  assert.ok(r && r.opencode); assert.equal(s.fleet.view().client.rev, 2);
+  assert.ok(await until(() => JSON.parse(fs.readFileSync(file)).model === 'magpie/kiro/claude-opus-5.6'));
+  assert.equal(JSON.parse(fs.readFileSync(file)).providers.magpie.models['kiro/claude-opus-5.6'].name, 'Opus 5.6');
+  assert.ok(await until(() => !s.fleet.view().client.behind.length));
+  assert.match(s.fleet.view().client.log[0].changes.join(), /claude-opus-5\.5 → kiro\/claude-opus-5\.6/);
+  // offline while it changes: written when it is back
+  s.mach.sockets.clear();
+  s.fleet.syncClientModels({ opencode: ['magpie/kiro/claude-opus-5.7', 'magpie/kiro/claude-opus-5.6', 'magpie/group/x'] });
+  assert.equal(s.fleet.view().client.rev, 3);
+  s.mach.sockets.add(s.ws); await s.hello();
+  assert.ok(await until(() => JSON.parse(fs.readFileSync(file)).model === 'magpie/kiro/claude-opus-5.7', 15000));
+});
+
 test('harnesses: one machine updates its installed ones one after another, with its proxy; all machines at once', async () => {
   const s = setup();
   s.agent.apply = async () => ({ ok: false, msg: 'not in this test' });

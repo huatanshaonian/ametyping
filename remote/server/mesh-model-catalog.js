@@ -8,6 +8,10 @@
 //   then the user is asked once and answers in the pools panel (op 'catalog-resolve').
 // The first catalog seen for a harness is a baseline: what exists then is "known", so only later arrivals are asked.
 // Unversioned ids got their own baseline (looseBaselined) when they started being tracked, so old ones are not asked.
+// - A pool entry its harness no longer offers (missing from every report for RETIRE_GRACE_MS -- one bad report or an
+//   offline Magpie never counts: an empty catalog changes nothing) gives way to the newest offered version of its line,
+//   else is taken out; a pool it would leave empty keeps it and the user is told. The same rule (followLive) keeps
+//   the client configuration every computer gets in step (server/fleet: the live-catalog hook).
 'use strict';
 const path = require('path');
 const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
@@ -16,6 +20,7 @@ const EFFORT = /-(low|medium|high|xhigh|max)$/i;
 const HARNESSES = ['codex', 'agy', 'opencode'];
 const MACHINE_TTL_MS = 14 * 86400e3;
 const HISTORY_MAX = 50;
+const RETIRE_GRACE_MS = 6 * 3600e3;
 // Entries that hand the request to other models rather than being one: never classified into a pool.
 const NON_MODEL = /orchestrator|architect|planner|router|routing|(^|[-/\s])(agent|agents|auto|group)([-/\s]|$)/i;
 const CLASSIFY_MODEL = 'group/opus-main'; // Kiro Opus: plenty of quota for background chores
@@ -108,9 +113,49 @@ function planUpgrades(pools, catalogs, { seen = new Set(), baselined = {}, loose
   return { upgrades, newSeries, seen: nowSeen };
 }
 
+// A model id against the ids really offered now: 'ok' (offered, nothing newer of its line), 'upgrade' (a newer version
+// of the same line and effort is offered), 'replace' (not offered; the newest offered version of its line, older or
+// newer, takes its place) or 'gone' (nothing of its line is offered).
+function followLive(id, live) {
+  const want = String(id || '').trim(), set = [...(live || [])].map(String);
+  const exact = set.find((x) => x.toLowerCase() === want.toLowerCase());
+  const p = parseModel(want);
+  let best = null;
+  if (p) for (const x of set) { const q = parseModel(x); if (q && q.sig === p.sig && (!best || cmpNums(q.nums, best.q.nums) > 0)) best = { x, q }; }
+  if (exact) return best && cmpNums(best.q.nums, p.nums) > 0 ? { status: 'upgrade', to: best.x } : { status: 'ok', to: exact };
+  return best ? { status: 'replace', to: best.x } : { status: 'gone', to: null };
+}
+
+// missing: { key: first time seen missing } (mutated): true once key has been missing for the whole grace period
+function missingLongEnough(missing, key, isMissing, t, grace = RETIRE_GRACE_MS) {
+  if (!isMissing) { delete missing[key]; return false; }
+  if (!missing[key]) missing[key] = t;
+  return t - missing[key] >= grace;
+}
+
+// Pool entries their harness stopped offering: [{ pool, index, harness, from, to|null }]. Only harnesses with a
+// non-empty catalog are judged; missing (mutated) keeps only the keys still missing.
+function planRetirements(pools, catalogs, missing, t, grace = RETIRE_GRACE_MS) {
+  const retire = [], still = new Set();
+  for (const [pool, list] of Object.entries(pools || {})) {
+    (list || []).forEach((c, index) => {
+      const h = String(c && c.harness || '').toLowerCase();
+      if (!HARNESSES.includes(h) || !(catalogs[h] || []).length || !c.model) return;
+      const r = followLive(c.model, catalogs[h]);
+      const key = `${h}|${c.model}`;
+      const gone = r.status === 'replace' || r.status === 'gone';
+      if (gone) still.add(key);
+      if (missingLongEnough(missing, key, gone, t, grace)) retire.push({ pool, index, harness: h, from: c.model, to: r.to });
+    });
+  }
+  for (const k of Object.keys(missing)) if (!still.has(k)) delete missing[k];
+  return retire;
+}
+
 function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, getWatchdog = () => null, notify = null, classify = null, now = () => Date.now(), log = () => {} }) {
   const file = path.join(dataDir, 'model-catalog.json');
-  const state = { machines: {}, seen: [], baselined: {}, looseBaselined: {}, pending: [], ignored: [], history: [], ...(readJsonSafe(file) || {}) };
+  const state = { machines: {}, seen: [], baselined: {}, looseBaselined: {}, pending: [], ignored: [], history: [], missing: {}, ...(readJsonSafe(file) || {}) };
+  let liveHook = null; // (catalogs, labels) after each reconcile: the client configuration follows the same catalog
   let labels = {}; // 'opencode|magpie/<id>' -> Magpie display name, refreshed by catalogs()
   const persist = () => { try { writeJsonAtomic(file, state, { indent: 1, mode: 0o600, mkdirMode: 0o700 }); } catch {} };
   let timer = null;
@@ -179,6 +224,8 @@ function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, g
         }
       }
     }
+    const retired = retire(pools, cats);
+    if (typeof liveHook === 'function') { try { liveHook(cats, { ...labels }); } catch (e) { log('客户端配置跟随模型目录失败：' + e.message); } }
     if (plan.newSeries.length) {
       const fresh = plan.newSeries.filter((s) => !(state.pending || []).some((p) => p.harness === s.harness && p.series === s.series))
         .map((s) => ({ ...s, label: labels[`${s.harness}|${s.model}`] || '' }));
@@ -197,7 +244,47 @@ function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, g
       }
     }
     persist();
-    return { ok: true, upgrades: done, newSeries: plan.newSeries };
+    return { ok: true, upgrades: done, retired, newSeries: plan.newSeries };
+  }
+
+  // entries no harness offers any more: their line's newest offered version, else out (never the last of a pool)
+  function retire(pools, cats) {
+    state.missing = state.missing || {};
+    const plan = planRetirements(pools, cats, state.missing, now());
+    if (!plan.length) return [];
+    const done = [], kept = [];
+    const byPool = {};
+    for (const r of plan) (byPool[r.pool] = byPool[r.pool] || []).push(r);
+    for (const [pool, list] of Object.entries(byPool)) {
+      const drop = new Set();
+      for (const r of list) {
+        const dup = r.to && pools[pool].some((o, i) => i !== r.index && o && String(o.harness || '').toLowerCase() === r.harness && String(o.model || '').toLowerCase() === r.to.toLowerCase());
+        if (r.to && !dup) { pools[pool][r.index] = { ...pools[pool][r.index], model: r.to }; done.push({ ...r, kind: 'retired', at: now() }); }
+        else drop.add(r.index);
+      }
+      const left = pools[pool].filter((_, i) => !drop.has(i));
+      if (!left.length) { for (const i of drop) kept.push({ pool, model: pools[pool][i].model, harness: pools[pool][i].harness }); continue; }
+      for (const i of drop) done.push({ pool, index: i, harness: pools[pool][i].harness, from: pools[pool][i].model, to: null, kind: 'retired', at: now() });
+      pools[pool] = left;
+    }
+    if (done.length) {
+      const saved = getModelRouter().savePools(pools);
+      if (!saved || !saved.ok) { log('模型池去掉下线模型失败：' + ((saved && saved.msg) || '')); return []; }
+      for (const u of done) if (u.to) renameCaps(u.harness, u.from, u.to);
+      state.history = [...done, ...(state.history || [])].slice(0, HISTORY_MAX);
+      log(`模型池去掉已下线模型：${done.map((u) => `${u.pool} ${u.harness} ${u.from} → ${u.to || '移出'}`).join('；')}`);
+    }
+    // a kept last entry is told once (until it comes back or is replaced)
+    state.keptTold = Object.fromEntries(Object.entries(state.keptTold || {}).filter(([k]) => state.missing[k.slice(k.indexOf('|') + 1)]));
+    const told = kept.filter((k) => !state.keptTold[`${k.pool}|${k.harness}|${k.model}`]);
+    for (const k of told) state.keptTold[`${k.pool}|${k.harness}|${k.model}`] = now();
+    kept.splice(0, kept.length, ...told);
+    if ((done.length || kept.length) && typeof notify === 'function') {
+      const lines = [...done.map((u) => `${u.pool}：${u.from} 已下线 → ${u.to || '移出池'}`),
+        ...kept.map((k) => `${k.pool}：${k.harness}:${k.model} 已下线，但它是这个池最后一个模型，先留着，请到 AI 与额度 › 模型路由 补一个`)];
+      try { notify({ title: '模型池跟随实际可用模型做了调整', body: lines.join('\n').slice(0, 600), tag: 'model-retired', url: '/#app=ai' }); } catch {}
+    }
+    return done;
   }
 
   function ignore(list, reason) {
@@ -274,7 +361,7 @@ function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, g
     return { ok: true, removed: before - state.pending.length, added };
   }
 
-  return { onAgentCatalog, reconcile, catalogs, resolvePending,
+  return { onAgentCatalog, reconcile, catalogs, resolvePending, setLiveHook: (fn) => { liveHook = fn; },
     view: () => ({ pending: state.pending || [], ignored: state.ignored || [], history: state.history || [], baselined: state.baselined }) };
 }
 
@@ -302,4 +389,4 @@ async function classifyNewModels(items, pools, run, model = CLASSIFY_MODEL) {
   return Array.isArray(out && out.items) ? out.items : [];
 }
 
-module.exports = { createModelCatalog, parseModel, seriesOf, planUpgrades, cmpNums, classifyNewModels, NON_MODEL };
+module.exports = { createModelCatalog, parseModel, seriesOf, planUpgrades, planRetirements, followLive, missingLongEnough, cmpNums, classifyNewModels, NON_MODEL, RETIRE_GRACE_MS };

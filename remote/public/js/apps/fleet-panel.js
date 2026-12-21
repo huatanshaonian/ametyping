@@ -192,7 +192,9 @@ export function panel({ machine: initialMachine = '' } = {}) {
     const o = data.settings.opencode, m = data.settings.models || {};
     const oc = o && o.providers && o.providers.magpie ? `OpenCode ${Object.keys(o.providers.magpie.models || {}).length} 个模型，主模型 ${o.model || '—'}` : 'OpenCode 用内置默认模板';
     const cl = Object.keys(m).length ? 'Claude ' + Object.entries(m).map(([k, v]) => `${k}=${v}`).join('，') : 'Claude 用自带模型名';
-    return oc + '；' + cl + '。';
+    const c = data.client || {}, last = (c.log || [])[0];
+    return oc + '；' + cl + '。' + (c.rev ? ` 第 ${c.rev} 版` : '') + (last ? `，最近一次（${ago(new Date(last.at).toISOString())}，${last.by === 'auto' ? '跟随 Magpie' : '手动保存'}）：${(last.changes || []).join('；') || '模型选择有改动'}` : '')
+      + ((c.behind || []).length ? `。还没写到：${c.behind.join('、')}` : '');
   }
   function settingsBox() {
     const s = data.settings;
