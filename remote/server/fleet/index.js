@@ -337,7 +337,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       setTimeout(() => autoSyncMachine(m.name, { by: 'pull' }).catch(() => {}), 1500).unref?.();
       return true;
     }
-    if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result', 'fleet-sync-permissions-result', 'fleet-export-review-policy-result'].includes(d.t) && typeof d.rid === 'string') {
+    if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result', 'fleet-sync-permissions-result', 'fleet-export-review-policy-result', 'fleet-inspect-permissions-result'].includes(d.t) && typeof d.rid === 'string') {
       const p = pending.get(d.rid);
       if (p && p.ws === ws && (p.want === d.t || d.t === 'fleet-result')) p.done(d);
       return true;
@@ -769,6 +769,39 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     };
   }
 
+  // Read-only: ask one machine's agent for its sanitized current permission settings + diff against saved policy.
+  async function inspectPermissions(name) {
+    const ws = socketOf(name), v = ws && ws.fleet;
+    if (!ws) return { ok: false, machine: name, msg: '这台电脑不在线，或 agent 版本太旧', items: [] };
+    if (!v.control) return { ok: false, machine: name, msg: '这台电脑没开远程控制（agent.json "control": true）', items: [] };
+    const normPolicy = normalizePolicy(state.settings.permissions);
+    const r = await ask(ws, { t: 'fleet-inspect-permissions', policy: normPolicy }, 'fleet-inspect-permissions-result', 30e3);
+    if (!r || !Array.isArray(r.items)) {
+      return { ok: false, machine: name, msg: str(r && r.msg, 300) || '读取失败', items: [] };
+    }
+    const items = r.items.slice(0, 8).map((x) => ({
+      id: str(x && x.id, 20),
+      label: str(x && x.label, 40),
+      ok: !!(x && x.ok === true),
+      present: !!(x && x.present === true),
+      status: str(x && x.status, 20),
+      file: str(x && x.file, 300),
+      diffMsg: str(x && x.diffMsg, 300),
+      diffChanges: Array.isArray(x && x.diffChanges) ? x.diffChanges.slice(0, 12).map((c) => str(c, 200)) : [],
+      note: str(x && x.note, 200),
+      text: typeof (x && x.text) === 'string' ? x.text.slice(0, 20000) : '',
+    }));
+    return {
+      ok: r.ok === true,
+      machine: name,
+      platform: str(r.platform, 20),
+      hash: str(r.hash, 40) || policyHash(normPolicy),
+      inspectedAt: str(r.inspectedAt, 40) || new Date().toISOString(),
+      msg: str(r.msg, 300) || '',
+      items,
+    };
+  }
+
   function view() {
     const b = bundle();
     const permPolicy = normalizePolicy(state.settings.permissions);
@@ -830,6 +863,11 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const p = url.pathname;
     if (!p.startsWith('/api/fleet')) return false;
     if (req.method === 'GET' && p === '/api/fleet') { json(res, 200, view()); return true; }
+    if (req.method === 'GET' && p === '/api/fleet/inspect-permissions') {
+      const mName = String(url.searchParams.get('machine') || '');
+      if (!NAME.test(mName)) { json(res, 200, { ok: false, msg: '电脑名不对', items: [] }); return true; }
+      json(res, 200, await inspectPermissions(mName)); return true;
+    }
     if (req.method !== 'POST' || !['/api/fleet/settings', '/api/fleet/update', '/api/fleet/configure', '/api/fleet/harness', '/api/fleet/check', '/api/fleet/netprobe', '/api/fleet/sync-hooks', '/api/fleet/sync-skills', '/api/fleet/sync-permissions', '/api/fleet/export-review-policy'].includes(p)) return false;
     if (!control) { json(res, 200, { ok: false, msg: '服务器处于只读模式' }); return true; }
     if (!fresh()) { json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' }); return true; }
@@ -919,7 +957,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     json(res, 200, await configure(name, { targets: d.targets, reissue: d.reissue === true, proxy: typeof d.proxy === 'string' ? d.proxy : undefined }, ip)); return true;
   }
 
-  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, syncClientModels, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, autoSyncMachine, bundle,
+  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, syncClientModels, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, inspectPermissions, autoSyncMachine, bundle,
     close: () => { clearInterval(timer); clearInterval(dailyTimer); } };
 }
 

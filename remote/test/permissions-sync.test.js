@@ -10,6 +10,7 @@ const {
   compileEffectivePolicy,
   extractPortableCodexExtraPolicy,
   readLocalCodexExtraPolicy,
+  inspectLocalPermissions,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,
@@ -272,6 +273,54 @@ describe('permissions-sync module', () => {
     assert.equal(exp.removedSections.length, 3);
     assert.equal(exp.remainingLocalHints, 0);
     assert.ok(exp.text.includes('Routine git diff allowed.'));
+
+    // URLs like gopher:// or http://2852039166/ must NOT trigger Windows drive false positives
+    const withUrls = '## Source allow exceptions\nReject `gopher://example` and `http://2852039166/`.\n';
+    assert.equal(extractPortableCodexExtraPolicy(withUrls).remainingLocalHints, 0);
+    const withRealPath = '## Source allow exceptions\nAvoid touching D:/private/file.\n';
+    assert.equal(extractPortableCodexExtraPolicy(withRealPath).remainingLocalHints, 1);
+  });
+
+  it('inspectLocalPermissions returns sanitized plaintext without env/keys/providers', () => {
+    write(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+      env: { ANTHROPIC_AUTH_TOKEN: 'SUPER_SECRET_CLAUDE' },
+      permissions: { allow: ['Read(//d/lab/**)'], deny: ['Bash(rm -rf /)'] },
+      autoMode: { environment: ['$defaults', 'Local lab note'] },
+    }, null, 2));
+    write(path.join(home, '.codex', 'config.toml'), [
+      'approval_policy = "on-request"',
+      'approvals_reviewer = "auto_review"',
+      '[windows]',
+      'sandbox = "elevated"',
+      '[auto_review]',
+      `extra_policy = ${JSON.stringify('## General\nKeep safe\n')}`,
+      '[mcp_servers.ame-mesh]',
+      'default_tools_approval_mode = "approve"',
+      '[mcp_servers.ame-mesh.env]',
+      'SECRET_KEY = "SUPER_SECRET_CODEX"',
+      '',
+    ].join('\n'));
+    write(path.join(home, '.config', 'opencode', 'opencode.json'), JSON.stringify({
+      providers: { magpie: { settings: { apiKey: 'SUPER_SECRET_OC' } } },
+      permission: { read: 'allow' },
+    }, null, 2));
+
+    const snap = inspectLocalPermissions({ policy: DEFAULT_POLICY, home, env: {}, platform: 'win32' });
+    const dump = JSON.stringify(snap);
+    assert.equal(dump.includes('SUPER_SECRET_CLAUDE'), false);
+    assert.equal(dump.includes('SUPER_SECRET_CODEX'), false);
+    assert.equal(dump.includes('SUPER_SECRET_OC'), false);
+    const cl = snap.items.find((x) => x.id === 'claude');
+    assert.ok(cl.text.includes('Read(//d/lab/**)'));
+    assert.ok(cl.text.includes('Local lab note'));
+    const cx = snap.items.find((x) => x.id === 'codex');
+    assert.ok(cx.text.includes('approval_policy = "on-request"'));
+    assert.ok(cx.text.includes('sandbox = "elevated"'));
+    assert.ok(cx.text.includes('extra_policy:'));
+    assert.ok(cx.text.includes('ame-mesh=approve'));
+    const oc = snap.items.find((x) => x.id === 'opencode');
+    assert.ok(oc.text.includes('"read": "allow"'));
+    assert.equal(snap.items.find((x) => x.id === 'kiro').status, 'skipped');
   });
 
   it('merges Antigravity settings preserving model and trustedWorkspaces', () => {
@@ -399,6 +448,11 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
           const r = agentFleet.exportReviewPolicy();
           serverFleet.fromAgent(machine, { t: 'fleet-export-review-policy-result', rid: msg.rid, ...r }, ws);
         });
+      } else if (msg.t === 'fleet-inspect-permissions') {
+        setImmediate(() => {
+          const r = agentFleet.inspectPermissions(msg.policy);
+          serverFleet.fromAgent(machine, { t: 'fleet-inspect-permissions-result', rid: msg.rid, ...r }, ws);
+        });
       } else if (msg.t === 'fleet-sync-hooks') {
         setImmediate(() => serverFleet.fromAgent(machine, { t: 'fleet-sync-hooks-result', rid: msg.rid, ok: true, hooks: [] }, ws));
       }
@@ -432,6 +486,22 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
         );
         return resBody;
       };
+
+      // Read-only GET inspect-permissions works without fresh TOTP and never mutates state.permissions
+      let getBody = null;
+      await srv.handle(
+        { method: 'GET' },
+        { end() {} },
+        new URL('http://127.0.0.1/api/fleet/inspect-permissions?machine=pc-lab'),
+        '127.0.0.1',
+        (_res, _st, payload) => { getBody = payload; },
+        async () => '',
+        () => false
+      );
+      assert.equal(getBody.machine, 'pc-lab');
+      assert.equal(getBody.items.length, 5);
+      assert.equal(JSON.stringify(getBody).includes('"K"'), false);
+      assert.equal(srv.view().machines.find((m) => m.name === 'pc-lab').permissions, null);
 
       // Export portable extra_policy (read-only, strips local path section)
       const exp = await handlePost('/api/fleet/export-review-policy', { machine: 'pc-lab' });

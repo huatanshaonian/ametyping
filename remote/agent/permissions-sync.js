@@ -398,8 +398,10 @@ function extractPortableCodexExtraPolicy(rawText) {
     kept.push(sec.trimEnd());
   }
   const out = kept.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
-  const winPaths = (out.match(/[A-Za-z]:[\\/][A-Za-z0-9_.\-/\\]+/g) || []).length;
-  const userHomes = (out.match(/Users[\\/][A-Za-z0-9._-]+/gi) || []).length;
+  // Strip URLs (e.g. gopher://, http://...) before matching Windows drive paths to avoid matching "r://" or "p://".
+  const noUrls = out.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s`'"<>)]+/gi, '');
+  const winPaths = (noUrls.match(/(?:^|[\s`"'(,;])([A-Za-z]:[\\/][A-Za-z0-9_.\-/\\]+)/g) || []).length;
+  const userHomes = (noUrls.match(/Users[\\/][A-Za-z0-9._-]+/gi) || []).length;
   return {
     text: out,
     removedSections,
@@ -1021,6 +1023,210 @@ function applyPermissionsPolicy({
   return { ok, dryRun: dryRun === true, hash, msg, results };
 }
 
+// Read-only, allowlist-sanitized inspection of a machine's current permission settings across all 5 harnesses.
+// Never returns env, tokens, API keys, proxies, providers, models, hooks, or arbitrary unknown keys.
+function inspectClaude({ home, env }) {
+  const dir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  if (!hasPath(dir)) return { present: false, file: '', text: '', note: '未安装' };
+  const file = path.join(dir, 'settings.json');
+  if (!hasPath(file)) return { present: true, file, text: '（尚无 settings.json）', note: '' };
+  let obj;
+  try { ({ obj } = readJsonFile(file)); } catch { return { present: true, file, error: 'settings.json 不是有效 JSON', text: '' }; }
+  if (!isObj(obj)) return { present: true, file, error: 'settings.json 格式不对', text: '' };
+  const picked = {};
+  if (isObj(obj.permissions)) {
+    const p = {};
+    for (const k of ['defaultMode', 'blockReadsOutsideWorkingDirectories', 'allow', 'deny', 'ask', 'additionalDirectories']) {
+      if (obj.permissions[k] !== undefined) p[k] = obj.permissions[k];
+    }
+    picked.permissions = p;
+  }
+  if (isObj(obj.autoMode) && Array.isArray(obj.autoMode.environment)) {
+    picked.autoMode = { environment: obj.autoMode.environment.filter((x) => typeof x === 'string') };
+  }
+  const hasLocal = hasPath(path.join(dir, 'settings.local.json'));
+  const hasData = Object.keys(picked).length > 0;
+  return {
+    present: true,
+    file,
+    note: hasLocal ? '另检测到 settings.local.json（局部规则未合并进此视图）' : '',
+    text: hasData ? JSON.stringify(picked, null, 2) : '（settings.json 中未设置 permissions / autoMode.environment）',
+    data: picked,
+  };
+}
+
+function inspectCodex({ home, env }) {
+  const dir = env.CODEX_HOME || path.join(home, '.codex');
+  if (!hasPath(dir)) return { present: false, file: '', text: '', note: '未安装' };
+  const file = path.join(dir, 'config.toml');
+  if (!hasPath(file)) return { present: true, file, text: '（尚无 config.toml）', note: '' };
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { present: true, file, error: '读取失败：' + e.message, text: '' }; }
+
+  const lines = raw.split(/\r?\n/);
+  const out = { top: {}, windows: {}, autoReview: { present: false }, mcpApprove: [] };
+  let section = '';
+  for (const line of lines) {
+    const sm = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
+    if (sm) {
+      section = sm[1].trim();
+      continue;
+    }
+    const km = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+    if (!km) continue;
+    const key = km[1];
+    const parsed = parseTomlStringValue(km[2]);
+    if (!parsed.ok) continue;
+    if (section === '' && ['approval_policy', 'approvals_reviewer', 'sandbox_mode'].includes(key)) {
+      out.top[key] = parsed.value;
+    } else if (section === 'windows' && key === 'sandbox') {
+      out.windows.sandbox = parsed.value;
+    } else if (section === 'auto_review' && key === 'extra_policy') {
+      const text = parsed.value;
+      const tLines = text.split(/\r?\n/);
+      const headings = tLines.filter((l) => /^##\s+/.test(l)).slice(0, 30);
+      out.autoReview = {
+        present: true,
+        chars: text.length,
+        lines: tLines.length,
+        headings,
+        preview: text.slice(0, 1500) + (text.length > 1500 ? `\n…（已截断，共 ${text.length} 字符）` : ''),
+      };
+    } else if (section.startsWith('mcp_servers.') && key === 'default_tools_approval_mode') {
+      out.mcpApprove.push(`${section.slice('mcp_servers.'.length)}=${parsed.value}`);
+    }
+  }
+
+  const parts = [];
+  if (Object.keys(out.top).length) {
+    for (const [k, v] of Object.entries(out.top)) parts.push(`${k} = ${JSON.stringify(v)}`);
+  } else {
+    parts.push('（顶层未设置 approval_policy / approvals_reviewer / sandbox_mode）');
+  }
+  if (out.windows.sandbox) parts.push('', '[windows]', `sandbox = ${JSON.stringify(out.windows.sandbox)}`);
+  if (out.autoReview.present) {
+    parts.push('', `[auto_review]  # extra_policy: ${out.autoReview.chars} 字符 / ${out.autoReview.lines} 行`);
+    if (out.autoReview.headings.length) {
+      parts.push('# 章节：', ...out.autoReview.headings.map((h) => '#   ' + h));
+    }
+    parts.push('', out.autoReview.preview);
+  } else {
+    parts.push('', '# [auto_review].extra_policy：未设置');
+  }
+  if (out.mcpApprove.length) {
+    parts.push('', `# MCP 免确认（${out.mcpApprove.length} 个）：${out.mcpApprove.join(', ')}`);
+  }
+  return {
+    present: true,
+    file,
+    note: out.autoReview.present ? `extra_policy 共 ${out.autoReview.chars} 字符（仅显示前 1500 字符预览）` : '',
+    text: parts.join('\n'),
+    data: out,
+  };
+}
+
+function inspectAgy({ home, env }) {
+  const dataDir = env.AGY_DATA_DIR || path.join(home, '.gemini', 'antigravity-cli');
+  const cfgDir = env.AGY_CONFIG_DIR || path.join(home, '.gemini', 'config');
+  if (!hasPath(dataDir) && !hasPath(cfgDir)) return { present: false, file: '', text: '', note: '未安装' };
+  const file = path.join(dataDir, 'settings.json');
+  if (!hasPath(file)) return { present: true, file, text: '（尚无 settings.json）', note: '' };
+  let obj;
+  try { ({ obj } = readJsonFile(file)); } catch { return { present: true, file, error: 'settings.json 不是有效 JSON', text: '' }; }
+  if (!isObj(obj)) return { present: true, file, error: 'settings.json 格式不对', text: '' };
+  const picked = {};
+  for (const k of ['agentMode', 'toolPermission', 'allowNonWorkspaceAccess', 'permissions', 'trustedWorkspaces']) {
+    if (obj[k] !== undefined) picked[k] = obj[k];
+  }
+  return {
+    present: true,
+    file,
+    note: '',
+    text: Object.keys(picked).length ? JSON.stringify(picked, null, 2) : '（settings.json 中未设置权限字段）',
+    data: picked,
+  };
+}
+
+function inspectKiro({ home, env }) {
+  const base = env.KIRO_HOME || path.join(home, '.kiro');
+  if (!hasPath(base)) return { present: false, file: '', text: '', note: '未安装' };
+  const file = path.join(base, 'settings', 'permissions.yaml');
+  if (!hasPath(file)) return { present: true, file, text: '（尚无 permissions.yaml）', note: '' };
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { present: true, file, error: '读取失败：' + e.message, text: '' }; }
+  const max = 16000;
+  const text = raw.length > max ? raw.slice(0, max) + `\n…（已截断，共 ${raw.length} 字符）` : raw;
+  return { present: true, file, note: raw.length > max ? `原文 ${raw.length} 字符，仅展示前 ${max}` : '', text: text || '（空文件）' };
+}
+
+function inspectOpenCode({ home, env }) {
+  const xdg = env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const dir = env.OPENCODE_CONFIG_DIR || path.join(xdg, 'opencode');
+  if (!hasPath(dir)) return { present: false, file: '', text: '', note: '未安装' };
+  const jsoncFile = path.join(dir, 'opencode.jsonc');
+  const file = path.join(dir, 'opencode.json');
+  if (hasPath(jsoncFile) && !hasPath(file)) {
+    return { present: true, file: jsoncFile, note: '使用的是 opencode.jsonc（带注释，未自动解析）', text: '（opencode.jsonc 暂不自动解析）' };
+  }
+  if (!hasPath(file)) return { present: true, file, text: '（尚无 opencode.json）', note: '' };
+  let obj;
+  try { ({ obj } = readJsonFile(file)); } catch { return { present: true, file, error: 'opencode.json 不是有效 JSON', text: '' }; }
+  if (!isObj(obj)) return { present: true, file, error: 'opencode.json 格式不对', text: '' };
+  const picked = obj.permission !== undefined ? { permission: obj.permission } : {};
+  return {
+    present: true,
+    file,
+    note: '',
+    text: Object.keys(picked).length ? JSON.stringify(picked, null, 2) : '（opencode.json 中未设置 permission）',
+    data: picked,
+  };
+}
+
+const INSPECTORS = {
+  claude: inspectClaude,
+  codex: inspectCodex,
+  agy: inspectAgy,
+  kiro: inspectKiro,
+  opencode: inspectOpenCode,
+};
+
+function inspectLocalPermissions({
+  policy: rawPolicy = DEFAULT_POLICY,
+  home = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  const dry = applyPermissionsPolicy({ policy: rawPolicy, home, env, platform, dryRun: true });
+  const ctx = { home, env, platform };
+  const byId = new Map(dry.results.map((r) => [r.id, r]));
+  const items = TARGETS.map((id) => {
+    let info;
+    try { info = INSPECTORS[id](ctx); }
+    catch (e) { info = { present: true, file: '', error: e.message, text: '', note: '' }; }
+    const d = byId.get(id) || { ok: true, status: 'skipped', msg: '', changes: [] };
+    return {
+      id,
+      label: LABELS[id],
+      ok: d.ok && !info.error,
+      present: !!info.present,
+      status: info.error ? 'error' : d.status,
+      file: info.file || d.file || '',
+      diffMsg: info.error || d.msg || '',
+      diffChanges: Array.isArray(d.changes) ? d.changes : [],
+      note: info.note || '',
+      text: info.text || '',
+    };
+  });
+  return {
+    ok: items.every((x) => x.ok),
+    platform,
+    hash: dry.hash,
+    inspectedAt: new Date().toISOString(),
+    msg: dry.msg,
+    items,
+  };
+}
+
 module.exports = {
   TARGETS,
   LABELS,
@@ -1032,6 +1238,7 @@ module.exports = {
   compileEffectivePolicy,
   extractPortableCodexExtraPolicy,
   readLocalCodexExtraPolicy,
+  inspectLocalPermissions,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,

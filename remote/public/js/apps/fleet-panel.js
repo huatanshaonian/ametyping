@@ -39,7 +39,7 @@ export function panel({ machine: initialMachine = '' } = {}) {
   let data = null, busy = false, destroyed = false, loadSeq = 0;
   let pendingFocusMachine = initialMachine;
   const say = (t) => { msg.textContent = t || ''; };
-  const permsCard = createPermissionsCard({ post, onSaved: () => load(), say });
+  const permsCard = createPermissionsCard({ post, getJson: net.getJson, onSaved: () => load(), say });
   const act = async (path, bodyPayload, doing) => {
     busy = true; say(doing);
     const r = await post(path, bodyPayload);
@@ -140,6 +140,8 @@ export function panel({ machine: initialMachine = '' } = {}) {
       out.push(h('button', { class: 'btn', type: 'button', text: '配置 agent', onclick: () => configure(m) }));
       out.push(h('button', { class: 'btn', type: 'button', text: '同步 Hook/MCP', disabled: busy,
         onclick: () => act('sync-hooks', { machine: m.name }, `${m.name}：正在同步 Hook 与 MCP…`) }));
+      out.push(h('button', { class: 'btn', type: 'button', text: '查看权限', disabled: busy,
+        onclick: () => permsCard.inspect(m.name) }));
       out.push(h('button', { class: 'btn', type: 'button', text: '同步权限', disabled: busy,
         onclick: () => permsCard.syncMachine(m.name) }));
     }

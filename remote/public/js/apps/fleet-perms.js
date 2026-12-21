@@ -5,7 +5,7 @@ import { confirmBox } from '../dialog.js';
 const STATUS_LABEL = {
   updated: '已更新',
   'would-change': '将改动',
-  unchanged: '无变化',
+  unchanged: '已对齐',
   skipped: '跳过',
   error: '失败',
 };
@@ -83,7 +83,113 @@ export function renderPermResults(box, payload) {
   );
 }
 
-export function createPermissionsCard({ post, onSaved, say }) {
+export function openPermissionsInspector({ machine, machines = [], getJson }) {
+  const onlineList = machines.filter((m) => m.online && m.version && m.version.control).map((m) => m.name);
+  let curMachine = machine || onlineList[0] || '';
+  if (curMachine && !onlineList.includes(curMachine)) onlineList.unshift(curMachine);
+
+  const before = document.activeElement;
+  const titleText = h('span', { text: `查看权限明文 — ${curMachine || '未选择'}` });
+  const metaText = h('small', { class: 'fleet-perm-meta', text: '' });
+  const sel = h('select', { class: 'field', title: '切换在线电脑' },
+    ...(onlineList.length
+      ? onlineList.map((n) => h('option', { value: n, text: n }))
+      : [h('option', { value: '', text: '无在线主机' })]));
+  sel.value = curMachine;
+  const refreshBtn = h('button', { class: 'btn', type: 'button', text: '刷新' });
+  const body = h('div', { class: 'fleet-pinsp-body' });
+
+  const close = () => {
+    wrap.remove();
+    try { before && before.focus && before.focus(); } catch {}
+  };
+
+  let seq = 0;
+  async function loadMachine(name) {
+    curMachine = name;
+    titleText.textContent = `查看权限明文 — ${name || '未选择'}`;
+    if (!name) {
+      metaText.textContent = '';
+      body.replaceChildren(h('p', { class: 'ghint', text: '当前没有在线且开启远程控制的电脑。' }));
+      return;
+    }
+    const mySeq = ++seq;
+    refreshBtn.disabled = true;
+    metaText.textContent = '读取中…';
+    body.replaceChildren(h('p', { class: 'ghint', text: `正在向 ${name} 只读采集权限配置…` }));
+    let r = null;
+    try {
+      r = await getJson('/api/fleet/inspect-permissions?machine=' + encodeURIComponent(name));
+    } catch { r = { ok: false, msg: '请求失败', items: [] }; }
+    if (mySeq !== seq || !wrap.isConnected) return;
+    refreshBtn.disabled = false;
+    if (!r || !Array.isArray(r.items) || !r.items.length) {
+      metaText.textContent = '读取失败';
+      body.replaceChildren(h('p', { class: 'bad', text: (r && r.msg) || '读取权限配置失败' }));
+      return;
+    }
+    metaText.textContent = `${r.platform || '—'} · 策略指纹 ${short(r.hash)}${r.inspectedAt ? ' · ' + ago(r.inspectedAt) : ''}`;
+    const summaryBar = h('p', {
+      class: 'fleet-pinsp-summary' + (r.ok ? '' : ' bad'),
+      text: r.msg || (r.ok ? '已采集' : '部分读取失败'),
+    });
+    const cards = r.items.map((it) => {
+      const stText = STATUS_LABEL[it.status] || it.status || (it.ok ? '完成' : '失败');
+      const badgeCls = it.status === 'error' || !it.ok ? 'bad'
+        : it.status === 'would-change' || it.status === 'updated' ? 'fleet-perm-chg'
+          : '';
+      const copyBtn = it.text ? h('button', {
+        class: 'btn fleet-sm',
+        type: 'button',
+        text: '复制',
+        onclick: async () => {
+          try { await navigator.clipboard.writeText(it.text); copyBtn.textContent = '已复制'; setTimeout(() => { copyBtn.textContent = '复制'; }, 1200); }
+          catch { copyBtn.textContent = '复制失败'; }
+        },
+      }) : null;
+      const head = h('div', { class: 'fleet-pinsp-card-h' },
+        h('div', { class: 'fleet-pinsp-card-hl' },
+          h('span', { class: `fleet-perm-badge ${badgeCls}`, text: stText }),
+          h('b', { text: it.label || it.id }),
+          it.file ? h('code', { class: 'fleet-pinsp-file', text: it.file, title: it.file }) : null),
+        copyBtn);
+      const diffLine = it.present && it.diffMsg && it.status !== 'unchanged'
+        ? h('div', { class: 'fleet-pinsp-diff' + (it.ok ? '' : ' bad'), text: `对比已保存策略：${it.diffMsg}` })
+        : it.present && it.status === 'unchanged'
+          ? h('div', { class: 'fleet-pinsp-diff ok', text: '对比已保存策略：已完全对齐（无改动）' })
+          : null;
+      const noteLine = it.note ? h('div', { class: 'fleet-pinsp-note', text: it.note }) : null;
+      const pre = it.present && it.text ? h('pre', { class: 'fleet-pinsp-pre', text: it.text }) : null;
+      return h('section', { class: 'fleet-pinsp-card' + (it.present ? '' : ' off') }, head, diffLine, noteLine, pre);
+    });
+    body.replaceChildren(summaryBar, ...cards);
+  }
+
+  sel.addEventListener('change', () => loadMachine(sel.value));
+  refreshBtn.addEventListener('click', () => loadMachine(curMachine));
+
+  const box = h('div', { class: 'dlgbox fleet-perm-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '查看权限明文' },
+    h('div', { class: 'dlgt' },
+      titleText,
+      h('button', { class: 'dlgx', type: 'button', title: '关闭', text: '×', onclick: close })),
+    h('div', { class: 'dlgb fleet-pinsp-wrap' },
+      h('div', { class: 'fleet-pinsp-bar' },
+        h('span', { class: 'fleet-pinsp-safe', text: '只读脱敏视图（仅读取权限字段，不读取 env / 密钥 / 代理 / providers）' }),
+        h('div', { class: 'fleet-pinsp-ctrl' }, metaText, sel, refreshBtn)),
+      body,
+      h('div', { class: 'dlga' },
+        h('button', { class: 'btn go', type: 'button', text: '关闭', onclick: close }))));
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  });
+  const wrap = h('div', { class: 'dlg' }, box);
+  wrap.addEventListener('pointerdown', (e) => { if (e.target === wrap) close(); });
+  document.body.append(wrap);
+  loadMachine(curMachine);
+  refreshBtn.focus();
+}
+
+export function createPermissionsCard({ post, getJson, onSaved, say }) {
   const root = h('div', { class: 'mcp-card fleet-perm' });
   const hashEl = h('small', { class: 'fleet-perm-meta' });
   const summaryEl = h('div', { class: 'fleet-perm-summary' });
@@ -147,6 +253,7 @@ export function createPermissionsCard({ post, onSaved, say }) {
 
   const uManagedNote = h('small', { class: 'fleet-perm-note', text: '当前已启用「跨 Harness 统一基线」：上方档位/工作区外读字段由统一基线自动编译覆盖；取消勾选可改为逐家独立设置。' });
   const resBox = h('div', { class: 'fleet-perm-res' });
+  const inspectBtn = h('button', { class: 'btn', type: 'button', text: '查看实盘权限' });
   const saveBtn = h('button', { class: 'btn', type: 'button', text: '保存策略' });
   const previewBtn = h('button', { class: 'btn', type: 'button', text: '预览所有电脑改动' });
   const syncAllBtn = h('button', { class: 'btn go', type: 'button', text: '立即同步到所有电脑' });
@@ -155,6 +262,7 @@ export function createPermissionsCard({ post, onSaved, say }) {
   let busy = false;
   let canControl = false;
   let hasControllable = false;
+  let latestMachines = [];
 
   const updateExtraLen = () => {
     const n = cxExtra.value.trim().length;
@@ -279,6 +387,7 @@ export function createPermissionsCard({ post, onSaved, say }) {
 
   function syncButtons() {
     const dis = busy || !canControl;
+    inspectBtn.disabled = !hasControllable || !getJson;
     saveBtn.disabled = dis;
     previewBtn.disabled = dis || !hasControllable;
     syncAllBtn.disabled = dis || !hasControllable;
@@ -350,6 +459,10 @@ export function createPermissionsCard({ post, onSaved, say }) {
   }
 
   cxExtractBtn.addEventListener('click', extractFromMachine);
+  inspectBtn.addEventListener('click', () => {
+    const target = cxExtractSel.value || (latestMachines.find((m) => m.online && m.version && m.version.control) || {}).name || '';
+    openPermissionsInspector({ machine: target, machines: latestMachines, getJson });
+  });
   saveBtn.addEventListener('click', savePolicy);
   previewBtn.addEventListener('click', () => runSync('*', { dryRun: true, useFormPolicy: true }));
   syncAllBtn.addEventListener('click', () => runSync('*', { dryRun: false, useFormPolicy: dirty }));
@@ -415,7 +528,7 @@ export function createPermissionsCard({ post, onSaved, say }) {
       fieldRow('工作区外读取', uReadOutside)),
     h('label', { class: 'fleet-perm-auto' }, autoChk, ' 上线或策略变更时自动同步到开启远程控制的电脑（默认关闭，需显式开启）'),
     details,
-    h('div', { class: 'fleet-perm-acts' }, saveBtn, previewBtn, syncAllBtn),
+    h('div', { class: 'fleet-perm-acts' }, inspectBtn, saveBtn, previewBtn, syncAllBtn),
     resBox
   );
 
@@ -424,7 +537,8 @@ export function createPermissionsCard({ post, onSaved, say }) {
     update(data, controllable) {
       canControl = !!(data && data.control);
       hasControllable = !!controllable;
-      const online = ((data && data.machines) || []).filter((m) => m.online && m.version && m.version.control);
+      latestMachines = (data && Array.isArray(data.machines)) ? data.machines : [];
+      const online = latestMachines.filter((m) => m.online && m.version && m.version.control);
       const prevSel = cxExtractSel.value;
       cxExtractSel.replaceChildren(
         ...(online.length
@@ -444,6 +558,9 @@ export function createPermissionsCard({ post, onSaved, say }) {
     },
     syncAll() {
       return runSync('*', { dryRun: false, useFormPolicy: dirty });
+    },
+    inspect(machine) {
+      return openPermissionsInspector({ machine, machines: latestMachines, getJson });
     },
     setDetailsOpen(open) {
       details.open = !!open;

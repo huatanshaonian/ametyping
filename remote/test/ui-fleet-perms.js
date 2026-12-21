@@ -9,7 +9,7 @@ const cp = require('child_process');
 const R = path.resolve(__dirname, '..');
 const WebSocket = require(path.join(R, 'node_modules', 'ws'));
 const auth = require(path.join(R, 'server', 'auth'));
-const { applyPermissionsPolicy, readLocalCodexExtraPolicy } = require(path.join(R, 'agent', 'permissions-sync'));
+const { applyPermissionsPolicy, readLocalCodexExtraPolicy, inspectLocalPermissions } = require(path.join(R, 'agent', 'permissions-sync'));
 
 const OUT = path.join(__dirname, 'out', 'shots');
 fs.mkdirSync(OUT, { recursive: true });
@@ -98,6 +98,9 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
       } else if (d.t === 'fleet-export-review-policy') {
         const res = readLocalCodexExtraPolicy({ home: AGENT_HOME, env: {} });
         agentWs.send(JSON.stringify({ t: 'fleet-export-review-policy-result', rid: d.rid, ...res }));
+      } else if (d.t === 'fleet-inspect-permissions') {
+        const res = inspectLocalPermissions({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32' });
+        agentWs.send(JSON.stringify({ t: 'fleet-inspect-permissions-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-sync-hooks') {
         agentWs.send(JSON.stringify({ t: 'fleet-sync-hooks-result', rid: d.rid, ok: true, hooks: [] }));
       }
@@ -174,6 +177,21 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     const cardOk = await evalJs("!!document.querySelector('.fleet-perm') && document.body.innerText.includes('统一权限策略（Permission Mode）') && document.body.innerText.includes('所有电脑：同步权限策略')");
     ok('permission policy card and bulk sync button rendered', cardOk);
     await shot('fleet-perms-00-table.png');
+
+    // Open read-only plaintext permission inspector from table row button
+    await evalJs("[...document.querySelectorAll('tr[data-machine=remote3080] button')].find(b => b.textContent === '查看权限').click()");
+    await sleep(1000);
+    const inspMeta = await evalJs("(() => { const m = document.querySelector('.fleet-perm-modal'); const rb = m ? [...m.querySelectorAll('.fleet-pinsp-ctrl button')].find(b => b.textContent === '刷新') : null; const mr = m && m.getBoundingClientRect(); const rr = rb && rb.getBoundingClientRect(); return { w: mr ? Math.round(mr.width) : 0, btnFits: !!(mr && rr && rr.right <= mr.right && rr.width >= 40), txt: m ? m.innerText : '' }; })()");
+    ok('inspector modal is wide, toolbar fits, and shows sanitized plaintext without env/keys',
+      inspMeta.w >= 700 && inspMeta.btnFits && inspMeta.txt.includes('只读脱敏视图') && inspMeta.txt.includes('Read(//d/feko/**)') && inspMeta.txt.includes('approval_policy = "untrusted"') && !inspMeta.txt.includes('magapi.example'),
+      inspMeta);
+    await shot('fleet-perms-06-inspector.png');
+    await evalJs("(() => { const b = document.querySelector('.fleet-pinsp-body'); if (b) b.scrollTop = b.scrollHeight; })()");
+    await sleep(250);
+    await shot('fleet-perms-07-inspector-bottom.png');
+    await evalJs("document.querySelector('.fleet-perm-modal .dlgx').click()");
+    await sleep(300);
+
     await evalJs("document.querySelector('.fleet-perm').scrollIntoView({block:'start'})");
     await sleep(300);
     await shot('fleet-perms-01-collapsed.png');
