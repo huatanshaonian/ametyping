@@ -25,7 +25,7 @@ const { findUnixBin } = require('./cli-bin');
 const { cleanMeshEnv } = require('../app/cli-common');
 const { prepareCodexTrust } = require('../app/codex-trust');
 const { ensureClaudeTrust } = require('../app/claude-trust');
-const { isCodexTrustPrompt, codexTrustNeedsUp, questionTitle } = require('../app/codex-cli');
+const { isCodexTrustPrompt, codexTrustNeedsUp, questionTitle, hooksReview, optionMoves } = require('../app/codex-cli');
 const opencode = require('../app/opencode');
 const claudeApi = require('../app/claude-api');
 const meshLaunch = require('../app/mesh-launch');
@@ -144,7 +144,7 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {
       if (err) { try { fs.unlinkSync(envFile); } catch {} if (sf) sf.cleanup(); return resolve({ ok: false, msg: '启动失败：' + String(stderr || err.message).trim().slice(0, 150) }); }
       const follow = Boolean(mEnv && !resume && (agy || codex) && String(prompt || '').trim());
-      const answered = answerTrust(name, codex || kiro, agy, onCliUpdate, follow ? { waitMs: 150e3, prompt } : undefined);
+      const answered = answerTrust(name, codex || kiro, agy, onCliUpdate, follow ? { waitMs: 150e3, prompt, cwd } : { cwd });
       // a mesh worker: report how far it got and claim its session by the contract, as the pet does on Windows
       if (follow) meshLaunch.followMeshLaunch({ tool: codex ? 'codex' : 'agy', cwd, meshEnv: mEnv, greet: answered }).catch(() => {});
       resolve({ ok: true, msg: resume ? `已在 tmux 会话「${name}」里接着这个对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动（ssh 上去 tmux attach -t ${name} 可接手；新文件夹会自动确认信任）` });
@@ -171,13 +171,14 @@ function newSession(args, tag, done) {
 // -> a promise of how it ended, for a mesh worker's launch progress (app/mesh-launch.js): agy / Codex get their first
 // message on the command line, so the CLI up and past its questions means the contract is in: 'sent' (or 'ready'
 // for Claude), 'gone' (the tmux session vanished), 'timeout'
-function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { waitMs = 25e3, prompt = '' } = {}) {
+function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { waitMs = 25e3, prompt = '', cwd = '' } = {}) {
   const pane = () => new Promise((r) => execFile('tmux', ['capture-pane', '-p', '-t', name + ':'], { timeout: 3000 }, (e, out) => r(e ? null : String(out))));
   const keys = (...k) => new Promise((r) => execFile('tmux', ['send-keys', '-t', name + ':', ...k], { timeout: 3000 }, () => r()));
   let finish;
   const outcome = new Promise((r) => { finish = r; });
   const end = Date.now() + waitMs;
   let updateNotified = false;
+  let hooksTried = false;
   const tick = async () => {
     if (Date.now() > end) return finish('timeout');
     const text = await pane();
@@ -192,6 +193,15 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { wai
       return void setTimeout(tick, 700);
     }
     if (codex) {
+      const hr = hooksReview(text, cwd, hooksTried);   // "Hooks need review": trusted only when all are AmeTyping's
+      if (hr && hr.stop) return finish('stopped:' + hr.stop);
+      if (hr) {
+        hooksTried = true;
+        const d = optionMoves(text, hr.trust);
+        for (let k = 0; k < Math.abs(d); k++) await keys(d > 0 ? 'Down' : 'Up');
+        await keys('Enter');
+        return void setTimeout(tick, 700);
+      }
       if (isCodexTrustPrompt(text)) { if (codexTrustNeedsUp(text)) await keys('Up'); await keys('Enter'); }
       else if (/Update available|New version available/i.test(text) && /(\d)\.\s*(?:Skip|Not now|Ignore|Dismiss|Later|Continue without)/i.test(text)) {
         // [暂时没用] 当前启动 Codex 已默认传入 `-c check_for_update_on_startup=false` 禁用启动更新弹窗，

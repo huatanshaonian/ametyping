@@ -215,7 +215,52 @@ function prepareCodexTrust(cwd, { home = os.homedir(), codexHome = '', platform 
   return { keys, cliArgs, persisted, skippedEphemeral, configPath };
 }
 
+// Codex asks "Hooks need review" whenever a hook it runs is new or changed (12-22, dell97: Codex 0.179 started
+// running the PreCompact / PostCompact / Subagent* hooks AmeTyping installed earlier, and every mesh worker stopped
+// there). A launch may answer "Trust all" for the user only when every hook Codex could be asking about is
+// AmeTyping's own: ~/.codex/hooks.json holds nothing but codex-hook.js of an AmeTyping copy, config.toml defines no
+// hooks of its own, no plugin ships a hooks.json, and the folder (or a parent) has no project .codex/hooks.json.
+// -> { ok: true } | { ok: false, why }
+const OWN_HOOK_RE = /ametyping[\\/][^'"\s]*codex-hook\.js['"]?\s*$/i;
+function ownHooksOnly({ cwd = '', home = os.homedir(), codexHome = '' } = {}) {
+  const dir = codexDirOf({ home, codexHome });
+  let hooks;
+  try { hooks = JSON.parse(fs.readFileSync(path.join(dir, 'hooks.json'), 'utf8')); } catch { return { ok: false, why: '读不了 hooks.json' }; }
+  const events = (hooks && hooks.hooks) || {};
+  for (const [ev, groups] of Object.entries(events)) {
+    for (const g of Array.isArray(groups) ? groups : []) {
+      for (const h of (g && Array.isArray(g.hooks)) ? g.hooks : []) {
+        for (const c of [h && h.command, h && h.command_windows].filter(Boolean)) {
+          if (!OWN_HOOK_RE.test(String(c))) return { ok: false, why: `hooks.json 的 ${ev} 里有别的命令` };
+        }
+      }
+    }
+  }
+  try {
+    const toml = fs.readFileSync(path.join(dir, 'config.toml'), 'utf8');
+    if (/^\s*\[\[?\s*hooks\.(?!state\b)/m.test(toml)) return { ok: false, why: 'config.toml 里另配了 hooks' };
+  } catch {}
+  const walk = (d, depth) => {
+    let ents = [];
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return false; }
+    for (const e of ents) {
+      if (e.isFile() && /^hooks\.json$/i.test(e.name)) return true;
+      if (e.isDirectory() && depth > 0 && e.name !== 'node_modules' && walk(path.join(d, e.name), depth - 1)) return true;
+    }
+    return false;
+  };
+  if (walk(path.join(dir, 'plugins'), 6)) return { ok: false, why: '有插件自带 hooks' };
+  for (let d = cwd ? path.resolve(cwd) : ''; d; ) {
+    const userLevel = [path.resolve(dir, '..'), path.resolve(home), path.resolve(os.homedir())].includes(path.resolve(d));   // ~/.codex itself
+    if (!userLevel && fs.existsSync(path.join(d, '.codex', 'hooks.json'))) return { ok: false, why: `${d} 有项目级 hooks` };
+    const up = path.dirname(d);
+    d = up === d ? '' : up;
+  }
+  return { ok: true };
+}
+
 module.exports = {
+  ownHooksOnly,
   codexDirOf,
   codexConfigPath,
   normalizeProjectKey,

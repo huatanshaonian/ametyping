@@ -348,7 +348,7 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     } else pid = await bridge.launch(exe, args, cwd);
     if (!pid) return { ok: false, msg: '启动失败' };
     if (resume && api) { const s = sessions.get(resume); if (s) s.api = api.id; }
-    const greeting = codex ? codexCli.greet(bridge, pid, thread ? '' : first, onCliUpdate)
+    const greeting = codex ? codexCli.greet(bridge, pid, thread ? '' : first, onCliUpdate, { cwd })
       : agy ? agyCli.greet(bridge, pid, agyThread ? '' : first) : null;
     if (greeting) greeting.catch(() => {});
     // a mesh worker: report how far the window got and claim its session by the contract (mesh-launch.js)
