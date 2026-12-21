@@ -443,7 +443,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_spawn',
-    description: '在目标电脑的指定文件夹启动一个新的 Worker 协同会话（支持 claude / codex / opencode / agy / kiro），自动加入当前项目拓扑与糖糖看板分组，并下发包含「执行目标 Goal」与「停机检视条件 Stop Gate」的任务契约。',
+    description: '在目标电脑的指定文件夹启动一个新的 Worker 协同会话（支持 claude / codex / opencode / agy / kiro），自动加入当前项目拓扑与糖糖看板分组，并下发包含「执行目标 Goal」与「停机检视条件 Stop Gate」的任务契约。选型：按任务难度传 pool（fast-coder / flagship / heavy-reasoner），由路由按额度挑 Agent 与模型；只有确需某个 Agent 时才加 tool，agy / opencode 还必须带 pool 或 model。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -457,9 +457,9 @@ const MCP_TOOLS = [
         sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；手动开启的 Master 首次派活或补绑时传入，服务端精准绑定为 Master（绝不盲猜）' },
         machine: { type: 'string', description: '目标电脑名称' },
         cwd: { type: 'string', description: '目标电脑上的工作目录绝对路径（需在项目允许访问范围内）' },
-        tool: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'], description: '启动的 Coding Agent 类型' },
+        tool: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'], description: '可选，指定 Coding Agent。日常派活不传 tool、只传 pool。传 tool 时：tool+model 按指定拉起；tool+pool 在该组里只挑这个 Agent 的模型；agy / opencode 必须带 pool 或 model，否则拒绝（它们不带模型会沿用上次的模型）' },
         role: { type: 'string', description: '可选，节点角色名（内置 master/worker/verifier/peer 或自定义角色，自动加载对应规范）。只填角色，节点显示名/别名请用 alias 字段' },
-        pool: { type: 'string', description: '可选，模型能力组名（如 fast-coder/flagship/heavy-reasoner，由确定性路由按额度健康度自动选模型并故障回落；可与 tool 配合或替代 tool）' },
+        pool: { type: 'string', description: '模型能力组：fast-coder（日常编码）/ flagship（复杂任务）/ heavy-reasoner（强推理、物理与架构判断），按任务难度选；由路由按额度健康度自动选模型并故障回落。与 tool 同时传时只在该组里挑这个 Agent 的模型' },
         model: { type: 'string', description: '可选，显式指定具体模型名' },
         alias: { type: 'string', description: '给该节点起一个易读别名（如：FEKO求解节点）' },
         goal: { type: 'string', description: '本阶段明确的执行目标（Goal）' },

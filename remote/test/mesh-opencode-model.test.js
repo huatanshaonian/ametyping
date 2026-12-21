@@ -40,14 +40,22 @@ describe('mesh_spawn tool=opencode without model', () => {
     projectId: projId, fromNodeId: masterId, machine: 'pc-a', cwd: 'D:\\work', goal: 'g', prompt: 'p', ...extra,
   });
 
-  it('takes the model from the role pool, opencode candidates only', async () => {
+  it('tool=opencode with neither pool nor model is refused, with the candidates of each pool (2026-12-21)', async () => {
     const res = await spawn({ tool: 'opencode', alias: 'oc' });
+    assert.equal(res.ok, false);
+    assert.equal(res.needsPoolOrModel, true);
+    assert.match(res.msg, /fast-coder：magpie\/group\/opus-main/);
+    assert.equal(launches.length, 0);
+  });
+
+  it('tool=opencode + pool takes the opencode candidate of that pool', async () => {
+    const res = await spawn({ tool: 'opencode', pool: 'fast-coder', alias: 'oc' });
     assert.equal(res.ok, true);
     assert.equal(res.node.tool, 'opencode');
     assert.equal(res.node.pool, 'fast-coder');
     assert.equal(res.node.model, 'magpie/group/opus-main');
-    assert.equal(launches.length, 1);
-    assert.equal(launches[0].tool, 'opencode');
+    assert.equal(res.node.route.by, 'pool');
+    assert.equal(res.node.route.toolOnly, 'opencode');
     assert.equal(launches[0].model, 'magpie/group/opus-main');
   });
 
@@ -63,7 +71,7 @@ describe('mesh_spawn tool=opencode without model', () => {
 
   it('refuses instead of launching on an unknown model when the pool has no usable opencode candidate', async () => {
     mesh.modelRouter.markCooldown('opencode', 'magpie/group/opus-main', 'simulated 429');
-    const res = await spawn({ tool: 'opencode', alias: 'oc-cd' });
+    const res = await spawn({ tool: 'opencode', pool: 'fast-coder', alias: 'oc-cd' });
     assert.equal(res.ok, false);
     assert.equal(res.exhausted, true);
     assert.equal(launches.length, 0);
@@ -81,5 +89,38 @@ describe('mesh_spawn tool=opencode without model', () => {
     assert.equal(res.ok, true);
     assert.equal(launches[0].tool, 'codex');
     assert.equal(launches[0].model, undefined);
+    assert.equal(res.node.route.by, 'explicit');
+  });
+
+  it('tool=agy alone is refused too; tool=agy + pool stays on agy even when codex ranks first in the pool', async () => {
+    const bad = await spawn({ tool: 'agy', alias: 'ag' });
+    assert.equal(bad.ok, false);
+    assert.match(bad.msg, /agy 不带模型启动时会沿用它上次用的模型/);
+    const ok = await spawn({ tool: 'agy', pool: 'flagship', alias: 'ag2' });
+    assert.equal(ok.ok, true, ok.msg);
+    assert.equal(launches[0].tool, 'agy');
+    assert.ok(launches[0].model, 'a concrete model is passed');
+    const none = await spawn({ tool: 'kiro', pool: 'flagship', alias: 'k' });
+    assert.equal(none.ok, false);
+    assert.match(none.msg, /里没有 kiro 的候选/);
+  });
+
+  it('a handoff to tool=agy without a model takes an agy model from the predecessor\'s pool', async () => {
+    const w = mesh.upsertNode(projId, { machine: 'pc-a', sessionId: 'codex:w9', alias: 'w9', role: 'worker', tool: 'codex', model: 'gpt-6.1-terra', pool: 'flagship', cwd: 'D:\\work' }).node;
+    const hr = await mesh.reviewNode({ projectId: projId, nodeId: w.id, action: 'handoff', tool: 'agy', fromNodeId: masterId });
+    assert.equal(hr.ok, true, hr.msg);
+    const agyFlagship = mesh.modelRouter.getPools().flagship.filter((c) => c.harness === 'agy').map((c) => c.model);
+    assert.equal(launches[launches.length - 1].tool, 'agy');
+    assert.ok(agyFlagship.includes(launches[launches.length - 1].model), launches[launches.length - 1].model);
+  });
+
+  it('pool selection records why candidates were skipped', async () => {
+    const first = mesh.modelRouter.getPools()['fast-coder'][0];
+    mesh.modelRouter.markCooldown(first.harness, first.model, 'simulated 429');
+    const res = await spawn({ pool: 'fast-coder', alias: 'p1' });
+    assert.equal(res.ok, true, res.msg);
+    assert.equal(res.node.route.by, 'pool');
+    assert.ok(res.node.route.skipped.some((s) => s.key === `${first.harness}|${first.model}` && /冷却/.test(s.why)), JSON.stringify(res.node.route));
+    assert.notEqual(res.node.route.picked, `${first.harness}|${first.model}`);
   });
 });

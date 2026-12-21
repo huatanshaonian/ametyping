@@ -84,12 +84,12 @@ describe('1+6. watchdog W5 guards', () => {
     return { wd, node, proj, live, sent, events, advance: (ms) => { curTime += ms; } };
   }
 
-  it('a session already ended at the first look (restart / watchdog resume) is left in history', () => {
+  it('a session already ended at the first look (restart / watchdog resume) is left in history (and flagged)', () => {
     const { wd, sent, node } = setup();
     wd.tick();
     wd.tick();
-    assert.equal(sent.length, 0);
-    assert.equal(node.watchdogAlert, undefined);
+    assert.equal(sent.length, 0, 'not reopened');
+    assert.equal(node.watchdogAlert.code, 'W5_CLOSED', 'the user is told it is closed (2026-12-21 audit)');
   });
 
   it('...but is revived once when it has unread inbox messages', () => {

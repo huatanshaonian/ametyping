@@ -204,6 +204,7 @@ function createMesh({
     postBoard: (d) => ctx.postBoard(d),
     onQuotaExhausted: (proj, node, reason) => ctx.handleQuotaExhausted(proj, node, reason),
     onSpawnTimeout: (proj, node, ageMs) => ctx.handleSpawnTimeout(proj, node, ageMs),
+    onResumeNode: (proj, node) => ctx.resumeNodeTerminal(proj.id, node.id),
     onL3Idle: (proj, masterNode) => ctx.handleL3Idle(proj, masterNode),
   });
   ctx.watchdog.start(15000);

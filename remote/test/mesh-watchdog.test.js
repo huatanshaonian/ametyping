@@ -303,9 +303,10 @@ describe('mesh-watchdog', () => {
       });
       watchdog.tick();
 
-      // First exit: auto restarted once via sendToAgent, NO phone push
+      // First exit: the window is reopened (resume, foreground), nothing typed into it, NO phone push
       assert.equal(workerNode.watchdogAlert.code, 'W5_RESTARTED');
-      assert.ok(agentMessages.some((m) => m.payload.text.includes('自动恢复')));
+      assert.ok(agentMessages.some((m) => m.payload.t === 'resume' && m.payload.id === 'sess-worker'));
+      assert.ok(!agentMessages.some((m) => m.payload.t === 'send'), 'no message typed');
       assert.equal(pushNotifs.length, 0);
 
       // Session came back to life after restart
@@ -336,6 +337,27 @@ describe('mesh-watchdog', () => {
       assert.equal(agentMessages.length, msgsBefore); // no new restart command sent
       assert.equal(pushNotifs.length, 1);
       assert.ok(pushNotifs[0].title.includes('会话意外退出需人工介入'));
+    });
+
+    it('W5: a reopen that does not bring the session back within 2 min is reported as failed', () => {
+      liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'working', asking: false, lastAct: '运行中', last: curTime });
+      watchdog.tick();
+      curTime += 60e3;
+      liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'history', asking: false, lastAct: '', last: curTime });
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert.code, 'W5_RESTARTED');
+      curTime += 60e3;
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert.code, 'W5_RESTARTED', 'still within the check window');
+      curTime += 70e3;
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert.code, 'W5_RESUME_FAILED');
+      assert.ok(pushNotifs.some((n) => /重新打开失败/.test(n.title)));
+      // it comes back later: the failure alert clears
+      liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'idle', asking: false, lastAct: 'ok', last: curTime });
+      curTime += 15e3;
+      watchdog.tick();
+      assert.equal(workerNode.watchdogAlert, null);
     });
 
     it('W5 false-positive guards: startup/reconnect grace, auto-clear on recovery, and idle master skip', () => {

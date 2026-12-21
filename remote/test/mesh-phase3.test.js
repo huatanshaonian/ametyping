@@ -843,6 +843,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
           cwd: 'D:\\repo',
           role: 'worker',
           tool: 'opencode',
+          model: 'magpie/group/opus-main',
           alias: 'worker-oc',
           prompt: '完成后请通知 @master 和 @verifier',
         });
@@ -1080,6 +1081,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
         machine: 'pc-a',
         cwd: 'D:\\repo\\sub2',
         tool: 'agy',
+        model: 'gemini-4-neon-medium',
         alias: 'w-board-bind',
         goal: '测试 mesh_board_post 回填 sessionId',
       });

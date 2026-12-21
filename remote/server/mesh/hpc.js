@@ -462,6 +462,14 @@ function createMeshHpc(ctx) {
     onCancelRemote: cancelRemoteComputeJob,
     onChange: () => onChange(),
     isExcluded: (mName) => typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName),
+    // a job lost for a missed heartbeat ends like a failed one: its node is woken and the user is told
+    onJobLost: (job) => {
+      if (!job || !job.projectId || typeof ctx.emitEvent !== 'function') return;
+      Promise.resolve(ctx.emitEvent({ source: 'run', kind: 'exit_err', machine: job.machine, projectId: job.projectId, nodeId: job.nodeId || '',
+        label: `${job.label || String(job.command || '').slice(0, 60)}（心跳超时，按失败回收）`, exitCode: -1,
+        durationMs: Math.max(0, (job.endedAt || 0) - (job.startedAt || job.createdAt || 0)),
+        tail: '执行这个作业的机器长时间没有回报心跳，作业状态已丢失并按失败回收。请检查那台机器和作业的实际情况。', cwd: job.cwd || '' })).catch(() => {});
+    },
     onHealthChange: (mName, h) => {
       if (typeof notify !== 'function') return;
       if (typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName)) return; // not an HPC machine: no GPU alerts

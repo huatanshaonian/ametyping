@@ -150,7 +150,7 @@ describe('mesh launch failure handling', () => {
   it('spawnWorker returns exhausted=false and skips pool-exhaustion alert when allowed harness is missing on machine', async () => {
     machines.get('pc-a').mcpStatus = { clients: [{ id: 'claude', present: true }] };
     const res = await mesh.spawnWorker({
-      projectId: projId, fromNodeId: masterId, machine: 'pc-a', cwd: 'D:\\work', tool: 'opencode', alias: 'oc-missing', goal: 'g',
+      projectId: projId, fromNodeId: masterId, machine: 'pc-a', cwd: 'D:\\work', tool: 'agy', pool: 'fast-coder', alias: 'oc-missing', goal: 'g',
     });
     assert.equal(res.ok, false);
     assert.equal(res.exhausted, false);

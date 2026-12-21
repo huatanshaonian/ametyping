@@ -13,6 +13,7 @@ const {
   uncWorkspaceOf,
   codexCandidateKeys,
   classifyLaunchFailure,
+  handoffRoutePlan,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -226,9 +227,10 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         return { ok: false, msg: `不支持的工具：${cleanTool}（支持 ${TOOLS.join(', ')}）` };
       }
 
-      const effectivePool = cleanTool && !explicitPool
-        ? ''
-        : (explicitPool || target.pool || (roleDef && roleDef.defaultPool) || (isMaster ? 'flagship' : 'fast-coder'));
+      const plan = handoffRoutePlan({ tool: cleanTool, model: cleanModel, pool: explicitPool, pools: modelRouter.getPools(),
+        fallbackPool: target.pool || (roleDef && roleDef.defaultPool) || (isMaster ? 'flagship' : 'fast-coder') });
+      if (plan.error) return { ok: false, needsPoolOrModel: true, msg: plan.error };
+      const { direct, toolInPool, pool: effectivePool } = plan;
 
       const ownedTasks = (proj.tasks || []).filter((t) => t.status !== 'done' && t.ownerNodeId === target.id);
       // A new Master sees every open task in its context block, so only a worker inherits the unowned backlog here.
@@ -269,14 +271,14 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       const adjProjectCounts = subtractNodeCounts(projectModelCounts(proj), target);
       const nextAlias = nextHandoffAlias(proj, target, alias);
       const sinceSeq = Math.max(0, target.lastReadSeq || 0);
-      const maxAttempts = cleanTool && !explicitPool ? 1 : 10;
+      const maxAttempts = direct ? 1 : 10;
       let lastErr = '';
       let aborted = false;
       let brief;
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         let fb;
-        if (cleanTool && !explicitPool) {
+        if (direct) {
           const ev = modelRouter.evaluateToolQuota(cleanTool, cleanModel);
           if (!ev.healthy) {
             return {
@@ -287,10 +289,12 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           }
           fb = { harness: cleanTool, model: cleanModel, quirks: '' };
         } else {
+          const avail = availHarnesses.length ? availHarnesses : null;
           const pick = modelRouter.selectCandidate(effectivePool, {
             exclude: excludeList,
             activeCounts: activeModelCounts(),
-            availableHarnesses: availHarnesses.length ? availHarnesses : null,
+            // (an empty list would mean "no restriction": a machine without the harness matches nothing instead)
+            availableHarnesses: toolInPool ? (avail ? (avail.includes(cleanTool) ? [cleanTool] : ['(未安装)']) : [cleanTool]) : avail,
             projectCounts: adjProjectCounts,
             concurrencyCaps: getConcurrencyCaps(),
           });

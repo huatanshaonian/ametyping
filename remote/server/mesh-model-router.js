@@ -625,14 +625,17 @@ function createModelRouter({
     const globalCounts = { byHarness, byCandidate };
 
     const viable = [];
+    // why each candidate was not taken -- kept on the node, so "why not Codex?" has an answer afterwards
+    const skipped = [];
     list.forEach((cand, idx) => {
       const key = candidateKey(cand.harness, cand.model);
-      if (excludeSet.has(key) || excludeSet.has(cand.harness)) return;
-      if (availSet && !availSet.has(String(cand.harness || '').toLowerCase())) return;
-      if (projectCounts && projectCapHit(caps, cand.harness, cand.model, projectCounts)) return;
+      if (excludeSet.has(key) || excludeSet.has(cand.harness)) { skipped.push({ key, why: '已排除（换人 / 共享路径 / 刚失败）' }); return; }
+      if (availSet && !availSet.has(String(cand.harness || '').toLowerCase())) { skipped.push({ key, why: '这台电脑没装或不在允许范围' }); return; }
+      if (projectCounts && projectCapHit(caps, cand.harness, cand.model, projectCounts)) { skipped.push({ key, why: '项目并发上限' }); return; }
       const evalRes = evaluateCandidate(cand, mpStatus);
       if (!evalRes.healthy) {
         if (evalRes.status === 'exhausted') maybeNotifyResetCardNeeded(cand.harness, 'exhausted');
+        skipped.push({ key, why: `${evalRes.status === 'cooldown' ? '冷却中' : '额度耗尽'}${evalRes.reason ? '：' + String(evalRes.reason).slice(0, 60) : ''}` });
         return;
       }
       if (evalRes.lowQuota) maybeNotifyResetCardNeeded(cand.harness, 'low_quota');
@@ -658,6 +661,16 @@ function createModelRouter({
     if (viable.length) {
       viable.sort(compareViableCandidates);
       const best = viable[0];
+      // the order it came to, with what decided it (boost / near reset / quota band / load)
+      const ranked = viable.slice(0, 5).map((v) => {
+        const tags = [];
+        if (v.boostTier === 0) tags.push('加速');
+        if (v.expiringTier === 0) tags.push('临近重置优先');
+        tags.push(['额度充足', '额度中等', '额度偏低', '额度很低'][Math.min(3, v.quotaBand)] || `档位${v.quotaBand}`);
+        if (v.overflowTier) tags.push('超出软上限');
+        if (v.harnessLoad) tags.push(`在跑 ${v.harnessLoad}`);
+        return `${candidateKey(v.cand.harness, v.cand.model)}（${tags.join('，')}）`;
+      });
       return {
         ok: true,
         pool: poolName,
@@ -665,6 +678,8 @@ function createModelRouter({
           ...best.cand,
           ...best.evalRes,
         },
+        ranked,
+        skipped,
       };
     }
 
@@ -672,7 +687,8 @@ function createModelRouter({
       ok: false,
       exhausted: true,
       pool: poolName,
-      msg: `模型池「${poolName}」内所有可用候选均处于冷却、未安装或额度耗尽状态`,
+      skipped,
+      msg: `模型池「${poolName}」内所有可用候选均处于冷却、未安装或额度耗尽状态${skipped.length ? '：' + skipped.map((s) => `${s.key} ${s.why}`).join('；') : ''}`,
     };
   }
 

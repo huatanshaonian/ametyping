@@ -31,7 +31,7 @@ test('create child mission, review, reject, reopen, and unlock only after accept
     await mesh.manageTask({ projectId: parent.id, action: 'add', taskId: 'T2', title: 'two', blockedBy: ['T1'] });
     const spawn = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
       fromSessionId: master.sessionId, asMission: true, missionName: 'child', parentTaskId: 'T1',
-      machine: 'pc', cwd: 'D:/repo', tool: 'agy', prompt: 'work', goal: 'goal' });
+      machine: 'pc', cwd: 'D:/repo', tool: 'agy', model: 'gemini-4-neon-medium', prompt: 'work', goal: 'goal' });
     assert.equal(spawn.ok, true);
     assert.equal(spawn.node.role, 'master');
     assert.equal(mesh.getProject(spawn.missionId).parentId, parent.id);
@@ -204,7 +204,7 @@ test('N2: failed Sub-Master launch rolls back the empty mission and keeps the pa
     const before = mesh.listProjects().length;
     const r = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
       fromSessionId: master.sessionId, asMission: true, missionName: 'ghost', parentTaskId: 'T1',
-      machine: 'pc', cwd: 'D:/repo', tool: 'agy', prompt: 'work' });
+      machine: 'pc', cwd: 'D:/repo', tool: 'agy', model: 'gemini-4-neon-medium', prompt: 'work' });
     assert.equal(r.ok, false);
     assert.equal(r.rolledBack, true);
     assert.equal(mesh.listProjects().length, before);

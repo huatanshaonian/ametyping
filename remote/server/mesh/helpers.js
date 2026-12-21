@@ -464,6 +464,32 @@ function uncWorkspaceOf(proj, machine, cwd = '') {
 
 // Shared quota/rate-limit pattern (reused by mesh-watchdog and launch failure classification).
 const QUOTA_ERR_RE = /429|RESOURCE_EXHAUSTED|out of credits|credits exhausted|quota|usage limit|rate limit|limit reached|hit your limit|too many requests/i;
+
+// A session's last line (lastAct) for the watchdog. A line describing what the node is doing ("在跑：<command>",
+// written by the hooks) is no error even when the command has "fail" in it. Error lines are what the hooks and CLIs
+// write for a failure ("出错了：…", "API Error …", "Error: …").
+const ACTIVITY_LINE_RE = /^\s*(在跑：|在读 |在改 |在写 |在找|在搜 |在看网页 |派了个助手：|正在：|在整理待办|在用技能 |在用 )/;
+const ERROR_LINE_RE = /^\s*(出错了：|API Error|Error[:\s]|\[?error\]?:|Traceback|Exception|错误[:：]|失败[:：])/i;
+// limit messages the CLIs print in plain text (a Claude limit notice, Codex's "You've hit your usage limit", Gemini's
+// RESOURCE_EXHAUSTED ...): specific enough to count even outside an error line
+const QUOTA_NOTICE_RE = /usage limit reached|hit your (usage )?limit|limit will reset|limit (resets|reset at)|5-hour limit|weekly limit|quota (has been |is )?exhausted|exhausted your|RESOURCE_EXHAUSTED|429 Too Many Requests|rate_limit_error|out of credits|credits exhausted/i;
+
+// quota / rate limit: the broad pattern only on a real error line or an error state; in plain text only a
+// CLI's own limit notice (an agent writing "处理了 rate limit 重试" is not out of quota)
+function looksLikeQuotaError(text, state = '') {
+  const s = String(text || '');
+  if (!s || ACTIVITY_LINE_RE.test(s)) return false;
+  if (state === 'error' || ERROR_LINE_RE.test(s)) return QUOTA_ERR_RE.test(s);
+  return s.length <= 400 && QUOTA_NOTICE_RE.test(s);
+}
+
+// W4: a line that reports an error (not one that describes running a command whose text mentions "fail")
+function looksLikeErrorLine(text, state = '') {
+  const s = String(text || '');
+  if (state === 'error') return true;
+  if (!s || ACTIVITY_LINE_RE.test(s)) return false;
+  return ERROR_LINE_RE.test(s) || /\b(error|exception|traceback|enoent|eacces)\b/i.test(s.slice(0, 120));
+}
 // Deterministic machine / directory / worktree refusals checked before QUOTA_ERR_RE so stderr like "disk quota exceeded" never cools down models.
 const LAUNCH_FATAL_RE = /不在允许浏览的范围内|找不到这个文件或文件夹|找不到这个文件夹|这不是文件夹|路径不对|受保护，不能查看|没开放文件浏览|没开远程控制|未开启远程控制|不在线|机器响应超时|发送控制指令失败|糖糖没在运行|没勾「允许远程控制」|目标目录不是 Git 仓库|创建 git worktree 失败|启动入口格式已更新|无效请求/;
 const LAUNCH_CANDIDATE_MISSING_RE = /^找不到\s*(?:opencode|codex|agy|kiro-cli|claude\.exe)\b|本地启动入口不可用/i;
@@ -481,6 +507,41 @@ function classifyLaunchFailure(msg) {
   return 'abort';
 }
 
+// Harnesses that, started with no model, open on whatever model they used last (OpenCode: its TUI's model.json;
+// agy: its last session's model) rather than a configured default: an explicit spawn of one needs a model or a pool.
+const MODEL_REQUIRED_TOOLS = ['opencode', 'agy'];
+
+// pool name -> the models a harness has in it ({} when none)
+function toolModelsByPool(pools, tool) {
+  const out = {};
+  const h = String(tool || '').toLowerCase();
+  for (const [name, list] of Object.entries(pools || {})) {
+    const models = (Array.isArray(list) ? list : []).filter((c) => c && String(c.harness || '').toLowerCase() === h).map((c) => c.model || '(默认)');
+    if (models.length) out[name] = models;
+  }
+  return out;
+}
+function toolPoolHint(pools, tool) {
+  const by = toolModelsByPool(pools, tool);
+  const lines = Object.entries(by).map(([name, models]) => `  ${name}：${models.join('、')}`);
+  return lines.length ? lines.join('\n') : `  （没有哪个模型池含 ${tool} 的候选）`;
+}
+
+// How a handoff picks its successor's harness and model:
+//   tool + model -> exactly that (direct);  tool alone -> that harness directly, except agy / opencode, which would
+//   open on their last model: they take a model from the predecessor's pool among their own candidates (same tier);
+//   tool + pool -> that harness's candidates of the pool only;  no tool -> the pool.
+function handoffRoutePlan({ tool = '', model = '', pool = '', pools = {}, fallbackPool = 'fast-coder' } = {}) {
+  const needsPool = Boolean(tool && !model && MODEL_REQUIRED_TOOLS.includes(tool));
+  const direct = Boolean(tool && (model || (!pool && !needsPool)));
+  const toolInPool = Boolean(tool && !direct);
+  const effectivePool = direct ? '' : (pool || fallbackPool);
+  if (toolInPool && !(toolModelsByPool(pools, tool)[effectivePool] || []).length) {
+    return { error: `模型池「${effectivePool}」里没有 ${tool} 的候选，交接没有进行。各组里 ${tool} 的候选：\n${toolPoolHint(pools, tool)}\n请指定 pool 或 model 再交接。` };
+  }
+  return { direct, toolInPool, pool: effectivePool };
+}
+
 // The router exclude keys ("harness|model") of every Codex candidate in a pool.
 function codexCandidateKeys(pools, poolName) {
   const list = (pools && Array.isArray(pools[poolName])) ? pools[poolName] : [];
@@ -488,10 +549,16 @@ function codexCandidateKeys(pools, poolName) {
 }
 
 module.exports = {
+  handoffRoutePlan,
+  MODEL_REQUIRED_TOOLS,
+  toolModelsByPool,
+  toolPoolHint,
   MACHINE_PATH_RE,
   uncWorkspaceOf,
   codexCandidateKeys,
   QUOTA_ERR_RE,
+  looksLikeQuotaError,
+  looksLikeErrorLine,
   classifyLaunchFailure,
   MAX_PROJECTS,
   MAX_NODES,
