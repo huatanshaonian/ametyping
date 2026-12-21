@@ -26,6 +26,14 @@ const run = (cmd, args, cwd, timeout = 120e3, env = undefined) => new Promise((r
   (e, out, err) => res({ ok: !e, out: String(out || '').trim(), err: String(err || '').trim() || (e ? e.message : '') })));
 // the way out this computer uses (set for it, else found by the agent: harness.js) -- git pull reaches GitHub through it;
 // the agent's own environment has no proxy (2026-11-25: panasonic and dell211 could not pull direct)
+// Which long-running programs an update must restart to take effect (update-guard.js does it once the new agent is up):
+// the headless service runs headless/ and the app/ modules it loads (app/remote-control.js launches the workers); the
+// pet runs app/. Tests are not loaded by either.
+function launchersChanged(paths) {
+  const code = (paths || []).filter((f) => !/\.test\.js$/.test(f));
+  return { headless: code.some((f) => f.startsWith('headless/') || /^app\/[^/]+\.js$/.test(f)), pet: code.some((f) => f.startsWith('app/')) };
+}
+
 function netEnv(home, env) {
   let n = {}; try { n = require('./harness').readNet(home); } catch {}
   const p = n.proxy || n.detected;
@@ -212,9 +220,7 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
         if (!r.ok) notes.push(`${sub}/ 的依赖没装成：${r.err.slice(-160)}`);
       }
       await hooks(changed, notes);
-      if (changed.some((f) => f.startsWith('app/'))) notes.push('糖糖本体（app/）有改动：重启糖糖后生效');
-      pending = { rid: sid, mode: 'git', from: before, to: after, at: Date.now(), notes,
-        headless: changed.some((f) => f.startsWith('headless/')) };
+      pending = { rid: sid, mode: 'git', from: before, to: after, at: Date.now(), notes, ...launchersChanged(changed) };
     } else {
       const paths = (d.files || []).filter((p) => SAFE.test(p));
       if (paths.length && (!staging || staging.rid !== sid)) return { ok: false, msg: '更新文件没有收全，重新来一次' };
@@ -239,7 +245,8 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
       const notes = [];
       await hooks(paths, notes);
       if (!paths.length) return { ok: true, msg: '文件已是这个版本，只记下了版本号', restart: false };
-      pending = { rid: sid, mode: 'files', from: v.commit, to: d.commit, backup, created, at: Date.now(), notes, headless: !!d.headless };
+      const lc = launchersChanged(paths);
+      pending = { rid: sid, mode: 'files', from: v.commit, to: d.commit, backup, created, at: Date.now(), notes, headless: !!d.headless || lc.headless, pet: lc.pet };
     }
     writeJSON(pendingFile, { ...pending, agentPid: process.pid });
     try { (spawnGuard || startGuard)(); }
@@ -499,4 +506,4 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
   return { version, have, stage, apply, markHealthy, hookStatus, syncHooksAndMcp, syncSkills, syncPermissions, exportReviewPolicy, inspectPermissions, dir, _startGuard: startGuard };
 }
 
-module.exports = { createFleet, blobId, SAFE, httpBaseOf, downloadBundle };
+module.exports = { launchersChanged, createFleet, blobId, SAFE, httpBaseOf, downloadBundle };

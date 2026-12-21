@@ -223,6 +223,17 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
         const result = run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
           path.join(__dirname, 'restart-local-agent.ps1'), '-Root', path.resolve(__dirname, '..', '..'), '-TaskName', a.task]);
         say('  已确认新 agent 进程：' + String(result).trim());
+        // the pet starts Worker windows (app/remote-control.js): one started before its newest code file runs old code
+        if (process.platform === 'win32') {
+          let newest = 0;
+          for (const f of git(['ls-files', 'app']).split('\n')) {
+            if (!f || f.includes('node_modules/') || /\.test\.js$/.test(f)) continue;
+            try { newest = Math.max(newest, fs.statSync(path.join(rootDir, f)).mtimeMs); } catch {}
+          }
+          const { restartPetWinWith } = require('../agent/update-guard');
+          const note = await restartPetWinWith(rootDir, { startedBefore: newest })();
+          say('  ' + (note || '桌宠已是最新代码（或没在运行），不用重启'));
+        }
         continue;
       }
       if (!flag('--ssh-agents')) { say(`\n· ${a.name}：交给看板自动更新（要像以前一样用 SSH 更新它，加 --ssh-agents）`); continue; }
