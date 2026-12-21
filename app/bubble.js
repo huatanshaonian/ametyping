@@ -31,8 +31,22 @@ function ensureHeadBtn(id, text, title) {
   }
   return b;
 }
+const htermBtn = ensureHeadBtn('hterm', '>_ 终端', '定位并切到电脑上此会话的终端窗口');
 const hopenBtn = ensureHeadBtn('hopen', '↗ 看板', '在网页看板中打开此会话');
 const htopoBtn = ensureHeadBtn('htopo', '🕸 拓扑', '在项目拓扑中打开此节点');
+
+async function focusSessionTerminal() {
+  const s = data.find((x) => x.id === selected);
+  if (!s || !window.bubble || !window.bubble.focusTerminal) return;
+  showNote('正在定位终端窗口…', 4000);
+  try {
+    const r = await window.bubble.focusTerminal(s.id);
+    if (r && r.ok) showNote('', 0);
+    else showNote((r && r.msg) || '未找到对应终端窗口', 5000);
+  } catch {
+    showNote('定位终端窗口失败', 5000);
+  }
+}
 
 function openSessionInWeb() {
   const s = data.find((x) => x.id === selected);
@@ -69,9 +83,11 @@ function header() {
   if (s) {
     $('hname').textContent = s.project && s.project !== s.label ? `${s.label}  ─ ${s.project}` : s.label;
     $('hmeta').textContent = `${stateName(s.state, s)[1]}${s.steps ? ` · 第${s.steps}步` : ''} · ${ago(s.t0)}`;
+    if (htermBtn) htermBtn.hidden = !(s.canFocus || s.via === 'terminal');
     if (hopenBtn) hopenBtn.hidden = false;
     if (htopoBtn) htopoBtn.hidden = !(s.mesh && s.mesh.projectId);
   } else {
+    if (htermBtn) htermBtn.hidden = true;
     if (hopenBtn) hopenBtn.hidden = true;
     if (htopoBtn) htopoBtn.hidden = true;
   }
@@ -282,10 +298,11 @@ async function decidePermission(button) {
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const hit = document.elementFromPoint(e.clientX, e.clientY);
-  const headAction = hit && hit.closest && hit.closest('#hopen, #htopo');
+  const headAction = hit && hit.closest && hit.closest('#hterm, #hopen, #htopo');
   if (headAction) {
     e.preventDefault();
-    if (headAction.id === 'hopen') openSessionInWeb();
+    if (headAction.id === 'hterm') focusSessionTerminal();
+    else if (headAction.id === 'hopen') openSessionInWeb();
     else if (headAction.id === 'htopo') openTopoInWeb();
     return;
   }
@@ -295,6 +312,7 @@ document.addEventListener('pointerdown', (e) => {
 $('permissions').addEventListener('click', (e) => {
   if (e.detail === 0 && e.target.matches('button')) decidePermission(e.target);
 });
+if (htermBtn) htermBtn.addEventListener('click', (e) => { if (e.detail === 0) focusSessionTerminal(); });
 if (hopenBtn) hopenBtn.addEventListener('click', (e) => { if (e.detail === 0) openSessionInWeb(); });
 if (htopoBtn) htopoBtn.addEventListener('click', (e) => { if (e.detail === 0) openTopoInWeb(); });
 
@@ -387,6 +405,7 @@ window.bubble.onCollapsed((v) => {
   const sel = data.find((x) => x.id === selected);
   if (!collapsed && sel) seen[sel.id] = sel.last;
   renderAll(false);
+  if (!collapsed && chatOn) { selectChat(); composeState(); }
 });
 let lastTitleDown = { t: 0, x: 0, y: 0 };
 document.addEventListener('pointerdown', (e) => {
@@ -398,7 +417,7 @@ const grip = $('grip');
 document.addEventListener('pointerdown', (e) => {
   const hit = document.elementFromPoint(e.clientX, e.clientY);
   if (hit === grip) { grip.setPointerCapture(e.pointerId); window.bubble.gesture('resize-start'); }
-  else if (hit && hit.closest && hit.closest('#title') && hit.id !== 'close' && hit.id !== 'fold' && !hit.closest('#hopen') && !hit.closest('#htopo')) {
+  else if (hit && hit.closest && hit.closest('#title') && hit.id !== 'close' && hit.id !== 'fold' && !hit.closest('#hterm') && !hit.closest('#hopen') && !hit.closest('#htopo')) {
     const d = lastTitleDown, now = Date.now();
     if (now - d.t < 450 && Math.abs(e.clientX - d.x) < 6 && Math.abs(e.clientY - d.y) < 6) {
       lastTitleDown = { t: 0, x: 0, y: 0 }; window.bubble.collapse(!collapsed);

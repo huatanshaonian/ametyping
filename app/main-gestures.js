@@ -22,7 +22,8 @@ function createPanelAndGestures({
 }) {
   const chatMode = () => settings.panelMode === 'chat';
   const pchanMode = () => settings.panelMode === 'pchan';
-  const sizeKeys = () => (chatMode() ? ['chatW', 'chatH', 680, 460] : ['panelW', 'panelH', 600, 280]);
+  const chatUi = () => chatMode() || pchanMode();
+  const sizeKeys = () => (chatUi() ? ['chatW', 'chatH', 680, 460] : ['panelW', 'panelH', 600, 280]);
 
   if (settings.panelCollapsed) {
     if (settings.panelMode === 'popup') settings.panelMode = 'pchan';
@@ -110,13 +111,20 @@ function createPanelAndGestures({
     if (panelPeek) { panelPeek = false; sendFolded(); }
   }
 
-  // sessionId: open the panel on this session (a click on its glass)
+  // sessionId: open the panel on this session (a click on its glass, or click on rabbit mascot)
   function expandPanel(sessionId) {
-    if ((!getSessions().size && !chatMode()) || !bubbleWin || bubbleWin.isDestroyed()) return;
+    if (!bubbleWin || bubbleWin.isDestroyed()) return;
+    if (!getSessions().size && !chatUi()) return;
+    // Clicking the rabbit while already expanded (without picking a specific glass) folds it cleanly back
+    if (pchanMode() && panelPeek && !sessionId && bubbleWin.isVisible()) {
+      hideBubble();
+      return;
+    }
+    if (chatUi()) bridge.start();
     if (pchanMode()) { panelPeek = true; sendFolded(); }
     onPushBubble(typeof sessionId === 'string' && getSessions().has(sessionId) ? sessionId : null);
     placeBubble();
-    bubbleWin.showInactive();
+    bubbleWin.show();
     keepAmeOnTop();
   }
 
@@ -125,7 +133,7 @@ function createPanelAndGestures({
     save();
     buildMenu();
     loadPanelSize();
-    if (chatMode()) bridge.start();
+    if (chatUi()) bridge.start();
     panelPeek = false;
     sendFolded();
     onPushBubble(null);

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('bubble', {
   openExternal: (hash) => ipcRenderer.send('bubble-open-web', hash),
   openSession: (id) => ipcRenderer.send('bubble-open-session', id),
   openTopo: (projectId, nodeId) => ipcRenderer.send('bubble-open-topo', projectId, nodeId),
+  focusTerminal: (id) => ipcRenderer.invoke('bubble-focus-terminal', id),
   // chat mode
   onChat: (fn) => ipcRenderer.on('chat-log', (_e, d) => fn(d)),
   select: (id) => ipcRenderer.send('chat-select', id),

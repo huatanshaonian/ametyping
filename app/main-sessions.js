@@ -16,6 +16,8 @@ const agyRecords = require('./agy-records');
 const agySessions = require('./agy-sessions');
 const kiroRecords = require('./kiro-records');
 const kiroSessions = require('./kiro-sessions');
+const opencode = require('./opencode');
+const { focusTerminal } = require('./focus-terminal');
 const { createPermissions } = require('./permissions');
 const { normalizeSession } = require('./session-source');
 const { PERM_END, createControlGuard, createCliUpdateTracker } = require('./control-guard');
@@ -144,17 +146,18 @@ function createSessionRuntime({
   function pushBubble(changedId) {
     const bubbleWin = getBubbleWin();
     if (!bubbleWin || bubbleWin.isDestroyed()) return;
+    const chatUi = chatMode() || settings.panelMode === 'pchan';
     const list = listed().sort((x, y) => x.born - y.born).map((s) => ({
       id: s.id, label: sessionLabel(s), project: s.project, state: s.state, lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: sessionLineage().bg.has(s.id),
-      provider: s.provider, via: replyVia(s), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
+      provider: s.provider, via: replyVia(s), canFocus: Boolean(s.claudePid && s.state !== 'ended' && !s.headless), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
       mesh: s.mesh || undefined,
     }));
     sendPanel();
-    if (!list.length && !chatMode()) { hideBubble(); return; }
+    if (!list.length && !chatUi) { hideBubble(); return; }
     bubbleWin.webContents.send('bubble-state', {
       sessions: list,
       changedId,
-      mode: settings.panelMode,
+      mode: chatUi ? 'chat' : settings.panelMode,
       sound: settings.petSound !== false,
       machine: localMachineName(),
       shade: settings.shade || '',
@@ -165,7 +168,7 @@ function createSessionRuntime({
       keepAmeOnTop();
     }
     clearTimeout(hideTimer);
-    if (!chatMode() && !list.some((s) => WORKING.has(s.state) || s.state === 'waiting' || s.permissions.length)) {
+    if (!chatUi && !list.some((s) => WORKING.has(s.state) || s.state === 'waiting' || s.permissions.length)) {
       hideTimer = setTimeout(function check() {
         const bw = getBubbleWin();
         if (!bw || bw.isDestroyed()) return;
@@ -277,7 +280,10 @@ function createSessionRuntime({
       if (WORKING.has(s.state) && t - s.last > STALE_WORK_MS) { s.state = 'idle'; changed = true; }
       if (s.claudePid && !s.headless && !s.checking && s.state !== 'ended' && t - s.last > 60e3 && t - (s.aliveAt || 0) > GONE_CHECK_MS) {
         s.checking = true; s.aliveAt = t;
-        procAlive(s.claudePid).then((alive) => {
+        const checkAlive = s.provider === 'opencode'
+          ? Promise.resolve(Boolean(opencode.metaOf(s.rawSession, app.getPath('home'))))
+          : procAlive(s.claudePid);
+        checkAlive.then((alive) => {
           s.checking = false;
           if (!alive && sessions.get(id) === s) {
             permissions.advance({ session: id, hookEvent: 'SessionEnd' });
@@ -332,7 +338,8 @@ function createSessionRuntime({
   function pushChat(force) {
     const bubbleWin = getBubbleWin();
     const s = chatSel && sessions.get(chatSel);
-    if (!s || !chatMode() || !bubbleWin || bubbleWin.isDestroyed() || !bubbleWin.isVisible()) return;
+    const chatUi = chatMode() || settings.panelMode === 'pchan';
+    if (!s || !chatUi || !bubbleWin || bubbleWin.isDestroyed() || !bubbleWin.isVisible()) return;
     const recMod = PROVIDER_RECORDS[s.provider];
     if (recMod && !s.transcript && Date.now() - (s.lookedAt || 0) > 5000) {
       s.lookedAt = Date.now();
@@ -390,6 +397,12 @@ function createSessionRuntime({
     onCliUpdate: cliUpdates.record,
   });
   ipcMain.handle('chat-send', (_e, id, text) => (String(text || '').trim() ? chatSend(id, String(text)) : { ok: false, msg: '' }));
+  ipcMain.handle('bubble-focus-terminal', async (_e, id) => {
+    const s = typeof id === 'string' && sessions.get(id);
+    if (!s) return { ok: false, msg: '会话已不存在' };
+    if (s.state === 'ended' || !s.claudePid) return { ok: false, msg: '该会话已结束或未关联本地终端进程' };
+    return focusTerminal(s.claudePid, s.title || sessionLabel(s));
+  });
 
   // ---- Control & Hook HTTP server ----
   const { writeToken, removeToken, controlOk } = createControlGuard(port, () => app.getPath('home'));
