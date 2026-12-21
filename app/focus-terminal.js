@@ -25,7 +25,9 @@ public static class AmeFocusWin {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool fAltTab);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -37,7 +39,15 @@ public static class AmeFocusWin {
 
   public static bool FocusHwnd(IntPtr hwnd) {
     if (hwnd == IntPtr.Zero) return false;
-    if (IsIconic(hwnd)) ShowWindow(hwnd, 9); else ShowWindow(hwnd, 5);
+    // IMPORTANT: Never call ShowWindow() in a process launched with windowsHide:true (STARTF_USESHOWWINDOW=SW_HIDE),
+    // because Windows replaces the first ShowWindow() call's nCmdShow with SW_HIDE and hides the target window!
+    // Use SetWindowPos(SWP_SHOWWINDOW) + ShowWindowAsync(SW_RESTORE) instead, which never consult STARTUPINFO.
+    if (!IsWindowVisible(hwnd)) {
+      SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0040);
+    }
+    if (IsIconic(hwnd)) {
+      ShowWindowAsync(hwnd, 9);
+    }
     IntPtr fg = GetForegroundWindow();
     uint dummy;
     uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0;
@@ -47,9 +57,15 @@ public static class AmeFocusWin {
     bool a2 = tgtTid != 0 && tgtTid != curTid && AttachThreadInput(curTid, tgtTid, true);
     BringWindowToTop(hwnd);
     bool ok = SetForegroundWindow(hwnd);
+    if (!ok && GetForegroundWindow() != hwnd) {
+      SwitchToThisWindow(hwnd, true);
+    }
     if (a2) AttachThreadInput(curTid, tgtTid, false);
     if (a1) AttachThreadInput(curTid, fgTid, false);
-    return ok || GetForegroundWindow() == hwnd;
+    if (!IsWindowVisible(hwnd)) {
+      SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0040);
+    }
+    return IsWindowVisible(hwnd) && (ok || GetForegroundWindow() == hwnd);
   }
 
   public static List<IntPtr> VisibleByClass(string wantClass) {
