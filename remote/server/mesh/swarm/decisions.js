@@ -239,6 +239,7 @@ function createSwarmDecisions(ctx, { postBoard }) {
       }
     }
 
+    if (action !== 'list' && fromNode) fromNode.lastActAt = Date.now(); // acting on a decision answers an @ (watchdog W7)
     if (action === 'list') {
       const st = cleanStr(d.status, 20).toLowerCase();
       const list = st && st !== 'all'

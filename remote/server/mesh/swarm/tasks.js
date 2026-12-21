@@ -188,6 +188,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       };
     }
 
+    if (action !== 'list' && action !== 'track_list' && resolved.node) resolved.node.lastActAt = Date.now(); // answers an @ (W7)
     const resolveOwnerId = (rawOwner) => {
       const val = cleanStr(rawOwner, 60);
       if (!val) return '';

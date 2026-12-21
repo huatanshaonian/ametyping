@@ -142,12 +142,74 @@ describe('W5 tool mismatch is pushed', () => {
   });
 });
 
+describe('W7: an @ counts as handled once picked up', () => {
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-wd-w7-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  function setup(extra = {}) {
+    let t = 11_000_000;
+    const states = { 's-m': 'idle' };
+    const master = { id: 'm', alias: 'master', role: 'master', machine: 'pc', sessionId: 's-m', reviewStatus: 'running', lastMentionedSeq: 223, lastMentionedAt: t, lastPostSeq: 200, ...extra };
+    const proj = { id: 'p', name: 'P', status: 'active', nodes: [master, { id: 'w', role: 'worker', machine: 'pc', sessionId: 's-w', reviewStatus: 'done' }], tasks: [], events: [] };
+    const sent = [];
+    const wd = createWatchdog({ dataDir: dir, getProjects: () => [proj], getMachines: () => new Map([['pc', { online: true }]]),
+      liveSessionOf: (m, s) => ({ online: true, state: states[s] || 'idle', asking: false, lastAct: '', last: t }),
+      sendToAgent: async (m, p) => { sent.push(p); return { ok: true }; }, recordEvent: (p, e) => p.events.push(e), now: () => t, startupGraceMs: 0, reconnectGraceMs: 0 });
+    return { wd, master, states, sent, tick: (ms = 0) => { t += ms; wd.tick(); }, now: () => t };
+  }
+  const nudges = (sent) => sent.filter((p) => /Watchdog 催醒/.test(p.text || '')).length;
+
+  it('never woke up after the @ and did nothing: nudged, without "must reply"', () => {
+    const a = setup();
+    a.tick(); a.tick(11 * 60e3);
+    assert.equal(nudges(a.sent), 1);
+    assert.match(a.sent.find((p) => /催醒/.test(p.text)).text, /不需要就忽略/);
+  });
+
+  it('woke up and worked on it, then went idle without posting: not nudged', () => {
+    const a = setup();
+    a.tick();
+    a.states['s-m'] = 'working'; a.tick(60e3);
+    a.states['s-m'] = 'idle'; a.tick(60e3);
+    a.tick(11 * 60e3);
+    assert.equal(nudges(a.sent), 0);
+  });
+
+  it('answered by an action (approved the hand-in) instead of a post: not nudged', () => {
+    const a = setup();
+    a.master.lastActAt = a.now() + 1000;
+    a.tick(); a.tick(11 * 60e3);
+    assert.equal(nudges(a.sent), 0);
+  });
+});
+
 describe('guards', () => {
   it('an archived node that was waiting is not turned back to running', () => {
     const g = createWatchdogGuards({});
     const n = { id: 'a', archived: true, reviewStatus: 'waiting', waitingUntil: 1 };
     assert.equal(g.resumeWaiting(n, 10), false);
     assert.equal(n.reviewStatus, 'waiting');
+  });
+});
+
+describe('mesh actions mark the caller as having acted', () => {
+  it('mesh_review approve and mesh_task update set lastActAt on the caller', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-wd-act-'));
+    try {
+      const mesh = createMesh({ dataDir: dir, machines: new Map(), dispatchControl: async () => ({ ok: true }) });
+      const proj = mesh.saveProject({ name: 'A', workspaces: [{ machine: 'pc', path: 'D:\\r', mode: 'rw' }] }).project;
+      const m = mesh.upsertNode(proj.id, { machine: 'pc', sessionId: '11111111-2222-4333-8444-555555555555', role: 'master', alias: 'master' }).node;
+      const w = mesh.upsertNode(proj.id, { machine: 'pc', sessionId: '66666666-7777-4888-9999-aaaaaaaaaaaa', role: 'worker', alias: 'w', reviewStatus: 'waiting_review' }).node;
+      const r = await mesh.reviewNode({ projectId: proj.id, nodeId: w.id, action: 'approve', fromNodeId: m.id });
+      assert.equal(r.ok, true, r.msg);
+      assert.ok(mesh.upsertNode(proj.id, { id: m.id }).node.lastActAt > 0);
+      const t = (await mesh.manageTask({ projectId: proj.id, fromNodeId: w.id, action: 'add', title: 'x' }));
+      assert.equal(t.ok, true);
+      assert.ok(mesh.upsertNode(proj.id, { id: w.id }).node.lastActAt > 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
