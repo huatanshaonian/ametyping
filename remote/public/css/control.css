@@ -426,6 +426,29 @@ html[data-theme="win98"] .skp-list { border: 0; box-shadow: var(--sunken); paddi
 .fleet-perm-cli { white-space: nowrap; }
 .fleet-perm-detail { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
 .fleet-perm-rowstat { width: 100%; color: var(--muted); margin-top: 2px; }
+/* 查看权限明文弹窗 (apps/fleet-perms.js) */
+.dlg .dlgbox.fleet-perm-modal { width: min(920px, 94vw); max-width: 94vw; max-height: 86vh; display: flex; flex-direction: column; }
+.fleet-pinsp-wrap { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
+.fleet-pinsp-bar { display: flex; flex-direction: column; align-items: stretch; gap: 5px; padding-bottom: 6px; border-bottom: 1px solid var(--edge); }
+.fleet-pinsp-safe { font-size: var(--fs-meta); color: var(--muted); }
+.fleet-pinsp-ctrl { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.fleet-pinsp-ctrl > .fleet-perm-meta { margin-right: auto; white-space: nowrap; }
+.fleet-pinsp-ctrl > .btn { white-space: nowrap; flex: none; }
+.fleet-pinsp-ctrl .field { flex: none; width: 160px; max-width: 40%; }
+.fleet-pinsp-body { flex: 1; min-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+.fleet-pinsp-summary { margin: 0; font-size: var(--fs-meta); font-weight: bold; }
+.fleet-pinsp-summary.bad { color: var(--bad); }
+.fleet-pinsp-card { border: 1px solid var(--edge); padding: 7px 9px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; }
+.fleet-pinsp-card.off { opacity: .82; background: var(--tint-soft); }
+.fleet-pinsp-card-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fleet-pinsp-card-hl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.fleet-pinsp-card-h > .btn { flex: none; }
+.fleet-pinsp-file { font: var(--fs-meta) var(--font-mono); color: var(--muted); word-break: break-all; }
+.fleet-pinsp-diff { font-size: var(--fs-meta); color: var(--ink); font-weight: bold; }
+.fleet-pinsp-diff.ok { color: var(--ok-fg); font-weight: normal; }
+.fleet-pinsp-diff.bad { color: var(--bad); }
+.fleet-pinsp-note { font-size: var(--fs-meta); color: var(--muted); }
+.fleet-pinsp-pre { margin: 0; padding: 6px 8px; max-height: 220px; overflow: auto; border: 1px solid var(--edge); background: var(--bg-window, #fff); font: var(--fs-meta)/1.45 var(--font-mono); white-space: pre-wrap; word-break: break-word; }
 @media (max-width: 720px) {
   .fleet-perm-top, .fleet-perm-ugrid, .fleet-perm-extract, .fleet-perm-grid { grid-template-columns: 1fr; }
   .fleet-perm-list li { grid-template-columns: 52px minmax(0, 1fr); }
