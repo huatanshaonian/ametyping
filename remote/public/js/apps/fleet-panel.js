@@ -11,7 +11,6 @@ const short = (c) => (c ? c.slice(0, 7) : '—');
 const STATUS = { running: '更新中', restarting: '重启中', ok: '已更新', failed: '失败', blocked: '没更新' };
 const NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' };
 const TARGET_NOTE = { claude: 'Magpie 网关，局域网直连', opencode: 'Magpie 网关，局域网直连', codex: '保持 ChatGPT 登录，走这台电脑的代理' };
-const MODEL_KEYS = [['opus', 'Claude opus'], ['sonnet', 'Claude sonnet'], ['haiku', 'Claude haiku'], ['fable', 'Claude fable']];
 const PROXY_HINT = 'http://127.0.0.1:10808';
 
 const post = (path, body) => net.post('/api/fleet/' + path, body);
@@ -189,26 +188,31 @@ export function panel({ machine: initialMachine = '' } = {}) {
     cfgBox.scrollIntoView({ block: 'nearest' });
   }
 
+  function summary() {
+    const o = data.settings.opencode, m = data.settings.models || {};
+    const oc = o && o.providers && o.providers.magpie ? `OpenCode ${Object.keys(o.providers.magpie.models || {}).length} 个模型，主模型 ${o.model || '—'}` : 'OpenCode 用内置默认模板';
+    const cl = Object.keys(m).length ? 'Claude ' + Object.entries(m).map(([k, v]) => `${k}=${v}`).join('，') : 'Claude 用自带模型名';
+    return oc + '；' + cl + '。';
+  }
   function settingsBox() {
     const s = data.settings;
     const auto = h('input', { type: 'checkbox', checked: !!s.auto });
     const gw = h('input', { class: 'field', type: 'url', value: s.gateway || '', placeholder: 'https://你的网关域名', size: 34 });
     const px = h('input', { class: 'field', type: 'url', value: s.proxy || '', placeholder: PROXY_HINT, size: 34 });
-    const list = h('datalist', { id: 'fleet-models' }, ...(data.models || []).map((m) => h('option', { value: m.id, label: m.name || m.id })));
-    const inputs = MODEL_KEYS.map(([k, label]) => { const i = h('input', { class: 'field', type: 'text', value: (s.models || {})[k] || '', list: 'fleet-models', size: 34, placeholder: '不填就不改' }); i.dataset.k = k; return h('label', { class: 'fleet-row' }, h('span', { text: label }), i); });
     const save = h('button', { class: 'btn', type: 'button', text: '保存', disabled: !data.control, onclick: async () => {
-      const models = {}; for (const l of inputs) { const i = l.querySelector('input'); if (i.value.trim()) models[i.dataset.k] = i.value.trim(); }
-      save.disabled = true; const r = await post('settings', { auto: auto.checked, gateway: gw.value.trim(), proxy: px.value.trim(), models }); save.disabled = false;
+      save.disabled = true; const r = await post('settings', { auto: auto.checked, gateway: gw.value.trim(), proxy: px.value.trim() }); save.disabled = false;
       say(r.ok ? '已保存' : r.msg); load();
     } });
     const mag = data.magpie || {};
     return h('div', {},
       h('label', {}, auto, ' 部署后自动更新（每台电脑每个版本只自动试一次，失败的等你点「更新」）'),
-      h('h4', { class: 'aim-h', text: '一键配置用的网关、代理和模型' }),
+      h('h4', { class: 'aim-h', text: '一键配置用的网关和代理' }),
       h('label', { class: 'fleet-row' }, h('span', { text: '网关地址' }), gw),
       h('label', { class: 'fleet-row' }, h('span', { text: '默认代理' }), px),
       h('p', { class: 'ghint', text: '每台电脑用哪个代理（Codex，以及安装、更新时的下载）：在它的「配置 agent」里填了的就用它；没填就用它的 agent 自己检测到能通的（看「网络」一栏）；都没有才用这里的默认代理。' }),
-      list, ...inputs, save,
+      save,
+      h('p', { class: 'ghint' }, '写进各电脑的模型（OpenCode 的模型列表、主模型，Claude Code 的模型映射）统一在 ',
+        h('a', { href: '#ai?tab=clients', text: 'AI 与额度 › 客户端配置与入口' }), ' 设定：' + summary()),
       h('p', { class: mag.ok ? 'ghint' : 'ghint bad', text: mag.ok ? 'Magpie 管理密钥已配置：配置一台电脑时自动给它发一把自己的网关密钥（名字是 windose-电脑名）。'
         : '自动发密钥还不能用：' + (mag.msg || '') }),
       mag.ok ? '' : h('pre', { text: '# 在 NAS 上（Magpie 要是有管理接口的新版本）\nsudo docker exec magpie magpie gateway-key add "Windose 管理"   # 记下打印出来的 id 和密钥\nsudo docker exec magpie magpie gateway-key admin <id> local\n# 把密钥存进文件（chmod 600），在看板 config.json 里加：\n#   "magpie": { "baseURL": "http://127.0.0.1:3425/v1", "adminKeyFile": "/path/to/magpie-admin.key" }\n# 然后重启看板服务器' }));
@@ -249,6 +253,9 @@ export function panel({ machine: initialMachine = '' } = {}) {
           onclick: () => act('harness', { machine: '*', id: '*', action: 'update' }, '正在让所有电脑更新 harness…') }) : '',
         anyControllable ? h('button', { class: 'btn', type: 'button', text: '所有电脑：同步 Hook & MCP', disabled: busy,
           onclick: () => act('sync-hooks', { machine: '*' }, '正在同步所有电脑的 Hook 与 MCP…') }) : '',
+        anyControllable ? h('button', { class: 'btn', type: 'button', text: '所有电脑：写入 Magpie 配置', disabled: busy,
+          title: 'Claude Code 和 OpenCode：各用自己的密钥，模型按 AI 与额度 › 客户端配置与入口 的统一配置',
+          onclick: () => act('configure', { machine: '*', targets: ['claude', 'opencode'] }, '正在给所有电脑写入 Magpie 配置…') }) : '',
         anyControllable ? h('button', { class: 'btn', type: 'button', text: '所有电脑：同步权限策略', disabled: busy,
           onclick: () => permsCard.syncAll() }) : '',
         h('small', { text: ' 电脑之间同时进行' })) : '',

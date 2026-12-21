@@ -155,10 +155,13 @@ function login() {
     chk('设备与算力 › Fleet embeds Fleet setup + NAS Claude Code / Codex CLI version status',
       fleetState && /还没有（运行一次 node remote\/deploy\/deploy\.js/.test(fleetState.text) &&
       fleetState.urls === 2 && /默认代理/.test(fleetState.text) && /gateway-key admin/.test(fleetState.text) &&
+      /客户端配置与入口 设定：OpenCode 用内置默认模板；Claude 用自带模型名/.test(fleetState.text) && !/Claude opus/.test(fleetState.text) &&
       /2\.1\.288/.test(fleetState.claude) && /已登录（Claude 账号 · Max 订阅）/.test(fleetState.claude) &&
       /0\.158\.0/.test(fleetState.codex) && /0\.160\.0（有新版本）/.test(fleetState.codex) && /已登录（ChatGPT 账号）/.test(fleetState.codex) && !/SECRET/.test(fleetState.codex),
       fleetState);
     await shot('81-control-fleet.png');
+    await evalJs("[...document.querySelectorAll('.infra-hub .fleet h4')].find(x=>/网关和代理/.test(x.textContent))?.scrollIntoView()"); await sleep(150);
+    await shot('81-control-fleet-gateway.png');
 
     // 5. AI 与额度 5-Tab Hub: Tab 2 (Global Model Pools + AI Models), Tab 3 (Skills & Roles), Tab 4 (MCP), Tab 5 (OpenCode + claude-apis)
     await evalJs("(async () => (await import('/js/apps/control.js')).open('ai'))()"); await sleep(1200);
@@ -217,8 +220,8 @@ function login() {
     await evalJs("(() => { const s=document.querySelector('.ocg-gen-tools input[type=search]'); s.value='swe'; s.dispatchEvent(new Event('input')); [...document.querySelectorAll('.ocg-gen-tools .btn')].find(b=>b.textContent==='全不选').click(); s.value=''; s.dispatchEvent(new Event('input')); })()");
     const gen2 = await evalJs("(() => { const cfg=JSON.parse(document.querySelector('.ocg-gen pre code').textContent); return { swe: !!cfg.providers.magpie.models['devin/swe-2'], fable: !!cfg.providers.magpie.models['cc-ubuntu/claude/claude-fable-5-2'] }; })()");
     chk('filter + 全不选 only affects the rows shown', !gen2.swe && gen2.fable, gen2);
-    await evalJs("[...document.querySelectorAll('.ocg-gen-tools .btn')].find(b=>b.textContent==='恢复默认').click()");
-    chk('恢复默认 brings back the base configuration exactly', await evalJs("document.querySelector('.ocg-gen pre code').textContent") === fs.readFileSync(R + '/public/downloads/opencode-magpie.json', 'utf8').replace(/\r\n/g, '\n'));
+    await evalJs("[...document.querySelectorAll('.ocg-gen-tools .btn')].find(b=>b.textContent==='恢复已保存').click()");
+    chk('恢复已保存 (nothing saved yet) brings back the base configuration exactly', await evalJs("document.querySelector('.ocg-gen pre code').textContent") === fs.readFileSync(R + '/public/downloads/opencode-magpie.json', 'utf8').replace(/\r\n/g, '\n'));
     await evalJs("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window.genCopied=t;}}});document.querySelector('.ocg-gen [data-gen=copy]').click()"); await sleep(100);
     chk('复制配置 copies exactly the generated JSON', await evalJs("window.genCopied===document.querySelector('.ocg-gen pre code').textContent"));
     const genFile = path.join(downloadDir, 'opencode.json'); if (fs.existsSync(genFile)) fs.unlinkSync(genFile);
@@ -226,6 +229,12 @@ function login() {
     for (let n = 0; n < 60 && !fs.existsSync(genFile); n++) await sleep(100);
     chk('下载 opencode.json saves the generated file', fs.existsSync(genFile) && fs.readFileSync(genFile, 'utf8') === await evalJs("document.querySelector('.ocg-gen pre code').textContent"));
     chk('the generator API rejects anonymous clients', (await new Promise((ok) => http.get(`http://127.0.0.1:${PORT}/api/magpie/opencode-models`, (r) => { r.resume(); ok(r.statusCode); }))) === 401);
+    const uni = await evalJs("(() => { const u=document.querySelector('.ocg-unified'); return u ? { text: u.textContent, inputs: u.querySelectorAll('input[list=ocg-claude-models]').length, opts: document.querySelectorAll('#ocg-claude-models option').length, btns: [...u.querySelectorAll('button')].map(b=>b.textContent+(b.disabled?'(off)':'')) } : null; })()");
+    chk('所有电脑统一使用: Claude model mapping, save and write-to-all, says no saved config yet', uni && uni.inputs === 4 && uni.opts > 0 && /还没有保存过统一配置/.test(uni.text) &&
+      uni.btns.join() === '保存为所有电脑的配置,保存并写到所有在线电脑', uni);
+    await evalJs("document.querySelector('.ocg-unified').scrollIntoView()"); await sleep(150);
+    await shot('81-control-opencode-unified.png');
+    await evalJs("document.querySelector('.ocg-gen').scrollIntoView()"); await sleep(100);
     await shot('81-control-opencode-generator.png');
 
     const downloaded=path.join(downloadDir,'opencode-magpie-usage.zip');
