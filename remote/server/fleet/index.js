@@ -38,6 +38,13 @@ const { createEgress } = require('../egress');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 const { DEFAULT_POLICY, normalizePolicy, policyHash, TARGETS: PERM_TARGETS } = require('../../agent/permissions-sync');
 
+// an OpenCode configuration to hand out: the Magpie provider with its models; the key only as a {file:...} reference
+function validTemplate(t) {
+  const m = t && typeof t === 'object' && !Array.isArray(t) && t.providers && t.providers.magpie;
+  if (!m || typeof m !== 'object' || !m.models || typeof m.models !== 'object' || Array.isArray(m.models)) return false;
+  const k = m.settings && m.settings.apiKey;
+  return k === undefined || (typeof k === 'string' && /^\{file:[^}]+\}$/.test(k));
+}
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const TARGETS = ['claude', 'opencode', 'codex'];
 const KEYED = ['claude', 'opencode'];                 // (use the computer's Magpie key; Codex only gets the proxy)
@@ -342,6 +349,22 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     try { save(); } catch {}
     return true;
   }
+  // the one OpenCode configuration every computer gets (AI 与额度 › 客户端配置与入口 saves it here); the file served as
+  // /downloads/opencode-magpie.json until one is saved
+  function clientTemplate() {
+    if (validTemplate(state.settings.opencode)) return state.settings.opencode;
+    try { const t = JSON.parse(fs.readFileSync(templateFile, 'utf8')); return validTemplate(t) ? t : null; } catch { return null; }
+  }
+  // every online computer that allows it, with its own key (kept, or one issued when it has none)
+  async function configureAll(targets, ip = '') {
+    const names = [...machines.keys()].filter((n) => { const ws = socketOf(n); return ws && ws.fleet && ws.fleet.control; });
+    if (!names.length) return { ok: false, msg: '没有在线且开了远程控制的电脑' };
+    const each = await Promise.all(names.map((n) => configure(n, { targets }, ip).catch((e) => ({ ok: false, msg: e.message }))));
+    const per = names.map((n, i) => ({ machine: n, ...each[i] }));
+    const bad = per.filter((x) => !x.ok);
+    return { ok: !bad.length, machines: per, msg: bad.length ? bad.map((x) => `${x.machine}：${x.msg || (x.results || []).filter((r) => !r.ok).map((r) => r.target + ' ' + r.msg).join('，') || '有的没写成'}`).join('；')
+      : `已写到 ${names.join('、')}；已经开着的 Claude Code / OpenCode 重开后生效` };
+  }
   async function configure(name, { targets, reissue = false, proxy } = {}, ip = '') {
     const ws = socketOf(name), v = ws && ws.fleet;
     if (!ws) return { ok: false, msg: '这台电脑不在线，或 agent 版本太旧' };
@@ -352,7 +375,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const keyed = list.some((t) => KEYED.includes(t));
     if (keyed && !state.settings.gateway) return { ok: false, msg: '先填网关地址' };
     if (list.includes('codex') && !proxyOf(name)) return { ok: false, msg: 'Codex 要走代理：先填这台电脑的代理（或默认代理）' };
-    let template = null; try { template = JSON.parse(fs.readFileSync(templateFile, 'utf8')); } catch {}
+    const template = clientTemplate();
     const msg = { t: 'agent-config', gateway: state.settings.gateway, models: state.settings.models || {}, targets: list, template,
       proxy: (state.net[name] && state.net[name].proxy) || '', fallback: state.settings.proxy || '' };
     let key = null;
@@ -763,6 +786,11 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         s.models = {};
         for (const k of ['opus', 'sonnet', 'haiku', 'fable']) if (typeof d.models[k] === 'string' && /^[\w./:@#-]{0,160}$/.test(d.models[k]) && d.models[k]) s.models[k] = d.models[k];
       }
+      if (d.opencode !== undefined) {
+        if (d.opencode === null) delete s.opencode;
+        else if (!validTemplate(d.opencode)) { json(res, 200, { ok: false, msg: 'OpenCode 配置要有 providers.magpie.models，且不能带密钥' }); return true; }
+        else s.opencode = JSON.parse(JSON.stringify(d.opencode));
+      }
       if (typeof d.proxy === 'string') {
         if (d.proxy.trim() && !PROXY.test(d.proxy.trim())) { json(res, 200, { ok: false, msg: '默认代理要是 http(s)://… 的形式' }); return true; }
         s.proxy = d.proxy.trim();
@@ -821,6 +849,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       if (!NAME.test(name)) { json(res, 200, { ok: false, msg: '电脑名不对' }); return true; }
       json(res, 200, harnessRun(name, id, action, ip)); return true;
     }
+    if (p === '/api/fleet/configure' && name === '*') { json(res, 200, await configureAll(d.targets, ip)); return true; }
     if (!NAME.test(name)) { json(res, 200, { ok: false, msg: '电脑名不对' }); return true; }
     if (p === '/api/fleet/update') {
       audit('fleet-update-request', ip, name, d.force ? 'force' : '');
@@ -829,7 +858,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     json(res, 200, await configure(name, { targets: d.targets, reissue: d.reissue === true, proxy: typeof d.proxy === 'string' ? d.proxy : undefined }, ip)); return true;
   }
 
-  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, autoSyncMachine, bundle,
+  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, autoSyncMachine, bundle,
     close: () => { clearInterval(timer); clearInterval(dailyTimer); } };
 }
 

@@ -5,7 +5,8 @@
 //                                          the gateway is on the LAN / Tailscale -- when the file has proxy variables of
 //                                          its own, the gateway's host is added to NO_PROXY so it is reached directly
 //   opencode  ~/.config/opencode            the key in .secrets/magpie-nas.key (what the template's apiKey reads), the
-//                                          gateway in providers.magpie; a missing opencode.json gets the template
+//                                          gateway in providers.magpie; a missing opencode.json gets the template,
+//                                          an existing one has providers.magpie / model / agents replaced by it
 //   codex     ~/.ametyping/harness-net.json Codex keeps its own ChatGPT sign-in and goes abroad through this computer's
 //                                          proxy: the proxy is recorded for it (harness.js), its config.toml untouched
 // Only these keys are changed; everything else in the files stays. Each file is copied to
@@ -88,8 +89,16 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     } else if (object(template)) j = JSON.parse(JSON.stringify(template));
     else return { file: keyPath, msg: '只写了密钥文件：这台电脑还没有 opencode.json（到控制面板的 OpenCode 配置指南生成一份）' };
     const providers = object(j.providers) ? j.providers : (j.providers = {});
-    const tpl = object(template) && object(template.providers) && template.providers.magpie;
-    const mag = object(providers.magpie) ? providers.magpie : (providers.magpie = tpl ? JSON.parse(JSON.stringify(tpl)) : { name: 'Magpie', package: '@opencode/ai/providers/openai-compatible', models: {} });
+    const tpl = object(template) && object(template.providers) && object(template.providers.magpie) && template.providers.magpie;
+    // the server's configuration is the one for every computer: the Magpie provider, the default model and the
+    // agents' models are replaced by it (no per-computer models); MCP, plugins and other providers stay
+    if (tpl) {
+      providers.magpie = JSON.parse(JSON.stringify(tpl));
+      for (const k of ['model', 'small_model', 'agents']) {
+        if (template[k] !== undefined) j[k] = JSON.parse(JSON.stringify(template[k])); else delete j[k];
+      }
+    }
+    const mag = object(providers.magpie) ? providers.magpie : (providers.magpie = { name: 'Magpie', package: '@opencode/ai/providers/openai-compatible', models: {} });
     mag.settings = { ...(object(mag.settings) ? mag.settings : {}), baseURL: base, apiKey: ref };
     const b = backup(file, 'opencode');
     atomic(file, JSON.stringify(j, null, 2) + '\n');

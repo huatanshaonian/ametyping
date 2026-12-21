@@ -431,3 +431,6 @@ html[data-theme="win98"] .skp-list { border: 0; box-shadow: var(--sunken); paddi
   .fleet-perm-list li { grid-template-columns: 52px minmax(0, 1fr); }
   .fleet-perm-detail { grid-column: 1 / -1; }
 }
+.ocg-unified .ocg-claude-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.ocg-unified .ocg-claude-row span { min-width: 7.5em; }
+.ocg-unified .ocg-claude-row input { flex: 1; max-width: 420px; }

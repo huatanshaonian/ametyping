@@ -1,5 +1,6 @@
 // AI 与额度 › 客户端配置与入口（上半区：OpenCode opencode.json 生成器、用量插件与折叠手动教程）
 import { h, prefs, codeBlock } from '../util.js';
+import * as net from '../net.js';
 import { BASE_CONFIG } from './opencode-base.js';
 import { buildConfig, rows as modelRows } from './opencode-config.js';
 
@@ -82,10 +83,15 @@ opencode`;
 
 function createGenerator(urls) {
   const state = { gateway: [], rows: [], picked: new Map(), names: new Map(), main: '', general: '', explore: '', filter: '' };
-  const base = BASE_CONFIG, baseModels = base.providers.magpie.models;
+  // the base: the configuration saved for every computer (Fleet hands it out), else the portable default
+  let base = BASE_CONFIG, baseModels = base.providers.magpie.models;
   const strip = (s) => String(s || '').replace(/^magpie\//, '');
-  state.main = strip(base.model); state.general = strip(base.agents?.general?.model); state.explore = strip(base.agents?.explore?.model);
-  for (const [id, e] of Object.entries(baseModels)) { state.picked.set(id, true); state.names.set(id, e.name); }
+  function reset() {
+    state.picked = new Map(Object.keys(baseModels).map((id) => [id, true])); state.names = new Map(Object.entries(baseModels).map(([id, e]) => [id, e.name]));
+    state.main = strip(base.model); state.general = strip(base.agents?.general?.model); state.explore = strip(base.agents?.explore?.model);
+  }
+  reset();
+  const fleet = { control: false, saved: false, models: {} };
 
   const status = h('p', { class: 'ocg-gen-status', 'aria-live': 'polite', text: '正在读取 NAS Magpie 的模型…' });
   const search = h('input', { type: 'search', class: 'field', placeholder: '筛选模型 ID 或名称', 'aria-label': '筛选模型', oninput: () => { state.filter = search.value.trim().toLowerCase(); renderList(); } });
@@ -100,10 +106,7 @@ function createGenerator(urls) {
     h('div', { class: 'ocg-gen-tools' }, search,
       h('button', { class: 'btn', type: 'button', text: '全选', onclick: bulk(() => true) }),
       h('button', { class: 'btn', type: 'button', text: '全不选', onclick: bulk(() => false) }),
-      h('button', { class: 'btn', type: 'button', text: '恢复默认', onclick: () => {
-        state.picked = new Map(Object.keys(baseModels).map((id) => [id, true])); state.names = new Map(Object.entries(baseModels).map(([id, e]) => [id, e.name]));
-        state.main = strip(base.model); state.general = strip(base.agents?.general?.model); state.explore = strip(base.agents?.explore?.model); renderList();
-      } }),
+      h('button', { class: 'btn', type: 'button', text: '恢复已保存', title: '回到所有电脑现在用的这份', onclick: () => { reset(); renderList(); } }),
       count),
     list,
     h('div', { class: 'ocg-gen-roles' },
@@ -119,7 +122,43 @@ function createGenerator(urls) {
           setTimeout(() => { URL.revokeObjectURL(url); urls.delete(url); }, 10000);
         } }),
         copyNote),
-      h('pre', { tabindex: '0' }, out)));
+      h('pre', { tabindex: '0' }, out)),
+    unified());
+
+  // 所有电脑统一用的配置：这份 opencode.json 和 Claude Code 的模型映射，存在看板上，由「设备与算力 › Fleet」写到每台电脑
+  function unified() {
+    const KEYS = [['opus', 'opus'], ['sonnet', 'sonnet'], ['haiku', 'haiku'], ['fable', 'fable']];
+    const list = h('datalist', { id: 'ocg-claude-models' });
+    const inputs = KEYS.map(([k, label]) => { const i = h('input', { class: 'field', type: 'text', size: 32, list: 'ocg-claude-models', placeholder: '不填：用 Claude Code 自带的模型名', dataset: { k } }); return [k, i, h('label', { class: 'ocg-claude-row' }, h('span', { text: 'Claude ' + label + ' ' }), i)]; });
+    const note = h('span', { class: 'ocg-copy-note', 'aria-live': 'polite' });
+    const save = async (push) => {
+      const models = {}; for (const [k, i] of inputs) if (i.value.trim()) models[k] = i.value.trim();
+      note.textContent = '正在保存…';
+      const r = await net.post('/api/fleet/settings', { opencode: config(), models });
+      if (!r.ok) { note.textContent = r.msg || '保存失败'; return; }
+      fleet.saved = true; base = config(); baseModels = base.providers.magpie.models;
+      if (!push) { note.textContent = '已保存。以后用 Fleet 配置电脑时都写这一份。'; return; }
+      note.textContent = '已保存，正在写到所有在线电脑…';
+      const c = await net.post('/api/fleet/configure', { machine: '*', targets: ['claude', 'opencode'] });
+      note.textContent = c.ok ? `已写到 ${(c.machines || []).map((m) => m.machine).join('、')}。已经开着的 Claude Code / OpenCode 重开后生效。`
+        : '有的电脑没写成：' + (c.msg || '');
+    };
+    const btnSave = h('button', { class: 'btn', type: 'button', text: '保存为所有电脑的配置', onclick: () => save(false) });
+    const btnPush = h('button', { class: 'btn go', type: 'button', text: '保存并写到所有在线电脑', onclick: () => save(true) });
+    const head = h('p', { class: 'ghint' });
+    const box = h('section', { class: 'ocg-unified' },
+      h('h3', { text: '所有电脑统一使用' }), head, list, ...inputs.map((x) => x[2]),
+      h('div', { class: 'ocg-code-head' }, btnSave, btnPush, note),
+      h('p', { class: 'ghint', text: '写入时每台电脑用自己的 Magpie 密钥；OpenCode 的 Magpie 模型、主模型和子 Agent 模型整段换成这一份（各电脑单独加的模型不保留），MCP 和插件不动；Claude Code 只改网关、密钥和上面的模型映射。单台电脑的密钥和代理在「设备与算力 › Agent 与 Harness」里配。' }));
+    unified.render = () => {
+      for (const [k, i] of inputs) i.value = fleet.models[k] || '';
+      list.replaceChildren(...state.gateway.filter((m) => m.anthropic).map((m) => h('option', { value: m.id, label: m.name || m.id })));
+      btnSave.disabled = btnPush.disabled = !fleet.control;
+      head.textContent = !fleet.control ? '看板处于只读模式，只能看。' : fleet.saved ? '上面的模型选择就是所有电脑现在用的那份；改完点保存。'
+        : '还没有保存过统一配置：Fleet 现在用的是内置默认模板。';
+    };
+    return box;
+  }
 
   const visible = () => state.rows.filter((r) => !state.filter || r.id.toLowerCase().includes(state.filter) || String(state.names.get(r.id) || r.name).toLowerCase().includes(state.filter));
   const picks = () => state.rows.filter((r) => state.picked.get(r.id) && (r.offered || r.inBase)).map((r) => ({ id: r.id, name: state.names.get(r.id) || r.name }));
@@ -162,8 +201,14 @@ function createGenerator(urls) {
       status.textContent = state.gateway.length ? `NAS Magpie 现在提供 ${state.gateway.length} 个模型和路由组。` :
         (d.enabled === false ? 'Windose 尚未连接 Magpie，只能使用默认配置。' : (d.error || '暂时读不到模型目录') + '，只能使用默认配置。');
     } catch { status.textContent = '读取 NAS 模型列表失败，只能使用默认配置；刷新页面重试。'; }
+    try {
+      const f = await net.getJson('/api/fleet');
+      const saved = f && f.settings && f.settings.opencode;
+      fleet.control = !!(f && f.control); fleet.models = (f && f.settings && f.settings.models) || {};
+      if (saved && saved.providers && saved.providers.magpie && saved.providers.magpie.models) { fleet.saved = true; base = saved; baseModels = saved.providers.magpie.models; reset(); }
+    } catch {}
     state.rows = modelRows(base, state.gateway);
-    renderList();
+    renderList(); unified.render();
   }
   state.rows = modelRows(base, []); renderList(); load();
   return { root };

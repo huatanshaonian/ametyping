@@ -333,12 +333,20 @@ test('OpenCode: the key file, the gateway in providers.magpie; the template for 
   assert.equal(j.providers.magpie.settings.baseURL, 'https://gw.example/v1');
   assert.match(j.providers.magpie.settings.apiKey, /^\{file:.*magpie-nas\.key\}$/); assert.deepEqual(j.providers.magpie.models, { 'group/x': {} });
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'opencode.json'), 'utf8'), /sk-open/);
-  // an existing config keeps its own models and other providers
-  write(path.join(dir, 'opencode.json'), JSON.stringify({ model: 'mine/m', providers: { mine: { a: 1 }, magpie: { models: { only: {} }, settings: { baseURL: 'x', headers: { h: 1 } } } } }));
+  // an existing config: the Magpie provider, the default model and the agents' models become the template's (one
+  // configuration for every computer); other providers, MCP and plugins stay
+  write(path.join(dir, 'opencode.json'), JSON.stringify({ model: 'mine/m', agents: { general: { model: 'mine/m' } }, plugins: ['p'], mcp: { a: { enabled: true } },
+    providers: { mine: { a: 1 }, magpie: { models: { only: {} }, settings: { baseURL: 'x', headers: { h: 1 } } } } }));
   c.apply({ gateway: 'https://gw2.example', targets: ['opencode'], template });
   const k = JSON.parse(fs.readFileSync(path.join(dir, 'opencode.json')));
-  assert.equal(k.model, 'mine/m'); assert.deepEqual(k.providers.mine, { a: 1 }); assert.deepEqual(k.providers.magpie.models, { only: {} });
-  assert.deepEqual(k.providers.magpie.settings.headers, { h: 1 }); assert.equal(k.providers.magpie.settings.baseURL, 'https://gw2.example/v1');
+  assert.equal(k.model, 'magpie/group/x'); assert.equal(k.agents, undefined); assert.deepEqual(k.providers.magpie.models, { 'group/x': {} });
+  assert.deepEqual(k.providers.mine, { a: 1 }); assert.deepEqual(k.plugins, ['p']); assert.deepEqual(k.mcp, { a: { enabled: true } });
+  assert.equal(k.providers.magpie.settings.headers, undefined); assert.equal(k.providers.magpie.settings.baseURL, 'https://gw2.example/v1');
+  assert.match(k.providers.magpie.settings.apiKey, /^\{file:.*magpie-nas\.key\}$/);
+  // no template (an older server): only the gateway and the key reference change
+  c.apply({ gateway: 'https://gw3.example', targets: ['opencode'] });
+  const n = JSON.parse(fs.readFileSync(path.join(dir, 'opencode.json')));
+  assert.equal(n.model, 'magpie/group/x'); assert.deepEqual(n.providers.magpie.models, { 'group/x': {} }); assert.equal(n.providers.magpie.settings.baseURL, 'https://gw3.example/v1');
 });
 
 // ---------- server: Magpie keys against a fake Magpie ----------
@@ -487,6 +495,27 @@ test('一键配置: a key made for the computer goes to its agent once; the serv
   await s.hello();
   const again = await s.fleet.configure('dell97', { targets: ['claude'] });
   assert.equal(again.ok, true); assert.equal(again.key.issued, false); assert.deepEqual(issued, ['windose-dell97']);
+});
+
+test('统一配置: the saved OpenCode configuration and Claude models go to every computer; a key in it is refused', async () => {
+  const s = setup({ magpieKeys: { available: () => ({ ok: true }), usable: async () => true, issue: async (name) => ({ id: 'k-' + name, name, secret: 'sk-machine-secret', rotated: false }) } });
+  await s.hello();
+  const post = async (url, body) => { const a = {}; await s.fleet.handle({ method: 'POST' }, null, new URL('http://x' + url), '', (_r, _c, v) => Object.assign(a, v), async () => JSON.stringify(body), () => true); return a; };
+  const leaky = { providers: { magpie: { settings: { apiKey: 'sk-raw' }, models: {} } } };
+  assert.equal((await post('/api/fleet/settings', { opencode: leaky })).ok, false);
+  assert.equal((await post('/api/fleet/settings', { opencode: { model: 'x' } })).ok, false);
+  const oc = { $schema: 's', model: 'magpie/group/a', agents: { general: { model: 'magpie/group/b' } },
+    providers: { magpie: { name: 'Magpie', settings: { baseURL: 'https://t/v1', apiKey: '{file:~/k}' }, models: { 'group/a': {}, 'group/b': {} } } } };
+  const saved = await post('/api/fleet/settings', { opencode: oc, models: { opus: 'cc/claude-opus' } });
+  assert.equal(saved.ok, true, JSON.stringify(saved)); assert.deepEqual(s.fleet.view().settings.opencode.providers.magpie.models, oc.providers.magpie.models);
+  const dir = path.join(s.home, '.config', 'opencode');
+  write(path.join(dir, 'opencode.json'), JSON.stringify({ model: 'mine', mcp: { m: {} }, providers: { magpie: { models: { mine: {} } } } }));
+  const r = await post('/api/fleet/configure', { machine: '*', targets: ['claude', 'opencode'] });
+  assert.equal(r.ok, true, JSON.stringify(r)); assert.deepEqual(r.machines.map((x) => x.machine), ['dell97']);
+  const j = JSON.parse(fs.readFileSync(path.join(dir, 'opencode.json')));
+  assert.equal(j.model, 'magpie/group/a'); assert.deepEqual(Object.keys(j.providers.magpie.models), ['group/a', 'group/b']); assert.deepEqual(j.mcp, { m: {} });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, '.claude', 'settings.json'))).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/claude-opus');
+  assert.doesNotMatch(fs.readFileSync(path.join(s.dataDir, 'fleet', 'state.json'), 'utf8'), /sk-machine-secret/);
 });
 
 test('harnesses: one machine updates its installed ones one after another, with its proxy; all machines at once', async () => {
