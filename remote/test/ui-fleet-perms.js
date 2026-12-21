@@ -93,13 +93,13 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     agentWs.on('message', (raw) => {
       let d; try { d = JSON.parse(raw); } catch { return; }
       if (d.t === 'fleet-sync-permissions') {
-        const res = applyPermissionsPolicy({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', dryRun: d.dryRun === true, targets: d.targets, machineNotes: d.machineNotes });
+        const res = applyPermissionsPolicy({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', dryRun: d.dryRun === true, targets: d.targets, machineNotes: d.machineNotes, trustedDirs: d.trustedDirs });
         agentWs.send(JSON.stringify({ t: 'fleet-sync-permissions-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-export-review-policy') {
         const res = readLocalCodexExtraPolicy({ home: AGENT_HOME, env: {} });
         agentWs.send(JSON.stringify({ t: 'fleet-export-review-policy-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-inspect-permissions') {
-        const res = inspectLocalPermissions({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', machineNotes: d.machineNotes });
+        const res = inspectLocalPermissions({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', machineNotes: d.machineNotes, trustedDirs: d.trustedDirs });
         agentWs.send(JSON.stringify({ t: 'fleet-inspect-permissions-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-import-template') {
         const res = buildTemplateFromLocal({ home: AGENT_HOME, env: {}, platform: 'win32' });
@@ -201,11 +201,11 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     await sleep(300);
     await shot('fleet-perms-08-imported.png');
 
-    // Open per-machine notes section and verify clean button + save button rendered
-    await evalJs("document.querySelector('.fleet-perm-mn').open = true; document.querySelector('.fleet-perm-mn textarea').value = 'D: is the workspace drive'; document.querySelector('.fleet-perm-mn').scrollIntoView({block:'center'})");
+    // Open per-machine config section and verify trustedDirs + notes + clean button rendered
+    await evalJs("(() => { const d = document.querySelector('.fleet-perm-mn'); d.open = true; const tas = d.querySelectorAll('textarea'); tas[0].value = 'D:/\\nC:/Users/huatan'; tas[1].value = 'D: is the workspace drive'; d.scrollIntoView({block:'center'}); })()");
     await sleep(250);
-    const mnUiOk = await evalJs("document.body.innerText.includes('去除特异性文字') && document.body.innerText.includes('保存该机专属说明')");
-    ok('per-machine notes editor and clean specifics button rendered', mnUiOk);
+    const mnUiOk = await evalJs("document.body.innerText.includes('去除特异性文字') && document.body.innerText.includes('保存该机专属配置') && document.body.innerText.includes('跳过 Kiro')");
+    ok('per-machine trustedDirs/notes editor and clean specifics button rendered', mnUiOk);
     await shot('fleet-perms-09-machine-notes.png');
     await evalJs("document.querySelector('.fleet-perm-mn').open = false");
 
