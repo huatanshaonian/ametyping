@@ -79,7 +79,7 @@ A Bongo-Cat–style desktop pet for Windows — Ame (糖糖 / 超てんちゃん
 ### 4. 设备与算力（Mini-Slurm 调度 + Fleet 设备统筹）
 统一基础设施中心（`#infra`），包含四个子面板：
 - **拓扑与服务（`tab=topo`）**：监控全网完整 Agent 工作站与轻量 POSIX 服务器探针（`install/ame-probe.sh`，支持 OpenWrt / 云主机 / Docker 容器启停与升级）。
-- **算力与作业 Mini-Slurm（`tab=compute`）**：实时采集各算力机逐卡 GPU 显存/利用率、NUMA 拓扑与机器能力画像；支持向本地算力机、**Google Colab**（A100/L4/T4，作业结束强制 `colab stop` 停表防漏扣）及 **曙光超算 / 国家超算互联网（`sugon` Provider，支持 SSH+Slurm 与 OpenAPI v2 双模式，产物自动回传 `/mnt/nas`）** 提交、置顶与中止作业。详见 **[算力队列方案](docs/mesh-compute-queue-plan.md)** 与 **[曙光超算指南](docs/sugon-hpc-guide.md)**。
+- **算力与作业 Mini-Slurm（`tab=compute`）**：实时采集各算力机逐卡 GPU 显存/利用率、NUMA 拓扑与机器能力画像；支持向本地算力机、**Google Colab**（A100/L4/T4，作业结束强制 `colab stop` 停表防漏扣）及 **曙光超算 / 国家超算互联网（`sugon` Provider，支持 SSH+Slurm 与 OpenAPI v2 双模式，产物自动回传 `/mnt/nas`）** 提交、置顶与中止作业。详见 **[算力队列使用与维护说明](docs/hpc-guide.md)** 与 **[曙光超算指南](docs/sugon-hpc-guide.md)**。
 - **Agent 与 Harness 统筹（`tab=fleet`）**：`deploy.js` 发布后经 Agent 自身连接自动增量更新全网设备（含独立 `update-guard.js` 120 秒断线自动回滚，且**严格跳过本机开发目录与多工作树仓库**），设备上线重连时按内容指纹自动拉齐最新 Skills 与 Hook/MCP；支持单台或全网一键安装/更新四大编程工具、一键配置 Magpie 专属网关密钥，以及每日 `03:40` 自动巡检工具新版本写入次日早报。详见 **[Fleet 设备统筹说明](docs/fleet.md)**。
 - **设备接入与令牌（`tab=agents`）**：网页端一键签发新设备令牌并生成带参安装命令，支持随时吊销。
 
@@ -190,7 +190,7 @@ cd app ; npm run dist
 | --- | --- |
 | **Clippy 全域桌面助手** | [docs/clippy-assistant.md](docs/clippy-assistant.md) |
 | **五大编程工具接入** | [Antigravity (`agy`)](docs/agy-support.md) · [Codex](docs/codex-support.md) · [OpenCode](docs/opencode-support.md) · [Kiro CLI](docs/kiro-support.md) |
-| **协同、MCP 与算力调度** | [AmeMesh Swarm 协同](docs/mesh-swarm-plan.md) · [MCP 工具体系](docs/mcp.md) · [Mini-Slurm 算力队列](docs/mesh-compute-queue-plan.md) · [曙光超算接入指南](docs/sugon-hpc-guide.md) · [Fleet 自动更新与一键配置](docs/fleet.md) |
+| **协同、MCP 与算力调度** | [AmeMesh Swarm 协同](docs/mesh-swarm-plan.md) · [MCP 工具体系](docs/mcp.md) · [Mini-Slurm 算力队列](docs/hpc-guide.md) · [曙光超算接入指南](docs/sugon-hpc-guide.md) · [Fleet 自动更新与一键配置](docs/fleet.md) |
 | **知识、文献与日常套件** | [Knowledge Vault 三层记忆与存档](docs/knowledge-vault.md) · [向量嵌入服务](docs/embedding-service.md) · [Zotero 文献知识库架构](docs/literature-kb-architecture.md) · [研究目录档案](docs/research-archive.md) · [邮件中心](docs/plan-mail.md) · [Google 日历与任务同步](docs/google.md) |
 | **界面规范与架构演进** | [信息架构整合](docs/overhaul/04-ia-integration-plan.md) · [Windose GUI 与 Token 规范](docs/overhaul/05-gui-style-spec.md) |
 
