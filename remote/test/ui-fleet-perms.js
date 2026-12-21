@@ -93,13 +93,13 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     agentWs.on('message', (raw) => {
       let d; try { d = JSON.parse(raw); } catch { return; }
       if (d.t === 'fleet-sync-permissions') {
-        const res = applyPermissionsPolicy({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', dryRun: d.dryRun === true, targets: d.targets });
+        const res = applyPermissionsPolicy({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', dryRun: d.dryRun === true, targets: d.targets, machineNotes: d.machineNotes });
         agentWs.send(JSON.stringify({ t: 'fleet-sync-permissions-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-export-review-policy') {
         const res = readLocalCodexExtraPolicy({ home: AGENT_HOME, env: {} });
         agentWs.send(JSON.stringify({ t: 'fleet-export-review-policy-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-inspect-permissions') {
-        const res = inspectLocalPermissions({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32' });
+        const res = inspectLocalPermissions({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', machineNotes: d.machineNotes });
         agentWs.send(JSON.stringify({ t: 'fleet-inspect-permissions-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-import-template') {
         const res = buildTemplateFromLocal({ home: AGENT_HOME, env: {}, platform: 'win32' });
@@ -200,6 +200,14 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     await evalJs("document.querySelector('.fleet-perm').scrollIntoView({block:'start'})");
     await sleep(300);
     await shot('fleet-perms-08-imported.png');
+
+    // Open per-machine notes section and verify clean button + save button rendered
+    await evalJs("document.querySelector('.fleet-perm-mn').open = true; document.querySelector('.fleet-perm-mn textarea').value = 'D: is the workspace drive'; document.querySelector('.fleet-perm-mn').scrollIntoView({block:'center'})");
+    await sleep(250);
+    const mnUiOk = await evalJs("document.body.innerText.includes('去除特异性文字') && document.body.innerText.includes('保存该机专属说明')");
+    ok('per-machine notes editor and clean specifics button rendered', mnUiOk);
+    await shot('fleet-perms-09-machine-notes.png');
+    await evalJs("document.querySelector('.fleet-perm-mn').open = false");
 
     // Verify switching imported draft mode back to auto propagates through preview & sync
     await evalJs("(() => { const s = [...document.querySelectorAll('.fleet-perm-top select')][0]; s.value = 'auto'; s.dispatchEvent(new Event('change')); })()");

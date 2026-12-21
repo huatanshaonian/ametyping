@@ -405,6 +405,13 @@ html[data-theme="win98"] .skp-list { border: 0; box-shadow: var(--sunken); paddi
 .fleet-perm-auto { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 6px; cursor: pointer; }
 .fleet-perm-details { margin: 4px 0 6px; }
 .fleet-perm-details > summary { cursor: pointer; font-weight: bold; padding: 3px 0; }
+.fleet-perm-mn { border: 1px solid var(--edge); padding: 4px 8px 6px; background: var(--tint-soft); }
+.fleet-perm-mn-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 2px; }
+.fleet-perm-mn-top > span { font-size: var(--fs-meta); font-weight: bold; white-space: nowrap; }
+.fleet-perm-mn-top .field { flex: 0 1 180px; min-width: 120px; width: auto; }
+.fleet-perm-mn-top > .fleet-perm-meta { margin-right: auto; white-space: nowrap; }
+.fleet-perm-mn > .fleet-perm-ta { width: 100%; box-sizing: border-box; margin-top: 4px; }
+.fleet-perm-mn-top > .btn { white-space: nowrap; flex: none; }
 .fleet-perm-unified { margin-bottom: 8px !important; background: var(--tint-soft); }
 .fleet-perm-ugrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .fleet-perm-uchecks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0; }

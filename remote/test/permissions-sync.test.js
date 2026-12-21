@@ -12,6 +12,8 @@ const {
   readLocalCodexExtraPolicy,
   inspectLocalPermissions,
   buildTemplateFromLocal,
+  cleanGenericTemplate,
+  effectivePolicyHash,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,
@@ -395,6 +397,99 @@ describe('permissions-sync module', () => {
     assert.ok(r.dropped.length >= 4);
   });
 
+  it('manages per-machine notes idempotently without touching handwritten entries and cleans generic template specifics', () => {
+    const claudeFile = path.join(home, '.claude', 'settings.json');
+    const codexFile = path.join(home, '.codex', 'config.toml');
+    write(claudeFile, JSON.stringify({
+      autoMode: { environment: ['$defaults', 'Handwritten workstation rule'] },
+    }, null, 2));
+    write(codexFile, [
+      'approval_policy = "on-request"',
+      'approvals_reviewer = "auto_review"',
+      '[windows]',
+      'sandbox = "elevated"',
+      '[auto_review]',
+      `extra_policy = ${JSON.stringify('Full original body')}`,
+      '',
+    ].join('\n'));
+
+    // Add machine notes
+    const r1 = applyPermissionsPolicy({
+      policy: DEFAULT_POLICY, home, env: {}, platform: 'win32',
+      machineNotes: ['Data lives on /data', 'Avoid scanning cold storage'],
+    });
+    assert.equal(r1.ok, true);
+    const cl1 = JSON.parse(fs.readFileSync(claudeFile, 'utf8'));
+    assert.deepEqual(cl1.autoMode.environment, [
+      '$defaults',
+      'Handwritten workstation rule',
+      '[machine] Data lives on /data',
+      '[machine] Avoid scanning cold storage',
+    ]);
+    const cx1 = fs.readFileSync(codexFile, 'utf8');
+    assert.ok(cx1.includes('Full original body'));
+    assert.ok(cx1.includes('windose-machine-notes:start'));
+    assert.ok(cx1.includes('- Data lives on /data'));
+
+    // Idempotent second run
+    const r2 = applyPermissionsPolicy({
+      policy: DEFAULT_POLICY, home, env: {}, platform: 'win32',
+      machineNotes: ['Data lives on /data', 'Avoid scanning cold storage'],
+    });
+    assert.equal(r2.results.find((x) => x.id === 'claude').status, 'unchanged');
+    assert.equal(r2.results.find((x) => x.id === 'codex').status, 'unchanged');
+
+    // Update notes -> replaces old managed items, preserves handwritten body
+    applyPermissionsPolicy({
+      policy: DEFAULT_POLICY, home, env: {}, platform: 'win32',
+      machineNotes: ['Updated note only'],
+    });
+    const cl3 = JSON.parse(fs.readFileSync(claudeFile, 'utf8'));
+    assert.deepEqual(cl3.autoMode.environment, [
+      '$defaults',
+      'Handwritten workstation rule',
+      '[machine] Updated note only',
+    ]);
+    const cx3 = fs.readFileSync(codexFile, 'utf8');
+    assert.ok(cx3.includes('Full original body'));
+    assert.ok(cx3.includes('- Updated note only'));
+    assert.equal(cx3.includes('Data lives on /data'), false);
+
+    // Clear notes -> removes managed items cleanly
+    applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'win32', machineNotes: [] });
+    const cl4 = JSON.parse(fs.readFileSync(claudeFile, 'utf8'));
+    assert.deepEqual(cl4.autoMode.environment, ['$defaults', 'Handwritten workstation rule']);
+    const cx4 = fs.readFileSync(codexFile, 'utf8');
+    assert.ok(cx4.includes('Full original body'));
+    assert.equal(cx4.includes('windose-machine-notes:start'), false);
+
+    // effectivePolicyHash equals policyHash when empty, differs when notes exist
+    assert.equal(effectivePolicyHash(DEFAULT_POLICY, []), policyHash(DEFAULT_POLICY));
+    assert.notEqual(effectivePolicyHash(DEFAULT_POLICY, ['Note A']), policyHash(DEFAULT_POLICY));
+
+    // cleanGenericTemplate strips primary workstation specifics
+    const dirty = normalizePolicy({
+      unified: {
+        reviewGuidelines: [
+          '$defaults',
+          'Primary use: a single-user personal Windows 11 workstation. Claude Code runs in Git Bash and PowerShell.',
+          'Secrets stay local. G: is a cloud-synced drive that downloads files on access, so whole-drive recursive scans of G: should be avoided.',
+        ],
+      },
+      codex: {
+        autoReviewExtraPolicy: 'Rule header. The user currently wants whether to commit and what to include discussed for each task. Keep safe.',
+      },
+    });
+    const cleaned = cleanGenericTemplate(dirty);
+    assert.equal(cleaned.changed, true);
+    const joined = cleaned.policy.unified.reviewGuidelines.join('\n');
+    assert.equal(joined.includes('Windows 11'), false);
+    assert.equal(joined.includes('Git Bash'), false);
+    assert.equal(joined.includes('G: is a cloud-synced'), false);
+    assert.equal(cleaned.policy.codex.autoReviewExtraPolicy.includes('currently wants whether to commit'), false);
+    assert.ok(cleaned.policy.codex.autoReviewExtraPolicy.includes('Keep safe.'));
+  });
+
   it('merges Antigravity settings preserving model and trustedWorkspaces', () => {
     const agyFile = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
     write(agyFile, JSON.stringify({
@@ -512,7 +607,7 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       sent.push(msg);
       if (msg.t === 'fleet-sync-permissions') {
         setImmediate(() => {
-          const r = agentFleet.syncPermissions(msg.policy, { dryRun: msg.dryRun === true, targets: msg.targets });
+          const r = agentFleet.syncPermissions(msg.policy, { dryRun: msg.dryRun === true, targets: msg.targets, machineNotes: msg.machineNotes });
           serverFleet.fromAgent(machine, { t: 'fleet-sync-permissions-result', rid: msg.rid, ...r }, ws);
         });
       } else if (msg.t === 'fleet-export-review-policy') {
@@ -522,7 +617,7 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
         });
       } else if (msg.t === 'fleet-inspect-permissions') {
         setImmediate(() => {
-          const r = agentFleet.inspectPermissions(msg.policy);
+          const r = agentFleet.inspectPermissions(msg.policy, { machineNotes: msg.machineNotes });
           serverFleet.fromAgent(machine, { t: 'fleet-inspect-permissions-result', rid: msg.rid, ...r }, ws);
         });
       } else if (msg.t === 'fleet-import-template') {
@@ -657,6 +752,20 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       assert.equal(a2.ok, true);
       assert.equal(a2.changed, false);
       assert.equal(sent.filter((m) => m.t === 'fleet-sync-permissions').length, countBefore);
+
+      // Updating per-machine notes triggers auto-sync for pc-lab only and writes managed block without losing body
+      const mnRes = await handlePost('/api/fleet/machine-notes', { machine: 'pc-lab', notes: ['Data lives under /data'] });
+      assert.equal(mnRes.ok, true);
+      assert.deepEqual(mnRes.notes, ['Data lives under /data']);
+      for (let i = 0; i < 40; i++) {
+        const codexNow = fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8');
+        if (codexNow.includes('Data lives under /data')) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const codexWithNotes = fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8');
+      assert.ok(codexWithNotes.includes('D:/private'));
+      assert.ok(codexWithNotes.includes('Data lives under /data'));
+      assert.deepEqual(srv.view().machines.find((m) => m.name === 'pc-lab').permNotes, ['Data lives under /data']);
     } finally {
       srv.close();
     }

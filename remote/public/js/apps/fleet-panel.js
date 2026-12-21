@@ -145,11 +145,15 @@ export function panel({ machine: initialMachine = '' } = {}) {
       out.push(h('button', { class: 'btn', type: 'button', text: '同步权限', disabled: busy,
         onclick: () => permsCard.syncMachine(m.name) }));
     }
-    if (m.permissions && m.permissions.at) {
+    const noteCnt = Array.isArray(m.permNotes) ? m.permNotes.length : 0;
+    if ((m.permissions && m.permissions.at) || noteCnt) {
+      const parts = [];
+      if (m.permissions && m.permissions.at) parts.push(`权限：${m.permissions.ok ? '已同步' : '部分失败'}（${ago(m.permissions.at)}）`);
+      if (noteCnt) parts.push(`专属说明 ${noteCnt} 条`);
       out.push(h('small', {
-        class: 'fleet-perm-rowstat' + (m.permissions.ok ? '' : ' bad'),
-        title: m.permissions.msg || '',
-        text: `权限：${m.permissions.ok ? '已同步' : '部分失败'}（${ago(m.permissions.at)}）`,
+        class: 'fleet-perm-rowstat' + (m.permissions && m.permissions.at && !m.permissions.ok ? ' bad' : ''),
+        title: (m.permissions && m.permissions.msg) || '',
+        text: parts.join(' · '),
       }));
     }
     return h('div', { class: 'fleet-act' }, ...out);
