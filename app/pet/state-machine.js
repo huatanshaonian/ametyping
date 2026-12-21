@@ -773,7 +773,16 @@
         if (list.length > 1) {
           state.idleVariantIdx = rand() < 0.65 ? 0 : Math.floor(rand() * list.length);
         }
-        state.nextIdleSwitchAt = now + 7000 + Math.floor(rand() * 7000);
+        const pickedAnim = list.length ? list[state.idleVariantIdx % list.length] : '';
+        if (pickedAnim === 'standby_c_01') {
+          // Hold full 10.5s right-to-left head-crawl pass uninterrupted
+          state.nextIdleSwitchAt = now + 10_600;
+          if (state.nextAutoActionAt < state.nextIdleSwitchAt + 1500) {
+            state.nextAutoActionAt = state.nextIdleSwitchAt + 1500;
+          }
+        } else {
+          state.nextIdleSwitchAt = now + 7000 + Math.floor(rand() * 7000);
+        }
       }
 
       if (state.host === 'idle' && !state.dragging && !state.override && !state.sleeping && now >= state.nextAutoActionAt) {

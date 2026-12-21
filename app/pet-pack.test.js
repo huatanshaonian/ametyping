@@ -961,3 +961,42 @@ test('autoVoiceFreq profiles and volumeScale control autonomous chatter cadence 
   assert.equal(audios.length, 1);
   assert.ok(Math.abs(audios[0].volume - 0.32) < 1e-6, `expected 0.8 * 0.4 = 0.32, got ${audios[0].volume}`);
 });
+
+test('standby_c_01 head crawl completes full 10.5s cross-screen pass uninterrupted in full & counter modes', () => {
+  const vm = require('node:vm');
+  const sandbox = { window: {} };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'pet', 'bar-decor.js'), 'utf8'), sandbox);
+  const { computeHeadCrawl } = sandbox.PetBarDecor;
+
+  // Full 16:9 mode: sweeps smoothly from +0.62w -> 0 -> -0.62w over 10.5s
+  const fullStart = computeHeadCrawl(640, 'full', 0);
+  const fullMid = computeHeadCrawl(640, 'full', 5.25);
+  const fullEnd = computeHeadCrawl(640, 'full', 10.49);
+  assert.ok(fullStart.offsetX > 390 && Math.abs(fullMid.offsetX) < 1 && fullEnd.offsetX < -390);
+  assert.equal(fullStart.flipX, false);
+
+  // 1:1 counter mode: also sweeps full right-to-left (+0.44w -> -0.44w) without mid-bar bounce
+  const cntStart = computeHeadCrawl(640, 'counter', 0);
+  const cntMid = computeHeadCrawl(640, 'counter', 5.25);
+  const cntEnd = computeHeadCrawl(640, 'counter', 10.49);
+  assert.ok(cntStart.offsetX > 275 && Math.abs(cntMid.offsetX) < 1 && cntEnd.offsetX < -275);
+  assert.equal(cntEnd.flipX, false);
+
+  // State machine holds standby_c_01 for full 10.6s and delays nextAutoActionAt past crawl completion
+  const t0 = 1_700_000_000_000;
+  // idleC in sampleManifest is ['standby_c_03', 'standby_c_01', 'standby_c_07']:
+  // First rand() >= 0.65 enters random pick, second rand() in [0.34, 0.66) selects index 1 ('standby_c_01')
+  const seq = [0.8, 0.5];
+  let k = 0;
+  const sm = createStateMachine({ manifest: sampleManifest(), now: t0, random: () => seq[k++ % seq.length] });
+  sm.onClaude('idle', t0);
+  sm.state.override = null;
+  sm.setDrunk(90, false);
+  sm.state.nextIdleSwitchAt = t0 + 100;
+  sm.state.nextAutoActionAt = t0 + 500;
+  sm.tick(t0 + 100, 14);
+  assert.equal(sm.resolveVisual(t0 + 100, 14).animId, 'standby_c_01');
+  assert.ok(sm.state.nextIdleSwitchAt >= t0 + 10_700, 'crawl must hold full 10.6s');
+  assert.ok(sm.state.nextAutoActionAt >= sm.state.nextIdleSwitchAt + 1500, 'autonomous action must not cut off crawl');
+});

@@ -371,17 +371,16 @@
     }
   }
 
+  const HEAD_CRAWL_PERIOD_SEC = 10.5;
   function computeHeadCrawl(w, barMode, elapsedSec) {
-    const bobY = -Math.abs(Math.sin(elapsedSec * 8.5)) * 2.5;
+    const bobY = -Math.abs(Math.sin(elapsedSec * 9.0)) * 2.5;
+    const p = Math.min(1, Math.max(0, (elapsedSec % HEAD_CRAWL_PERIOD_SEC) / HEAD_CRAWL_PERIOD_SEC));
     if (barMode === 'full') {
-      const p = (elapsedSec % 14.0) / 14.0;
+      // Full right-to-left crawl across the entire 16:9 bar (enters off right edge -> exits off left edge)
       return { offsetX: w * 0.62 * (1 - 2 * p), offsetY: bobY, flipX: false };
     }
-    const half = 7.0, cycle = elapsedSec % (half * 2), goingLeft = cycle < half;
-    const u = goingLeft ? cycle / half : (cycle - half) / half;
-    const eased = 0.5 - 0.5 * Math.cos(u * Math.PI);
-    const limit = w * 0.25;
-    return { offsetX: goingLeft ? (limit - 2 * limit * eased) : (-limit + 2 * limit * eased), offsetY: bobY, flipX: !goingLeft };
+    // 1:1 transparent counter hosted on the wide transparent canvas: full right-to-left sweep across the counter
+    return { offsetX: w * 0.44 * (1 - 2 * p), offsetY: bobY, flipX: false };
   }
 
   // Floating gothic Voice Spirit (original Item_Spirits_* art):

@@ -713,7 +713,7 @@
         sm.onClaude('idle', now);
         sm.state.override = { animId: 'standby_c_01', loop: true, until: now + 60000, kind: 'crawl', queue: [] };
         lastAnimForCrawl = 'standby_c_01';
-        const seekSec = mode === 'crawl_r' ? 2.8 : mode === 'crawl_m' ? 7.0 : 10.8;
+        const seekSec = mode === 'crawl_r' ? 2.1 : mode === 'crawl_m' ? 5.25 : 8.4;
         crawlStartedAt = performance.now() - seekSec * 1000;
       } else if (mode === 'unpinned') {
         cfg.alwaysOnTop = false;
