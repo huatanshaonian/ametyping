@@ -39,7 +39,7 @@ function policySummary(p) {
       `统一档位: ${MODE_LABEL[u.mode] || u.mode || 'auto'}`,
       `工作区外读: ${u.allowReadOutsideWorkspace === false ? '阻止' : u.allowReadOutsideWorkspace === true ? '允许' : '不改'}`,
       `shell 白名单: ${(u.shellAllow || []).length} 条`,
-      `Codex 审查规则: ${extraLen ? `${Math.round(extraLen / 1024)}KB` : '精简回退'}`,
+      `Codex 审查规则: ${extraLen >= 1024 ? `${Math.round(extraLen / 1024)}KB` : extraLen ? `${extraLen} 字符` : '精简回退'}`,
       `OpenCode: ${u.syncOpenCode ? '同步' : '跳过'}`,
     ].join(' · ');
   }
@@ -83,7 +83,7 @@ export function renderPermResults(box, payload) {
   );
 }
 
-export function openPermissionsInspector({ machine, machines = [], getJson }) {
+export function openPermissionsInspector({ machine, machines = [], getJson, onImport = null }) {
   const onlineList = machines.filter((m) => m.online && m.version && m.version.control).map((m) => m.name);
   let curMachine = machine || onlineList[0] || '';
   if (curMachine && !onlineList.includes(curMachine)) onlineList.unshift(curMachine);
@@ -178,6 +178,12 @@ export function openPermissionsInspector({ machine, machines = [], getJson }) {
         h('div', { class: 'fleet-pinsp-ctrl' }, metaText, sel, refreshBtn)),
       body,
       h('div', { class: 'dlga' },
+        onImport ? h('button', {
+          class: 'btn',
+          type: 'button',
+          text: '以此机导入为中心模板',
+          onclick: () => { const target = curMachine; close(); if (target) onImport(target); },
+        }) : null,
         h('button', { class: 'btn go', type: 'button', text: '关闭', onclick: close }))));
   box.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); }
@@ -195,6 +201,9 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   const summaryEl = h('div', { class: 'fleet-perm-summary' });
   const dirtyEl = h('small', { class: 'fleet-perm-dirty', hidden: true, text: '有未保存的改动' });
   const autoChk = h('input', { type: 'checkbox' });
+  const srcSel = h('select', { class: 'field', title: '选择要作为中心模板来源的在线电脑' });
+  const importBtn = h('button', { class: 'btn', type: 'button', text: '导入为中心模板（只读去路径）' });
+  const importBox = h('div', { class: 'fleet-perm-import', hidden: true });
 
   // Unified cross-harness intent controls
   const uEnabled = h('input', { type: 'checkbox' });
@@ -254,9 +263,9 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   const uManagedNote = h('small', { class: 'fleet-perm-note', text: '当前已启用「跨 Harness 统一基线」：上方档位/工作区外读字段由统一基线自动编译覆盖；取消勾选可改为逐家独立设置。' });
   const resBox = h('div', { class: 'fleet-perm-res' });
   const inspectBtn = h('button', { class: 'btn', type: 'button', text: '查看实盘权限' });
-  const saveBtn = h('button', { class: 'btn', type: 'button', text: '保存策略' });
+  const saveBtn = h('button', { class: 'btn go', type: 'button', text: '保存为中心模板' });
   const previewBtn = h('button', { class: 'btn', type: 'button', text: '预览所有电脑改动' });
-  const syncAllBtn = h('button', { class: 'btn go', type: 'button', text: '立即同步到所有电脑' });
+  const syncAllBtn = h('button', { class: 'btn', type: 'button', text: '立即同步到所有电脑', title: '将已保存的中心模板下发合并到所有在线电脑' });
 
   let dirty = false;
   let busy = false;
@@ -388,10 +397,52 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   function syncButtons() {
     const dis = busy || !canControl;
     inspectBtn.disabled = !hasControllable || !getJson;
+    importBtn.disabled = busy || !getJson || !srcSel.value;
     saveBtn.disabled = dis;
     previewBtn.disabled = dis || !hasControllable;
     syncAllBtn.disabled = dis || !hasControllable;
     cxExtractBtn.disabled = dis || !cxExtractSel.value;
+  }
+
+  function renderImportReport(r) {
+    if (!r || !r.ok) { importBox.hidden = true; importBox.replaceChildren(); return; }
+    const section = (title, list, cls = '') => (Array.isArray(list) && list.length
+      ? h('div', { class: 'fleet-perm-imp-sec' },
+        h('b', { class: cls, text: `${title}（${list.length}）` }),
+        h('ul', {}, ...list.map((s) => h('li', { text: s }))))
+      : null);
+    importBox.hidden = false;
+    importBox.replaceChildren(
+      h('div', { class: 'fleet-perm-imp-h' },
+        h('b', { text: `已从 ${r.machine}（${r.sourcePlatform || '—'}）导入中心模板草稿（未保存、未下发）` }),
+        h('button', { class: 'btn fleet-sm', type: 'button', text: '×', title: '关闭报告', onclick: () => { importBox.hidden = true; } })),
+      section('已导入到模板', r.imported, 'ok'),
+      section('已剥离本机路径/项目项', r.dropped, 'muted'),
+      section('需核对提示', r.notes, 'bad'),
+      h('small', { class: 'fleet-perm-note', text: '确认无误后请点「保存为中心模板」；之后再点「预览所有电脑改动」或「立即同步到所有电脑」。' })
+    );
+  }
+
+  async function importFromMachine(targetMachine = '') {
+    const machine = targetMachine || srcSel.value;
+    if (!machine || !getJson) return null;
+    busy = true; syncButtons(); say(`正在从 ${machine} 只读生成中心模板草稿…`);
+    let r = null;
+    try { r = await getJson('/api/fleet/import-template?machine=' + encodeURIComponent(machine)); }
+    catch { r = { ok: false, msg: '请求失败' }; }
+    busy = false;
+    if (r && r.ok && r.policy) {
+      fill(r.policy, r.hash || '');
+      markDirty();
+      dirtyEl.textContent = `未保存草稿（来自 ${machine}）`;
+      renderImportReport(r);
+      say(`${machine}：${r.msg || '已生成中心模板草稿（未保存、未下发）'}`);
+      root.scrollIntoView({ block: 'nearest' });
+    } else {
+      say((r && r.msg) || '导入中心模板失败');
+    }
+    syncButtons();
+    return r;
   }
 
   async function extractFromMachine() {
@@ -418,7 +469,9 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
     busy = false;
     if (r && r.ok) {
       fill(r.permissionsPolicy || c.policy, r.permissionsHash || '');
-      say('权限策略已保存');
+      dirtyEl.textContent = '有未保存的改动';
+      importBox.hidden = true;
+      say('中心模板已保存（未自动下发，可先点「预览所有电脑改动」）');
       if (onSaved) onSaved();
     } else {
       say((r && r.msg) || '保存权限策略失败');
@@ -458,10 +511,12 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
     return r;
   }
 
+  importBtn.addEventListener('click', () => importFromMachine(''));
+  srcSel.addEventListener('change', syncButtons);
   cxExtractBtn.addEventListener('click', extractFromMachine);
   inspectBtn.addEventListener('click', () => {
-    const target = cxExtractSel.value || (latestMachines.find((m) => m.online && m.version && m.version.control) || {}).name || '';
-    openPermissionsInspector({ machine: target, machines: latestMachines, getJson });
+    const target = srcSel.value || cxExtractSel.value || (latestMachines.find((m) => m.online && m.version && m.version.control) || {}).name || '';
+    openPermissionsInspector({ machine: target, machines: latestMachines, getJson, onImport: (m) => importFromMachine(m) });
   });
   saveBtn.addEventListener('click', savePolicy);
   previewBtn.addEventListener('click', () => runSync('*', { dryRun: true, useFormPolicy: true }));
@@ -518,10 +573,15 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
 
   root.append(
     h('div', { class: 'mcp-h' },
-      h('b', { text: '统一权限策略（Permission Mode）' }),
+      h('b', { text: '权限中心模板（Permission Mode）' }),
       h('div', { class: 'fleet-perm-head-r' }, dirtyEl, hashEl)),
     summaryEl,
-    h('p', { class: 'ghint', text: '同一份统一策略自动编译到 Claude Code / Codex / Antigravity / Kiro（及可选 OpenCode），保留每台电脑的密钥、代理、模型与本机目录白名单（Read/additionalDirectories/trustedWorkspaces/trust_level）；改动前自动备份到 ~/.ametyping/config-backups/permissions。' }),
+    h('p', { class: 'ghint', text: '「同步权限」下发的是这里已保存的中心模板（不会自动读取本机最新文件）。先选一台主力机导入草稿（自动去掉密钥和本机路径），审完点「保存为中心模板」再预览或下发；改动前自动备份到各机 ~/.ametyping/config-backups/permissions。' }),
+    h('div', { class: 'fleet-perm-src' },
+      h('span', { text: '中心模板来源' }),
+      srcSel,
+      importBtn),
+    importBox,
     h('div', { class: 'fleet-perm-top' },
       h('label', { class: 'fleet-perm-auto' }, uEnabled, ' 启用跨 Harness 统一基线'),
       fieldRow('统一审批档位', uMode),
@@ -539,13 +599,17 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
       hasControllable = !!controllable;
       latestMachines = (data && Array.isArray(data.machines)) ? data.machines : [];
       const online = latestMachines.filter((m) => m.online && m.version && m.version.control);
-      const prevSel = cxExtractSel.value;
-      cxExtractSel.replaceChildren(
-        ...(online.length
-          ? online.map((m) => h('option', { value: m.name, text: m.name }))
-          : [h('option', { value: '', text: '无在线主机' })])
-      );
-      if (prevSel && online.some((m) => m.name === prevSel)) cxExtractSel.value = prevSel;
+      const syncHostSel = (el) => {
+        const prev = el.value;
+        el.replaceChildren(
+          ...(online.length
+            ? online.map((m) => h('option', { value: m.name, text: m.name }))
+            : [h('option', { value: '', text: '无在线主机' })])
+        );
+        if (prev && online.some((m) => m.name === prev)) el.value = prev;
+      };
+      syncHostSel(srcSel);
+      syncHostSel(cxExtractSel);
       if (data && data.permissionsPolicy && !dirty) {
         fill(data.permissionsPolicy, data.permissionsHash || '');
       } else if (data && data.permissionsHash) {
@@ -560,7 +624,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
       return runSync('*', { dryRun: false, useFormPolicy: dirty });
     },
     inspect(machine) {
-      return openPermissionsInspector({ machine, machines: latestMachines, getJson });
+      return openPermissionsInspector({ machine, machines: latestMachines, getJson, onImport: (m) => importFromMachine(m) });
     },
     setDetailsOpen(open) {
       details.open = !!open;

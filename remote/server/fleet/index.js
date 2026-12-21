@@ -337,7 +337,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       setTimeout(() => autoSyncMachine(m.name, { by: 'pull' }).catch(() => {}), 1500).unref?.();
       return true;
     }
-    if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result', 'fleet-sync-permissions-result', 'fleet-export-review-policy-result', 'fleet-inspect-permissions-result'].includes(d.t) && typeof d.rid === 'string') {
+    if (['fleet-have', 'fleet-ack', 'fleet-result', 'agent-config-result', 'harness-result', 'harness-net-result', 'fleet-sync-hooks-result', 'fleet-sync-skills-result', 'fleet-sync-permissions-result', 'fleet-export-review-policy-result', 'fleet-inspect-permissions-result', 'fleet-import-template-result'].includes(d.t) && typeof d.rid === 'string') {
       const p = pending.get(d.rid);
       if (p && p.ws === ws && (p.want === d.t || d.t === 'fleet-result')) p.done(d);
       return true;
@@ -802,6 +802,29 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     };
   }
 
+  // Read-only: ask one machine's agent to build a portable central policy draft from its 5 CLI configs.
+  async function importTemplate(name) {
+    const ws = socketOf(name), v = ws && ws.fleet;
+    if (!ws) return { ok: false, machine: name, msg: '这台电脑不在线，或 agent 版本太旧' };
+    if (!v.control) return { ok: false, machine: name, msg: '这台电脑没开远程控制（agent.json "control": true）' };
+    const r = await ask(ws, { t: 'fleet-import-template' }, 'fleet-import-template-result', 30e3);
+    if (!r || r.ok !== true || !r.policy) {
+      return { ok: false, machine: name, msg: str(r && r.msg, 300) || '生成中心模板草稿失败' };
+    }
+    const policy = normalizePolicy({ ...r.policy, autoSync: false });
+    return {
+      ok: true,
+      machine: name,
+      sourcePlatform: str(r.sourcePlatform, 20),
+      hash: policyHash(policy),
+      policy,
+      imported: Array.isArray(r.imported) ? r.imported.slice(0, 30).map((s) => str(s, 200)) : [],
+      dropped: Array.isArray(r.dropped) ? r.dropped.slice(0, 30).map((s) => str(s, 200)) : [],
+      notes: Array.isArray(r.notes) ? r.notes.slice(0, 20).map((s) => str(s, 260)) : [],
+      msg: str(r.msg, 300) || '已生成中心模板草稿（未保存、未下发）',
+    };
+  }
+
   function view() {
     const b = bundle();
     const permPolicy = normalizePolicy(state.settings.permissions);
@@ -867,6 +890,11 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       const mName = String(url.searchParams.get('machine') || '');
       if (!NAME.test(mName)) { json(res, 200, { ok: false, msg: '电脑名不对', items: [] }); return true; }
       json(res, 200, await inspectPermissions(mName)); return true;
+    }
+    if (req.method === 'GET' && p === '/api/fleet/import-template') {
+      const mName = String(url.searchParams.get('machine') || '');
+      if (!NAME.test(mName)) { json(res, 200, { ok: false, msg: '电脑名不对' }); return true; }
+      json(res, 200, await importTemplate(mName)); return true;
     }
     if (req.method !== 'POST' || !['/api/fleet/settings', '/api/fleet/update', '/api/fleet/configure', '/api/fleet/harness', '/api/fleet/check', '/api/fleet/netprobe', '/api/fleet/sync-hooks', '/api/fleet/sync-skills', '/api/fleet/sync-permissions', '/api/fleet/export-review-policy'].includes(p)) return false;
     if (!control) { json(res, 200, { ok: false, msg: '服务器处于只读模式' }); return true; }
@@ -957,7 +985,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     json(res, 200, await configure(name, { targets: d.targets, reissue: d.reissue === true, proxy: typeof d.proxy === 'string' ? d.proxy : undefined }, ip)); return true;
   }
 
-  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, syncClientModels, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, inspectPermissions, autoSyncMachine, bundle,
+  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, syncClientModels, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, inspectPermissions, importTemplate, autoSyncMachine, bundle,
     close: () => { clearInterval(timer); clearInterval(dailyTimer); } };
 }
 

@@ -11,6 +11,7 @@ const {
   extractPortableCodexExtraPolicy,
   readLocalCodexExtraPolicy,
   inspectLocalPermissions,
+  buildTemplateFromLocal,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,
@@ -323,6 +324,77 @@ describe('permissions-sync module', () => {
     assert.equal(snap.items.find((x) => x.id === 'kiro').status, 'skipped');
   });
 
+  it('buildTemplateFromLocal extracts portable unified draft, strips local paths/secrets, and keeps autoSync off', () => {
+    write(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+      env: { ANTHROPIC_AUTH_TOKEN: 'NEVER_EXPORT_ME' },
+      permissions: {
+        blockReadsOutsideWorkingDirectories: false,
+        allow: ['Read(//d/local/**)', 'Bash(git status *)', 'Bash(cat C:/Users/Alice/secret)', 'Bash(pytest *)', 'WebSearch'],
+        additionalDirectories: ['D:/local'],
+      },
+      autoMode: {
+        environment: ['$defaults', 'Portable guideline for coding', 'Local proxy at 127.0.0.1:10808'],
+      },
+    }, null, 2));
+    write(path.join(home, '.codex', 'config.toml'), [
+      'approval_policy = "on-request"',
+      'approvals_reviewer = "auto_review"',
+      '[windows]',
+      'sandbox = "elevated"',
+      '[projects."D:/repo"]',
+      'trust_level = "trusted"',
+      '[auto_review]',
+      `extra_policy = ${JSON.stringify('## General\nKeep safe\n\n## Environment and task scope\nD:/repo\n')}`,
+      '',
+    ].join('\n'));
+    write(path.join(home, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({
+      agentMode: 'accept-edits',
+      toolPermission: 'always-proceed',
+      allowNonWorkspaceAccess: true,
+      trustedWorkspaces: ['C:\\Users\\Alice'],
+      permissions: { allow: ['command(git status *)', 'command(Set-Location D:\\repo)', 'command(agy --help)'] },
+    }, null, 2));
+    write(path.join(home, '.kiro', 'settings', 'permissions.yaml'), [
+      'rules:',
+      '  - capability: fs_read',
+      '    match:',
+      '      - "D:/repo/**"',
+      '    effect: allow',
+      '  - capability: shell',
+      '    match:',
+      '      - "git diff *"',
+      '      - "type C:/Users/Alice/a.txt"',
+      '    effect: allow',
+      '',
+    ].join('\n'));
+    write(path.join(home, '.config', 'opencode', 'opencode.json'), JSON.stringify({
+      providers: { magpie: { settings: { apiKey: 'OC_SECRET' } } },
+      permission: { read: 'allow', bash: { 'git status *': 'allow', 'cat D:/secret': 'allow' } },
+    }, null, 2));
+
+    const r = buildTemplateFromLocal({ home, env: {}, platform: 'win32' });
+    assert.equal(r.ok, true);
+    const dump = JSON.stringify(r);
+    assert.equal(dump.includes('NEVER_EXPORT_ME'), false);
+    assert.equal(dump.includes('OC_SECRET'), false);
+    assert.equal(r.policy.autoSync, false);
+    assert.equal(r.policy.unified.mode, 'auto');
+    assert.equal(r.policy.unified.allowReadOutsideWorkspace, true);
+    assert.equal(r.policy.unified.webSearch, true);
+    assert.equal(r.policy.unified.syncOpenCode, true);
+    assert.ok(r.policy.unified.shellAllow.includes('git status *'));
+    assert.ok(r.policy.unified.shellAllow.includes('pytest *'));
+    assert.ok(r.policy.unified.shellAllow.includes('git diff *'));
+    assert.equal(r.policy.unified.shellAllow.some((x) => /Alice|C:/.test(x)), false);
+    assert.deepEqual(r.policy.unified.reviewGuidelines, ['$defaults', 'Portable guideline for coding']);
+    assert.equal(r.policy.codex.sandboxWin, 'elevated');
+    assert.ok(r.policy.codex.autoReviewExtraPolicy.includes('Keep safe'));
+    assert.equal(r.policy.codex.autoReviewExtraPolicy.includes('D:/repo'), false);
+    assert.deepEqual(r.policy.agy.allow, ['command(agy --help)']);
+    assert.deepEqual(r.policy.opencode.permission, { read: 'allow', bash: { 'git status *': 'allow' } });
+    assert.ok(r.dropped.length >= 4);
+  });
+
   it('merges Antigravity settings preserving model and trustedWorkspaces', () => {
     const agyFile = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
     write(agyFile, JSON.stringify({
@@ -453,6 +525,11 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
           const r = agentFleet.inspectPermissions(msg.policy);
           serverFleet.fromAgent(machine, { t: 'fleet-inspect-permissions-result', rid: msg.rid, ...r }, ws);
         });
+      } else if (msg.t === 'fleet-import-template') {
+        setImmediate(() => {
+          const r = agentFleet.importTemplate();
+          serverFleet.fromAgent(machine, { t: 'fleet-import-template-result', rid: msg.rid, ...r }, ws);
+        });
       } else if (msg.t === 'fleet-sync-hooks') {
         setImmediate(() => serverFleet.fromAgent(machine, { t: 'fleet-sync-hooks-result', rid: msg.rid, ok: true, hooks: [] }, ws));
       }
@@ -502,6 +579,25 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       assert.equal(getBody.items.length, 5);
       assert.equal(JSON.stringify(getBody).includes('"K"'), false);
       assert.equal(srv.view().machines.find((m) => m.name === 'pc-lab').permissions, null);
+
+      // Read-only GET import-template works without fresh TOTP and never mutates saved central template
+      const prevHash = srv.view().permissionsHash;
+      let impBody = null;
+      await srv.handle(
+        { method: 'GET' },
+        { end() {} },
+        new URL('http://127.0.0.1/api/fleet/import-template?machine=pc-lab'),
+        '127.0.0.1',
+        (_res, _st, payload) => { impBody = payload; },
+        async () => '',
+        () => false
+      );
+      assert.equal(impBody.ok, true);
+      assert.equal(impBody.machine, 'pc-lab');
+      assert.equal(impBody.policy.autoSync, false);
+      assert.ok(impBody.policy.codex.autoReviewExtraPolicy.includes('Allow X'));
+      assert.equal(impBody.policy.codex.autoReviewExtraPolicy.includes('D:/private'), false);
+      assert.equal(srv.view().permissionsHash, prevHash);
 
       // Export portable extra_policy (read-only, strips local path section)
       const exp = await handlePost('/api/fleet/export-review-policy', { machine: 'pc-lab' });

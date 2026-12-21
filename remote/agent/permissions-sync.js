@@ -1227,6 +1227,361 @@ function inspectLocalPermissions({
   };
 }
 
+// Detect machine-specific local paths, usernames, Git Bash drive prefixes, or LAN/loopback IPs.
+// Portable home references like "~/" and URLs like "https://..." are allowed.
+function isLocalPathText(raw) {
+  const s = String(raw || '');
+  const noUrls = s.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s`'"<>)]+/gi, '');
+  if (/(?:^|[\s`"'(,;])[A-Za-z]:[\\/]/.test(noUrls)) return true;
+  if (/(?:^|[\s`"'(,;])\/\/[A-Za-z]\//.test(noUrls)) return true;
+  if (/(?:^|[\s`"'(,;])\/(?:Users|home)\/[A-Za-z0-9._-]+/.test(noUrls)) return true;
+  if (/Users[\\/][A-Za-z0-9._-]+/i.test(noUrls)) return true;
+  if (/\b(?:127\.0\.0\.1|192\.168\.\d+\.\d+|100\.\d+\.\d+\.\d+)\b/.test(noUrls)) return true;
+  return false;
+}
+
+// Parse Kiro permissions.yaml rules into simple { cap, effect, match } entries (read-only helper).
+function parseKiroYamlRules(rawText) {
+  const clean = String(rawText || '').replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/);
+  const rulesIdx = lines.findIndex((l) => /^rules:\s*(?:#.*)?$/.test(l));
+  if (rulesIdx === -1) return [];
+  const out = [];
+  let cur = null;
+  let inMatch = false;
+  let matchIndent = 0;
+  for (let i = rulesIdx + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() === '' || /^\s*#/.test(l)) continue;
+    if (/^\S/.test(l)) break;
+    const cm = /^(\s*)-\s+capability:\s*(.+?)\s*(?:#.*)?$/.exec(l);
+    if (cm) {
+      if (cur) out.push(cur);
+      cur = { cap: unquoteYaml(cm[2]), effect: '', match: [] };
+      inMatch = false;
+      continue;
+    }
+    if (!cur) continue;
+    const em = /^\s*effect:\s*(.+?)\s*(?:#.*)?$/.exec(l);
+    if (em) { cur.effect = unquoteYaml(em[1]); inMatch = false; continue; }
+    const mm = /^(\s*)match:\s*(?:#.*)?$/.exec(l);
+    if (mm) { inMatch = true; matchIndent = mm[1].length; continue; }
+    if (inMatch) {
+      const lm = /^(\s*)-\s+(.+?)\s*$/.exec(l);
+      if (lm && lm[1].length >= matchIndent) { cur.match.push(unquoteYaml(lm[2])); continue; }
+      inMatch = false;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+// Build a portable central permission policy draft from ONE machine's current CLI configs.
+// Strictly read-only: never modifies local files, never extracts secrets/env/proxies/providers/models,
+// and explicitly reports every imported rule, every dropped local-path item, and any conflicts.
+function buildTemplateFromLocal({
+  home = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  const imported = [];
+  const dropped = [];
+  const notes = [];
+  const shellSet = new Set();
+  const claudeExtra = [];
+  const agyExtra = [];
+  const reviewGuidelines = [];
+  let webSearch = false;
+  let allowReadOutside = null;
+  let inferredMode = '';
+  let codexMode = '';
+  let agyModeInferred = '';
+  let codexSandboxWin = DEFAULT_POLICY.codex.sandboxWin;
+  let codexSandboxLinux = '';
+  let codexExtraPolicy = '';
+  let opencodePermission = {};
+  let syncOpenCode = false;
+  let foundAny = false;
+
+  const pushShell = (cmd) => {
+    const s = String(cmd || '').replace(/[\r\n\0]+/g, ' ').trim();
+    if (!s) return false;
+    if (isLocalPathText(s)) return false;
+    shellSet.add(s);
+    return true;
+  };
+
+  // 1) Claude Code
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  const claudeFile = path.join(claudeDir, 'settings.json');
+  if (hasPath(claudeFile)) {
+    try {
+      const { obj } = readJsonFile(claudeFile);
+      if (isObj(obj)) {
+        foundAny = true;
+        const p = isObj(obj.permissions) ? obj.permissions : {};
+        if (typeof p.blockReadsOutsideWorkingDirectories === 'boolean') {
+          allowReadOutside = !p.blockReadsOutsideWorkingDirectories;
+          imported.push(`Claude Code：工作区外读取 = ${allowReadOutside ? '允许' : '阻止'}`);
+        }
+        const allowList = Array.isArray(p.allow) ? p.allow : [];
+        let clShell = 0, clDrop = 0, clOther = 0;
+        for (const r of allowList) {
+          if (typeof r !== 'string') continue;
+          const t = r.trim();
+          if (t === 'WebSearch') { webSearch = true; imported.push('Claude Code：WebSearch = 允许'); continue; }
+          const bm = /^Bash\((.+)\)$/.exec(t);
+          if (bm) {
+            if (isLocalPathText(bm[1])) { clDrop++; continue; }
+            if (pushShell(bm[1])) clShell++;
+            continue;
+          }
+          if (isLocalPathText(t) || /^Read\(/.test(t)) { clDrop++; continue; }
+          claudeExtra.push(t);
+          clOther++;
+        }
+        if (clShell) imported.push(`Claude Code：提取通用 Bash 命令 ${clShell} 条 → unified.shellAllow`);
+        if (clOther) imported.push(`Claude Code：保留其他通用规则 ${clOther} 条 → claude.allow`);
+        if (clDrop) dropped.push(`Claude Code：剥离本机路径/Read 规则 ${clDrop} 条`);
+        if (Array.isArray(p.additionalDirectories) && p.additionalDirectories.length) {
+          dropped.push(`Claude Code：剥离本机 additionalDirectories ${p.additionalDirectories.length} 条`);
+        }
+        const envArr = isObj(obj.autoMode) && Array.isArray(obj.autoMode.environment) ? obj.autoMode.environment : [];
+        let envKept = 0, envDrop = 0;
+        for (const entry of envArr) {
+          if (typeof entry !== 'string') continue;
+          const s = entry.trim();
+          if (!s) continue;
+          if (s === '$defaults') { if (!reviewGuidelines.includes('$defaults')) reviewGuidelines.unshift('$defaults'); continue; }
+          if (isLocalPathText(s)) { envDrop++; continue; }
+          if (!reviewGuidelines.includes(s)) { reviewGuidelines.push(s); envKept++; }
+        }
+        if (envKept) imported.push(`Claude Code：提取通用 autoMode.environment ${envKept} 条`);
+        if (envDrop) dropped.push(`Claude Code：剥离含本机路径/IP 的 autoMode.environment ${envDrop} 条`);
+        if (hasPath(path.join(claudeDir, 'settings.local.json'))) {
+          notes.push('检测到 settings.local.json（仅读取主 settings.json；如其中有 WebSearch 等想共享的规则可手动加入）');
+        }
+      }
+    } catch (e) {
+      notes.push('Claude Code settings.json 解析失败：' + e.message);
+    }
+  }
+
+  // 2) Codex
+  const codexFile = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'config.toml');
+  if (hasPath(codexFile)) {
+    try {
+      const raw = fs.readFileSync(codexFile, 'utf8');
+      foundAny = true;
+      const lines = raw.split(/\r?\n/);
+      let sec = '';
+      let ap = '', rv = '', sbMode = '', sbWin = '';
+      let trustCount = 0;
+      for (const l of lines) {
+        const sm = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(l);
+        if (sm) {
+          sec = sm[1].trim();
+          if (sec.startsWith('projects.')) trustCount++;
+          continue;
+        }
+        const km = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(l);
+        if (!km) continue;
+        const parsed = parseTomlStringValue(km[2]);
+        if (!parsed.ok) continue;
+        if (sec === '' && km[1] === 'approval_policy') ap = parsed.value;
+        else if (sec === '' && km[1] === 'approvals_reviewer') rv = parsed.value;
+        else if (sec === '' && km[1] === 'sandbox_mode') sbMode = parsed.value;
+        else if (sec === 'windows' && km[1] === 'sandbox') sbWin = parsed.value;
+      }
+      if (rv === 'auto_review') codexMode = 'auto';
+      else if (ap === 'untrusted') codexMode = 'ask';
+      else if (ap === 'on-request' || ap === 'on-failure') codexMode = 'accept-edits';
+      if (codexMode) imported.push(`Codex：审批策略 ${ap || '—'} / ${rv || '—'} → unified.mode = ${codexMode}`);
+      if (sbWin) { codexSandboxWin = sbWin; imported.push(`Codex：[windows].sandbox = "${sbWin}"`); }
+      if (sbMode) { codexSandboxLinux = sbMode; imported.push(`Codex：sandbox_mode = "${sbMode}"`); }
+      if (trustCount) dropped.push(`Codex：剥离本机 [projects.*] 信任条目 ${trustCount} 条`);
+
+      const exp = readLocalCodexExtraPolicy({ home, env });
+      if (exp.ok && exp.text) {
+        codexExtraPolicy = exp.text;
+        imported.push(`Codex：[auto_review].extra_policy 通用规则 ${exp.length} 字符（原文 ${exp.originalLength}）`);
+        if (exp.removedSections.length) {
+          dropped.push(`Codex：剥离 extra_policy 本机环境段 ${exp.removedSections.length} 个（${exp.removedSections.join('、')}）`);
+        }
+        if (exp.remainingLocalHints) {
+          notes.push(`Codex extra_policy 仍检测到 ${exp.remainingLocalHints} 处疑似本地路径，保存前请复核`);
+        }
+      }
+    } catch (e) {
+      notes.push('Codex config.toml 读取失败：' + e.message);
+    }
+  }
+
+  // 3) Antigravity (agy)
+  const agyData = env.AGY_DATA_DIR || path.join(home, '.gemini', 'antigravity-cli');
+  const agyFile = path.join(agyData, 'settings.json');
+  if (hasPath(agyFile)) {
+    try {
+      const { obj } = readJsonFile(agyFile);
+      if (isObj(obj)) {
+        foundAny = true;
+        if (obj.toolPermission === 'always-proceed') agyModeInferred = 'auto';
+        else if (obj.toolPermission === 'ask-every-time') agyModeInferred = 'ask';
+        else if (obj.agentMode === 'accept-edits') agyModeInferred = 'accept-edits';
+        if (agyModeInferred) imported.push(`Antigravity：${obj.agentMode || '—'} / ${obj.toolPermission || '—'} → ${agyModeInferred}`);
+        if (typeof obj.allowNonWorkspaceAccess === 'boolean') {
+          if (allowReadOutside === null) {
+            allowReadOutside = obj.allowNonWorkspaceAccess;
+            imported.push(`Antigravity：工作区外访问 = ${allowReadOutside ? '允许' : '阻止'}`);
+          } else if (allowReadOutside !== obj.allowNonWorkspaceAccess) {
+            notes.push(`Claude 工作区外读取（${allowReadOutside}）与 Antigravity（${obj.allowNonWorkspaceAccess}）不一致，当前保留 Claude 设置`);
+          }
+        }
+        const allowList = isObj(obj.permissions) && Array.isArray(obj.permissions.allow) ? obj.permissions.allow : [];
+        let agKept = 0, agDrop = 0;
+        for (const r of allowList) {
+          if (typeof r !== 'string') continue;
+          const t = r.trim();
+          if (isLocalPathText(t)) { agDrop++; continue; }
+          const cm = /^command\((.+)\)$/.exec(t);
+          if (cm && shellSet.has(cm[1].trim())) continue;
+          agyExtra.push(t);
+          agKept++;
+        }
+        if (agKept) imported.push(`Antigravity：保留通用 permissions.allow ${agKept} 条`);
+        if (agDrop) dropped.push(`Antigravity：剥离含本机路径的命令规则 ${agDrop} 条`);
+        if (Array.isArray(obj.trustedWorkspaces) && obj.trustedWorkspaces.length) {
+          dropped.push(`Antigravity：剥离本机 trustedWorkspaces ${obj.trustedWorkspaces.length} 条`);
+        }
+      }
+    } catch (e) {
+      notes.push('Antigravity settings.json 解析失败：' + e.message);
+    }
+  }
+
+  // 4) Kiro
+  const kiroFile = path.join(env.KIRO_HOME || path.join(home, '.kiro'), 'settings', 'permissions.yaml');
+  if (hasPath(kiroFile)) {
+    try {
+      const raw = fs.readFileSync(kiroFile, 'utf8');
+      foundAny = true;
+      const rules = parseKiroYamlRules(raw);
+      let krShell = 0, krDrop = 0;
+      for (const rule of rules) {
+        if (rule.cap === 'shell' && rule.effect === 'allow') {
+          for (const m of rule.match) {
+            if (isLocalPathText(m)) krDrop++;
+            else if (pushShell(m)) krShell++;
+          }
+        } else if (rule.cap === 'fs_read') {
+          krDrop += rule.match.length || 1;
+        }
+      }
+      if (krShell) imported.push(`Kiro：合并通用 shell allow ${krShell} 条 → unified.shellAllow`);
+      if (krDrop) dropped.push(`Kiro：剥离本机路径/fs_read 规则 ${krDrop} 条`);
+    } catch (e) {
+      notes.push('Kiro permissions.yaml 读取失败：' + e.message);
+    }
+  }
+
+  // 5) OpenCode
+  const ocDir = env.OPENCODE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
+  const ocFile = path.join(ocDir, 'opencode.json');
+  if (hasPath(ocFile)) {
+    try {
+      const { obj } = readJsonFile(ocFile);
+      if (isObj(obj) && isObj(obj.permission) && Object.keys(obj.permission).length) {
+        foundAny = true;
+        const cleaned = cleanOpenCodePermission(obj.permission);
+        let ocDrop = 0;
+        const portableOc = {};
+        for (const [k, v] of Object.entries(cleaned)) {
+          if (isLocalPathText(k)) { ocDrop++; continue; }
+          if (isObj(v)) {
+            const sub = {};
+            for (const [sk, sv] of Object.entries(v)) {
+              if (isLocalPathText(sk)) ocDrop++;
+              else sub[sk] = sv;
+            }
+            if (Object.keys(sub).length) portableOc[k] = sub;
+          } else {
+            portableOc[k] = v;
+          }
+        }
+        if (Object.keys(portableOc).length) {
+          opencodePermission = portableOc;
+          syncOpenCode = true;
+          imported.push(`OpenCode：提取 permission 字段 ${Object.keys(portableOc).length} 项`);
+        }
+        if (ocDrop) dropped.push(`OpenCode：剥离含本机路径的 permission 项 ${ocDrop} 条`);
+      }
+    } catch (e) {
+      notes.push('OpenCode opencode.json 解析失败：' + e.message);
+    }
+  }
+
+  if (!foundAny) {
+    return { ok: false, sourcePlatform: platform, msg: '这台电脑上没有找到任何可读的 CLI 权限配置', imported, dropped, notes };
+  }
+
+  inferredMode = codexMode || agyModeInferred || DEFAULT_POLICY.unified.mode;
+  if (codexMode && agyModeInferred && codexMode !== agyModeInferred) {
+    notes.push(`Codex 档位（${codexMode}）与 Antigravity（${agyModeInferred}）不一致，当前优先采用 Codex`);
+  }
+
+  const finalGuidelines = reviewGuidelines.length
+    ? (reviewGuidelines[0] === '$defaults' ? reviewGuidelines : ['$defaults', ...reviewGuidelines])
+    : [...DEFAULT_REVIEW_GUIDELINES];
+  if (!reviewGuidelines.some((x) => x !== '$defaults')) {
+    notes.push('Claude 本机 autoMode.environment 全部含本机路径，已回退为通用默认审查说明');
+  }
+
+  const policy = normalizePolicy({
+    autoSync: false,
+    unified: {
+      enabled: true,
+      mode: inferredMode,
+      allowReadOutsideWorkspace: allowReadOutside !== null ? allowReadOutside : DEFAULT_POLICY.unified.allowReadOutsideWorkspace,
+      shellAllow: [...shellSet],
+      webSearch,
+      syncOpenCode,
+      reviewGuidelines: finalGuidelines,
+    },
+    claude: {
+      blockReadsOutsideWorkingDirectories: allowReadOutside !== null ? !allowReadOutside : false,
+      allow: claudeExtra,
+      autoModeEnvMode: 'fill-if-empty',
+      autoModeEnvironment: [],
+    },
+    codex: {
+      sandboxWin: codexSandboxWin,
+      sandboxLinux: codexSandboxLinux,
+      autoReviewMode: 'fill-if-empty',
+      autoReviewExtraPolicy: codexExtraPolicy,
+    },
+    agy: {
+      allow: agyExtra,
+    },
+    kiro: {
+      shellAllow: [],
+    },
+    opencode: {
+      permission: opencodePermission,
+    },
+  });
+
+  return {
+    ok: true,
+    sourcePlatform: platform,
+    hash: policyHash(policy),
+    policy,
+    imported,
+    dropped,
+    notes,
+    msg: `已生成中心模板草稿（导入 ${imported.length} 项，剥离本机项 ${dropped.length} 项${notes.length ? `，提示 ${notes.length} 条` : ''}；未保存、未下发）`,
+  };
+}
+
 module.exports = {
   TARGETS,
   LABELS,
@@ -1239,6 +1594,7 @@ module.exports = {
   extractPortableCodexExtraPolicy,
   readLocalCodexExtraPolicy,
   inspectLocalPermissions,
+  buildTemplateFromLocal,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,

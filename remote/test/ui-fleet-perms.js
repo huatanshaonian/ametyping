@@ -9,7 +9,7 @@ const cp = require('child_process');
 const R = path.resolve(__dirname, '..');
 const WebSocket = require(path.join(R, 'node_modules', 'ws'));
 const auth = require(path.join(R, 'server', 'auth'));
-const { applyPermissionsPolicy, readLocalCodexExtraPolicy, inspectLocalPermissions } = require(path.join(R, 'agent', 'permissions-sync'));
+const { applyPermissionsPolicy, readLocalCodexExtraPolicy, inspectLocalPermissions, buildTemplateFromLocal } = require(path.join(R, 'agent', 'permissions-sync'));
 
 const OUT = path.join(__dirname, 'out', 'shots');
 fs.mkdirSync(OUT, { recursive: true });
@@ -101,6 +101,9 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
       } else if (d.t === 'fleet-inspect-permissions') {
         const res = inspectLocalPermissions({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32' });
         agentWs.send(JSON.stringify({ t: 'fleet-inspect-permissions-result', rid: d.rid, ...res }));
+      } else if (d.t === 'fleet-import-template') {
+        const res = buildTemplateFromLocal({ home: AGENT_HOME, env: {}, platform: 'win32' });
+        agentWs.send(JSON.stringify({ t: 'fleet-import-template-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-sync-hooks') {
         agentWs.send(JSON.stringify({ t: 'fleet-sync-hooks-result', rid: d.rid, ok: true, hooks: [] }));
       }
@@ -174,7 +177,7 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     await evalJs("document.querySelector('.infra-hub .skp-tab[data-tab=fleet]').click()");
     await sleep(1200);
 
-    const cardOk = await evalJs("!!document.querySelector('.fleet-perm') && document.body.innerText.includes('统一权限策略（Permission Mode）') && document.body.innerText.includes('所有电脑：同步权限策略')");
+    const cardOk = await evalJs("!!document.querySelector('.fleet-perm') && document.body.innerText.includes('权限中心模板（Permission Mode）') && document.body.innerText.includes('所有电脑：同步权限策略') && document.body.innerText.includes('导入为中心模板')");
     ok('permission policy card and bulk sync button rendered', cardOk);
     await shot('fleet-perms-00-table.png');
 
@@ -189,10 +192,18 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     await evalJs("(() => { const b = document.querySelector('.fleet-pinsp-body'); if (b) b.scrollTop = b.scrollHeight; })()");
     await sleep(250);
     await shot('fleet-perms-07-inspector-bottom.png');
-    await evalJs("document.querySelector('.fleet-perm-modal .dlgx').click()");
-    await sleep(300);
-
+    // Import central template draft directly from the inspector modal button (read-only, unsaved)
+    await evalJs("[...document.querySelectorAll('.fleet-perm-modal .dlga button')].find(b => b.textContent === '以此机导入为中心模板').click()");
+    await sleep(900);
+    const impOk = await evalJs("(() => { const box = document.querySelector('.fleet-perm-import'); return !!box && !box.hidden && box.innerText.includes('已从 remote3080') && box.innerText.includes('已剥离本机路径') && document.body.innerText.includes('未保存草稿（来自 remote3080）'); })()");
+    ok('import from inspector populates unsaved draft report without touching disk', impOk);
     await evalJs("document.querySelector('.fleet-perm').scrollIntoView({block:'start'})");
+    await sleep(300);
+    await shot('fleet-perms-08-imported.png');
+
+    // Verify switching imported draft mode back to auto propagates through preview & sync
+    await evalJs("(() => { const s = [...document.querySelectorAll('.fleet-perm-top select')][0]; s.value = 'auto'; s.dispatchEvent(new Event('change')); })()");
+    await sleep(200);
     await sleep(300);
     await shot('fleet-perms-01-collapsed.png');
 
