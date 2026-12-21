@@ -13,6 +13,8 @@ const {
   inspectLocalPermissions,
   buildTemplateFromLocal,
   cleanGenericTemplate,
+  cleanTrustedDirs,
+  toClaudePathPattern,
   effectivePolicyHash,
   policyHash,
   applyPermissionsPolicy,
@@ -79,10 +81,10 @@ describe('permissions-sync module', () => {
     assert.equal(eff.codex.approvalPolicy, 'on-request');
     assert.equal(eff.codex.approvalsReviewer, 'auto_review');
     assert.ok(eff.codex.autoReviewExtraPolicy.includes('Shared guideline'));
-    assert.equal(eff.agy.agentMode, 'accept-edits');
-    assert.equal(eff.agy.toolPermission, 'always-proceed');
+    assert.equal(eff.agy.agentMode, 'auto');
+    assert.equal(eff.agy.toolPermission, 'proceed-in-sandbox');
     assert.equal(eff.agy.allowNonWorkspaceAccess, true);
-    assert.equal(eff.agy.allow.length, 0); // not duplicated under always-proceed
+    assert.equal(eff.agy.allow.length, 0); // not duplicated under auto mode
     assert.ok(eff.kiro.shellAllow.includes('pytest *'));
     assert.equal(eff.opencode.permission.edit, 'allow');
     assert.equal(eff.opencode.permission.external_directory, 'allow');
@@ -100,7 +102,7 @@ describe('permissions-sync module', () => {
     const effEdit = compileEffectivePolicy({ unified: { enabled: true, mode: 'accept-edits', allowReadOutsideWorkspace: false, shellAllow: ['git diff *'], webSearch: false, syncOpenCode: false } });
     assert.equal(effEdit.claude.blockReadsOutsideWorkingDirectories, true);
     assert.equal(effEdit.codex.approvalsReviewer, 'user');
-    assert.equal(effEdit.agy.toolPermission, 'review-driven');
+    assert.equal(effEdit.agy.toolPermission, 'request-review');
     assert.equal(effEdit.agy.allowNonWorkspaceAccess, false);
     assert.deepEqual(effEdit.agy.allow, ['command(git diff *)']);
     assert.deepEqual(effEdit.opencode.permission, {});
@@ -490,6 +492,77 @@ describe('permissions-sync module', () => {
     assert.ok(cleaned.policy.codex.autoReviewExtraPolicy.includes('Keep safe.'));
   });
 
+  it('compiles per-machine trustedDirs into Claude Read/Edit/Write, Codex trust_level, and agy trustedWorkspaces while skipping Kiro', () => {
+    const claudeFile = path.join(home, '.claude', 'settings.json');
+    const codexFile = path.join(home, '.codex', 'config.toml');
+    const agyFile = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
+    const kiroFile = path.join(home, '.kiro', 'settings', 'permissions.yaml');
+    write(claudeFile, JSON.stringify({ permissions: { allow: [], additionalDirectories: [] } }, null, 2));
+    write(codexFile, [
+      'approval_policy = "on-request"',
+      'approvals_reviewer = "auto_review"',
+      '[windows]',
+      'sandbox = "elevated"',
+      "[projects.'d:\\existing']",
+      'trust_level = "untrusted"',
+      '',
+    ].join('\n'));
+    write(agyFile, JSON.stringify({
+      agentMode: 'auto',
+      toolPermission: 'proceed-in-sandbox',
+      allowNonWorkspaceAccess: true,
+      trustedWorkspaces: ['D:\\existing\\'],
+    }, null, 2));
+    const kiroInitial = 'rules:\n  - capability: shell\n    match:\n      - "git status *"\n    effect: allow\n';
+    write(kiroFile, kiroInitial);
+
+    assert.deepEqual(cleanTrustedDirs(['D:', 'D:/existing/', 'relative/path', '~/proj']), ['D:/', 'D:/existing', '~/proj']);
+    assert.equal(toClaudePathPattern('D:/', 'win32'), '//d/**');
+    assert.equal(toClaudePathPattern('/mnt/data', 'linux'), '//mnt/data/**');
+
+    const r1 = applyPermissionsPolicy({
+      policy: DEFAULT_POLICY, home, env: {}, platform: 'win32',
+      trustedDirs: ['D:/', 'D:/existing', 'D:/feko'],
+    });
+    assert.equal(r1.ok, true);
+
+    const cl = JSON.parse(fs.readFileSync(claudeFile, 'utf8'));
+    assert.ok(cl.permissions.allow.includes('Read(//d/**)'));
+    assert.ok(cl.permissions.allow.includes('Edit(//d/**)'));
+    assert.ok(cl.permissions.allow.includes('Write(//d/**)'));
+    assert.ok(cl.permissions.allow.includes('Read(//d/feko/**)'));
+    assert.ok(cl.permissions.additionalDirectories.includes('D:/'));
+    assert.ok(cl.permissions.additionalDirectories.includes('D:/feko'));
+    assert.ok(cl.autoMode.environment.some((x) => x.startsWith('[machine] ') && x.includes('D:/feko')));
+
+    const cx = fs.readFileSync(codexFile, 'utf8');
+    assert.ok(cx.includes("[projects.'d:\\existing']\ntrust_level = \"trusted\""));
+    assert.ok(cx.includes("[projects.'D:\\']\ntrust_level = \"trusted\""));
+    assert.ok(cx.includes("[projects.'D:\\feko']\ntrust_level = \"trusted\""));
+    assert.ok(cx.includes('Trusted local workspace directories on this machine: D:/, D:/existing, D:/feko'));
+
+    const ag = JSON.parse(fs.readFileSync(agyFile, 'utf8'));
+    assert.equal(ag.trustedWorkspaces.filter((x) => /existing/i.test(x)).length, 1);
+    assert.ok(ag.trustedWorkspaces.includes('D:\\'));
+    assert.ok(ag.trustedWorkspaces.includes('D:\\feko'));
+
+    // Kiro must not receive any trustedDirs / fs_read / fs_write entries (user no longer uses Kiro harness)
+    const kiroAfter = fs.readFileSync(kiroFile, 'utf8');
+    assert.equal(kiroAfter.includes('fs_read'), false);
+    assert.equal(kiroAfter.includes('fs_write'), false);
+    assert.equal(kiroAfter.includes('feko'), false);
+    assert.equal(kiroAfter.includes('//d/'), false);
+
+    // Strictly idempotent on second run
+    const r2 = applyPermissionsPolicy({
+      policy: DEFAULT_POLICY, home, env: {}, platform: 'win32',
+      trustedDirs: ['D:/', 'D:/existing', 'D:/feko'],
+    });
+    assert.equal(r2.results.find((x) => x.id === 'claude').status, 'unchanged');
+    assert.equal(r2.results.find((x) => x.id === 'codex').status, 'unchanged');
+    assert.equal(r2.results.find((x) => x.id === 'agy').status, 'unchanged');
+  });
+
   it('merges Antigravity settings preserving model and trustedWorkspaces', () => {
     const agyFile = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
     write(agyFile, JSON.stringify({
@@ -607,7 +680,7 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       sent.push(msg);
       if (msg.t === 'fleet-sync-permissions') {
         setImmediate(() => {
-          const r = agentFleet.syncPermissions(msg.policy, { dryRun: msg.dryRun === true, targets: msg.targets, machineNotes: msg.machineNotes });
+          const r = agentFleet.syncPermissions(msg.policy, { dryRun: msg.dryRun === true, targets: msg.targets, machineNotes: msg.machineNotes, trustedDirs: msg.trustedDirs });
           serverFleet.fromAgent(machine, { t: 'fleet-sync-permissions-result', rid: msg.rid, ...r }, ws);
         });
       } else if (msg.t === 'fleet-export-review-policy') {
@@ -617,7 +690,7 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
         });
       } else if (msg.t === 'fleet-inspect-permissions') {
         setImmediate(() => {
-          const r = agentFleet.inspectPermissions(msg.policy, { machineNotes: msg.machineNotes });
+          const r = agentFleet.inspectPermissions(msg.policy, { machineNotes: msg.machineNotes, trustedDirs: msg.trustedDirs });
           serverFleet.fromAgent(machine, { t: 'fleet-inspect-permissions-result', rid: msg.rid, ...r }, ws);
         });
       } else if (msg.t === 'fleet-import-template') {
@@ -753,19 +826,22 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       assert.equal(a2.changed, false);
       assert.equal(sent.filter((m) => m.t === 'fleet-sync-permissions').length, countBefore);
 
-      // Updating per-machine notes triggers auto-sync for pc-lab only and writes managed block without losing body
-      const mnRes = await handlePost('/api/fleet/machine-notes', { machine: 'pc-lab', notes: ['Data lives under /data'] });
+      // Updating per-machine notes + trustedDirs triggers auto-sync for pc-lab only and writes managed block without losing body
+      const mnRes = await handlePost('/api/fleet/machine-notes', { machine: 'pc-lab', notes: ['Data lives under /data'], trustedDirs: ['D:/', 'C:/Users/lab'] });
       assert.equal(mnRes.ok, true);
       assert.deepEqual(mnRes.notes, ['Data lives under /data']);
+      assert.deepEqual(mnRes.trustedDirs, ['D:/', 'C:/Users/lab']);
       for (let i = 0; i < 40; i++) {
         const codexNow = fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8');
-        if (codexNow.includes('Data lives under /data')) break;
+        if (codexNow.includes('Data lives under /data') && codexNow.includes("[projects.'D:\\']")) break;
         await new Promise((r) => setTimeout(r, 25));
       }
       const codexWithNotes = fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8');
       assert.ok(codexWithNotes.includes('D:/private'));
       assert.ok(codexWithNotes.includes('Data lives under /data'));
+      assert.ok(codexWithNotes.includes("[projects.'D:\\']"));
       assert.deepEqual(srv.view().machines.find((m) => m.name === 'pc-lab').permNotes, ['Data lives under /data']);
+      assert.deepEqual(srv.view().machines.find((m) => m.name === 'pc-lab').trustedDirs, ['D:/', 'C:/Users/lab']);
     } finally {
       srv.close();
     }

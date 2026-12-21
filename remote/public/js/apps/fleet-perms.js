@@ -208,7 +208,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   // Unified cross-harness intent controls
   const uEnabled = h('input', { type: 'checkbox' });
   const uMode = h('select', { class: 'field' },
-    h('option', { value: 'auto', text: '自动审查（auto：Codex auto_review / agy always-proceed）' }),
+    h('option', { value: 'auto', text: '自动审查（auto：Claude autoMode / Codex auto_review / agy auto）' }),
     h('option', { value: 'accept-edits', text: '仅自动改文件（accept-edits：命令仍审查）' }),
     h('option', { value: 'ask', text: '每次询问（ask）' }));
   const uReadOutside = boolSelect(true, { trueText: '允许（true）', falseText: '阻止（false）' });
@@ -246,11 +246,11 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
 
   // Antigravity (agy) fields
   const agModeList = h('datalist', { id: 'fleet-agy-mode' },
-    ...['accept-edits', 'default', 'plan'].map((v) => h('option', { value: v })));
+    ...['auto', 'accept-edits', 'default', 'plan'].map((v) => h('option', { value: v })));
   const agPermList = h('datalist', { id: 'fleet-agy-perm' },
-    ...['always-proceed', 'ask-every-time', 'review-driven'].map((v) => h('option', { value: v })));
-  const agMode = h('input', { class: 'field', type: 'text', list: 'fleet-agy-mode', placeholder: '如 accept-edits，留空不改动' });
-  const agPerm = h('input', { class: 'field', type: 'text', list: 'fleet-agy-perm', placeholder: '如 always-proceed，留空不改动' });
+    ...['proceed-in-sandbox', 'request-review', 'always-proceed', 'strict'].map((v) => h('option', { value: v })));
+  const agMode = h('input', { class: 'field', type: 'text', list: 'fleet-agy-mode', placeholder: '如 auto，留空不改动' });
+  const agPerm = h('input', { class: 'field', type: 'text', list: 'fleet-agy-perm', placeholder: '如 proceed-in-sandbox，留空不改动' });
   const agNonWs = boolSelect(true, { trueText: '允许（true）', falseText: '禁止（false）' });
   const agAllow = h('textarea', { class: 'field fleet-perm-ta', rows: 2, spellcheck: 'false', placeholder: '额外规则（每行一条，不要填本机路径）' });
 
@@ -268,14 +268,16 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   const previewBtn = h('button', { class: 'btn', type: 'button', text: '预览所有电脑改动' });
   const syncAllBtn = h('button', { class: 'btn', type: 'button', text: '立即同步到所有电脑', title: '将已保存的中心模板下发合并到所有在线电脑' });
 
-  // Per-machine environment notes editor
-  const mnSel = h('select', { class: 'field', title: '选择要编辑专属说明的电脑' });
+  // Per-machine trustedDirs & environment notes editor
+  const mnSel = h('select', { class: 'field', title: '选择要编辑专属配置的电脑' });
+  const tdTa = h('textarea', { class: 'field fleet-perm-ta', rows: 3, spellcheck: 'false', placeholder: '每行一个绝对路径或 ~ 路径，例如：\nD:/\nC:/Users/huatan\n/mnt/data' });
   const mnTa = h('textarea', { class: 'field fleet-perm-ta', rows: 3, spellcheck: 'false', placeholder: '每行一条，例如：\nG: is a cloud-synced drive; avoid whole-drive recursive scans.\nData lives under /data; dual RTX 4090 GPU workstation.' });
-  const mnSaveBtn = h('button', { class: 'btn', type: 'button', text: '保存该机专属说明' });
+  const mnSaveBtn = h('button', { class: 'btn', type: 'button', text: '保存该机专属配置' });
   const mnMeta = h('small', { class: 'fleet-perm-meta' });
   let mnDirty = false;
   let mnLoadedMachine = '';
   const mnMap = new Map();
+  const tdMap = new Map();
 
   let dirty = false;
   let busy = false;
@@ -419,9 +421,14 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   function loadNotesFor(machine) {
     mnLoadedMachine = machine;
     const list = mnMap.get(machine) || [];
+    const dirs = tdMap.get(machine) || [];
+    tdTa.value = joinLines(dirs);
     mnTa.value = joinLines(list);
     mnDirty = false;
-    mnMeta.textContent = list.length ? `已保存 ${list.length} 条` : '暂未配置专属说明';
+    const bits = [];
+    if (dirs.length) bits.push(`可信目录 ${dirs.length} 个`);
+    if (list.length) bits.push(`说明 ${list.length} 条`);
+    mnMeta.textContent = bits.length ? `已保存：${bits.join(' · ')}` : '暂未配置专属项';
   }
 
   function cleanSpecificsInForm() {
@@ -457,19 +464,20 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
     const machine = mnSel.value;
     if (!machine) return null;
     const notes = linesOf(mnTa.value);
-    busy = true; syncButtons(); say(`正在保存 ${machine} 的专属环境说明…`);
-    const r = await post('machine-notes', { machine, notes });
+    const trustedDirs = linesOf(tdTa.value);
+    busy = true; syncButtons(); say(`正在保存 ${machine} 的专属配置…`);
+    const r = await post('machine-notes', { machine, notes, trustedDirs });
     busy = false;
     if (r && r.ok) {
       const saved = Array.isArray(r.notes) ? r.notes : notes;
+      const savedDirs = Array.isArray(r.trustedDirs) ? r.trustedDirs : trustedDirs;
       mnMap.set(machine, saved);
-      mnTa.value = joinLines(saved);
-      mnDirty = false;
-      mnMeta.textContent = saved.length ? `已保存 ${saved.length} 条` : '已清空';
-      say(`${machine}：专属环境说明已保存（${saved.length} 条；不会覆盖本机手写规则，点「预览/同步」生效）`);
+      tdMap.set(machine, savedDirs);
+      loadNotesFor(machine);
+      say(`${machine}：专属配置已保存（可信目录 ${savedDirs.length} 个，说明 ${saved.length} 条；点「预览/同步」后写入 Claude/Codex/agy，跳过 Kiro）`);
       if (onSaved) onSaved();
     } else {
-      say((r && r.msg) || '保存专属环境说明失败');
+      say((r && r.msg) || '保存专属配置失败');
     }
     syncButtons();
     return r;
@@ -586,6 +594,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   srcSel.addEventListener('change', syncButtons);
   cleanBtn.addEventListener('click', cleanSpecificsInForm);
   mnSel.addEventListener('change', () => { loadNotesFor(mnSel.value); syncButtons(); });
+  tdTa.addEventListener('input', () => { mnDirty = true; mnMeta.textContent = '有未保存的改动'; });
   mnTa.addEventListener('input', () => { mnDirty = true; mnMeta.textContent = '有未保存的改动'; });
   mnSaveBtn.addEventListener('click', saveMachineNotes);
   cxExtractBtn.addEventListener('click', extractFromMachine);
@@ -647,14 +656,18 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
         fieldRow('额外 permission JSON（合并覆盖）', ocPerm))));
 
   const mnDetails = h('details', { class: 'fleet-perm-details fleet-perm-mn' },
-    h('summary', { text: '各机专属环境说明（按机器独立保存，不互相覆盖）' }),
+    h('summary', { text: '各机专属配置（可信目录 + 环境说明，按机器独立保存，跳过 Kiro）' }),
     h('div', { class: 'fleet-perm-mn-top' },
       h('span', { text: '选择电脑' }),
       mnSel,
       mnMeta,
       mnSaveBtn),
-    h('small', { class: 'fleet-perm-note', text: '适合写「G: 是云同步盘别全扫」「本机数据在 /data」「本机有哪套工具链」等机器级环境提示。同步时以托管标记写入 Claude（[machine] 前缀）和 Codex（windose-machine-notes 区块），改/删只更新托管部分，不覆盖原有手写规则。' }),
-    mnTa);
+    h('label', { class: 'fleet-perm-row' },
+      h('span', { text: '本机可信目录（每行一个绝对路径或 ~；同步时自动放开 Claude Read/Edit/Write + additionalDirectories、Codex trust_level="trusted"、agy trustedWorkspaces，只增不删，跳过 Kiro）' }),
+      tdTa),
+    h('label', { class: 'fleet-perm-row' },
+      h('span', { text: '该机专属环境说明（每行一条；以托管标记写入 Claude [machine] 与 Codex windose-machine-notes 区块，不动原有手写规则）' }),
+      mnTa));
 
   root.append(
     h('div', { class: 'mcp-h' },
@@ -697,12 +710,21 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
       syncHostSel(srcSel);
       syncHostSel(cxExtractSel);
       mnMap.clear();
-      for (const m of latestMachines) mnMap.set(m.name, Array.isArray(m.permNotes) ? m.permNotes : []);
+      tdMap.clear();
+      for (const m of latestMachines) {
+        mnMap.set(m.name, Array.isArray(m.permNotes) ? m.permNotes : []);
+        tdMap.set(m.name, Array.isArray(m.trustedDirs) ? m.trustedDirs : []);
+      }
       const allNames = latestMachines.map((m) => m.name);
       const prevMn = mnSel.value;
       mnSel.replaceChildren(
         ...(allNames.length
-          ? allNames.map((n) => h('option', { value: n, text: n + ((mnMap.get(n) || []).length ? `（${mnMap.get(n).length} 条）` : '') }))
+          ? allNames.map((n) => {
+            const dc = (tdMap.get(n) || []).length;
+            const nc = (mnMap.get(n) || []).length;
+            const tag = dc || nc ? `（${[dc ? `目录${dc}` : '', nc ? `说明${nc}` : ''].filter(Boolean).join('/')}）` : '';
+            return h('option', { value: n, text: n + tag });
+          })
           : [h('option', { value: '', text: '无已登记电脑' })])
       );
       if (prevMn && allNames.includes(prevMn)) mnSel.value = prevMn;

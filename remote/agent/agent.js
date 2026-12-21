@@ -251,7 +251,7 @@ function onFleetMessage(d) {
   }
   if (d.t === 'fleet-sync-permissions') {
     let r;
-    try { r = fleet.syncPermissions(d.policy, { dryRun: d.dryRun === true, targets: d.targets, machineNotes: d.machineNotes }); }
+    try { r = fleet.syncPermissions(d.policy, { dryRun: d.dryRun === true, targets: d.targets, machineNotes: d.machineNotes, trustedDirs: d.trustedDirs }); }
     catch (e) { r = { ok: false, msg: '同步权限出错：' + e.message, results: [] }; }
     reply('fleet-sync-permissions-result', r);
     return;
@@ -265,7 +265,7 @@ function onFleetMessage(d) {
   }
   if (d.t === 'fleet-inspect-permissions') {
     let r;
-    try { r = fleet.inspectPermissions(d.policy, { machineNotes: d.machineNotes }); }
+    try { r = fleet.inspectPermissions(d.policy, { machineNotes: d.machineNotes, trustedDirs: d.trustedDirs }); }
     catch (e) { r = { ok: false, msg: '读取权限配置出错：' + e.message, items: [] }; }
     reply('fleet-inspect-permissions-result', r);
     return;

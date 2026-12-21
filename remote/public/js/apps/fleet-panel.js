@@ -146,9 +146,11 @@ export function panel({ machine: initialMachine = '' } = {}) {
         onclick: () => permsCard.syncMachine(m.name) }));
     }
     const noteCnt = Array.isArray(m.permNotes) ? m.permNotes.length : 0;
-    if ((m.permissions && m.permissions.at) || noteCnt) {
+    const dirCnt = Array.isArray(m.trustedDirs) ? m.trustedDirs.length : 0;
+    if ((m.permissions && m.permissions.at) || noteCnt || dirCnt) {
       const parts = [];
       if (m.permissions && m.permissions.at) parts.push(`权限：${m.permissions.ok ? '已同步' : '部分失败'}（${ago(m.permissions.at)}）`);
+      if (dirCnt) parts.push(`可信目录 ${dirCnt} 个`);
       if (noteCnt) parts.push(`专属说明 ${noteCnt} 条`);
       out.push(h('small', {
         class: 'fleet-perm-rowstat' + (m.permissions && m.permissions.at && !m.permissions.ok ? ' bad' : ''),

@@ -71,8 +71,8 @@ const DEFAULT_POLICY = Object.freeze({
     autoReviewExtraPolicy: '',
   }),
   agy: Object.freeze({
-    agentMode: 'accept-edits',
-    toolPermission: 'always-proceed',
+    agentMode: 'auto',
+    toolPermission: 'proceed-in-sandbox',
     allowNonWorkspaceAccess: true,
     allow: Object.freeze([]),
   }),
@@ -98,6 +98,78 @@ function cleanMachineNotes(list) {
     .filter(Boolean);
 }
 
+function cleanTrustedDirs(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    let s = item.replace(/[\r\n\0]+/g, '').trim().slice(0, 300);
+    if (!s) continue;
+    if (!/^~(?:[\\/]|$)/.test(s) && !/^[A-Za-z]:(?:[\\/]|$)/.test(s) && !s.startsWith('/')) continue;
+    // Normalize bare Windows drive like "D:" to "D:/" and strip trailing slashes except root.
+    if (/^[A-Za-z]:$/.test(s)) s += '/';
+    else if (s !== '/' && !/^[A-Za-z]:[\\/]$/.test(s)) s = s.replace(/[\\/]+$/, '');
+    const key = s.replace(/\\/g, '/').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+function expandTrustedDir(dir, home, platform) {
+  let d = String(dir || '').trim();
+  if (d === '~') d = home;
+  else if (/^~[\\/]/.test(d)) d = path.join(home, d.slice(2));
+  if (platform === 'win32') {
+    d = d.replace(/\//g, '\\');
+    if (/^[A-Za-z]:$/.test(d)) d += '\\';
+    else if (!/^[A-Za-z]:\\$/.test(d)) d = d.replace(/\\+$/, '');
+  } else {
+    d = d.replace(/\\/g, '/');
+    if (d !== '/') d = d.replace(/\/+$/, '');
+  }
+  return d;
+}
+
+function normDirKey(dir, platform) {
+  let s = String(dir || '').trim().replace(/^\\\\\?\\/, '').replace(/\\/g, '/');
+  if (/^[A-Za-z]:$/.test(s)) s += '/';
+  else if (s !== '/' && !/^[A-Za-z]:\/$/.test(s)) s = s.replace(/\/+$/, '');
+  return platform === 'win32' ? s.toLowerCase() : s;
+}
+
+function toForwardDir(dir) {
+  let s = String(dir || '').trim().replace(/\\/g, '/');
+  if (/^[A-Za-z]:$/.test(s)) s += '/';
+  else if (s !== '/' && !/^[A-Za-z]:\/$/.test(s)) s = s.replace(/\/+$/, '');
+  return s;
+}
+
+function toClaudePathPattern(dir, platform) {
+  const fwd = toForwardDir(dir);
+  if (platform === 'win32') {
+    const m = /^([A-Za-z]):\/(.*)$/.exec(fwd);
+    if (m) {
+      const rest = m[2].replace(/\/+$/, '');
+      return rest ? `//${m[1].toLowerCase()}/${rest}/**` : `//${m[1].toLowerCase()}/**`;
+    }
+  }
+  const rest = fwd.replace(/^\/+/, '').replace(/\/+$/, '');
+  return rest ? `//${rest}/**` : '/**';
+}
+
+function buildEffectiveMachineNotes(machineNotes, trustedDirs, home, platform) {
+  const notes = cleanMachineNotes(machineNotes);
+  const dirs = cleanTrustedDirs(trustedDirs).map((d) => toForwardDir(expandTrustedDir(d, home, platform)));
+  if (dirs.length) {
+    notes.push(`Trusted local workspace directories on this machine: ${dirs.join(', ')} (routine reads, edits, and scripts inside them are authorized).`);
+  }
+  return notes;
+}
+
 function upsertManagedNotesBlock(baseText, notes) {
   const startRe = new RegExp(`\\n*${escapeRegExp(NOTES_BLOCK_START)}[\\s\\S]*?${escapeRegExp(NOTES_BLOCK_END)}\\n*`, 'g');
   const stripped = String(baseText || '').replace(startRe, '\n\n').replace(/\n{3,}/g, '\n\n').trimEnd();
@@ -111,11 +183,14 @@ function upsertManagedNotesBlock(baseText, notes) {
   return stripped ? `${stripped}\n\n${block}` : block;
 }
 
-// Compute effective fingerprint for a machine: equals policyHash(policy) when no per-machine notes are set.
-function effectivePolicyHash(policy, machineNotes = []) {
+// Compute effective fingerprint for a machine: equals policyHash(policy) when no per-machine notes or trustedDirs are set.
+function effectivePolicyHash(policy, machineNotes = [], trustedDirs = []) {
   const notes = cleanMachineNotes(machineNotes);
-  if (!notes.length) return policyHash(policy);
-  return crypto.createHash('sha256').update(policyHash(policy) + '\0' + JSON.stringify(notes)).digest('hex').slice(0, 16);
+  const dirs = cleanTrustedDirs(trustedDirs);
+  if (!notes.length && !dirs.length) return policyHash(policy);
+  return crypto.createHash('sha256')
+    .update(policyHash(policy) + '\0' + JSON.stringify(notes) + '\0' + JSON.stringify(dirs))
+    .digest('hex').slice(0, 16);
 }
 
 // Deterministically clean primary-workstation specifics from a central permission template before rollout.
@@ -352,21 +427,21 @@ function compileEffectivePolicy(input) {
       codexApproval: 'untrusted',
       codexReviewer: 'user',
       agyMode: 'default',
-      agyPerm: 'ask-every-time',
+      agyPerm: 'strict',
       ocEdit: 'ask',
     },
     'accept-edits': {
       codexApproval: 'on-request',
       codexReviewer: 'user',
       agyMode: 'accept-edits',
-      agyPerm: 'review-driven',
+      agyPerm: 'request-review',
       ocEdit: 'allow',
     },
     auto: {
       codexApproval: 'on-request',
       codexReviewer: 'auto_review',
-      agyMode: 'accept-edits',
-      agyPerm: 'always-proceed',
+      agyMode: 'auto',
+      agyPerm: 'proceed-in-sandbox',
       ocEdit: 'allow',
     },
   };
@@ -493,7 +568,7 @@ function writeWithBackup(file, content, backupsDir, id, dryRun) {
   return { backup };
 }
 
-function applyClaude(policy, { home, env, backupsDir, dryRun, machineNotes = [] }) {
+function applyClaude(policy, { home, env, platform, backupsDir, dryRun, machineNotes = [], trustedDirs = [] }) {
   const dir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   if (!hasPath(dir)) return { id: 'claude', label: LABELS.claude, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
   const file = path.join(dir, 'settings.json');
@@ -508,7 +583,14 @@ function applyClaude(policy, { home, env, backupsDir, dryRun, machineNotes = [] 
   const next = JSON.parse(JSON.stringify(obj));
   const changes = [];
   const cl = policy.claude;
-  const needPerms = typeof cl.blockReadsOutsideWorkingDirectories === 'boolean' || cl.allow.length > 0;
+  const expandedDirs = cleanTrustedDirs(trustedDirs).map((d) => expandTrustedDir(d, home, platform));
+  const dirAllowRules = [];
+  for (const d of expandedDirs) {
+    const pat = toClaudePathPattern(d, platform);
+    dirAllowRules.push(`Read(${pat})`, `Edit(${pat})`, `Write(${pat})`);
+  }
+  const allAllow = mergeUnique(cl.allow, dirAllowRules).list;
+  const needPerms = typeof cl.blockReadsOutsideWorkingDirectories === 'boolean' || allAllow.length > 0 || expandedDirs.length > 0;
   if (needPerms) {
     const perms = isObj(next.permissions) ? { ...next.permissions } : {};
     if (typeof cl.blockReadsOutsideWorkingDirectories === 'boolean' &&
@@ -516,11 +598,26 @@ function applyClaude(policy, { home, env, backupsDir, dryRun, machineNotes = [] 
       perms.blockReadsOutsideWorkingDirectories = cl.blockReadsOutsideWorkingDirectories;
       changes.push(`blockReadsOutsideWorkingDirectories=${cl.blockReadsOutsideWorkingDirectories}`);
     }
-    if (cl.allow.length > 0) {
-      const m = mergeUnique(perms.allow, cl.allow);
+    if (allAllow.length > 0) {
+      const m = mergeUnique(perms.allow, allAllow);
       if (m.added.length > 0) {
         perms.allow = m.list;
         changes.push(`allow +${m.added.length} 项（${m.added.slice(0, 3).join('、')}${m.added.length > 3 ? '…' : ''}）`);
+      }
+    }
+    if (expandedDirs.length > 0) {
+      const curAdd = Array.isArray(perms.additionalDirectories) ? perms.additionalDirectories : [];
+      const seenKeys = new Set(curAdd.filter((x) => typeof x === 'string').map((x) => normDirKey(x, platform)));
+      const nextAdd = [...curAdd];
+      let addedDirs = 0;
+      for (const d of expandedDirs) {
+        const fwd = toForwardDir(d);
+        const k = normDirKey(fwd, platform);
+        if (!seenKeys.has(k)) { seenKeys.add(k); nextAdd.push(fwd); addedDirs++; }
+      }
+      if (addedDirs > 0) {
+        perms.additionalDirectories = nextAdd;
+        changes.push(`additionalDirectories +${addedDirs} 个`);
       }
     }
     next.permissions = perms;
@@ -542,8 +639,8 @@ function applyClaude(policy, { home, env, backupsDir, dryRun, machineNotes = [] 
       }
     }
   }
-  // Manage per-machine notes independently via "[machine] " prefix (never alters handwritten entries).
-  const notes = cleanMachineNotes(machineNotes);
+  // Manage per-machine notes + trustedDirs note independently via "[machine] " prefix (never alters handwritten entries).
+  const notes = buildEffectiveMachineNotes(machineNotes, trustedDirs, home, platform);
   const existingMachineLines = envList.filter((x) => typeof x === 'string' && x.startsWith(MACHINE_NOTE_PREFIX));
   const wantedMachineLines = notes.map((n) => MACHINE_NOTE_PREFIX + n);
   if (envMode !== 'keep' && JSON.stringify(existingMachineLines) !== JSON.stringify(wantedMachineLines)) {
@@ -747,7 +844,69 @@ function readRawCodexExtraPolicy(raw) {
   return { found: false, value: '' };
 }
 
-function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNotes = [] }) {
+function upsertCodexTrustedProjects(existingText, dirs, platform) {
+  if (!dirs.length) return { content: existingText, changes: [] };
+  const eol = existingText.includes('\r\n') ? '\r\n' : '\n';
+  const hadTrailing = /\r?\n$/.test(existingText);
+  const lines = existingText ? existingText.split(/\r?\n/) : [];
+  if (hadTrailing && lines.length && lines[lines.length - 1] === '') lines.pop();
+
+  // Map existing [projects.<key>] sections by normalized path key.
+  const projSections = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*\[projects\.(.+)\]\s*(?:#.*)?$/.exec(lines[i]);
+    if (!m) continue;
+    const rawKey = m[1].trim();
+    const parsed = parseTomlStringValue(rawKey);
+    const keyVal = parsed.ok ? parsed.value : rawKey.replace(/^['"]|['"]$/g, '');
+    let end = lines.length;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (/^\s*\[/.test(lines[j])) { end = j; break; }
+    }
+    projSections.set(normDirKey(keyVal, platform), { start: i, end });
+  }
+
+  const changes = [];
+  let out = [...lines];
+  // First update existing mismatched trust_level in place.
+  const toAppend = [];
+  for (const d of dirs) {
+    const k = normDirKey(d, platform);
+    const sec = projSections.get(k);
+    if (!sec) { toAppend.push(d); continue; }
+    let found = false;
+    for (let i = sec.start + 1; i < sec.end; i++) {
+      const tm = /^(\s*trust_level\s*=\s*)(.*)$/.exec(out[i]);
+      if (!tm) continue;
+      found = true;
+      const pv = parseTomlStringValue(tm[2]);
+      if (pv.ok && pv.value === 'trusted') break;
+      out[i] = `${tm[1]}"trusted"`;
+      changes.push(`[projects].trust_level="trusted" (${d})`);
+      break;
+    }
+    if (!found) {
+      out.splice(sec.end, 0, 'trust_level = "trusted"');
+      changes.push(`[projects].trust_level="trusted" (${d})`);
+      // Adjust later cached indices
+      for (const s of projSections.values()) if (s.start >= sec.end) { s.start++; s.end++; }
+      sec.end++;
+    }
+  }
+
+  let added = 0;
+  for (const d of toAppend) {
+    const keyLiteral = !d.includes("'") ? `'${d}'` : JSON.stringify(d);
+    if (out.length && out[out.length - 1].trim() !== '') out.push('');
+    out.push(`[projects.${keyLiteral}]`, 'trust_level = "trusted"');
+    added++;
+  }
+  if (added > 0) changes.push(`[projects.*] trusted +${added} 个`);
+  if (!changes.length) return { content: existingText, changes: [] };
+  return { content: out.join(eol) + eol, changes };
+}
+
+function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNotes = [], trustedDirs = [] }) {
   const dir = env.CODEX_HOME || path.join(home, '.codex');
   if (!hasPath(dir)) return { id: 'codex', label: LABELS.codex, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
   const file = path.join(dir, 'config.toml');
@@ -764,7 +923,8 @@ function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNo
     sections.windows = { entries: [['sandbox', cx.sandboxWin]] };
   }
   const extraMode = cx.autoReviewMode || 'fill-if-empty';
-  const notes = cleanMachineNotes(machineNotes);
+  const notes = buildEffectiveMachineNotes(machineNotes, trustedDirs, home, platform);
+  const expandedDirs = cleanTrustedDirs(trustedDirs).map((d) => expandTrustedDir(d, home, platform));
   if (extraMode !== 'keep') {
     const curExtra = readRawCodexExtraPolicy(raw);
     const hasManagedBlock = curExtra.found && curExtra.value.includes(NOTES_BLOCK_START);
@@ -782,10 +942,13 @@ function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNo
     }
   }
 
-  if (!top.length && !Object.keys(sections).length) {
+  if (!top.length && !Object.keys(sections).length && !expandedDirs.length) {
     return { id: 'codex', label: LABELS.codex, ok: true, status: 'unchanged', file, msg: '策略未指定 Codex 字段，跳过', changes: [] };
   }
-  const { content, changes } = mergeCodexTomlSections(raw, { top, sections });
+  const r1 = mergeCodexTomlSections(raw, { top, sections });
+  const r2 = upsertCodexTrustedProjects(r1.content, expandedDirs, platform);
+  const content = r2.content;
+  const changes = [...r1.changes, ...r2.changes];
   if (!changes.length) {
     return { id: 'codex', label: LABELS.codex, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
   }
@@ -802,7 +965,7 @@ function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNo
   };
 }
 
-function applyAgy(policy, { home, env, backupsDir, dryRun }) {
+function applyAgy(policy, { home, env, platform, backupsDir, dryRun, trustedDirs = [] }) {
   const dataDir = env.AGY_DATA_DIR || path.join(home, '.gemini', 'antigravity-cli');
   const cfgDir = env.AGY_CONFIG_DIR || path.join(home, '.gemini', 'config');
   if (!hasPath(dataDir) && !hasPath(cfgDir)) {
@@ -839,6 +1002,21 @@ function applyAgy(policy, { home, env, backupsDir, dryRun }) {
       perms.allow = m.list;
       next.permissions = perms;
       changes.push(`permissions.allow +${m.added.length} 项`);
+    }
+  }
+  const expandedDirs = cleanTrustedDirs(trustedDirs).map((d) => expandTrustedDir(d, home, platform));
+  if (expandedDirs.length > 0) {
+    const curWs = Array.isArray(next.trustedWorkspaces) ? next.trustedWorkspaces : [];
+    const seenKeys = new Set(curWs.filter((x) => typeof x === 'string').map((x) => normDirKey(x, platform)));
+    const nextWs = [...curWs];
+    let added = 0;
+    for (const d of expandedDirs) {
+      const k = normDirKey(d, platform);
+      if (!seenKeys.has(k)) { seenKeys.add(k); nextWs.push(d); added++; }
+    }
+    if (added > 0) {
+      next.trustedWorkspaces = nextWs;
+      changes.push(`trustedWorkspaces +${added} 个`);
     }
   }
 
@@ -1097,15 +1275,17 @@ function applyPermissionsPolicy({
   dryRun = false,
   targets = null,
   machineNotes = [],
+  trustedDirs = [],
 } = {}) {
   const effective = compileEffectivePolicy(rawPolicy);
   const notes = cleanMachineNotes(machineNotes);
-  const hash = effectivePolicyHash(rawPolicy, notes);
+  const dirs = cleanTrustedDirs(trustedDirs);
+  const hash = effectivePolicyHash(rawPolicy, notes, dirs);
   const wanted = Array.isArray(targets) && targets.length
     ? TARGETS.filter((t) => targets.includes(t))
     : TARGETS;
   const backupsDir = path.join(home, '.ametyping', 'config-backups', 'permissions');
-  const ctx = { home, env, platform, backupsDir, dryRun: dryRun === true, machineNotes: notes };
+  const ctx = { home, env, platform, backupsDir, dryRun: dryRun === true, machineNotes: notes, trustedDirs: dirs };
   const results = wanted.map((id) => {
     try { return APPLIERS[id](effective, ctx); }
     catch (e) { return { id, label: LABELS[id], ok: false, status: 'error', file: '', msg: e.message, changes: [] }; }
@@ -1305,8 +1485,9 @@ function inspectLocalPermissions({
   env = process.env,
   platform = process.platform,
   machineNotes = [],
+  trustedDirs = [],
 } = {}) {
-  const dry = applyPermissionsPolicy({ policy: rawPolicy, home, env, platform, dryRun: true, machineNotes });
+  const dry = applyPermissionsPolicy({ policy: rawPolicy, home, env, platform, dryRun: true, machineNotes, trustedDirs });
   const ctx = { home, env, platform };
   const byId = new Map(dry.results.map((r) => [r.id, r]));
   const items = TARGETS.map((id) => {
@@ -1535,9 +1716,9 @@ function buildTemplateFromLocal({
       const { obj } = readJsonFile(agyFile);
       if (isObj(obj)) {
         foundAny = true;
-        if (obj.toolPermission === 'always-proceed') agyModeInferred = 'auto';
-        else if (obj.toolPermission === 'ask-every-time') agyModeInferred = 'ask';
-        else if (obj.agentMode === 'accept-edits') agyModeInferred = 'accept-edits';
+        if (obj.agentMode === 'auto' || obj.toolPermission === 'always-proceed') agyModeInferred = 'auto';
+        else if (obj.toolPermission === 'strict') agyModeInferred = 'ask';
+        else if (obj.agentMode === 'accept-edits' || obj.toolPermission === 'request-review') agyModeInferred = 'accept-edits';
         if (agyModeInferred) imported.push(`Antigravity：${obj.agentMode || '—'} / ${obj.toolPermission || '—'} → ${agyModeInferred}`);
         if (typeof obj.allowNonWorkspaceAccess === 'boolean') {
           if (allowReadOutside === null) {
@@ -1706,6 +1887,8 @@ module.exports = {
   inspectLocalPermissions,
   buildTemplateFromLocal,
   cleanMachineNotes,
+  cleanTrustedDirs,
+  toClaudePathPattern,
   cleanGenericTemplate,
   upsertManagedNotesBlock,
   policyHash,

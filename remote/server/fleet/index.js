@@ -37,7 +37,7 @@ const { planClientModels } = require('./client-models');
 const { createReleases, cmp } = require('./releases');
 const { createEgress } = require('../egress');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
-const { DEFAULT_POLICY, normalizePolicy, policyHash, effectivePolicyHash, cleanMachineNotes, TARGETS: PERM_TARGETS } = require('../../agent/permissions-sync');
+const { DEFAULT_POLICY, normalizePolicy, policyHash, effectivePolicyHash, cleanMachineNotes, cleanTrustedDirs, TARGETS: PERM_TARGETS } = require('../../agent/permissions-sync');
 
 // an OpenCode configuration to hand out: the Magpie provider with its models; the key only as a {file:...} reference
 function validTemplate(t) {
@@ -76,9 +76,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     client: { rev: 0, applied: {}, missing: {}, log: [] } };
   const loaded = readJsonSafe(stateFile);
   if (loaded && typeof loaded === 'object') state = { ...state, ...loaded, settings: { ...state.settings, ...(loaded.settings || {}) } };
-  for (const k of ['net', 'harness', 'synced', 'permissions', 'machinePermNotes']) if (!state[k] || typeof state[k] !== 'object') state[k] = {};
+  for (const k of ['net', 'harness', 'synced', 'permissions', 'machinePermNotes', 'machineTrustedDirs']) if (!state[k] || typeof state[k] !== 'object') state[k] = {};
   state.settings.permissions = normalizePolicy(state.settings.permissions);
   const notesOf = (name) => cleanMachineNotes(state.machinePermNotes[name]);
+  const dirsOf = (name) => cleanTrustedDirs(state.machineTrustedDirs[name]);
   if (!Array.isArray(state.harnessLog)) state.harnessLog = [];
   if (!state.settings.models || typeof state.settings.models !== 'object') state.settings.models = {};
   if (!state.settings.daily || typeof state.settings.daily !== 'object') state.settings.daily = { on: true, at: '03:40' };
@@ -263,7 +264,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       }
 
       if (wantPerms) {
-        const pHash = effectivePolicyHash(permPolicy, notesOf(name));
+        const pHash = effectivePolicyHash(permPolicy, notesOf(name), dirsOf(name));
         if (next.permissionsHash !== pHash) {
           const pr = await syncPermissionsOne(name, permPolicy, { dryRun: false, saveHash: false });
           if (pr && pr.ok) {
@@ -696,9 +697,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     if (!v.control) return { machine: name, ok: false, dryRun, msg: '这台电脑没开远程控制（agent.json "control": true）', results: [] };
     const normPolicy = normalizePolicy(policy);
     const mNotes = notesOf(name);
-    const effHash = effectivePolicyHash(normPolicy, mNotes);
+    const tDirs = dirsOf(name);
+    const effHash = effectivePolicyHash(normPolicy, mNotes, tDirs);
     const wantedTargets = Array.isArray(targets) && targets.length ? PERM_TARGETS.filter((t) => targets.includes(t)) : null;
-    const msg = { t: 'fleet-sync-permissions', policy: normPolicy, dryRun: dryRun === true, machineNotes: mNotes, ...(wantedTargets ? { targets: wantedTargets } : {}) };
+    const msg = { t: 'fleet-sync-permissions', policy: normPolicy, dryRun: dryRun === true, machineNotes: mNotes, trustedDirs: tDirs, ...(wantedTargets ? { targets: wantedTargets } : {}) };
     const r = await ask(ws, msg, 'fleet-sync-permissions-result', 30e3);
     const hash = str(r.hash, 40) || effHash;
     const results = permResultsOf(r.results);
@@ -713,7 +715,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     };
     if (!dryRun && !wantedTargets) {
       state.permissions[name] = { ok: out.ok, hash: out.hash, msg: out.msg, at: out.at, results: out.results };
-      if (out.ok && saveHash && hash === effectivePolicyHash(state.settings.permissions, mNotes)) {
+      if (out.ok && saveHash && hash === effectivePolicyHash(state.settings.permissions, mNotes, tDirs)) {
         state.synced[name] = { ...(state.synced[name] || {}), permissionsHash: hash, at: out.at };
       }
       try { save(); } catch {}
@@ -779,7 +781,8 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     if (!v.control) return { ok: false, machine: name, msg: '这台电脑没开远程控制（agent.json "control": true）', items: [] };
     const normPolicy = normalizePolicy(state.settings.permissions);
     const mNotes = notesOf(name);
-    const r = await ask(ws, { t: 'fleet-inspect-permissions', policy: normPolicy, machineNotes: mNotes }, 'fleet-inspect-permissions-result', 30e3);
+    const tDirs = dirsOf(name);
+    const r = await ask(ws, { t: 'fleet-inspect-permissions', policy: normPolicy, machineNotes: mNotes, trustedDirs: tDirs }, 'fleet-inspect-permissions-result', 30e3);
     if (!r || !Array.isArray(r.items)) {
       return { ok: false, machine: name, msg: str(r && r.msg, 300) || '读取失败', items: [] };
     }
@@ -840,7 +843,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         key: state.keys[name] || null, behind: !!(b && v && v.commit && v.commit !== b.commit),
         proxy: (state.net[name] && state.net[name].proxy) || '', effective: netOf(name), harness: state.harness[name] || {},
         harnessBusy: harnessBusy.has(name), harnessOff: !!state.settings.harnessOff[name], behindHarness: v ? behindOn(v).filter((id) => rel.latestOf(id)) : [],
-        permissions: state.permissions[name] || null, permNotes: notesOf(name) };
+        permissions: state.permissions[name] || null, permNotes: notesOf(name), trustedDirs: dirsOf(name) };
     });
     let tpl = false; try { fs.accessSync(templateFile); tpl = true; } catch {}
     return { control, bundle: b ? { commit: b.commit, at: b.at || '', files: Object.keys(b.files).length, gitBundle: !!(b.gitBundle && b.gitBundle.file) } : null,
@@ -976,14 +979,23 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     }
     if (p === '/api/fleet/machine-notes') {
       if (!NAME.test(name)) { json(res, 200, { ok: false, msg: '电脑名不对' }); return true; }
-      const cleaned = cleanMachineNotes(Array.isArray(d.notes) ? d.notes : []);
-      if (cleaned.length) state.machinePermNotes[name] = cleaned;
-      else delete state.machinePermNotes[name];
+      if (Array.isArray(d.notes)) {
+        const cleaned = cleanMachineNotes(d.notes);
+        if (cleaned.length) state.machinePermNotes[name] = cleaned;
+        else delete state.machinePermNotes[name];
+      }
+      if (Array.isArray(d.trustedDirs)) {
+        const cleanedDirs = cleanTrustedDirs(d.trustedDirs);
+        if (cleanedDirs.length) state.machineTrustedDirs[name] = cleanedDirs;
+        else delete state.machineTrustedDirs[name];
+      }
+      const nowNotes = notesOf(name);
+      const nowDirs = dirsOf(name);
       save();
-      audit('fleet-machine-notes', ip, name, String(cleaned.length));
+      audit('fleet-machine-notes', ip, name, `notes=${nowNotes.length},dirs=${nowDirs.length}`);
       onChange();
       if (state.settings.permissions && state.settings.permissions.autoSync) maybeAuto(name);
-      json(res, 200, { ok: true, machine: name, notes: cleaned, hash: effectivePolicyHash(state.settings.permissions, cleaned) });
+      json(res, 200, { ok: true, machine: name, notes: nowNotes, trustedDirs: nowDirs, hash: effectivePolicyHash(state.settings.permissions, nowNotes, nowDirs) });
       return true;
     }
     if (p === '/api/fleet/harness') {
