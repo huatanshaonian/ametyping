@@ -2,6 +2,7 @@
 'use strict';
 const { spawn } = require('child_process');
 const { sleep, findCliInChain, sendMultiline, waitCliStarted, findWinCommand } = require('./cli-common');
+const { ownHooksOnly } = require('./codex-trust');
 
 const CODEX_EXE = /^codex\.exe$/i;
 const SHIM = /^node\.exe$/i;
@@ -59,6 +60,17 @@ async function send(bridge, pid, text, opts = {}) {
   return r;
 }
 
+// the first line of the paragraph right above a question's "1." option, for a launch report
+function questionTitle(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const opt = lines.findIndex((s) => /^\s*[›>❯]?\s*1\.\s/.test(s));
+  if (opt < 0) return '';
+  let j = opt - 1;
+  while (j >= 0 && !lines[j].trim()) j--;     // blank lines between the paragraph and its options
+  while (j > 0 && lines[j - 1].trim()) j--;   // up to the paragraph's first line
+  return j >= 0 ? lines[j].trim().slice(0, 80) : '';
+}
+
 function isCodexTrustPrompt(text) {
   const s = String(text || '');
   return /Do you trust the contents of this directory/i.test(s)
@@ -73,14 +85,45 @@ function codexTrustNeedsUp(text) {
 
 // -> 'sent' | 'ready' (nothing to type) | 'stopped' (a screen it does not know) | 'gone' | 'timeout'; waits up to
 // waitMs: Codex may take long to come up (MCP servers starting, a slow network).
-async function greet(bridge, pid, prompt, onUpdate = null, { waitMs = 150e3 } = {}) {
+// "Hooks need review" (a hook new or changed): -> null when it is not that screen; else { stop } (left for a person,
+// with why) or { trust: n } (the option number of "Trust all and continue", every hook being AmeTyping's own).
+function hooksReview(text, cwd, tried) {
+  if (!/Hooks need review/i.test(text)) return null;
+  const m = /(\d)\.\s*Trust all and continue/i.exec(text);
+  const own = ownHooksOnly({ cwd });
+  if (!m || !own.ok || tried) return { stop: `Hooks need review（${!m ? '没有「信任全部」选项' : tried ? '选了信任全部后仍在' : '不全是 AmeTyping 的 hooks：' + own.why}）` };
+  return { trust: Number(m[1]) };
+}
+
+// moves from the highlighted option (› n.) to option `to`: positive = down
+function optionMoves(text, to) {
+  const cur = /[›>❯]\s*(\d)\./.exec(text);
+  return to - (cur ? Number(cur[1]) : 1);
+}
+
+// The empty input box is drawn a moment before a question (Hooks need review came ~3 s after it on dell97): the
+// first message is typed only once the box has stayed for READY_POLLS polls in a row.
+const READY_POLLS = 5;
+
+async function greet(bridge, pid, prompt, onUpdate = null, { waitMs = 150e3, cwd = '' } = {}) {
   let updateNotified = false;
+  let hooksTried = false;
+  let readySeen = 0;
   const end = Date.now() + waitMs;
   while (Date.now() < end) {
     await sleep(700);
     const text = await bridge.screen(pid);
     if (text == null) return 'gone';
-    if (isCodexTrustPrompt(text)) {
+    const hr = hooksReview(text, cwd, hooksTried);
+    if (!/›\s+Ask Codex to do anything/.test(text) || hr) readySeen = 0;
+    if (hr) {
+      if (hr.stop) return 'stopped:' + hr.stop;
+      hooksTried = true;
+      const d = optionMoves(text, hr.trust);
+      for (let k = 0; k < Math.abs(d); k++) { await bridge.key(pid, d > 0 ? 'down' : 'up'); await sleep(120); }
+      await sleep(180);
+      await bridge.key(pid, 'enter');
+    } else if (isCodexTrustPrompt(text)) {
       if (codexTrustNeedsUp(text)) await bridge.key(pid, 'up');
       await bridge.key(pid, 'enter');
     } else if (/Update available|New version available/i.test(text) && /(\d)\.\s*(?:Skip|Not now|Ignore|Dismiss|Later|Continue without)/i.test(text)) {
@@ -99,9 +142,10 @@ async function greet(bridge, pid, prompt, onUpdate = null, { waitMs = 150e3 } = 
       await sleep(180);
       await bridge.key(pid, 'enter');
     } else if (/enter confirm|Press enter to continue/i.test(text) && !/Update available|New version available/i.test(text)) {
-      return 'stopped';
+      return 'stopped:' + questionTitle(text);   // e.g. "Hooks need review": left for a person, and said
     } else if (/›\s+Ask Codex to do anything/.test(text)) {
       if (!prompt) return 'ready';
+      if (++readySeen < READY_POLLS) continue;
       await send(bridge, pid, prompt);
       return 'sent';
     }
@@ -131,4 +175,4 @@ function resume(id, cwd, text) {
   return p;
 }
 
-module.exports = { CODEX_EXE, findCodex, send, screenTail, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp };
+module.exports = { CODEX_EXE, findCodex, send, screenTail, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp, questionTitle, hooksReview, optionMoves };

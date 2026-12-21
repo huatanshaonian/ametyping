@@ -366,7 +366,13 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     toNode.lastMentionedAt = entry.ts;
 
     const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
-    return deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq, userAction: _origin === 'ui' });
+    const res = await deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq, userAction: _origin === 'ui' });
+    // an agent the server could not place: say so, so it passes its fromNodeId / sessionId next time
+    if (!fromNode && _origin !== 'ui' && res && typeof res === 'object') {
+      res.senderUnknown = true;
+      res.msg = `${res.msg || ''}（没认出发送方，这条记在「项目管理中心」名下；下次请带上 fromNodeId 或 sessionId）`;
+    }
+    return res;
   }
 
   async function reportResult({
