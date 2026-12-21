@@ -5,7 +5,10 @@
 // not within two minutes, the old version is put back -- the backed-up files (files mode) or git reset --keep to the old
 // commit (git mode) -- and the agent restarted again. The outcome is left in last.json; the agent reports it.
 // The headless service is restarted only when its code changed and only when its unit stops just its own process
-// (KillMode=process), as deploy.js does: never tmux and the Claude sessions in it.
+// (KillMode=process), as deploy.js does: never tmux and the Claude sessions in it. On Windows the headless service
+// (ame-headless-win.js, and its --desktop-helper in the signed-in desktop) and the pet (Electron) are matched by their
+// program path, stopped and started again through their scheduled tasks -- the windows they opened are programs of
+// their own (UseShellExecute) and stay; the pet only when it was running.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +31,39 @@ Start-Sleep -Seconds 1
 if ((Get-ScheduledTask -TaskName '${t}').State -ne 'Running') { Start-ScheduledTask -TaskName '${t}' }
 'ok'`;
     return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 60e3 });
+  };
+}
+const psq = (s) => String(s).replace(/'/g, "''");
+function restartHeadlessWinWith(root) {
+  return async () => {
+    const script = psq(path.join(root, 'headless', 'ame-headless-win.js'));
+    const ps = `$p = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ('*' + '${script}' + '*') })
+if (-not $p.Count -and -not (Get-ScheduledTask -TaskName 'AmeTyping Headless' -ErrorAction SilentlyContinue)) { 'none'; exit 0 }
+$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
+foreach ($t in 'AmeTyping Headless', 'AmeTyping Desktop Bridge') { if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue } }
+'ok ' + $p.Count`;
+    const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 60e3 });
+    if (r.ok && /^none/.test(r.out)) return '';
+    return r.ok ? '无头服务（启动 Worker 窗口的那个）已重启' : '无头服务重启失败：' + r.err.slice(-160);
+  };
+}
+// startedBefore (ms): restart only a pet started before then (deploy.js: before its newest code file was written)
+function restartPetWinWith(root, { startedBefore = 0 } = {}) {
+  return async () => {
+    const exe = psq(path.join(root, 'app', 'node_modules', 'electron', 'dist', 'electron.exe'));
+    const ps = `$p = @(Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object { $_.ExecutablePath -eq '${exe}' })
+if (-not $p.Count) { 'off'; exit 0 }
+if (${Number(startedBefore) || 0} -gt 0 -and -not ($p | Where-Object { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() -lt ${Number(startedBefore) || 0} })) { 'fresh'; exit 0 }
+if (-not (Get-ScheduledTask -TaskName 'AmeTyping Pet' -ErrorAction SilentlyContinue)) { 'notask'; exit 0 }
+$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 2
+Start-ScheduledTask -TaskName 'AmeTyping Pet'
+'ok'`;
+    const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 60e3 });
+    if (r.ok && /^(off|fresh)/.test(r.out)) return '';
+    if (r.ok && /^notask/.test(r.out)) return '桌宠的代码变了，但它不是由计划任务「AmeTyping Pet」启动的，请手动重启桌宠';
+    return r.ok ? '桌宠已重启（正在等确认的权限卡片会回到终端里问）' : '桌宠重启失败：' + r.err.slice(-160);
   };
 }
 async function restartHeadlessLinux() {
@@ -54,7 +90,9 @@ function restoreFiles(root, p) {
 
 // -> the last.json it wrote
 async function guard({ dir, root, task = 'AmeTyping Agent', unit = 'ame-agent', platform = process.platform, waitMs = 120e3, pollMs = 2000,
-  restart = restartAgentWith(platform, root, task, unit), headless = platform === 'linux' ? restartHeadlessLinux : async () => '',
+  restart = restartAgentWith(platform, root, task, unit),
+  headless = platform === 'linux' ? restartHeadlessLinux : platform === 'win32' ? restartHeadlessWinWith(root) : async () => '',
+  pet = platform === 'win32' ? restartPetWinWith(root) : async () => '',
   gitRun = (args) => run('git', ['-C', root, ...args]) } = {}) {
   const pendingFile = path.join(dir, 'pending.json'), lastFile = path.join(dir, 'last.json');
   const p = readJSON(pendingFile);
@@ -71,7 +109,8 @@ async function guard({ dir, root, task = 'AmeTyping Agent', unit = 'ame-agent', 
   }
   let last;
   if (healthy) {
-    if (p.headless) { const h = await headless(); if (h) notes.push(h); }
+    if (p.headless) { const h = await headless().catch((e) => '无头服务重启出错：' + e.message); if (h) notes.push(h); }
+    if (p.pet) { const h = await pet().catch((e) => '桌宠重启出错：' + e.message); if (h) notes.push(h); }
     last = { ok: true, commit: p.to, from: p.from, at: new Date().toISOString(), notes };
     fs.rmSync(pendingFile, { force: true });
     // the newest three backups are kept
@@ -106,4 +145,4 @@ if (require.main === module) {
     .catch((e) => { console.error(e); process.exit(1); }), 1500);       // (the agent first sends its answer to the server)
 }
 
-module.exports = { guard, restoreFiles };
+module.exports = { guard, restoreFiles, restartPetWinWith, restartHeadlessWinWith };

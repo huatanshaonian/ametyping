@@ -94,6 +94,25 @@ test('apply backs up, writes, stamps the version; the guard keeps it when the ne
   assert.equal((await f.version()).last.ok, true);
 });
 
+test('an update of app/remote-control.js restarts the headless service and the pet once the new agent is up', async () => {
+  const { launchersChanged } = require('../agent/fleet');
+  assert.deepEqual(launchersChanged(['app/remote-control.js']), { headless: true, pet: true });
+  assert.deepEqual(launchersChanged(['headless/launch.js']), { headless: true, pet: false });
+  assert.deepEqual(launchersChanged(['app/pet/x.css']), { headless: false, pet: true });
+  assert.deepEqual(launchersChanged(['remote/server/x.js', 'app/x.test.js']), { headless: false, pet: false });
+  const { home, f } = filesAgent();
+  f.stage('r5', [item('app/remote-control.js', 'new\n')]);
+  assert.equal((await f.apply({ rid: 'r5', mode: 'files', commit: C2, files: ['app/remote-control.js'] })).ok, true);
+  const dir = path.join(home, '.ametyping', 'fleet');
+  const pend = JSON.parse(fs.readFileSync(path.join(dir, 'pending.json')));
+  assert.equal(pend.headless, true); assert.equal(pend.pet, true);
+  const did = [];
+  const last = await guard({ dir, root: home, platform: 'win32', waitMs: 3000, pollMs: 50,
+    headless: async () => { did.push('headless'); return '无头服务已重启'; }, pet: async () => { did.push('pet'); return ''; },
+    restart: async () => { setTimeout(() => { const p = JSON.parse(fs.readFileSync(path.join(dir, 'pending.json'))); fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify({ ...p, healthy: Date.now(), healthyPid: -1 })); }, 50); return { ok: true }; } });
+  assert.equal(last.ok, true); assert.deepEqual(did, ['headless', 'pet']); assert.ok(last.notes.includes('无头服务已重启'));
+});
+
 test('the guard puts the old files back when the new agent does not come back', async () => {
   const { root, home, f } = filesAgent();
   f.stage('r4', [item('remote/agent/agent.js', 'broken agent\n'), item('remote/agent/new.js', 'added\n')]);
