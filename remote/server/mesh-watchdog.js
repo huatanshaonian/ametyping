@@ -548,9 +548,11 @@ function createWatchdog({
             // Already handled by the universal quota check above; do not nudge
           } else if (curTime - node.lastMentionedAt >= cfg.mentionTimeoutMin * 60e3) {
             if ((track.mentionNudgeCount || 0) < 2) {
+              // counted from when it stopped: an @ that reached a busy node waits in its inbox until then
+              const idleFrom = Math.max(node.lastMentionedAt, Number(track.stateSince) || 0);
               const refTime = track.mentionNudgeCount === 0
-                ? node.lastMentionedAt
-                : (track.lastMentionNudgedAt || node.lastMentionedAt);
+                ? idleFrom
+                : (track.lastMentionNudgedAt || idleFrom);
               if (curTime - refTime >= cfg.mentionTimeoutMin * 60e3) {
                 track.mentionNudgeCount = (track.mentionNudgeCount || 0) + 1;
                 track.lastMentionNudgedAt = curTime;
