@@ -193,7 +193,15 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     }
   }
 
-  return { noteCategory, postedThisRound, skipW1, resumeExited, checkResume, resumeWaiting, holdExit, flagNoSession, sweepSpawnTimeouts };
+  // W7 is for an @ nobody picked up (not delivered, stuck, never woke). It counts as handled once the node, after
+  // the @, posted or acted through mesh (send, review, task, decision, report) or simply went to work on it.
+  function mentionHandled(node, track) {
+    const at = Number(node.lastMentionedAt) || 0;
+    if (!at) return true;
+    return (Number(node.lastPostAt) || 0) >= at || (Number(node.lastActAt) || 0) >= at || (Number(track.lastWorkStart) || 0) > at;
+  }
+
+  return { noteCategory, postedThisRound, skipW1, mentionHandled, resumeExited, checkResume, resumeWaiting, holdExit, flagNoSession, sweepSpawnTimeouts };
 }
 
 module.exports = { newNodeTrack, nodeHasPendingWork, sessionToolMismatch, spawnTimeoutCandidates, createWatchdogGuards };

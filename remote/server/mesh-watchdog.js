@@ -531,7 +531,7 @@ function createWatchdog({
           track.quotaTriggeredAct = '';
         }
 
-        if (lastPostSeq >= lastMentionedSeq) {
+        if (lastPostSeq >= lastMentionedSeq || guards.mentionHandled(node, track)) { // replied, acted, or woke up on it
           track.mentionNudgeCount = 0;
           track.lastMentionNudgedAt = 0;
           track.quotaTriggeredSeq = 0;
@@ -563,7 +563,7 @@ function createWatchdog({
                 sendToAgent(node.machine, {
                   t: 'send',
                   id: node.sessionId,
-                  text: `[AmeMesh Watchdog 催醒 (${track.mentionNudgeCount}/2)] 你在黑板 #${lastMentionedSeq} 被 @ 提及但尚未回帖响应，请调用 mesh_board_read 查看并在黑板回复。`,
+                  text: `[AmeMesh Watchdog 催醒 (${track.mentionNudgeCount}/2)] 你在黑板 #${lastMentionedSeq} 被 @，看起来还没处理（之后没有醒来工作过，也没有任何回应）。请 mesh_board_read 看一下：需要回应或动手的就处理，不需要就忽略。`,
                 });
                 save();
               }

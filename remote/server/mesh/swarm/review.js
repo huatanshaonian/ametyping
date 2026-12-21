@@ -41,6 +41,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     const cleanNote = cleanStr(note, 2000);
     const act = String(action || 'approve').trim().toLowerCase();
     const callerNode = (resolved && resolved.node) || null;
+    if (callerNode) callerNode.lastActAt = Date.now();   // approving / rejecting a hand-in answers its @ (watchdog W7)
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== target.id) || null;
 
     if (act === 'approve') {
