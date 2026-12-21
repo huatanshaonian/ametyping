@@ -39,6 +39,7 @@ test('pools: a model gone for the grace period is replaced by its line, else tak
     'fast-coder': [{ harness: 'codex', model: 'gpt-6.2-luna' }, { harness: 'opencode', model: 'magpie/group/opus-main' }, { harness: 'claude', model: 'sonnet' }],
     flagship: [{ harness: 'codex', model: 'gpt-6.2-sol' }, { harness: 'opencode', model: 'magpie/group/gone' }],
     lonely: [{ harness: 'opencode', model: 'magpie/devin/swe-2' }],
+    'image-gen': [{ harness: 'codex', model: 'gpt-image' }, { harness: 'codex', model: 'gpt-6.2-sol' }],
   });
   const codex = ['gpt-6-luna', 'gpt-6.2-sol'];
   f.setMagpie(['group/opus-main', 'devin/claude-fable-5-2']);
@@ -54,6 +55,7 @@ test('pools: a model gone for the grace period is replaced by its line, else tak
   assert.deepEqual(p['fast-coder'].map((c) => c.model), ['gpt-6-luna', 'magpie/group/opus-main', 'sonnet']);   // claude untouched
   assert.deepEqual(p.flagship.map((c) => c.model), ['gpt-6.2-sol']);
   assert.deepEqual(p.lonely.map((c) => c.model), ['magpie/devin/swe-2']);           // the last one stays
+  assert.deepEqual(p['image-gen'].map((c) => c.model), ['gpt-image', 'gpt-6.2-sol']);  // image models are not in catalogs
   assert.equal(f.notes.length, 1); assert.match(f.notes[0].body, /lonely.*最后一个模型/);
   f.at(t0 + RETIRE_GRACE_MS + H); report();
   assert.equal(f.notes.length, 1);                                                // (told once)
@@ -98,6 +100,10 @@ test('client configuration: upgrades at once, gone models after the grace, refs 
   assert.equal(b.template.small_model, 'magpie/devin/gpt-6-3-astra');             // its line's newest
   assert.equal(b.models.haiku, undefined); assert.equal(b.models.sonnet, 'claude-sonnet-5-5');   // plain names left alone
   assert.deepEqual(missing, {});
+  // an older version kept beside the newer one stays (as in the pools)
+  const keep = { providers: { magpie: { models: { 'kiro/claude-opus-5.5': {}, 'kiro/claude-opus-4.8': {} } } } };
+  const k = planClientModels(keep, {}, ['kiro/claude-opus-5.5', 'kiro/claude-opus-4.8'], { missing: {}, now: t0 });
+  assert.equal(k.opencode, false);
   // nothing offered: nothing changes
   const c = planClientModels(b.template, b.models, [], { missing, now: t0 + 9 * RETIRE_GRACE_MS });
   assert.equal(c.opencode || c.claude, false);

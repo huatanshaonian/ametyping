@@ -21,6 +21,7 @@ const HARNESSES = ['codex', 'agy', 'opencode'];
 const MACHINE_TTL_MS = 14 * 86400e3;
 const HISTORY_MAX = 50;
 const RETIRE_GRACE_MS = 6 * 3600e3;
+const IMAGE = /(^|[-/])image([-/.]|$)/i;
 // Entries that hand the request to other models rather than being one: never classified into a pool.
 const NON_MODEL = /orchestrator|architect|planner|router|routing|(^|[-/\s])(agent|agents|auto|group)([-/\s]|$)/i;
 const CLASSIFY_MODEL = 'group/opus-main'; // Kiro Opus: plenty of quota for background chores
@@ -140,7 +141,8 @@ function planRetirements(pools, catalogs, missing, t, grace = RETIRE_GRACE_MS) {
   for (const [pool, list] of Object.entries(pools || {})) {
     (list || []).forEach((c, index) => {
       const h = String(c && c.harness || '').toLowerCase();
-      if (!HARNESSES.includes(h) || !(catalogs[h] || []).length || !c.model) return;
+      // (image models are not in the chat-model catalogs -- Codex's models_cache has no gpt-image: never judged)
+      if (!HARNESSES.includes(h) || !(catalogs[h] || []).length || !c.model || IMAGE.test(c.model)) return;
       const r = followLive(c.model, catalogs[h]);
       const key = `${h}|${c.model}`;
       const gone = r.status === 'replace' || r.status === 'gone';

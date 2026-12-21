@@ -19,17 +19,22 @@ function planClientModels(template, models, live, { labels = {}, missing = {}, n
   if (!ids.length || !mag || !mag.models || typeof mag.models !== 'object') return out;
   const touched = new Set();
   // id -> what it becomes: a new id, or null (taken out); ids not listed stay
+  let have = null;                                    // is an id already among the models being followed
   const follow = (key, id) => {
     const r = followLive(id, ids);
     const gone = r.status === 'replace' || r.status === 'gone';
     if (gone) touched.add(key);
-    if (r.status === 'upgrade') { missingLongEnough(missing, key, false, now, grace); return { to: r.to }; }
+    if (r.status === 'upgrade') {                     // (as in the pools: an older version kept beside the newer one stays)
+      missingLongEnough(missing, key, false, now, grace);
+      return have && have(r.to) ? null : { to: r.to };
+    }
     if (gone && missingLongEnough(missing, key, true, now, grace)) { delete missing[key]; touched.delete(key); return { to: r.to }; }
     if (!gone) missingLongEnough(missing, key, false, now, grace);
     return null;
   };
 
   const ren = {};
+  have = (to) => Object.keys(mag.models).some((x) => x.toLowerCase() === String(to).toLowerCase());
   for (const id of Object.keys(mag.models)) { const f = follow('opencode|' + id, id); if (f) ren[id] = f.to; }
   let tpl = template;
   if (Object.keys(ren).length) {
@@ -59,6 +64,7 @@ function planClientModels(template, models, live, { labels = {}, missing = {}, n
     } else out.changes.push('（Magpie 一个都不剩，OpenCode 模型列表先不动）');
   }
 
+  have = null;
   const m2 = { ...(models || {}) };
   for (const [k, v] of Object.entries(models || {})) {
     if (typeof v !== 'string' || !v.includes('/')) continue;
