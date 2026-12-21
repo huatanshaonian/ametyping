@@ -233,6 +233,7 @@ function onFleetMessage(d) {
     : d.t === 'fleet-sync-permissions' ? 'fleet-sync-permissions-result'
     : d.t === 'fleet-export-review-policy' ? 'fleet-export-review-policy-result'
     : d.t === 'fleet-inspect-permissions' ? 'fleet-inspect-permissions-result'
+    : d.t === 'fleet-import-template' ? 'fleet-import-template-result'
     : 'fleet-result';
   if (!CONTROL) return reply(failType, { ok: false, msg: '这台电脑没开远程控制（agent.json "control": true）' });
   if (d.t === 'fleet-sync-hooks') {
@@ -267,6 +268,13 @@ function onFleetMessage(d) {
     try { r = fleet.inspectPermissions(d.policy); }
     catch (e) { r = { ok: false, msg: '读取权限配置出错：' + e.message, items: [] }; }
     reply('fleet-inspect-permissions-result', r);
+    return;
+  }
+  if (d.t === 'fleet-import-template') {
+    let r;
+    try { r = fleet.importTemplate(); }
+    catch (e) { r = { ok: false, msg: '生成中心模板草稿出错：' + e.message }; }
+    reply('fleet-import-template-result', r);
     return;
   }
   if (d.t === 'harness-run') {
@@ -353,7 +361,7 @@ setInterval(() => { if (ws) modelCatalog.report().catch(() => {}); }, 10 * 60e3)
 const FLEET_MSG_TYPES = new Set([
   'fleet-check', 'fleet-files', 'fleet-apply', 'agent-config',
   'harness-run', 'harness-net-probe', 'fleet-sync-hooks', 'fleet-sync-skills',
-  'fleet-sync-permissions', 'fleet-export-review-policy', 'fleet-inspect-permissions',
+  'fleet-sync-permissions', 'fleet-export-review-policy', 'fleet-inspect-permissions', 'fleet-import-template',
 ]);
 const CONTROL_MSG_TYPES = new Set([
   'send', 'key', 'screen', 'decide', 'launch', 'resume', 'worktree-check', 'worktree-remove',
