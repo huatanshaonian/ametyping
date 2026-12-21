@@ -7,9 +7,13 @@ const path = require('path');
 const {
   DEFAULT_POLICY,
   normalizePolicy,
+  compileEffectivePolicy,
+  extractPortableCodexExtraPolicy,
+  readLocalCodexExtraPolicy,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,
+  mergeCodexTomlSections,
   mergeKiroYaml,
 } = require('../agent/permissions-sync');
 const { createFleet: createAgentFleet } = require('../agent/fleet');
@@ -44,9 +48,61 @@ describe('permissions-sync module', () => {
 
     const p2 = normalizePolicy({ ...p1, autoSync: true });
     assert.equal(policyHash(p1), policyHash(p2));
+
+    // Legacy policy without `unified` keeps per-harness mode instead of flipping unified on
+    const legacy = normalizePolicy({ codex: { approvalPolicy: 'never', approvalsReviewer: 'user' } });
+    assert.equal(legacy.unified.enabled, false);
+    assert.equal(compileEffectivePolicy(legacy).codex.approvalPolicy, 'never');
   });
 
-  it('merges Claude Code settings preserving env/hooks/local paths, supports dryRun and idempotency', () => {
+  it('compiles unified intent layer across all 5 harnesses consistently', () => {
+    const pAuto = normalizePolicy({
+      unified: {
+        enabled: true,
+        mode: 'auto',
+        allowReadOutsideWorkspace: true,
+        shellAllow: ['git status *', 'pytest *'],
+        webSearch: true,
+        syncOpenCode: true,
+        reviewGuidelines: ['$defaults', 'Shared guideline'],
+      },
+      codex: { sandboxWin: 'elevated', sandboxLinux: '', autoReviewExtraPolicy: '' },
+    });
+    const eff = compileEffectivePolicy(pAuto);
+    assert.equal(eff.claude.blockReadsOutsideWorkingDirectories, false);
+    assert.ok(eff.claude.allow.includes('Bash(pytest *)'));
+    assert.ok(eff.claude.allow.includes('WebSearch'));
+    assert.equal(eff.codex.approvalPolicy, 'on-request');
+    assert.equal(eff.codex.approvalsReviewer, 'auto_review');
+    assert.ok(eff.codex.autoReviewExtraPolicy.includes('Shared guideline'));
+    assert.equal(eff.agy.agentMode, 'accept-edits');
+    assert.equal(eff.agy.toolPermission, 'always-proceed');
+    assert.equal(eff.agy.allowNonWorkspaceAccess, true);
+    assert.equal(eff.agy.allow.length, 0); // not duplicated under always-proceed
+    assert.ok(eff.kiro.shellAllow.includes('pytest *'));
+    assert.equal(eff.opencode.permission.edit, 'allow');
+    assert.equal(eff.opencode.permission.external_directory, 'allow');
+    assert.equal(eff.opencode.permission.bash['pytest *'], 'allow');
+
+    // Removing a command from unified.shellAllow removes it from compiled Claude and Kiro rules (no stale default copies)
+    const effPruned = compileEffectivePolicy({
+      ...DEFAULT_POLICY,
+      unified: { ...DEFAULT_POLICY.unified, shellAllow: ['git status *'] },
+    });
+    assert.equal(effPruned.claude.allow.includes('Bash(pdftotext *)'), false);
+    assert.equal(effPruned.kiro.shellAllow.includes('pdftotext *'), false);
+
+    // accept-edits mode turns reviewer to user / review-driven and adds agy command rules
+    const effEdit = compileEffectivePolicy({ unified: { enabled: true, mode: 'accept-edits', allowReadOutsideWorkspace: false, shellAllow: ['git diff *'], webSearch: false, syncOpenCode: false } });
+    assert.equal(effEdit.claude.blockReadsOutsideWorkingDirectories, true);
+    assert.equal(effEdit.codex.approvalsReviewer, 'user');
+    assert.equal(effEdit.agy.toolPermission, 'review-driven');
+    assert.equal(effEdit.agy.allowNonWorkspaceAccess, false);
+    assert.deepEqual(effEdit.agy.allow, ['command(git diff *)']);
+    assert.deepEqual(effEdit.opencode.permission, {});
+  });
+
+  it('merges Claude Code settings respecting autoModeEnvMode fill-if-empty vs merge', () => {
     const claudeFile = path.join(home, '.claude', 'settings.json');
     write(claudeFile, JSON.stringify({
       env: { ANTHROPIC_AUTH_TOKEN: 'keep-me' },
@@ -57,7 +113,7 @@ describe('permissions-sync module', () => {
         additionalDirectories: ['D:/local'],
       },
       autoMode: {
-        environment: ['Local toolchain note'],
+        environment: ['$defaults', 'Local custom workstation note'],
       },
     }, null, 2));
 
@@ -69,6 +125,7 @@ describe('permissions-sync module', () => {
     assert.equal(fs.readFileSync(claudeFile, 'utf8'), prevRaw);
     assert.equal(fs.existsSync(path.join(home, '.ametyping', 'config-backups', 'permissions')), false);
 
+    // Default fill-if-empty keeps existing custom autoMode.environment untouched
     const run1 = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'win32' });
     assert.equal(run1.ok, true);
     const clRes = run1.results.find((r) => r.id === 'claude');
@@ -82,14 +139,23 @@ describe('permissions-sync module', () => {
     assert.deepEqual(after.permissions.additionalDirectories, ['D:/local']);
     assert.ok(after.permissions.allow.includes('Read(//d/local/**)'));
     assert.ok(after.permissions.allow.includes('Bash(git diff *)'));
+    assert.ok(after.permissions.allow.includes('WebSearch'));
     assert.equal(after.permissions.allow.filter((x) => x === 'Bash(git status *)').length, 1);
     assert.equal(after.permissions.blockReadsOutsideWorkingDirectories, false);
-    assert.equal(after.autoMode.environment[0], '$defaults');
-    assert.ok(after.autoMode.environment.includes('Local toolchain note'));
+    assert.deepEqual(after.autoMode.environment, ['$defaults', 'Local custom workstation note']);
 
     // Second run is strictly idempotent
     const run2 = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'win32' });
     assert.equal(run2.results.find((r) => r.id === 'claude').status, 'unchanged');
+
+    // merge mode appends shared guidelines while keeping $defaults first
+    const mergePol = normalizePolicy({ ...DEFAULT_POLICY, claude: { ...DEFAULT_POLICY.claude, autoModeEnvMode: 'merge' } });
+    const runMerge = applyPermissionsPolicy({ policy: mergePol, home, env: {}, platform: 'win32' });
+    assert.equal(runMerge.results.find((r) => r.id === 'claude').status, 'updated');
+    const afterMerge = JSON.parse(fs.readFileSync(claudeFile, 'utf8'));
+    assert.equal(afterMerge.autoMode.environment[0], '$defaults');
+    assert.ok(afterMerge.autoMode.environment.includes('Local custom workstation note'));
+    assert.ok(afterMerge.autoMode.environment.some((x) => x.includes('Single-user personal workstation')));
 
     // Invalid JSON is refused without clobbering
     write(claudeFile, '{ broken json');
@@ -99,11 +165,14 @@ describe('permissions-sync module', () => {
     assert.equal(fs.readFileSync(claudeFile, 'utf8'), '{ broken json');
   });
 
-  it('merges Codex top-level keys without touching table sections, per OS sandbox, preserves CRLF', () => {
+  it('merges Codex [windows].sandbox and [auto_review].extra_policy properly without touching unrelated tables', () => {
     const initial = [
       '# top comment',
       'model = "gpt-5"',
       'approval_policy = "untrusted" # keep comment',
+      '',
+      '[windows]',
+      'sandbox = "elevated"',
       '',
       '[projects."D:/repo"]',
       'trust_level = "trusted"',
@@ -114,27 +183,95 @@ describe('permissions-sync module', () => {
       '',
     ].join('\r\n');
 
-    const mWin = mergeCodexToml(initial, [['approval_policy', 'on-request'], ['approvals_reviewer', 'auto_review'], ['sandbox', 'elevated']]);
-    assert.ok(mWin.content.includes('\r\n'));
-    assert.ok(mWin.content.includes('approval_policy = "on-request" # keep comment'));
-    assert.ok(mWin.content.includes('approvals_reviewer = "auto_review"'));
-    assert.ok(mWin.content.includes('sandbox = "elevated"'));
-    // Table section key must remain untouched
-    assert.ok(mWin.content.includes('[projects."D:/repo"]\r\ntrust_level = "trusted"\r\napproval_policy = "never"'));
-    assert.ok(mWin.content.includes('default_tools_approval_mode = "approve"'));
+    const mTop = mergeCodexToml(initial, [['approval_policy', 'on-request'], ['approvals_reviewer', 'auto_review']]);
+    assert.ok(mTop.content.includes('\r\n'));
+    assert.ok(mTop.content.includes('approval_policy = "on-request" # keep comment'));
+    assert.ok(mTop.content.includes('approvals_reviewer = "auto_review"'));
+    assert.ok(mTop.content.includes('[projects."D:/repo"]\r\ntrust_level = "trusted"\r\napproval_policy = "never"'));
 
+    // Section-aware update places sandbox inside [windows] and extra_policy inside [auto_review]
+    const mSec = mergeCodexTomlSections(initial, {
+      top: [['approval_policy', 'on-request'], ['approvals_reviewer', 'auto_review']],
+      sections: {
+        windows: { entries: [['sandbox', 'elevated']] },
+        auto_review: { entries: [['extra_policy', 'line1\n"line2"']], onlyIfMissing: ['extra_policy'] },
+      },
+    });
+    assert.equal(/^sandbox\s*=/m.test(mSec.content.split('[windows]')[0]), false);
+    assert.ok(mSec.content.includes('[windows]\r\nsandbox = "elevated"'));
+    assert.ok(mSec.content.includes('[auto_review]\r\nextra_policy = "line1\\n\\"line2\\""'));
+
+    // On a Windows config already having [windows].sandbox="elevated" and [auto_review].extra_policy, fill-if-empty is unchanged
     const codexFile = path.join(home, '.codex', 'config.toml');
-    write(codexFile, initial);
+    write(codexFile, [
+      'approval_policy = "on-request"',
+      'approvals_reviewer = "auto_review"',
+      '',
+      '[windows]',
+      'sandbox = "elevated"',
+      '',
+      '[auto_review]',
+      'extra_policy = "local full policy"',
+      '',
+    ].join('\n'));
+    const rWinSame = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'win32' });
+    assert.equal(rWinSame.results.find((r) => r.id === 'codex').status, 'unchanged');
+
+    // replace mode explicitly overwrites extra_policy
+    const polReplace = normalizePolicy({
+      ...DEFAULT_POLICY,
+      codex: { ...DEFAULT_POLICY.codex, autoReviewMode: 'replace', autoReviewExtraPolicy: 'shared replacement' },
+    });
+    const rReplace = applyPermissionsPolicy({ policy: polReplace, home, env: {}, platform: 'win32' });
+    assert.equal(rReplace.results.find((r) => r.id === 'codex').status, 'updated');
+    assert.ok(fs.readFileSync(codexFile, 'utf8').includes('extra_policy = "shared replacement"'));
+
+    // Linux writes neither [windows] nor sandbox_mode when sandboxLinux is empty
+    const linuxFile = path.join(home, '.codex', 'config.toml');
+    write(linuxFile, 'model = "gpt-5"\n');
     const rLinux = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'linux' });
     assert.equal(rLinux.results.find((r) => r.id === 'codex').status, 'updated');
-    const linuxText = fs.readFileSync(codexFile, 'utf8');
-    assert.ok(linuxText.includes('approval_policy = "on-request"'));
-    assert.ok(linuxText.includes('approvals_reviewer = "auto_review"'));
-    assert.equal(linuxText.includes('sandbox = "elevated"'), false);
+    const linuxText = fs.readFileSync(linuxFile, 'utf8');
+    assert.equal(linuxText.includes('[windows]'), false);
+    assert.equal(linuxText.includes('sandbox_mode'), false);
+    assert.ok(linuxText.includes('[auto_review]'));
+    assert.equal(applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'linux' }).results.find((r) => r.id === 'codex').status, 'unchanged');
+  });
 
-    // Idempotent on second run
-    const rLinux2 = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'linux' });
-    assert.equal(rLinux2.results.find((r) => r.id === 'codex').status, 'unchanged');
+  it('extracts portable Codex extra_policy stripping local environment sections', () => {
+    const sample = [
+      '# Exported rules',
+      '',
+      '## Codex integration and precedence',
+      'General precedence rule.',
+      '',
+      '## Environment and task scope',
+      'Trusted: D:/secret-local and C:/Users/Alice/Desktop.',
+      '',
+      '## Network and credential handling',
+      'Proxy at 127.0.0.1:10808.',
+      '',
+      '## Custom environment entries from effective Claude configuration',
+      'Local paths: G:/anaconda/python.exe',
+      '',
+      '## Source allow exceptions',
+      'Routine git diff allowed.',
+    ].join('\n');
+
+    const cleaned = extractPortableCodexExtraPolicy(sample);
+    assert.equal(cleaned.removedSections.length, 3);
+    assert.equal(cleaned.remainingLocalHints, 0);
+    assert.ok(cleaned.text.includes('## Codex integration and precedence'));
+    assert.ok(cleaned.text.includes('## Source allow exceptions'));
+    assert.equal(cleaned.text.includes('D:/secret-local'), false);
+    assert.equal(cleaned.text.includes('127.0.0.1:10808'), false);
+
+    write(path.join(home, '.codex', 'config.toml'), `[auto_review]\nextra_policy = ${JSON.stringify(sample)}\n`);
+    const exp = readLocalCodexExtraPolicy({ home, env: {} });
+    assert.equal(exp.ok, true);
+    assert.equal(exp.removedSections.length, 3);
+    assert.equal(exp.remainingLocalHints, 0);
+    assert.ok(exp.text.includes('Routine git diff allowed.'));
   });
 
   it('merges Antigravity settings preserving model and trustedWorkspaces', () => {
@@ -147,6 +284,7 @@ describe('permissions-sync module', () => {
     }, null, 2));
 
     const policy = normalizePolicy({
+      unified: { enabled: false },
       agy: { agentMode: 'accept-edits', toolPermission: 'always-proceed', allowNonWorkspaceAccess: true, allow: ['command(git status)', 'command(agy --help)'] },
     });
     const r = applyPermissionsPolicy({ policy, home, env: {}, platform: 'win32' });
@@ -184,14 +322,12 @@ describe('permissions-sync module', () => {
     assert.ok(m.content.includes('- "*.pdf"'));
     assert.ok(m.content.includes('- "git diff *"'));
     assert.equal(m.content.match(/"git status \*"/g).length, 1);
-    // Denied command must NOT be added to allow block
     assert.equal(m.content.match(/"pdftotext \*"/g).length, 1);
 
     const flow = 'rules:\n  - capability: shell\n    match: ["git status *"]\n    effect: allow\n';
     const mf = mergeKiroYaml(flow, ['git diff *']);
     assert.equal(mf.ok, false);
 
-    // Creates file when .kiro exists without permissions.yaml
     fs.mkdirSync(path.join(home, '.kiro'), { recursive: true });
     const r = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'win32' });
     assert.equal(r.results.find((x) => x.id === 'kiro').status, 'updated');
@@ -205,11 +341,11 @@ describe('permissions-sync module', () => {
     const ocFile = path.join(ocDir, 'opencode.json');
     write(ocFile, JSON.stringify({ model: 'magpie/opus', providers: { magpie: { settings: {} } }, permission: { bash: { 'ls *': 'allow' } } }, null, 2));
 
-    // Empty default policy leaves file untouched
+    // Default syncOpenCode=false leaves file untouched
     const rEmpty = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'linux' });
     assert.equal(rEmpty.results.find((x) => x.id === 'opencode').status, 'unchanged');
 
-    const policy = normalizePolicy({ opencode: { permission: { read: 'allow', bash: { 'git status *': 'allow' } } } });
+    const policy = normalizePolicy({ unified: { enabled: false }, opencode: { permission: { read: 'allow', bash: { 'git status *': 'allow' } } } });
     const r = applyPermissionsPolicy({ policy, home, env: {}, platform: 'linux' });
     assert.equal(r.results.find((x) => x.id === 'opencode').status, 'updated');
     const after = JSON.parse(fs.readFileSync(ocFile, 'utf8'));
@@ -217,7 +353,6 @@ describe('permissions-sync module', () => {
     assert.equal(after.permission.read, 'allow');
     assert.deepEqual(after.permission.bash, { 'ls *': 'allow', 'git status *': 'allow' });
 
-    // jsonc-only computer is skipped without error
     const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-perm-oc-'));
     try {
       write(path.join(home2, '.config', 'opencode', 'opencode.jsonc'), '// comment\n{}\n');
@@ -236,7 +371,12 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
     srvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-fleet-perm-srv-'));
     agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-fleet-perm-ag-'));
     write(path.join(agentHome, '.claude', 'settings.json'), JSON.stringify({ env: { K: 'v' } }, null, 2));
-    write(path.join(agentHome, '.codex', 'config.toml'), 'model = "gpt-5"\n');
+    write(path.join(agentHome, '.codex', 'config.toml'), [
+      'model = "gpt-5"',
+      '[auto_review]',
+      `extra_policy = ${JSON.stringify('## Codex integration and precedence\nRule A\n\n## Environment and task scope\nD:/private\n\n## Source allow exceptions\nAllow X')}`,
+      '',
+    ].join('\n'));
   });
 
   afterEach(() => {
@@ -254,6 +394,11 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
           const r = agentFleet.syncPermissions(msg.policy, { dryRun: msg.dryRun === true, targets: msg.targets });
           serverFleet.fromAgent(machine, { t: 'fleet-sync-permissions-result', rid: msg.rid, ...r }, ws);
         });
+      } else if (msg.t === 'fleet-export-review-policy') {
+        setImmediate(() => {
+          const r = agentFleet.exportReviewPolicy();
+          serverFleet.fromAgent(machine, { t: 'fleet-export-review-policy-result', rid: msg.rid, ...r }, ws);
+        });
       } else if (msg.t === 'fleet-sync-hooks') {
         setImmediate(() => serverFleet.fromAgent(machine, { t: 'fleet-sync-hooks-result', rid: msg.rid, ok: true, hooks: [] }, ws));
       }
@@ -261,7 +406,7 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
     return sent;
   }
 
-  it('keeps autoSync off by default, supports dryRun/custom policy without polluting baseline, and auto-syncs when opted in', async () => {
+  it('keeps autoSync off by default, exports portable extra_policy, supports dryRun/custom policy, and auto-syncs when opted in', async () => {
     const ws = { readyState: 1, send: () => {} };
     const machine = { name: 'pc-lab', online: true, sockets: new Set([ws]) };
     const machines = new Map([['pc-lab', machine]]);
@@ -273,6 +418,26 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       srv.fromAgent(machine, {
         t: 'fleet-version', mode: 'files', commit: 'b'.repeat(40), auto: true, control: true, hooks: [],
       }, ws);
+
+      const handlePost = async (urlPath, body, { controlFresh = true } = {}) => {
+        let resBody = null;
+        await srv.handle(
+          { method: 'POST' },
+          { end() {} },
+          new URL('http://127.0.0.1' + urlPath),
+          '127.0.0.1',
+          (_res, _st, payload) => { resBody = payload; },
+          async () => JSON.stringify(body),
+          () => controlFresh
+        );
+        return resBody;
+      };
+
+      // Export portable extra_policy (read-only, strips local path section)
+      const exp = await handlePost('/api/fleet/export-review-policy', { machine: 'pc-lab' });
+      assert.equal(exp.ok, true);
+      assert.ok(exp.text.includes('Allow X'));
+      assert.equal(exp.text.includes('D:/private'), false);
 
       // Default autoSync is false -> autoSyncMachine must NOT push permissions
       const a0 = await srv.autoSyncMachine('pc-lab', { by: 'pull' });
@@ -287,26 +452,11 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
       assert.equal(srv.view().machines.find((m) => m.name === 'pc-lab').permissions, null);
       assert.equal(JSON.parse(fs.readFileSync(path.join(agentHome, '.claude', 'settings.json'), 'utf8')).permissions, undefined);
 
-      // Temporary custom policy sync does not overwrite permissionsHash baseline
-      const custom = normalizePolicy({ codex: { approvalPolicy: 'never', approvalsReviewer: 'auto_review', sandboxWin: 'elevated' } });
+      // Temporary custom policy (unified disabled) sync does not overwrite permissionsHash baseline
+      const custom = normalizePolicy({ unified: { enabled: false }, codex: { approvalPolicy: 'never', approvalsReviewer: 'auto_review', sandboxWin: 'elevated' } });
       const rc = await srv.syncPermissions('pc-lab', { policy: custom });
       assert.equal(rc.ok, true);
       assert.ok(fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8').includes('approval_policy = "never"'));
-
-      // Enable autoSync via HTTP settings route (with settings.auto = false to verify independence)
-      const handlePost = async (urlPath, body, { controlFresh = true } = {}) => {
-        let resBody = null;
-        await srv.handle(
-          { method: 'POST' },
-          { end() {} },
-          new URL('http://127.0.0.1' + urlPath),
-          '127.0.0.1',
-          (_res, _st, payload) => { resBody = payload; },
-          async () => JSON.stringify(body),
-          () => controlFresh
-        );
-        return resBody;
-      };
 
       const denied = await handlePost('/api/fleet/sync-permissions', { machine: '*' }, { controlFresh: false });
       assert.equal(denied.ok, false);
@@ -325,10 +475,12 @@ describe('fleet permissions sync end-to-end (server + agent)', () => {
         if (codexText.includes('approval_policy = "on-request"') && srv.view().machines.find((m) => m.name === 'pc-lab').permissions?.ok) break;
         await new Promise((r) => setTimeout(r, 25));
       }
-      assert.ok(fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8').includes('approval_policy = "on-request"'));
+      const codexFinal = fs.readFileSync(path.join(agentHome, '.codex', 'config.toml'), 'utf8');
+      assert.ok(codexFinal.includes('approval_policy = "on-request"'));
+      assert.ok(codexFinal.includes('[windows]\nsandbox = "elevated"'));
+      assert.ok(codexFinal.includes('D:/private')); // fill-if-empty preserved existing extra_policy
       assert.ok(srv.view().machines.find((m) => m.name === 'pc-lab').permissions.ok);
 
-      // Wait briefly for in-flight syncing lock to release, then verify idempotency
       let a2;
       for (let i = 0; i < 20; i++) {
         a2 = await srv.autoSyncMachine('pc-lab', { by: 'pull' });

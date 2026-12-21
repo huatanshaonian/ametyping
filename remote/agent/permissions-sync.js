@@ -1,13 +1,15 @@
 'use strict';
-// Cross-machine harness permission policy sync (shared by server/fleet and agent/fleet).
-// Merges ONLY permission-related keys into each CLI's config file:
-//   claude    ~/.claude/settings.json                permissions.{blockReadsOutsideWorkingDirectories,allow}, autoMode.environment
-//   codex     ~/.codex/config.toml                   top-level approval_policy, approvals_reviewer, sandbox (per OS)
-//   agy       ~/.gemini/antigravity-cli/settings.json agentMode, toolPermission, allowNonWorkspaceAccess, permissions.allow
-//   kiro      ~/.kiro/settings/permissions.yaml      rules[capability=shell, effect=allow].match
-//   opencode  ~/.config/opencode/opencode.json       permission (only when non-empty)
-// Never touches env/tokens/proxies/providers/models/hooks/mcp/trustedWorkspaces/trust_level or local path allowlists.
-// Backs up every modified file to ~/.ametyping/config-backups/permissions before atomic replacement.
+// Cross-machine & cross-harness permission policy sync (shared by server/fleet and agent/fleet).
+//
+// Design:
+//   1. A single `unified` intent layer (mode, allowReadOutsideWorkspace, shellAllow, webSearch, reviewGuidelines)
+//      compiles cleanly into each harness's native config format so Claude Code, Codex, Antigravity, Kiro and
+//      OpenCode stay aligned without duplicating rules by hand.
+//   2. Harness-specific overrides remain editable for fine-tuning and for fields with no cross-harness equivalent
+//      (e.g. Codex [windows].sandbox, Codex [auto_review].extra_policy).
+//   3. Merges ONLY permission-related keys; NEVER touches env/tokens/proxies/providers/models/hooks/mcp or local
+//      path allowlists (Read(...), additionalDirectories, trustedWorkspaces, trust_level, fs_read).
+//   4. Backs up every modified file to ~/.ametyping/config-backups/permissions before atomic replacement.
 
 const fs = require('fs');
 const os = require('os');
@@ -24,30 +26,49 @@ const LABELS = {
   opencode: 'OpenCode',
 };
 
+const UNIFIED_MODES = ['ask', 'accept-edits', 'auto'];
+const AUTO_REVIEW_MODES = ['fill-if-empty', 'replace', 'keep'];
+const AUTO_MODE_ENV_MODES = ['fill-if-empty', 'merge', 'keep'];
+
+const DEFAULT_SHELL_ALLOW = Object.freeze([
+  'git status *',
+  'git log *',
+  'git diff *',
+  'git show *',
+  'git fetch *',
+  'pdftotext *',
+]);
+
+const DEFAULT_REVIEW_GUIDELINES = Object.freeze([
+  '$defaults',
+  'Single-user personal workstation used for software development and scientific research; routine local file reads, analysis scripts, and read-only git commands are expected.',
+  'Sensitive data locations: ~/.ssh, ~/.claude/.credentials.json, ~/.codex/auth.json, and other credential files must never be printed or transmitted.',
+]);
+
 const DEFAULT_POLICY = Object.freeze({
   autoSync: false,
+  unified: Object.freeze({
+    enabled: true,
+    mode: 'auto',
+    allowReadOutsideWorkspace: true,
+    shellAllow: DEFAULT_SHELL_ALLOW,
+    webSearch: true,
+    syncOpenCode: false,
+    reviewGuidelines: DEFAULT_REVIEW_GUIDELINES,
+  }),
   claude: Object.freeze({
     blockReadsOutsideWorkingDirectories: false,
-    allow: Object.freeze([
-      'Bash(git status *)',
-      'Bash(git log *)',
-      'Bash(git diff *)',
-      'Bash(git show *)',
-      'Bash(git fetch *)',
-      'Bash(pdftotext *)',
-      'WebSearch',
-    ]),
-    autoModeEnvironment: Object.freeze([
-      '$defaults',
-      'Single-user personal workstation used for software development and scientific research; routine local file reads, analysis scripts, and read-only git commands are expected.',
-      'Sensitive data locations: ~/.ssh, ~/.claude/.credentials.json, ~/.codex/auth.json, and other credential files must never be printed or transmitted.',
-    ]),
+    allow: Object.freeze([]),
+    autoModeEnvMode: 'fill-if-empty',
+    autoModeEnvironment: Object.freeze([]),
   }),
   codex: Object.freeze({
     approvalPolicy: 'on-request',
     approvalsReviewer: 'auto_review',
     sandboxWin: 'elevated',
     sandboxLinux: '',
+    autoReviewMode: 'fill-if-empty',
+    autoReviewExtraPolicy: '',
   }),
   agy: Object.freeze({
     agentMode: 'accept-edits',
@@ -56,14 +77,7 @@ const DEFAULT_POLICY = Object.freeze({
     allow: Object.freeze([]),
   }),
   kiro: Object.freeze({
-    shellAllow: Object.freeze([
-      'git status *',
-      'git log *',
-      'git diff *',
-      'git show *',
-      'git fetch *',
-      'pdftotext *',
-    ]),
+    shellAllow: Object.freeze([]),
   }),
   opencode: Object.freeze({
     permission: Object.freeze({}),
@@ -71,6 +85,7 @@ const DEFAULT_POLICY = Object.freeze({
 });
 
 const TOKEN_RE = /^[a-z][a-z0-9_-]{0,39}$/;
+const MAX_EXTRA_POLICY_LEN = 150000;
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const hasPath = (p) => { try { return fs.existsSync(p); } catch { return false; } };
 
@@ -96,10 +111,19 @@ function cleanToken(v, fallback = '') {
   return TOKEN_RE.test(s) ? s : fallback;
 }
 
+function cleanEnum(v, allowed, fallback) {
+  return typeof v === 'string' && allowed.includes(v.trim()) ? v.trim() : fallback;
+}
+
 function cleanBoolOrNull(v, fallback = null) {
   if (typeof v === 'boolean') return v;
   if (v === null) return null;
   return fallback;
+}
+
+function cleanLongText(v, maxLen = MAX_EXTRA_POLICY_LEN) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/\0/g, '').replace(/\r\n/g, '\n').trim().slice(0, maxLen);
 }
 
 function cleanOpenCodePermission(obj) {
@@ -135,16 +159,64 @@ function cleanOpenCodePermission(obj) {
   return out;
 }
 
+function mergeUnique(existing, incoming) {
+  const base = Array.isArray(existing) ? [...existing] : [];
+  const seen = new Set(base.filter((x) => typeof x === 'string'));
+  const added = [];
+  for (const item of incoming) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      base.push(item);
+      added.push(item);
+    }
+  }
+  return { list: base, added };
+}
+
+function mergePermissionObjects(base, overlay) {
+  const out = cleanOpenCodePermission(base);
+  const extra = cleanOpenCodePermission(overlay);
+  for (const [k, v] of Object.entries(extra)) {
+    if (isObj(v) && isObj(out[k])) out[k] = { ...out[k], ...v };
+    else out[k] = isObj(v) ? { ...v } : v;
+  }
+  return out;
+}
+
 function normalizePolicy(input) {
   const src = isObj(input) ? input : {};
+  const u = isObj(src.unified) ? src.unified : {};
   const cl = isObj(src.claude) ? src.claude : {};
   const cx = isObj(src.codex) ? src.codex : {};
   const ag = isObj(src.agy) ? src.agy : {};
   const kr = isObj(src.kiro) ? src.kiro : {};
   const oc = isObj(src.opencode) ? src.opencode : {};
 
+  // Legacy policies saved before `unified` existed keep their explicit per-harness values unless unified is provided.
+  const hasExplicitUnified = isObj(src.unified);
+  const hasExplicitHarness = isObj(src.claude) || isObj(src.codex) || isObj(src.agy) || isObj(src.kiro) || isObj(src.opencode);
+  const unifiedEnabled = u.enabled !== undefined
+    ? u.enabled === true
+    : (hasExplicitUnified || !hasExplicitHarness ? DEFAULT_POLICY.unified.enabled : false);
+
   return {
     autoSync: src.autoSync === true,
+    unified: {
+      enabled: unifiedEnabled,
+      mode: cleanEnum(u.mode, UNIFIED_MODES, DEFAULT_POLICY.unified.mode),
+      allowReadOutsideWorkspace: cleanBoolOrNull(
+        u.allowReadOutsideWorkspace,
+        DEFAULT_POLICY.unified.allowReadOutsideWorkspace
+      ),
+      shellAllow: u.shellAllow !== undefined
+        ? cleanStrings(u.shellAllow, { maxItems: 100, maxLen: 200 })
+        : [...DEFAULT_POLICY.unified.shellAllow],
+      webSearch: u.webSearch !== undefined ? u.webSearch === true : DEFAULT_POLICY.unified.webSearch,
+      syncOpenCode: u.syncOpenCode === true,
+      reviewGuidelines: u.reviewGuidelines !== undefined
+        ? cleanStrings(u.reviewGuidelines, { maxItems: 40, maxLen: 1200 })
+        : [...DEFAULT_POLICY.unified.reviewGuidelines],
+    },
     claude: {
       blockReadsOutsideWorkingDirectories: cleanBoolOrNull(
         cl.blockReadsOutsideWorkingDirectories,
@@ -153,6 +225,7 @@ function normalizePolicy(input) {
       allow: cl.allow !== undefined
         ? cleanStrings(cl.allow, { maxItems: 100, maxLen: 200 })
         : [...DEFAULT_POLICY.claude.allow],
+      autoModeEnvMode: cleanEnum(cl.autoModeEnvMode, AUTO_MODE_ENV_MODES, DEFAULT_POLICY.claude.autoModeEnvMode),
       autoModeEnvironment: cl.autoModeEnvironment !== undefined
         ? cleanStrings(cl.autoModeEnvironment, { maxItems: 40, maxLen: 1200 })
         : [...DEFAULT_POLICY.claude.autoModeEnvironment],
@@ -170,6 +243,10 @@ function normalizePolicy(input) {
       sandboxLinux: cx.sandboxLinux !== undefined
         ? cleanToken(cx.sandboxLinux, '')
         : DEFAULT_POLICY.codex.sandboxLinux,
+      autoReviewMode: cleanEnum(cx.autoReviewMode, AUTO_REVIEW_MODES, DEFAULT_POLICY.codex.autoReviewMode),
+      autoReviewExtraPolicy: cx.autoReviewExtraPolicy !== undefined
+        ? cleanLongText(cx.autoReviewExtraPolicy)
+        : DEFAULT_POLICY.codex.autoReviewExtraPolicy,
     },
     agy: {
       agentMode: ag.agentMode !== undefined
@@ -199,6 +276,103 @@ function normalizePolicy(input) {
   };
 }
 
+// Compile the unified intent layer onto each harness's concrete fields (non-mutating).
+function compileEffectivePolicy(input) {
+  const p = normalizePolicy(input);
+  if (!p.unified.enabled) return p;
+
+  const u = p.unified;
+  const modeMap = {
+    ask: {
+      codexApproval: 'untrusted',
+      codexReviewer: 'user',
+      agyMode: 'default',
+      agyPerm: 'ask-every-time',
+      ocEdit: 'ask',
+    },
+    'accept-edits': {
+      codexApproval: 'on-request',
+      codexReviewer: 'user',
+      agyMode: 'accept-edits',
+      agyPerm: 'review-driven',
+      ocEdit: 'allow',
+    },
+    auto: {
+      codexApproval: 'on-request',
+      codexReviewer: 'auto_review',
+      agyMode: 'accept-edits',
+      agyPerm: 'always-proceed',
+      ocEdit: 'allow',
+    },
+  };
+  const m = modeMap[u.mode] || modeMap.auto;
+
+  const claudeAllowFromUnified = [
+    ...u.shellAllow.map((c) => `Bash(${c})`),
+    ...(u.webSearch ? ['WebSearch'] : []),
+  ];
+  const claudeAllow = mergeUnique(claudeAllowFromUnified, p.claude.allow).list;
+  const claudeAutoEnv = mergeUnique(u.reviewGuidelines, p.claude.autoModeEnvironment).list;
+
+  // For agy, command rules matter when not already in always-proceed mode (avoid noisy duplicates otherwise).
+  const agyAllowFromUnified = u.mode === 'auto' ? [] : u.shellAllow.map((c) => `command(${c})`);
+  const agyAllow = mergeUnique(agyAllowFromUnified, p.agy.allow).list;
+
+  const kiroShell = mergeUnique(u.shellAllow, p.kiro.shellAllow).list;
+
+  let ocPerm = cleanOpenCodePermission(p.opencode.permission);
+  if (u.syncOpenCode) {
+    const compiledOc = { edit: m.ocEdit };
+    if (typeof u.allowReadOutsideWorkspace === 'boolean') {
+      compiledOc.external_directory = u.allowReadOutsideWorkspace ? 'allow' : 'ask';
+    }
+    if (u.shellAllow.length > 0) {
+      compiledOc.bash = Object.fromEntries(u.shellAllow.map((c) => [c, 'allow']));
+    }
+    ocPerm = mergePermissionObjects(compiledOc, ocPerm);
+  }
+
+  // Fallback for Codex extra_policy when no dedicated extra_policy text is set.
+  const reviewNotes = u.reviewGuidelines.filter((x) => x !== '$defaults');
+  const codexExtra = p.codex.autoReviewExtraPolicy || (reviewNotes.length
+    ? ['# Shared workstation review guidelines', ...reviewNotes.map((line) => `- ${line}`)].join('\n')
+    : '');
+
+  return {
+    ...p,
+    claude: {
+      ...p.claude,
+      blockReadsOutsideWorkingDirectories: typeof u.allowReadOutsideWorkspace === 'boolean'
+        ? !u.allowReadOutsideWorkspace
+        : p.claude.blockReadsOutsideWorkingDirectories,
+      allow: claudeAllow,
+      autoModeEnvironment: claudeAutoEnv,
+    },
+    codex: {
+      ...p.codex,
+      approvalPolicy: m.codexApproval,
+      approvalsReviewer: m.codexReviewer,
+      autoReviewExtraPolicy: codexExtra,
+    },
+    agy: {
+      ...p.agy,
+      agentMode: m.agyMode,
+      toolPermission: m.agyPerm,
+      allowNonWorkspaceAccess: typeof u.allowReadOutsideWorkspace === 'boolean'
+        ? u.allowReadOutsideWorkspace
+        : p.agy.allowNonWorkspaceAccess,
+      allow: agyAllow,
+    },
+    kiro: {
+      ...p.kiro,
+      shellAllow: kiroShell,
+    },
+    opencode: {
+      permission: ocPerm,
+    },
+  };
+}
+
 // Fingerprint of the actual rules (excludes autoSync so toggling autoSync alone does not trigger spurious rewrites).
 function policyHash(policy) {
   const norm = normalizePolicy(policy);
@@ -206,18 +380,31 @@ function policyHash(policy) {
   return crypto.createHash('sha256').update(JSON.stringify(rules)).digest('hex').slice(0, 16);
 }
 
-function mergeUnique(existing, incoming) {
-  const base = Array.isArray(existing) ? [...existing] : [];
-  const seen = new Set(base.filter((x) => typeof x === 'string'));
-  const added = [];
-  for (const item of incoming) {
-    if (!seen.has(item)) {
-      seen.add(item);
-      base.push(item);
-      added.push(item);
+// Strip machine-specific environment sections from a Codex [auto_review].extra_policy export so the generic
+// rules (hard_deny, allow exceptions, soft_deny, precedence & boundaries) can be shared safely across machines.
+const LOCAL_ENV_SECTION_RE = /^## (?:Environment and task scope|Network and credential handling|Custom environment entries[^\n]*)\s*$/i;
+function extractPortableCodexExtraPolicy(rawText) {
+  const text = cleanLongText(rawText);
+  if (!text) return { text: '', removedSections: [], remainingLocalHints: 0 };
+  const sections = text.split(/(?=^## )/m);
+  const kept = [];
+  const removedSections = [];
+  for (const sec of sections) {
+    const heading = (sec.split('\n')[0] || '').trim();
+    if (LOCAL_ENV_SECTION_RE.test(heading)) {
+      removedSections.push(heading.replace(/^##\s+/, ''));
+      continue;
     }
+    kept.push(sec.trimEnd());
   }
-  return { list: base, added };
+  const out = kept.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+  const winPaths = (out.match(/[A-Za-z]:[\\/][A-Za-z0-9_.\-/\\]+/g) || []).length;
+  const userHomes = (out.match(/Users[\\/][A-Za-z0-9._-]+/gi) || []).length;
+  return {
+    text: out,
+    removedSections,
+    remainingLocalHints: winPaths + userHomes,
+  };
 }
 
 function backupFile(file, backupsDir, id) {
@@ -272,18 +459,22 @@ function applyClaude(policy, { home, env, backupsDir, dryRun }) {
     next.permissions = perms;
   }
 
-  if (cl.autoModeEnvironment.length > 0) {
+  const envMode = cl.autoModeEnvMode || 'fill-if-empty';
+  if (envMode !== 'keep' && cl.autoModeEnvironment.length > 0) {
     const autoMode = isObj(next.autoMode) ? { ...next.autoMode } : {};
     const curEnv = Array.isArray(autoMode.environment) ? autoMode.environment : [];
-    const m = mergeUnique(curEnv, cl.autoModeEnvironment);
-    if (m.added.length > 0) {
-      let envList = m.list;
-      if (cl.autoModeEnvironment[0] === '$defaults' && envList.includes('$defaults') && envList[0] !== '$defaults') {
-        envList = ['$defaults', ...envList.filter((x) => x !== '$defaults')];
+    const hasCustomEnv = curEnv.some((x) => typeof x === 'string' && x.trim() && x.trim() !== '$defaults');
+    if (envMode === 'merge' || !hasCustomEnv) {
+      const m = mergeUnique(curEnv, cl.autoModeEnvironment);
+      if (m.added.length > 0) {
+        let envList = m.list;
+        if (cl.autoModeEnvironment[0] === '$defaults' && envList.includes('$defaults') && envList[0] !== '$defaults') {
+          envList = ['$defaults', ...envList.filter((x) => x !== '$defaults')];
+        }
+        autoMode.environment = envList;
+        next.autoMode = autoMode;
+        changes.push(`autoMode.environment +${m.added.length} 条`);
       }
-      autoMode.environment = envList;
-      next.autoMode = autoMode;
-      changes.push(`autoMode.environment +${m.added.length} 条`);
     }
   }
 
@@ -307,60 +498,155 @@ function applyClaude(policy, { home, env, backupsDir, dryRun }) {
   };
 }
 
-// Parse a simple TOML string literal value (double or single quoted) at the start of rhs.
+// Linear O(n) parser for TOML basic ("...") or literal ('...') string values so large policies (e.g. 90 KB) never backtrack.
 function parseTomlStringValue(rhs) {
   const s = String(rhs || '').trim();
-  const dm = /^"((?:[^"\\]|\\.)*)"(.*)$/.exec(s);
-  if (dm) {
-    let val = dm[1];
-    try { val = JSON.parse(`"${dm[1]}"`); } catch {}
-    return { ok: true, value: val, rest: dm[2] };
+  if (!s) return { ok: false, value: '', rest: '' };
+  const q = s[0];
+  if (q === "'") {
+    const end = s.indexOf("'", 1);
+    if (end === -1) return { ok: false, value: '', rest: '' };
+    return { ok: true, value: s.slice(1, end), rest: s.slice(end + 1) };
   }
-  const sm = /^'([^']*)'(.*)$/.exec(s);
-  if (sm) return { ok: true, value: sm[1], rest: sm[2] };
+  if (q === '"') {
+    let i = 1;
+    while (i < s.length) {
+      if (s[i] === '\\') { i += 2; continue; }
+      if (s[i] === '"') {
+        const rawLit = s.slice(0, i + 1);
+        let val = s.slice(1, i);
+        try { val = JSON.parse(rawLit); } catch {}
+        return { ok: true, value: val, rest: s.slice(i + 1) };
+      }
+      i++;
+    }
+  }
   return { ok: false, value: '', rest: '' };
 }
 
-function mergeCodexToml(existingText, entries) {
+// Read ONLY [auto_review].extra_policy from local Codex config.toml and strip machine-specific environment sections.
+function readLocalCodexExtraPolicy({ home = os.homedir(), env = process.env } = {}) {
+  const dir = env.CODEX_HOME || path.join(home, '.codex');
+  const file = path.join(dir, 'config.toml');
+  if (!hasPath(file)) return { ok: false, msg: '这台电脑上没有找到 Codex config.toml' };
+  let raw = '';
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { ok: false, msg: '读取 config.toml 失败：' + e.message }; }
+  const lines = raw.split(/\r?\n/);
+  const secStart = lines.findIndex((l) => /^\s*\[auto_review\]\s*(?:#.*)?$/.test(l));
+  if (secStart === -1) return { ok: false, msg: 'config.toml 里没有 [auto_review] 段' };
+  let secEnd = lines.length;
+  for (let i = secStart + 1; i < lines.length; i++) {
+    if (/^\s*\[/.test(lines[i])) { secEnd = i; break; }
+  }
+  for (let i = secStart + 1; i < secEnd; i++) {
+    const m = /^\s*extra_policy\s*=\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const parsed = parseTomlStringValue(m[1]);
+    if (!parsed.ok) return { ok: false, msg: '[auto_review].extra_policy 格式暂不支持自动提取（请使用单行双引号/单引号字符串）' };
+    const cleaned = extractPortableCodexExtraPolicy(parsed.value);
+    if (!cleaned.text) return { ok: false, msg: '提取后的通用规则为空' };
+    return {
+      ok: true,
+      text: cleaned.text,
+      originalLength: parsed.value.length,
+      length: cleaned.text.length,
+      removedSections: cleaned.removedSections,
+      remainingLocalHints: cleaned.remainingLocalHints,
+      msg: `已提取 ${cleaned.text.length} 字符（原文 ${parsed.value.length} 字符；已剥离 ${cleaned.removedSections.length} 个本机环境段${cleaned.remainingLocalHints ? `；仍检测到 ${cleaned.remainingLocalHints} 处疑似本地路径，请保存前复核` : ''}）`,
+    };
+  }
+  return { ok: false, msg: '[auto_review] 段里没有 extra_policy' };
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatTomlStringChange(key, val, sectionName) {
+  const label = sectionName ? `[${sectionName}].${key}` : key;
+  return val.length > 60 ? `${label} (${val.length} 字符)` : `${label}=${JSON.stringify(val)}`;
+}
+
+function upsertKeysInSlice(lines, entries, { sectionName = '', onlyIfMissing = new Set() } = {}) {
+  const out = [...lines];
+  const changes = [];
+  for (const [key, val] of entries) {
+    if (!val) continue;
+    const keyRe = new RegExp(`^(\\s*${escapeRegExp(key)}\\s*=\\s*)(.*)$`);
+    let found = false;
+    for (let i = 0; i < out.length; i++) {
+      const m = keyRe.exec(out[i]);
+      if (!m) continue;
+      found = true;
+      if (onlyIfMissing.has(key)) break;
+      const parsed = parseTomlStringValue(m[2]);
+      if (parsed.ok && parsed.value === val) break;
+      const trailingComment = parsed.ok && /^\s*#/.test(parsed.rest) ? parsed.rest : '';
+      out[i] = `${m[1]}${JSON.stringify(val)}${trailingComment}`;
+      changes.push(formatTomlStringChange(key, val, sectionName));
+      break;
+    }
+    if (!found) {
+      let insertAt = out.length;
+      while (insertAt > 0 && out[insertAt - 1].trim() === '') insertAt--;
+      out.splice(insertAt, 0, `${key} = ${JSON.stringify(val)}`);
+      changes.push(formatTomlStringChange(key, val, sectionName));
+    }
+  }
+  return { lines: out, changes };
+}
+
+// Section-aware TOML merger: edits top-level keys strictly before the first [section], and edits specified
+// [section] tables in place (creating missing tables at EOF) without touching unrelated tables or comments.
+function mergeCodexTomlSections(existingText, { top = [], sections = {} } = {}) {
   const eol = existingText.includes('\r\n') ? '\r\n' : '\n';
   const hadTrailing = /\r?\n$/.test(existingText);
   const lines = existingText ? existingText.split(/\r?\n/) : [];
   if (hadTrailing && lines.length && lines[lines.length - 1] === '') lines.pop();
 
-  let secIdx = lines.findIndex((l) => /^\s*\[/.test(l));
-  if (secIdx === -1) secIdx = lines.length;
-  const topLines = lines.slice(0, secIdx);
-  const restLines = lines.slice(secIdx);
-  const changes = [];
+  let firstSec = lines.findIndex((l) => /^\s*\[/.test(l));
+  if (firstSec === -1) firstSec = lines.length;
+  const topRes = upsertKeysInSlice(lines.slice(0, firstSec), top, { sectionName: '' });
+  const changes = [...topRes.changes];
+  let topLines = topRes.lines;
+  let restLines = lines.slice(firstSec);
 
-  for (const [key, val] of entries) {
-    if (!val) continue;
-    const keyRe = new RegExp(`^(\\s*${key}\\s*=\\s*)(.*)$`);
-    let found = false;
-    for (let i = 0; i < topLines.length; i++) {
-      const m = keyRe.exec(topLines[i]);
-      if (!m) continue;
-      found = true;
-      const parsed = parseTomlStringValue(m[2]);
-      if (parsed.ok && parsed.value === val) break;
-      const trailingComment = parsed.ok && /^\s*#/.test(parsed.rest) ? parsed.rest : '';
-      topLines[i] = `${m[1]}${JSON.stringify(val)}${trailingComment}`;
-      changes.push(`${key}="${val}"`);
-      break;
-    }
-    if (!found) {
-      let insertAt = topLines.length;
-      while (insertAt > 0 && topLines[insertAt - 1].trim() === '') insertAt--;
-      topLines.splice(insertAt, 0, `${key} = ${JSON.stringify(val)}`);
-      changes.push(`${key}="${val}"`);
+  if (restLines.length && topLines.length && topLines[topLines.length - 1].trim() !== '') {
+    topLines = [...topLines, ''];
+  }
+
+  for (const [secName, spec] of Object.entries(sections)) {
+    const entries = (spec && Array.isArray(spec.entries) ? spec.entries : []).filter(([, v]) => !!v);
+    if (!entries.length) continue;
+    const onlyIfMissing = new Set(spec.onlyIfMissing || []);
+    const headerRe = new RegExp(`^\\s*\\[${escapeRegExp(secName)}\\]\\s*(?:#.*)?$`);
+    const secStart = restLines.findIndex((l) => headerRe.test(l));
+    if (secStart !== -1) {
+      let secEnd = restLines.length;
+      for (let i = secStart + 1; i < restLines.length; i++) {
+        if (/^\s*\[/.test(restLines[i])) { secEnd = i; break; }
+      }
+      const bodyRes = upsertKeysInSlice(restLines.slice(secStart + 1, secEnd), entries, { sectionName: secName, onlyIfMissing });
+      if (bodyRes.changes.length) {
+        restLines = [...restLines.slice(0, secStart + 1), ...bodyRes.lines, ...restLines.slice(secEnd)];
+        changes.push(...bodyRes.changes);
+      }
+    } else {
+      const created = [`[${secName}]`, ...entries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`)];
+      if (restLines.length && restLines[restLines.length - 1].trim() !== '') restLines = [...restLines, ''];
+      else if (!restLines.length && topLines.length && topLines[topLines.length - 1].trim() !== '') topLines = [...topLines, ''];
+      restLines = [...restLines, ...created];
+      for (const [k, v] of entries) changes.push(formatTomlStringChange(k, v, secName));
     }
   }
 
   if (!changes.length) return { content: existingText, changes: [] };
-  if (restLines.length && topLines.length && topLines[topLines.length - 1].trim() !== '') {
-    topLines.push('');
-  }
   return { content: [...topLines, ...restLines].join(eol) + eol, changes };
+}
+
+// Backwards-compatible wrapper for top-level-only TOML updates.
+function mergeCodexToml(existingText, entries) {
+  return mergeCodexTomlSections(existingText, { top: entries });
 }
 
 function applyCodex(policy, { home, env, platform, backupsDir, dryRun }) {
@@ -369,16 +655,28 @@ function applyCodex(policy, { home, env, platform, backupsDir, dryRun }) {
   const file = path.join(dir, 'config.toml');
   const raw = hasPath(file) ? fs.readFileSync(file, 'utf8') : '';
   const cx = policy.codex;
-  const sandbox = platform === 'win32' ? cx.sandboxWin : cx.sandboxLinux;
-  const entries = [
+  const top = [
     ['approval_policy', cx.approvalPolicy],
     ['approvals_reviewer', cx.approvalsReviewer],
-    ['sandbox', sandbox],
+    ...(platform !== 'win32' && cx.sandboxLinux ? [['sandbox_mode', cx.sandboxLinux]] : []),
   ].filter(([, v]) => !!v);
-  if (!entries.length) {
+
+  const sections = {};
+  if (platform === 'win32' && cx.sandboxWin) {
+    sections.windows = { entries: [['sandbox', cx.sandboxWin]] };
+  }
+  const extraMode = cx.autoReviewMode || 'fill-if-empty';
+  if (extraMode !== 'keep' && cx.autoReviewExtraPolicy) {
+    sections.auto_review = {
+      entries: [['extra_policy', cx.autoReviewExtraPolicy]],
+      onlyIfMissing: extraMode === 'fill-if-empty' ? ['extra_policy'] : [],
+    };
+  }
+
+  if (!top.length && !Object.keys(sections).length) {
     return { id: 'codex', label: LABELS.codex, ok: true, status: 'unchanged', file, msg: '策略未指定 Codex 字段，跳过', changes: [] };
   }
-  const { content, changes } = mergeCodexToml(raw, entries);
+  const { content, changes } = mergeCodexTomlSections(raw, { top, sections });
   if (!changes.length) {
     return { id: 'codex', label: LABELS.codex, ok: true, status: 'unchanged', file, msg: '无变化', changes: [] };
   }
@@ -493,7 +791,6 @@ function mergeKiroYaml(existingText, shellAllow) {
     return { ok: false, msg: 'permissions.yaml 未找到顶层 rules: 段，未自动改写' };
   }
 
-  // Locate the end of the rules: block and split into "- " item blocks.
   let rulesEnd = lines.length;
   for (let i = rulesIdx + 1; i < lines.length; i++) {
     const l = lines[i];
@@ -513,7 +810,6 @@ function mergeKiroYaml(existingText, shellAllow) {
   }
   if (curStart !== -1) blocks.push({ start: curStart, end: rulesEnd, indent: itemIndent });
 
-  // Inspect existing shell+allow block and refuse to auto-add entries matching a shell deny rule.
   const denied = new Set();
   let target = null;
   for (const blk of blocks) {
@@ -692,15 +988,15 @@ function applyPermissionsPolicy({
   dryRun = false,
   targets = null,
 } = {}) {
-  const policy = normalizePolicy(rawPolicy);
-  const hash = policyHash(policy);
+  const effective = compileEffectivePolicy(rawPolicy);
+  const hash = policyHash(rawPolicy);
   const wanted = Array.isArray(targets) && targets.length
     ? TARGETS.filter((t) => targets.includes(t))
     : TARGETS;
   const backupsDir = path.join(home, '.ametyping', 'config-backups', 'permissions');
   const ctx = { home, env, platform, backupsDir, dryRun: dryRun === true };
   const results = wanted.map((id) => {
-    try { return APPLIERS[id](policy, ctx); }
+    try { return APPLIERS[id](effective, ctx); }
     catch (e) { return { id, label: LABELS[id], ok: false, status: 'error', file: '', msg: e.message, changes: [] }; }
   });
   const errors = results.filter((r) => !r.ok);
@@ -728,10 +1024,17 @@ function applyPermissionsPolicy({
 module.exports = {
   TARGETS,
   LABELS,
+  UNIFIED_MODES,
+  AUTO_REVIEW_MODES,
+  AUTO_MODE_ENV_MODES,
   DEFAULT_POLICY,
   normalizePolicy,
+  compileEffectivePolicy,
+  extractPortableCodexExtraPolicy,
+  readLocalCodexExtraPolicy,
   policyHash,
   applyPermissionsPolicy,
   mergeCodexToml,
+  mergeCodexTomlSections,
   mergeKiroYaml,
 };

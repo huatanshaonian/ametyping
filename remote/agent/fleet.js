@@ -17,7 +17,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const { winCmdQuote, psQuote } = require('./hook-installer-common');
-const { applyPermissionsPolicy } = require('./permissions-sync');
+const { applyPermissionsPolicy, readLocalCodexExtraPolicy } = require('./permissions-sync');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 // a bundle path: relative, no .., nothing inside a .git folder
@@ -486,7 +486,12 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
     return applyPermissionsPolicy({ policy, home, env, platform, dryRun: dryRun === true, targets });
   }
 
-  return { version, have, stage, apply, markHealthy, hookStatus, syncHooksAndMcp, syncSkills, syncPermissions, dir, _startGuard: startGuard };
+  // Read-only export of portable [auto_review].extra_policy (machine-specific env sections stripped).
+  function exportReviewPolicy() {
+    return readLocalCodexExtraPolicy({ home, env });
+  }
+
+  return { version, have, stage, apply, markHealthy, hookStatus, syncHooksAndMcp, syncSkills, syncPermissions, exportReviewPolicy, dir, _startGuard: startGuard };
 }
 
 module.exports = { createFleet, blobId, SAFE, httpBaseOf, downloadBundle };

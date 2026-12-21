@@ -9,7 +9,7 @@ const cp = require('child_process');
 const R = path.resolve(__dirname, '..');
 const WebSocket = require(path.join(R, 'node_modules', 'ws'));
 const auth = require(path.join(R, 'server', 'auth'));
-const { applyPermissionsPolicy } = require(path.join(R, 'agent', 'permissions-sync'));
+const { applyPermissionsPolicy, readLocalCodexExtraPolicy } = require(path.join(R, 'agent', 'permissions-sync'));
 
 const OUT = path.join(__dirname, 'out', 'shots');
 fs.mkdirSync(OUT, { recursive: true });
@@ -25,7 +25,13 @@ fs.writeFileSync(path.join(AGENT_HOME, '.claude', 'settings.json'), JSON.stringi
   env: { ANTHROPIC_BASE_URL: 'https://magapi.example' },
   permissions: { allow: ['Read(//d/feko/**)'] },
 }, null, 2));
-fs.writeFileSync(path.join(AGENT_HOME, '.codex', 'config.toml'), 'model = "gpt-5"\napproval_policy = "untrusted"\n');
+fs.writeFileSync(path.join(AGENT_HOME, '.codex', 'config.toml'), [
+  'model = "gpt-5"',
+  'approval_policy = "untrusted"',
+  '[auto_review]',
+  `extra_policy = ${JSON.stringify('## Codex integration and precedence\nGeneral rule\n\n## Environment and task scope\nC:/Users/huatan/private\n\n## Source allow exceptions\nAllow git diff')}`,
+  '',
+].join('\n'));
 fs.writeFileSync(path.join(AGENT_HOME, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({
   agentMode: 'default',
   trustedWorkspaces: ['C:\\Users\\huatan'],
@@ -89,6 +95,9 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
       if (d.t === 'fleet-sync-permissions') {
         const res = applyPermissionsPolicy({ policy: d.policy, home: AGENT_HOME, env: {}, platform: 'win32', dryRun: d.dryRun === true, targets: d.targets });
         agentWs.send(JSON.stringify({ t: 'fleet-sync-permissions-result', rid: d.rid, ...res }));
+      } else if (d.t === 'fleet-export-review-policy') {
+        const res = readLocalCodexExtraPolicy({ home: AGENT_HOME, env: {} });
+        agentWs.send(JSON.stringify({ t: 'fleet-export-review-policy-result', rid: d.rid, ...res }));
       } else if (d.t === 'fleet-sync-hooks') {
         agentWs.send(JSON.stringify({ t: 'fleet-sync-hooks-result', rid: d.rid, ok: true, hooks: [] }));
       }
@@ -169,9 +178,13 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     await sleep(300);
     await shot('fleet-perms-01-collapsed.png');
 
-    // Expand 5 harness rules editor
+    // Expand 5 harness rules editor & test 提取去路径规则
     await evalJs("document.querySelector('.fleet-perm-details').open = true; document.querySelector('.fleet-perm').scrollIntoView({block:'start'})");
     await sleep(350);
+    await evalJs("[...document.querySelectorAll('.fleet-perm button')].find(b => b.textContent === '提取去路径规则').click()");
+    await sleep(800);
+    const extractedOk = await evalJs("(() => { const v = document.querySelector('.fleet-perm-details textarea[placeholder*=\"extra_policy\"]')?.value || ''; return v.includes('Allow git diff') && !v.includes('C:/Users/huatan/private'); })()");
+    ok('extract button strips local env section into extra_policy box', extractedOk);
     await shot('fleet-perms-02-expanded.png');
 
     // Click 预览所有电脑改动 -> shows would-change for remote3080 without touching disk

@@ -389,9 +389,21 @@ html[data-theme="win98"] .skp-list { border: 0; box-shadow: var(--sunken); paddi
 .fleet-perm-meta { color: var(--muted); font: var(--fs-meta) var(--font-mono); }
 .fleet-perm-dirty { color: var(--border); font-weight: bold; }
 .fleet-perm-summary { margin: 4px 0; padding: 4px 6px; border: 1px solid var(--edge); background: var(--surface, #fff); font-size: var(--fs-meta); color: var(--ink); word-break: break-word; }
+.fleet-perm-top { display: grid; grid-template-columns: auto minmax(220px, 1fr) minmax(140px, 180px); gap: 8px; align-items: end; margin: 6px 0 4px; }
+.fleet-perm-top > .fleet-perm-auto { height: 28px; margin: 4px 0; }
 .fleet-perm-auto { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 6px; cursor: pointer; }
 .fleet-perm-details { margin: 4px 0 6px; }
 .fleet-perm-details > summary { cursor: pointer; font-weight: bold; padding: 3px 0; }
+.fleet-perm-unified { margin-bottom: 8px !important; background: var(--tint-soft); }
+.fleet-perm-ugrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fleet-perm-uchecks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0; }
+.fleet-perm-uchecks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: var(--fs-meta); }
+.fleet-perm-note { display: block; color: var(--muted); margin-top: 2px; }
+.fleet-perm-extract { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.2fr); gap: 8px; align-items: end; }
+.fleet-perm-inline { display: flex; gap: 6px; align-items: center; }
+.fleet-perm-inline .field { flex: 1; min-width: 0; }
+.fleet-perm-inline-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.fleet-perm-inline-head > span { font-size: var(--fs-meta); color: var(--muted); }
 .fleet-perm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
 .fleet-perm-fs { margin: 0; padding: 6px 8px; border: 1px solid var(--edge); min-width: 0; }
 .fleet-perm-fs legend { padding: 0 4px; font-weight: bold; font-size: var(--fs-meta); color: var(--ink); }
@@ -415,7 +427,7 @@ html[data-theme="win98"] .skp-list { border: 0; box-shadow: var(--sunken); paddi
 .fleet-perm-detail { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
 .fleet-perm-rowstat { width: 100%; color: var(--muted); margin-top: 2px; }
 @media (max-width: 720px) {
-  .fleet-perm-grid { grid-template-columns: 1fr; }
+  .fleet-perm-top, .fleet-perm-ugrid, .fleet-perm-extract, .fleet-perm-grid { grid-template-columns: 1fr; }
   .fleet-perm-list li { grid-template-columns: 52px minmax(0, 1fr); }
   .fleet-perm-detail { grid-column: 1 / -1; }
 }
