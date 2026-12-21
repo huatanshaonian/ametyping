@@ -64,6 +64,84 @@ describe('W1 skips', () => {
   });
 });
 
+describe('every special case reaches the user or the Master', () => {
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-wd-know-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  function setup({ node = {}, live = 'history', liveNull = false, jobs = false } = {}) {
+    let t = 9_000_000;
+    const n = { id: 'x', alias: 'x1', role: 'worker', machine: 'pc', sessionId: 'sess-x', tool: 'claude', reviewStatus: 'running', inbox: [], ...node };
+    const proj = { id: 'p', name: 'P', status: 'active', nodes: [{ id: 'm', role: 'master', machine: 'pc', sessionId: 's-m', reviewStatus: 'running' }, n], tasks: [], events: [] };
+    const notes = [];
+    const wd = createWatchdog({ dataDir: dir, getProjects: () => [proj], getMachines: () => new Map([['pc', { online: true }]]),
+      liveSessionOf: (m, s) => (s === 'sess-x' ? (liveNull ? null : { online: true, state: live, asking: false, lastAct: '', last: t }) : { online: true, state: 'idle', asking: false, lastAct: '', last: t }),
+      sendToAgent: async () => ({ ok: true }), deliverToNode: async () => ({ ok: true }), notify: async (x) => { notes.push(x); return { sent: 1 }; },
+      recordEvent: (p, e) => p.events.push(e), hasPendingJobs: () => jobs, now: () => t, startupGraceMs: 0, reconnectGraceMs: 0 });
+    return { wd, proj, n, notes, tick: (ms = 0) => { t += ms; wd.tick(); } };
+  }
+
+  it('a running node found closed with nothing waiting: not reopened, the user is told once (also across a watchdog pause)', () => {
+    const a = setup();
+    a.tick(); a.tick(15e3);
+    assert.equal(a.n.watchdogAlert.code, 'W5_CLOSED');
+    assert.equal(a.notes.filter((x) => /会话已关闭/.test(x.title)).length, 1);
+    a.wd.clearProjectTracking('p');
+    a.tick(15e3);
+    assert.equal(a.notes.filter((x) => /会话已关闭/.test(x.title)).length, 1, 'not pushed again');
+  });
+
+  it('closed but its job still runs: no push (the job end wakes it)', () => {
+    const a = setup({ jobs: true });
+    a.tick(); a.tick(15e3);
+    assert.equal(a.notes.length, 0);
+  });
+
+  it('a session nobody has a record of on an online machine: the user is told once', () => {
+    const a = setup({ liveNull: true });
+    a.tick(); a.tick(15e3);
+    assert.equal(a.n.watchdogAlert.code, 'W9_NO_SESSION');
+    assert.equal(a.notes.filter((x) => /找不到节点的会话/.test(x.title)).length, 1);
+    a.wd.clearProjectTracking('p');
+    a.tick(15e3);
+    assert.equal(a.notes.filter((x) => /找不到节点的会话/.test(x.title)).length, 1);
+  });
+
+  it('a job reclaimed for a missed heartbeat is reported (it never sends its own done)', () => {
+    const { createComputeQueue } = require('../server/mesh-compute-queue');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-lost-'));
+    try {
+      let t = 2_000_000;
+      const lost = [];
+      const q = createComputeQueue({ dataDir: tmp, now: () => t, leaseMs: 60000, onJobLost: (j) => lost.push(j),
+        getMachineProbe: () => ({ hasGpu: true, gpuBusy: false, cpuBusy: false, at: t }) });
+      const j = q.enqueue({ machine: 'm1', resource: 'gpu', label: 'P0-063', projectId: 'p', nodeId: 'x' });
+      q.poll(j.job.id);
+      t += 65000;
+      q.list({});
+      assert.equal(lost.length, 1);
+      assert.equal(lost[0].label, 'P0-063');
+      assert.equal(lost[0].nodeId, 'x');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('W5 tool mismatch is pushed', () => {
+  it('flags and notifies', () => {
+    const notes = [];
+    const g = createWatchdogGuards({ notify: (x) => notes.push(x) });
+    const track = { seenActive: true, activeAlerts: new Set() };
+    const node = { id: 'n', alias: 'n1', machine: 'pc', tool: 'agy', sessionId: '0a0a0a0a-1111-4222-8333-444444444444' };
+    assert.equal(g.holdExit(track, { id: 'p', name: 'P', nodes: [node] }, node, 1), true);
+    assert.equal(node.watchdogAlert.code, 'W5_TOOL_MISMATCH');
+    assert.equal(notes.length, 1);
+    g.holdExit(track, { id: 'p', name: 'P', nodes: [node] }, node, 2);
+    assert.equal(notes.length, 1);
+  });
+});
+
 describe('guards', () => {
   it('an archived node that was waiting is not turned back to running', () => {
     const g = createWatchdogGuards({});

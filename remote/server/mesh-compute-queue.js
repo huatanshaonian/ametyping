@@ -44,6 +44,7 @@ function createComputeQueue({
   onChange = () => {},
   onHealthChange = null, // (machine, health, previous) -- a machine's GPUs went bad or came back
   isExcluded = () => false, // (machine) -> true: marked "not for HPC", takes no local queue jobs
+  onJobLost = () => {}, // (job) -- a running job reclaimed for a missed heartbeat (its "done" will never come)
   now = () => Date.now(),
   leaseMs = DEFAULT_LEASE_MS,
 }) {
@@ -224,14 +225,18 @@ function createComputeQueue({
   function reclaimStale() {
     const t = now();
     let changed = false;
+    const lost = [];
     for (const j of state.jobs) {
       if (j.status === 'running' && t - (j.heartbeatAt || j.startedAt || j.createdAt) > leaseMs) {
         j.status = 'failed';
         j.reason = '心跳超时自动回收槽位';
         j.endedAt = t;
         changed = true;
+        lost.push(j);
       }
     }
+    // a job reclaimed this way never sends its own "done": its node (and through it the user) must still hear of it
+    for (const j of lost) { try { onJobLost({ ...j }); } catch {} }
     return changed;
   }
 

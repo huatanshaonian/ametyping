@@ -346,8 +346,8 @@ function createWatchdog({
         }
 
         // Auto-clear stale W5 alerts once the session is healthy and active again (also clears alerts persisted across restarts)
-        if (['working', 'idle', 'asking'].includes(category)) track.resumeAt = 0; // a reopened window came back
-        if (['working', 'idle', 'asking'].includes(category) && node.watchdogAlert && /^W5_(RESTARTED|EXIT|RESUME_FAILED)$/.test(node.watchdogAlert.code)) {
+        if (['working', 'idle', 'asking'].includes(category)) { track.resumeAt = 0; node.closedFlaggedSid = ''; } // it came back
+        if (['working', 'idle', 'asking'].includes(category) && node.watchdogAlert && /^W5_(RESTARTED|EXIT|RESUME_FAILED|CLOSED)$/.test(node.watchdogAlert.code)) {
           track.activeAlerts.delete('W5_EXIT');
           track.handlingExit = false;
           node.watchdogAlert = null;
@@ -359,6 +359,16 @@ function createWatchdog({
           if (!track.askingSince) track.askingSince = curTime;
         } else {
           track.askingSince = 0;
+        }
+
+        // no record of the session at all on an online machine: every rule below would skip it silently
+        if (!live && (machines.get(node.machine) || {}).online) {
+          if (curTime - startedAt >= startupGraceMs && curTime - (machReconnectedAt.get(node.machine) || 0) >= reconnectGraceMs) guards.flagNoSession(proj, node, track, curTime);
+          continue;
+        }
+        if (live) {
+          node.noSessionFlaggedSid = '';
+          if (track.activeAlerts.delete('W9_NO_SESSION') && node.watchdogAlert && node.watchdogAlert.code === 'W9_NO_SESSION') node.watchdogAlert = null;
         }
 
         // W6: 机器掉线

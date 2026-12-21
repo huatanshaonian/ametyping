@@ -138,24 +138,45 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     if (!track.seenActive) {
       if (track.firstLookHandled) return true;
       track.firstLookHandled = true;
-      if (!nodeHasPendingWork(proj, node) || hasPendingJobs(proj, node)) return true;
+      // waiting on its own job: the job's end wakes it (and reopens the window) -- nothing to tell anyone yet
+      if (hasPendingJobs(proj, node)) return true;
+      // closed with nothing waiting for it: not reopened, but the user hears of it (a running node nobody watches)
+      if (!nodeHasPendingWork(proj, node)) {
+        // once per closed session: a watchdog pause/resume or a server restart does not push it again
+        if (node.closedFlaggedSid === node.sessionId) return true;
+        node.closedFlaggedSid = node.sessionId;
+        flag(proj, node, curTime, 'W5_CLOSED', '会话已关闭，未自动恢复',
+          `节点 ${node.alias || node.id} 的会话已关闭（看门狗开始巡检时就是关闭的），没有待处理的消息或任务，未自动恢复；需要时在黑板 @ 它或在看板唤醒`);
+        return true;
+      }
     }
     const sessionTool = sessionToolMismatch(node);
     if (!sessionTool) return false;
     if (!track.activeAlerts.has('W5_TOOL_MISMATCH')) {
       track.activeAlerts.add('W5_TOOL_MISMATCH');
-      node.watchdogAlert = { code: 'W5_TOOL_MISMATCH', label: '会话与 Harness 不符，未自动恢复', at: curTime };
-      recordEvent(proj, {
-        source: 'watchdog',
-        kind: 'W5_TOOL_MISMATCH',
-        machine: node.machine,
-        nodeId: node.id,
-        summary: `节点 Harness 为 ${node.tool}，绑定的会话属于 ${sessionTool}，已跳过自动恢复`,
-        payload: { tool: node.tool, sessionTool },
-      });
-      save();
+      flag(proj, node, curTime, 'W5_TOOL_MISMATCH', '会话与 Harness 不符，未自动恢复',
+        `节点 ${node.alias || node.id} 的 Harness 为 ${node.tool}，绑定的会话属于 ${sessionTool}，已跳过自动恢复；请在看板核对它绑定的会话`, { tool: node.tool, sessionTool });
     }
     return true;
+  }
+
+  // an alert on the node, an event, and a push to the user: a case nobody else would hear of
+  function flag(proj, node, curTime, code, label, summary, payload = {}) {
+    node.watchdogAlert = { code, label, at: curTime };
+    recordEvent(proj, { source: 'watchdog', kind: code, machine: node.machine, nodeId: node.id, summary, payload });
+    notify({ title: `看门狗 · ${label}`, body: `${proj.name}：${summary}`.slice(0, 300), tag: `wd-${code}-${node.id}`, url: `/#proj=${proj.id}` });
+    save();
+  }
+
+  // the node's session is in neither the live list nor the stored ones while its machine is online: every rule
+  // would skip it, so say so once
+  function flagNoSession(proj, node, track, curTime) {
+    if (track.activeAlerts.has('W9_NO_SESSION')) return;
+    track.activeAlerts.add('W9_NO_SESSION');
+    if (node.noSessionFlaggedSid === node.sessionId) return;   // already told about this session (pause/resume, restart)
+    node.noSessionFlaggedSid = node.sessionId;
+    flag(proj, node, curTime, 'W9_NO_SESSION', '找不到节点的会话',
+      `节点 ${node.alias || node.id} 绑定的会话 ${String(node.sessionId).slice(0, 24)} 在 ${node.machine} 上找不到（机器在线），看门狗无法巡检它；请在看板核对或重新绑定`);
   }
 
   function sweepSpawnTimeouts(projects, machines, cfg, curTime) {
@@ -172,7 +193,7 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     }
   }
 
-  return { noteCategory, postedThisRound, skipW1, resumeExited, checkResume, resumeWaiting, holdExit, sweepSpawnTimeouts };
+  return { noteCategory, postedThisRound, skipW1, resumeExited, checkResume, resumeWaiting, holdExit, flagNoSession, sweepSpawnTimeouts };
 }
 
 module.exports = { newNodeTrack, nodeHasPendingWork, sessionToolMismatch, spawnTimeoutCandidates, createWatchdogGuards };
