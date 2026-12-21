@@ -111,12 +111,13 @@ function createLanP2P({ browse, sendJSON }) {
     return { realPath, size: st.size, mtime: st.mtimeMs };
   }
 
-  async function resolveTarget(dstDir, dstName, overwrite) {
+  // mkdir: a missing target folder may be created (files.js makeFolder, same root rules)
+  async function resolveTarget(dstDir, dstName, overwrite, mkdir = false) {
     if (typeof dstDir !== 'string' || !dstDir || typeof dstName !== 'string' || !dstName) {
       throw new Error('目标路径无效');
     }
     if (typeof browse.target === 'function') {
-      const t = await browse.target(dstDir, dstName);
+      const t = await browse.target(dstDir, dstName, { mkdir });
       if (t.exists && overwrite !== true) throw new Error('那里已经有同名的文件');
       return t;
     }
@@ -339,7 +340,7 @@ function createLanP2P({ browse, sendJSON }) {
     const rec = register(xferId);
     let targetInfo;
     try {
-      targetInfo = await resolveTarget(dstDir, dstName, overwrite);
+      targetInfo = await resolveTarget(dstDir, dstName, overwrite, d.mkdir === true);
     } catch (e) {
       return emitFallback(xferId, e && e.message || 'target-unavailable');
     }
@@ -526,7 +527,7 @@ function createLanP2P({ browse, sendJSON }) {
     const rec = register(xferId);
     let targetInfo;
     try {
-      targetInfo = await resolveTarget(dstDir, dstName, overwrite);
+      targetInfo = await resolveTarget(dstDir, dstName, overwrite, d.mkdir === true);
     } catch (e) {
       return emitFallback(xferId, e && e.message || 'target-unavailable');
     }

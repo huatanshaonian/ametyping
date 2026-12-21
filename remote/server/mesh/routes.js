@@ -656,7 +656,10 @@ function createMeshRoutes(ctx) {
         return reply(r);
       }
       if (op === 'transfer') {
-        const r = requestTransfer({ ...d, fromMachine: d.fromMachine || machineName });
+        // (here fromMachine is the file's source machine; the caller is this agent's machine)
+        const who = ctx.resolveCaller({ projectId: d.projectId, nodeId: callerNodeId, machine: machineName, sessionId: d.sessionId || d.fromSessionId, callerCwd, readOnly: true });
+        const r = requestTransfer({ ...d, fromMachine: d.fromMachine || machineName,
+          projectId: d.projectId || (who && who.project ? who.project.id : ''), requesterNodeId: who && who.node ? who.node.id : '' });
         return reply(r);
       }
       if (op === 'delete-project') {

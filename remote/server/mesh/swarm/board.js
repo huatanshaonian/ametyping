@@ -10,6 +10,7 @@ const {
   evaluateGitAudit,
   formatAuditWarnings,
 } = require('../helpers');
+const { parseStatusTag, HANDIN_HINT } = require('../post-status');
 
 function createSwarmBoard(ctx, { deliverToNode }) {
   const {
@@ -169,8 +170,26 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       const readKey = proxySource ? 'parentLastReadSeq' : 'lastReadSeq';
       fromNode[postKey] = entry.seq;
       fromNode[readKey] = Math.max(fromNode[readKey] || 0, entry.seq);
+      if (!proxySource) fromNode.lastPostAt = entry.ts;           // the watchdog's W1: a node that posted has spoken up
       fromNode.updatedAt = Date.now();
     }
+
+    // A status tag at the start of the post sets the node's state (mesh/post-status.js): [blocked] needs Master,
+    // [waiting …] only informs until its time. [done] is no hand-in: that is mesh_report with doneWhenStatus.
+    const tag = fromNode && !proxySource && fromNode.role !== 'master' ? parseStatusTag(text, entry.ts) : null;
+    if (tag && tag.kind === 'blocked') {
+      fromNode.reviewStatus = 'blocked';
+      fromNode.waitingUntil = 0;
+      fromNode.lastReport = cleanStr(text, 4000);
+      if (ctx.watchdog) ctx.watchdog.onNodeReport(proj.id, fromNode.id, 'blocked');
+    } else if (tag && tag.kind === 'waiting') {
+      fromNode.reviewStatus = 'waiting';
+      fromNode.waitingUntil = tag.until;
+      if (ctx.watchdog) ctx.watchdog.onNodeReport(proj.id, fromNode.id, 'waiting');
+    } else if (fromNode && !proxySource && fromNode.role !== 'master' && ctx.watchdog) {
+      ctx.watchdog.onNodeCommand(proj.id, fromNode.id);           // a progress post counts as progress (W3)
+    }
+    const notice = (tag && tag.kind === 'done') || d.done ? HANDIN_HINT : '';
 
     const wakeChannelSet = new Set((entry.mentionChannels || []).map((c) => String(c).toLowerCase()));
     const entryChannel = String(entry.channel || 'main').toLowerCase();
@@ -200,6 +219,14 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       return resolvedIds.has(n.id);
     });
 
+    if (tag && tag.kind === 'waiting') targets = targets.filter((n) => n.role !== 'master');
+    if (tag && tag.kind === 'blocked' && !targets.some((n) => n.role === 'master')) {
+      const inEdge = (proj.edges || []).find((e) => e.to === fromNode.id && e.type === 'master-worker');
+      const master = (inEdge && (proj.nodes || []).find((n) => n.id === inEdge.from && !n.archived))
+        || (proj.nodes || []).find((n) => n.role === 'master' && !n.archived && n.id !== fromNode.id);
+      if (master) targets.push(master);
+    }
+
     proj.siblingRoundState = proj.siblingRoundState || {};
     const round = proj.siblingRoundState[entryChannel] || { count: 0, lastMissionId: '', paused: false, pausedAt: 0 };
     if (isUiOrigin || (!proxySource && fromNode && fromNode.role === 'master')) {
@@ -227,8 +254,11 @@ function createSwarmBoard(ctx, { deliverToNode }) {
         if (typeof contract.stopCondition === 'string' && contract.stopCondition.trim()) actualNode.stopCondition = cleanStr(contract.stopCondition, 1000);
         actualNode.reviewStatus = 'running';
       }
-      actualNode[proxy ? 'parentLastMentionedSeq' : 'lastMentionedSeq'] = entry.seq;
-      actualNode[proxy ? 'parentLastMentionedAt' : 'lastMentionedAt'] = entry.ts;
+      // a watchdog / system notice is not a question to answer: the W7 "mentioned but no reply" nudge ignores it
+      if (kind !== 'watchdog' && kind !== 'system') {
+        actualNode[proxy ? 'parentLastMentionedSeq' : 'lastMentionedSeq'] = entry.seq;
+        actualNode[proxy ? 'parentLastMentionedAt' : 'lastMentionedAt'] = entry.ts;
+      }
       if (d.skipWake !== true) {
         let wakePrompt = formatWakePrompt({ project: proj, entry, targetNode });
         if (proxy) wakePrompt += `\n不传 projectId 默认作用于本子局；回复或读取父黑板请显式传 projectId="${proj.id}" 或 "parent"。`;
@@ -255,7 +285,8 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     }
 
     save();
-    return { ok: true, entry, deliveries, ...(proxySource && round.paused ? { siblingPaused: true } : {}), ...(masterUnbound ? { masterUnbound: true } : {}), project: enrichProject(proj), projectId: proj.id };
+    return { ok: true, ...(notice ? { notice } : {}), ...(tag && tag.kind !== 'done' ? { status: fromNode.reviewStatus, ...(tag.kind === 'waiting' ? { waitingUntil: tag.until } : {}) } : {}),
+      entry, deliveries, ...(proxySource && round.paused ? { siblingPaused: true } : {}), ...(masterUnbound ? { masterUnbound: true } : {}), project: enrichProject(proj), projectId: proj.id };
   }
 
   function readBoard(d = {}) {

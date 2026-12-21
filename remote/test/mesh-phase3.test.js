@@ -761,6 +761,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
         fromNodeId: sp.node.id,
         summary: '嵌入检索完成',
         reviewStatus: 'waiting_review',
+        doneWhenStatus: ['1. 通过全部单测：通过', '2. 无越界改动：通过'],
         gitAudit: {
           checked: true,
           isGit: true,
@@ -785,6 +786,7 @@ describe('Phase 3: Git Worktree Concurrency Isolation', () => {
         fromNodeId: sp.node.id,
         summary: '不小心改了 clippy/a.js',
         reviewStatus: 'waiting_review',
+        doneWhenStatus: ['1. 通过全部单测：通过', '2. 无越界改动：未通过'],
         gitAudit: {
           checked: true,
           isGit: true,

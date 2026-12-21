@@ -94,13 +94,18 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 
 ### 黑板通信纪律
 - **2~4 配比**：每 2~4 个并行作者配 1 个只读 **`verifier`**（`mesh_spawn(role="verifier", pool="flagship", ...)`），专职复核、严禁修改业务代码。
-- **单一事实源**：所有状态同步、打回与接力统一发 **`mesh_board_post`**；用 **`#seq`**（如 `#5`、`#6`）精确引用楼层证据，**禁用长段复制粘贴转述**；超长上下文只发索引由对方按需 `mesh_board_read`。
+- **单一事实源**：沟通、进展、打回与接力统一发 **`mesh_board_post`**；用 **`#seq`**（如 `#5`、`#6`）精确引用楼层证据，**禁用长段复制粘贴转述**；超长上下文只发索引由对方按需 `mesh_board_read`。
+- **发帖与交卷分工**（服务端按此判定）：
+  - **状态写在帖子开头**：遇阻、需要 Master 裁定写 **`[blocked]`**（自动送达 Master）；在等算例、等别人、等定时写 **`[waiting 至 HH:MM]`** 或 `[waiting 30m]`（只上黑板，不唤醒 Master，到点恢复巡检；不写时间默认 60 分钟）。没有标签的帖子是普通进展。发过帖的节点不会再被看门狗催「请汇报」。
+  - **交卷只用 `mesh_report`**：契约里每一条 `doneWhen` 都要在 `doneWhenStatus` 里按顺序逐条写「通过 / 未通过 + 依据」，少一条服务端当场拒收并列出缺项；通过后进入 `waiting_review`，有 `verifierNodeId` 时直接转给验收节点。`mesh_report` 会自动发一帖黑板，**不要再用 `mesh_board_post` 重复同一内容**。
+  - 帖子开头写 `[done]` 或传 `done=true` **不算交卷**，只会在返回值里提示改用 `mesh_report`。
+  - 后台算例（`mesh_run`）跑着时不用发帖，结束事件会自动唤醒你；**不要用 `mesh_report(reviewStatus="blocked")` 表示「在等计算」**。
 - **`@mention` 只作门铃**：只 `@` 需要立即行动的节点（如 `@verifier`、`@worker-a`），不当抄送；同伴打回与接力直接平级 `@` 对方，仅完工、阻塞或需拍板时 `@master`。
 - **长计算脱离**：凡超过数分钟的求解或批处理，一律要求节点使用 **`mesh_run`** 后台脱离运行，禁止占用会话死等。
 
 ### 交卷双重验收（缺一不可）
 1. **第一重：零 Token 确定性门禁（`gitAudit`）**
-   - 节点带 `done=true` 交卷时，先核对本机 agent 自动附带的 `gitAudit` 结果；
+   - 节点用 `mesh_report` 交卷时，先核对本机 agent 自动附带的 `gitAudit` 结果；
    - 凡**宣称完工但实际零改动（空改）**或**越界修改 `boundaries` 之外文件**，直接拦截打回，不浪费审查额度。
 2. **第二重：真实证据验收（由 `verifier` 或主控执行）**
    - 亲跑真实测试命令并核对原始退出码与输出，禁止盲信“已自测通过”；

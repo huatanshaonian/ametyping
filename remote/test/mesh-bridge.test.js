@@ -124,7 +124,12 @@ test('ame-mesh tool bridge (MCP & CLI) communicates over local loopback to NAS m
     assert.match(boardPostTool.description, /@#频道名/);
     assert.deepEqual(boardPostTool.inputSchema.required, ['text']);
     assert.equal(boardPostTool.inputSchema.properties.channel.default, 'main');
-    assert.equal(boardPostTool.inputSchema.properties.done.type, 'boolean');
+    // hand-in is mesh_report only: board_post no longer offers done / doneWhenStatus / checksOutput
+    assert.equal(boardPostTool.inputSchema.properties.done, undefined);
+    assert.equal(boardPostTool.inputSchema.properties.doneWhenStatus, undefined);
+    assert.match(boardPostTool.description, /\[blocked\]/);
+    assert.match(boardPostTool.description, /\[waiting/);
+    assert.match(reportTool.description, /交卷专用/);
 
     const boardReadTool = MCP_TOOLS.find((t) => t.name === 'mesh_board_read');
     assert.ok(boardReadTool);
