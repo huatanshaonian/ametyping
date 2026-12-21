@@ -59,6 +59,17 @@ async function send(bridge, pid, text, opts = {}) {
   return r;
 }
 
+// the first line of the paragraph right above a question's "1." option, for a launch report
+function questionTitle(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const opt = lines.findIndex((s) => /^\s*[›>❯]?\s*1\.\s/.test(s));
+  if (opt < 0) return '';
+  let j = opt - 1;
+  while (j >= 0 && !lines[j].trim()) j--;     // blank lines between the paragraph and its options
+  while (j > 0 && lines[j - 1].trim()) j--;   // up to the paragraph's first line
+  return j >= 0 ? lines[j].trim().slice(0, 80) : '';
+}
+
 function isCodexTrustPrompt(text) {
   const s = String(text || '');
   return /Do you trust the contents of this directory/i.test(s)
@@ -99,7 +110,7 @@ async function greet(bridge, pid, prompt, onUpdate = null, { waitMs = 150e3 } = 
       await sleep(180);
       await bridge.key(pid, 'enter');
     } else if (/enter confirm|Press enter to continue/i.test(text) && !/Update available|New version available/i.test(text)) {
-      return 'stopped';
+      return 'stopped:' + questionTitle(text);   // e.g. "Hooks need review": left for a person, and said
     } else if (/›\s+Ask Codex to do anything/.test(text)) {
       if (!prompt) return 'ready';
       await send(bridge, pid, prompt);
@@ -131,4 +142,4 @@ function resume(id, cwd, text) {
   return p;
 }
 
-module.exports = { CODEX_EXE, findCodex, send, screenTail, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp };
+module.exports = { CODEX_EXE, findCodex, send, screenTail, greet, started, command, resume, isCodexTrustPrompt, codexTrustNeedsUp, questionTitle };

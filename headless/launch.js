@@ -25,9 +25,10 @@ const { findUnixBin } = require('./cli-bin');
 const { cleanMeshEnv } = require('../app/cli-common');
 const { prepareCodexTrust } = require('../app/codex-trust');
 const { ensureClaudeTrust } = require('../app/claude-trust');
-const { isCodexTrustPrompt, codexTrustNeedsUp } = require('../app/codex-cli');
+const { isCodexTrustPrompt, codexTrustNeedsUp, questionTitle } = require('../app/codex-cli');
 const opencode = require('../app/opencode');
 const claudeApi = require('../app/claude-api');
+const meshLaunch = require('../app/mesh-launch');
 
 const CARRY = /^(https?_proxy|all_proxy|no_proxy|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|ANTHROPIC_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+|OPENAI_[A-Z0-9_]+|CODEX_[A-Z0-9_]+|GEMINI_[A-Z0-9_]+|AGY_[A-Z0-9_]+|GOOGLE_[A-Z0-9_]+|LANG|LC_ALL)$/;
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -138,10 +139,14 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     // a mesh worker's folder already passed the project's workspace check: trust it up front (answerTrust stays)
     if (!codex && !agy && !kiro && !resume && mEnv) { try { ensureClaudeTrust(cwd, { file: path.join(os.homedir(), '.claude.json') }); } catch {} }
     const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod, trustArgs: codexTrust ? codexTrust.cliArgs : [] });
-    const cmd = `. ${q(envFile)}; rm -f ${q(envFile)}; [ -f ${q(pre)} ] && . ${q(pre)}; unset CLAUDE_CONFIG_DIR; ${direct}${explicit}${viaProxy}exec ${q(bin)}${settings}${tail}`;
+    // NO_COLOR / TERM=dumb from an agent that started the service would leave the CLI without colours (mesh-launch.js)
+    const cmd = `. ${q(envFile)}; rm -f ${q(envFile)}; [ -f ${q(pre)} ] && . ${q(pre)}; unset CLAUDE_CONFIG_DIR NO_COLOR; [ "$TERM" = dumb ] && unset TERM; ${direct}${explicit}${viaProxy}exec ${q(bin)}${settings}${tail}`;
     newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {
       if (err) { try { fs.unlinkSync(envFile); } catch {} if (sf) sf.cleanup(); return resolve({ ok: false, msg: '启动失败：' + String(stderr || err.message).trim().slice(0, 150) }); }
-      answerTrust(name, codex || kiro, agy, onCliUpdate);
+      const follow = Boolean(mEnv && !resume && (agy || codex) && String(prompt || '').trim());
+      const answered = answerTrust(name, codex || kiro, agy, onCliUpdate, follow ? { waitMs: 150e3, prompt } : undefined);
+      // a mesh worker: report how far it got and claim its session by the contract, as the pet does on Windows
+      if (follow) meshLaunch.followMeshLaunch({ tool: codex ? 'codex' : 'agy', cwd, meshEnv: mEnv, greet: answered }).catch(() => {});
       resolve({ ok: true, msg: resume ? `已在 tmux 会话「${name}」里接着这个对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动（ssh 上去 tmux attach -t ${name} 可接手；新文件夹会自动确认信任）` });
     });
   });
@@ -161,22 +166,29 @@ function newSession(args, tag, done) {
   });
 }
 
-// answer the folder-trust prompt of a freshly started session (only that prompt; gives up after ~25 s)
+// answer the folder-trust prompt of a freshly started session (only that prompt; gives up after ~25 s, or waitMs)
 // codex: Codex's own wording of it, and its "update now?" (not now)
-function answerTrust(name, codex = false, agy = false, onCliUpdate = null) {
+// -> a promise of how it ended, for a mesh worker's launch progress (app/mesh-launch.js): agy / Codex get their first
+// message on the command line, so the CLI up and past its questions means the contract is in: 'sent' (or 'ready'
+// for Claude), 'gone' (the tmux session vanished), 'timeout'
+function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { waitMs = 25e3, prompt = '' } = {}) {
   const pane = () => new Promise((r) => execFile('tmux', ['capture-pane', '-p', '-t', name + ':'], { timeout: 3000 }, (e, out) => r(e ? null : String(out))));
   const keys = (...k) => new Promise((r) => execFile('tmux', ['send-keys', '-t', name + ':', ...k], { timeout: 3000 }, () => r()));
-  let n = 0;
+  let finish;
+  const outcome = new Promise((r) => { finish = r; });
+  const end = Date.now() + waitMs;
   let updateNotified = false;
   const tick = async () => {
-    if (++n > 35) return;
+    if (Date.now() > end) return finish('timeout');
     const text = await pane();
-    if (text == null) return;                                        // the session is gone
+    if (text == null) return finish('gone');                         // the session is gone
     if (agy) {
       if (/Do you trust the contents of this (?:project|directory)|Yes, I trust this folder/i.test(text)) {
         if (/❯\s*(\d\.\s*)?No|›\s*2\.\s*No/i.test(text)) await keys('Up');
         await keys('Enter');
-      } else if (/Type your message|shift\+tab/i.test(text)) return;
+      } else if (String(prompt || '').trim() ? /esc to cancel|Generating/i.test(text) : /Type your message|shift\+tab/i.test(text)) {
+        return finish(String(prompt || '').trim() ? 'sent' : 'ready');   // with a first message: working on it
+      }
       return void setTimeout(tick, 700);
     }
     if (codex) {
@@ -195,19 +207,25 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null) {
         for (let k = 0; k < Math.abs(diff); k++) await keys(diff > 0 ? 'Down' : 'Up');
         await keys('Enter');
       }
-      else if ((/enter confirm|Press enter to continue/i.test(text) && !/Update available|New version available/i.test(text)) || /›\s+Ask Codex to do anything|esc to interrupt/.test(text)) return;
+      else if (/enter confirm|Press enter to continue/i.test(text) && !/Update available|New version available/i.test(text)) {
+        // a question it does not know (12-22 on dell97: "Hooks need review"): left for a person, and said
+        return finish('stopped:' + questionTitle(text));
+      } else if (/esc to interrupt/.test(text)) return finish('sent');   // working on the first message
+      else if (/›\s+Ask Codex to do anything/.test(text) && !String(prompt || '').trim()) return finish('ready');
+      // (an empty input box with a first message given is not it: drawn ~2 s before a question shows up)
       return void setTimeout(tick, 700);
     }
     if (/Yes, I trust this folder|Do you trust the contents of this project/i.test(text)) {
       const onNo = /❯\s*(\d\.\s*)?No, exit/.test(text);
       if (onNo) await keys('Down');
       await keys('Enter');
-      return;
+      return finish('ready');
     }
     // keep watching the whole window: the normal prompt can be drawn for a moment before the question appears
     setTimeout(tick, 700);
   };
   setTimeout(tick, 700);
+  return outcome;
 }
 
 module.exports = { launch, newSession, cleanMeshEnv, buildTail };

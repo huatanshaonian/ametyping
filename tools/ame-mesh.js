@@ -507,6 +507,8 @@ const MCP_TOOLS = [
         projectId: { type: 'string', description: '可选，项目 ID' },
         toNodeId: { type: 'string', description: '目标节点 ID 或别名' },
         text: { type: 'string', description: '发送的具体指令或协作消息内容' },
+        fromNodeId: { type: 'string', description: '可选，发送方自己的节点 ID（契约里的 nodeId；不传时按会话自动识别）' },
+        sessionId: { type: 'string', description: '可选，发送方自己的会话 ID（agy 传 agy:<UUID>，Codex 传 codex:<UUID>）；自动识别不到身份、消息被记成「项目管理中心」时传入' },
         goal: { type: 'string', description: '可选，更新目标节点的阶段 Goal' },
         stopCondition: { type: 'string', description: '可选，更新目标节点的停机检视条件 Stop Gate' },
       },

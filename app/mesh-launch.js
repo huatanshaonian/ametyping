@@ -88,7 +88,9 @@ async function followMeshLaunch({ tool, cwd, meshEnv, greet, home = os.homedir()
   const outcome = await Promise.resolve(greet).catch(() => 'error');
   const why = { gone: '窗口在送达契约前就关了', timeout: '等了 150 秒输入框仍未就绪，契约没送出去', stopped: 'CLI 停在一个不认识的画面上，契约没送出去', error: '送契约时出错' };
   if (outcome !== 'sent') {
-    await say('failed', why[outcome] || String(outcome || ''));
+    const [kind, ...rest] = String(outcome || '').split(':');   // 'stopped:Hooks need review'
+    const extra = rest.join(':').trim();
+    await say('failed', (why[kind] || kind) + (extra ? `（画面：${extra}）` : ''));
     return { stage: 'failed', outcome };
   }
   await say('sent');

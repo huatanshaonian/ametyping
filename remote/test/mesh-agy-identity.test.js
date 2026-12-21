@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { agySessionFromParent } = require('../../tools/ame-mesh');
+const { agySessionFromParent, MCP_TOOLS } = require('../../tools/ame-mesh');
+const { createMesh } = require('../server/mesh');
 
 describe('agy session id from the parent agy.exe', () => {
   let home;
@@ -29,5 +30,31 @@ describe('agy session id from the parent agy.exe', () => {
 
   it('no records folder: nothing', () => {
     assert.equal(agySessionFromParent({ home: path.join(home, 'none'), ppid: 80820 }), '');
+  });
+});
+
+describe('mesh_send says who sent it, or that it could not tell', () => {
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-send-who-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('the tool takes fromNodeId and sessionId', () => {
+    const t = MCP_TOOLS.find((x) => x.name === 'mesh_send');
+    assert.ok(t.inputSchema.properties.fromNodeId && t.inputSchema.properties.sessionId);
+  });
+
+  it('an unplaced sender is filed under 项目管理中心 and told to pass its identity; a known one is not', async () => {
+    const mesh = createMesh({ dataDir: dir, machines: new Map(), dispatchControl: async () => ({ ok: true }) });
+    const proj = mesh.saveProject({ name: 'Who', workspaces: [{ machine: 'pc', path: 'D:\\r', mode: 'rw' }] }).project;
+    const m = mesh.upsertNode(proj.id, { machine: 'pc', sessionId: 'agy:11111111-2222-4333-8444-555555555555', role: 'master', alias: 'master' }).node;
+    const w = mesh.upsertNode(proj.id, { machine: 'pc', sessionId: 'codex:66666666-7777-4888-9999-aaaaaaaaaaaa', role: 'worker', alias: 'w' }).node;
+    const anon = await mesh.sendMessage({ projectId: proj.id, toNodeId: w.id, text: 'hi', _origin: 'rpc' });
+    assert.equal(anon.senderUnknown, true);
+    assert.match(anon.msg, /fromNodeId 或 sessionId/);
+    const known = await mesh.sendMessage({ projectId: proj.id, toNodeId: w.id, text: 'hi', fromSessionId: m.sessionId, fromMachine: 'pc', _origin: 'rpc' });
+    assert.ok(!known.senderUnknown, known.msg);
+    const last = mesh.readBoard({ projectId: proj.id, since: 0, limit: 10 }).entries.slice(-2);
+    assert.equal(last[0].agent, '项目管理中心');
+    assert.equal(last[1].agent, 'master');
   });
 });

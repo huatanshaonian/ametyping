@@ -239,6 +239,16 @@ describe('pet: following a launched worker window (app/mesh-launch.js)', () => {
     assert.match(stages[1], /^failed:等了 150 秒输入框仍未就绪/);
   });
 
+  it('a CLI stopped on a question it does not know is reported with the question (dell97: Hooks need review)', async () => {
+    const { questionTitle } = require('../../app/codex-cli');
+    const screen = '  >_ OpenAI Codex\n\n  Hooks need review\n  4 hooks are new or changed.\n\n› 1. Review hooks\n  2. Trust all and continue\n  enter confirm · esc skip';
+    assert.equal(questionTitle(screen), 'Hooks need review');
+    const stages = [];
+    await meshLaunch.followMeshLaunch({ tool: 'codex', cwd: '/tmp/x', meshEnv: { AME_PROJECT_ID: 'p', AME_NODE_ID: 'node_hk1' }, home,
+      greet: Promise.resolve('stopped:' + questionTitle(screen)), report: async ({ stage, detail }) => { stages.push(stage + ':' + detail); return true; }, bind: async () => true });
+    assert.match(stages[1], /^failed:CLI 停在一个不认识的画面上.*（画面：Hooks need review）/);
+  });
+
   it('NO_COLOR and TERM=dumb are kept out of launched windows', () => {
     const env = { NO_COLOR: '1', TERM: 'dumb', PATH: 'x' };
     meshLaunch.cleanTermEnv(env);
