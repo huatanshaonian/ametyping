@@ -132,7 +132,7 @@ describe('mesh-model-router', () => {
 
     // Cooldown agy models and codex -> falls back to opencode:magpie/group/opus-main
     router.markCooldown('agy', 'gemini-helium-high', '429 rate limit', curTime + 60e3);
-    router.markCooldown('codex', 'gpt-6.1-terra', '429 rate limit', curTime + 60e3);
+    router.markCooldown('codex', 'gpt-6.2-sol', '429 rate limit', curTime + 60e3);
     router.markCooldown('agy', 'claude-sonnet-5-5-medium', '429 rate limit', curTime + 60e3);
     const pick2 = router.selectCandidate('fast-coder');
     assert.equal(pick2.ok, true);
@@ -548,7 +548,10 @@ it('default pools use account-supported Codex models and provider-prefixed OpenC
   const { DEFAULT_POOLS } = require('../server/mesh-model-router');
   const all = Object.values(DEFAULT_POOLS).flat();
   assert.ok(!all.some((c) => c.harness === 'codex' && c.model === 'gpt-6.2-terra'));
-  assert.ok(DEFAULT_POOLS['fast-coder'].some((c) => c.harness === 'codex' && c.model === 'gpt-6.1-terra'));
+  // (user 2026-12-22: everyday coding on gpt-6.2-sol, flagship astra at medium, heavy reasoning astra at high)
+  assert.ok(DEFAULT_POOLS['fast-coder'].some((c) => c.harness === 'codex' && c.model === 'gpt-6.2-sol'));
+  assert.ok(DEFAULT_POOLS.flagship.some((c) => c.harness === 'codex' && c.model === 'gpt-6.3-astra-medium'));
+  assert.ok(DEFAULT_POOLS['heavy-reasoner'].some((c) => c.harness === 'codex' && c.model === 'gpt-6.3-astra-high'));
   for (const c of all.filter((x) => x.harness === 'opencode')) {
     assert.match(c.model, /^[\w.-]+\/[\w./-]+$/, `opencode model needs provider/ prefix: ${c.model}`);
   }

@@ -36,6 +36,13 @@ function cleanModel(v) {
   return typeof v === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(v.trim()) ? v.trim() : '';
 }
 
+// a Codex pool model may carry its reasoning effort as a suffix (gpt-6.3-astra-high): Codex has no model id per
+// effort, so the model goes without it and the effort as model_reasoning_effort (as app/remote-control.js does)
+function codexModelFlag(m) {
+  const e = /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(m || '');
+  return !m ? '' : e ? ' --model ' + q(e[1]) + ' -c ' + q(`model_reasoning_effort="${e[2].toLowerCase()}"`) : ' --model ' + q(m);
+}
+
 function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model = '', trustArgs = [] }) {
   const trimmed = prompt && prompt.trim();
   const m = !resume && !thread && !agyThread && !kiroThread ? cleanModel(model) : '';
@@ -48,7 +55,7 @@ function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, pr
   return thread ? codexFlags + ' resume ' + q(thread) : agyThread ? ' --conversation ' + q(agyThread)
     : kiroThread ? ' chat --resume-id ' + q(kiroThread) : kiro ? ' chat' + (trimmed ? ' ' + q(prompt) : '')
     : agy ? mFlag + (trimmed ? ' -i ' + q(trimmed) : '')
-    : codex ? codexFlags + mFlag + (trimmed ? ' ' + q(prompt) : '')
+    : codex ? codexFlags + codexModelFlag(m) + (trimmed ? ' ' + q(prompt) : '')
     : resume ? ' --resume ' + q(resume) : mFlag + (trimmed ? ' ' + q(prompt) : '');
 }
 

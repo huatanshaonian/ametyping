@@ -108,3 +108,27 @@ test('client configuration: upgrades at once, gone models after the grace, refs 
   const c = planClientModels(b.template, b.models, [], { missing, now: t0 + 9 * RETIRE_GRACE_MS });
   assert.equal(c.opencode || c.claude, false);
 });
+
+test('Codex models with an effort suffix: matched against the effortless catalog, upgraded keeping the effort', () => {
+  const { planUpgrades } = require('../server/mesh-model-catalog');
+  const codex = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol'];
+  assert.deepEqual(followLive('gpt-6.3-astra-high', codex), { status: 'ok', to: 'gpt-6.3-astra-high' });
+  assert.deepEqual(followLive('gpt-6.2-astra-medium', codex), { status: 'upgrade', to: 'gpt-6.3-astra-medium' });
+  assert.deepEqual(followLive('claude-opus-5-5-medium', ['claude-opus-5-5-high']), { status: 'gone', to: null });   // (agy lists efforts)
+  assert.deepEqual(planUpgrades({ f: [{ harness: 'codex', model: 'gpt-6.2-astra-high' }] }, { codex, agy: [], opencode: [] }).upgrades.map((u) => u.to), ['gpt-6.3-astra-high']);
+});
+
+test('caps: a rule naming a model covers it at every effort; a rule naming an effort only that one', () => {
+  const hit = require('../server/mesh-model-router').projectCapHit;
+  const caps = [{ harness: 'codex', model: 'gpt-6.3-astra', projectMax: 1, globalSoft: 0 }];
+  const counts = { byHarness: { codex: 1 }, byCandidate: { 'codex|gpt-6.3-astra-medium': 1 } };
+  assert.ok(hit(caps, 'codex', 'gpt-6.3-astra-high', counts));
+  assert.equal(hit([{ harness: 'codex', model: 'gpt-6.3-astra-high', projectMax: 1, globalSoft: 0 }], 'codex', 'gpt-6.3-astra-medium', counts), null);
+});
+
+test('launch: a Codex effort suffix becomes model_reasoning_effort; agy models keep theirs', () => {
+  const { buildTail } = require('../../headless/launch');
+  assert.match(buildTail({ codex: true, model: 'gpt-6.3-astra-high', prompt: '' }), /--model 'gpt-6\.3-astra' -c 'model_reasoning_effort="high"'/);
+  assert.match(buildTail({ codex: true, model: 'gpt-6.2-sol', prompt: '' }), /--model 'gpt-6\.2-sol'$/);
+  assert.match(buildTail({ agy: true, model: 'claude-opus-5-5-high', prompt: '' }), /--model 'claude-opus-5-5-high'/);
+});

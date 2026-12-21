@@ -13,23 +13,25 @@ const {
   buildViableEntry,
 } = require('./mesh/quota-scorer');
 
+// Codex models may carry their reasoning effort as a suffix (gpt-6.3-astra-high): launched as --model gpt-6.3-astra
+// -c model_reasoning_effort="high" (app/remote-control.js, headless/launch.js); caps rules cover every effort.
 const DEFAULT_POOLS = {
   'fast-coder': [
     { harness: 'agy', model: 'gemini-helium-high', magpieProvider: 'agy', quirks: '' },
-    { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai', quirks: '' },
+    { harness: 'codex', model: 'gpt-6.2-sol', magpieProvider: 'openai', quirks: '' },
     { harness: 'agy', model: 'claude-sonnet-5-5-medium', magpieProvider: 'agy', quirks: '' },
     { harness: 'claude', model: 'sonnet', magpieProvider: 'claude', quirks: '' },
     { harness: 'opencode', model: 'magpie/group/opus-main', magpieProvider: 'kiro', quirks: '' },
   ],
   flagship: [
     { harness: 'agy', model: 'gemini-4-neon-medium', magpieProvider: 'agy', quirks: '' },
-    { harness: 'codex', model: 'gpt-6.2-sol', magpieProvider: 'openai', quirks: '' },
+    { harness: 'codex', model: 'gpt-6.3-astra-medium', magpieProvider: 'openai', quirks: '' },
     { harness: 'agy', model: 'claude-opus-5-5-medium', magpieProvider: 'agy', quirks: '' },
     { harness: 'claude', model: 'opus', magpieProvider: 'claude', quirks: '' },
   ],
   'heavy-reasoner': [
     { harness: 'agy', model: 'gemini-4-carbon-high', magpieProvider: 'agy', quirks: '' },
-    { harness: 'codex', model: 'gpt-6.2-astra', magpieProvider: 'openai', quirks: '' },
+    { harness: 'codex', model: 'gpt-6.3-astra-high', magpieProvider: 'openai', quirks: '' },
     { harness: 'agy', model: 'claude-opus-5-5-high', magpieProvider: 'agy', quirks: '' },
     { harness: 'claude', model: 'opus', magpieProvider: 'claude', quirks: '' },
   ],
@@ -141,19 +143,30 @@ function resolveConcurrencyCaps(cfg = {}) {
   return caps;
 }
 
+// a rule's model covers that model at every reasoning effort (gpt-6.3-astra covers gpt-6.3-astra-high): the efforts
+// share the model's quota; a rule naming an effort covers only that one
+const CAP_EFFORT = /-(low|medium|high|xhigh|max|ultra)$/i;
+function capModelMatches(ruleModel, model) {
+  const r = String(ruleModel || '').trim().toLowerCase(), m = String(model || '').trim().toLowerCase();
+  return r === m || (!CAP_EFFORT.test(r) && m.replace(CAP_EFFORT, '') === r);
+}
+
 function capsFor(caps, harness, model = '') {
   const h = String(harness || '').trim().toLowerCase();
-  const m = String(model || '').trim().toLowerCase();
-  return (Array.isArray(caps) ? caps : []).filter((r) => r.harness === h && (!r.model || r.model.toLowerCase() === m));
+  return (Array.isArray(caps) ? caps : []).filter((r) => r.harness === h && (!r.model || capModelMatches(r.model, model)));
 }
 
 // counts: { byHarness: { claude: 2 }, byCandidate: { 'claude|opus': 1 } } (keys compared case-insensitively)
 function capCount(rule, counts) {
   const src = rule.model ? (counts && counts.byCandidate) : (counts && counts.byHarness);
   if (!src || typeof src !== 'object') return 0;
-  const want = rule.model ? `${rule.harness}|${rule.model.toLowerCase()}` : rule.harness;
   let n = 0;
-  for (const [k, v] of Object.entries(src)) if (String(k).toLowerCase() === want) n += Number(v) || 0;
+  for (const [k, v] of Object.entries(src)) {
+    const key = String(k).toLowerCase();
+    if (!rule.model) { if (key === rule.harness) n += Number(v) || 0; continue; }
+    const bar = key.indexOf('|');
+    if (bar > 0 && key.slice(0, bar) === rule.harness && capModelMatches(rule.model, key.slice(bar + 1))) n += Number(v) || 0;
+  }
   return n;
 }
 
