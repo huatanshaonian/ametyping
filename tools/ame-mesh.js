@@ -377,7 +377,28 @@ function defaultEnvSessionId() {
   if (process.env.AME_SESSION_ID) return process.env.AME_SESSION_ID;
   if (process.env.CLAUDE_SESSION_ID) return process.env.CLAUDE_SESSION_ID;
   if (process.env.CODEX_THREAD_ID) return process.env.CODEX_THREAD_ID.startsWith('codex:') ? process.env.CODEX_THREAD_ID : `codex:${process.env.CODEX_THREAD_ID}`;
-  return '';
+  return agySessionFromParent();
+}
+
+// agy gives the MCP servers it starts no session id, so a Master opened by hand (no AME_NODE_ID either) went
+// unrecognised and its mesh_send was filed under 项目管理中心 (sub-data #245, 12-21). The pet records every agy
+// window it tracks (~/.ametyping/agy-sessions/<id>.json: { id, pid, transcript }); the one whose pid is this
+// server's parent agy.exe is this session.
+function agySessionFromParent({ home = os.homedir(), ppid = process.ppid } = {}) {
+  if (!(ppid > 0)) return '';
+  const dir = path.join(home, '.ametyping', 'agy-sessions');
+  let best = null;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return ''; }
+  for (const n of names) {
+    const f = path.join(dir, n);
+    let j, mtime;
+    try { j = JSON.parse(fs.readFileSync(f, 'utf8')); mtime = fs.statSync(f).mtimeMs; } catch { continue; }
+    if (!j || Number(j.pid) !== ppid || !/^[0-9a-f-]{36}$/i.test(String(j.id || ''))) continue;
+    if (!/[\\/]\.gemini[\\/]antigravity/i.test(String(j.transcript || ''))) continue;   // agy, not a Claude / Codex record
+    if (!best || mtime > best.mtime) best = { id: j.id, mtime };
+  }
+  return best ? `agy:${best.id}` : '';
 }
 
 function rpc(op, params = {}, opts = {}) {
@@ -996,4 +1017,4 @@ if (require.main === module) {
   runCli();
 }
 
-module.exports = { rpc, handleMcpCall, MCP_TOOLS, loadAuth, callLocal, savePendingMeshEvent, buildAssignedEnv, executeCommandWorker, watchPidWorker, runBgMcp, runCli, parseCliFlags };
+module.exports = { rpc, handleMcpCall, MCP_TOOLS, agySessionFromParent, loadAuth, callLocal, savePendingMeshEvent, buildAssignedEnv, executeCommandWorker, watchPidWorker, runBgMcp, runCli, parseCliFlags };

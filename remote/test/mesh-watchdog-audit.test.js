@@ -176,6 +176,18 @@ describe('W7: an @ counts as handled once picked up', () => {
     assert.equal(nudges(a.sent), 0);
   });
 
+  it('busy when @-ed: the wait counts from when it stopped, not from the @', () => {
+    const a = setup();
+    a.states['s-m'] = 'working';
+    a.tick();                                   // working since the @ (the @ waits in its inbox)
+    a.tick(9 * 60e3);
+    a.states['s-m'] = 'idle'; a.tick(60e3);     // stops 10 min after the @
+    a.tick(2 * 60e3);
+    assert.equal(nudges(a.sent), 0, '12 min after the @ but only 2 min idle');
+    a.tick(9 * 60e3);
+    assert.equal(nudges(a.sent), 1, 'idle 11 min and still nothing');
+  });
+
   it('answered by an action (approved the hand-in) instead of a post: not nudged', () => {
     const a = setup();
     a.master.lastActAt = a.now() + 1000;
