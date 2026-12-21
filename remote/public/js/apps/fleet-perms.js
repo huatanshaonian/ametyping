@@ -263,9 +263,19 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   const uManagedNote = h('small', { class: 'fleet-perm-note', text: '当前已启用「跨 Harness 统一基线」：上方档位/工作区外读字段由统一基线自动编译覆盖；取消勾选可改为逐家独立设置。' });
   const resBox = h('div', { class: 'fleet-perm-res' });
   const inspectBtn = h('button', { class: 'btn', type: 'button', text: '查看实盘权限' });
+  const cleanBtn = h('button', { class: 'btn', type: 'button', text: '去除特异性文字', title: '将模板中的主力机 Windows 11 / G: 云盘 / 过时 commit 偏好转为跨平台中性表述（仅更新草稿，需点保存）' });
   const saveBtn = h('button', { class: 'btn go', type: 'button', text: '保存为中心模板' });
   const previewBtn = h('button', { class: 'btn', type: 'button', text: '预览所有电脑改动' });
   const syncAllBtn = h('button', { class: 'btn', type: 'button', text: '立即同步到所有电脑', title: '将已保存的中心模板下发合并到所有在线电脑' });
+
+  // Per-machine environment notes editor
+  const mnSel = h('select', { class: 'field', title: '选择要编辑专属说明的电脑' });
+  const mnTa = h('textarea', { class: 'field fleet-perm-ta', rows: 3, spellcheck: 'false', placeholder: '每行一条，例如：\nG: is a cloud-synced drive; avoid whole-drive recursive scans.\nData lives under /data; dual RTX 4090 GPU workstation.' });
+  const mnSaveBtn = h('button', { class: 'btn', type: 'button', text: '保存该机专属说明' });
+  const mnMeta = h('small', { class: 'fleet-perm-meta' });
+  let mnDirty = false;
+  let mnLoadedMachine = '';
+  const mnMap = new Map();
 
   let dirty = false;
   let busy = false;
@@ -397,11 +407,72 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   function syncButtons() {
     const dis = busy || !canControl;
     inspectBtn.disabled = !hasControllable || !getJson;
+    cleanBtn.disabled = dis;
     importBtn.disabled = busy || !getJson || !srcSel.value;
     saveBtn.disabled = dis;
     previewBtn.disabled = dis || !hasControllable;
     syncAllBtn.disabled = dis || !hasControllable;
     cxExtractBtn.disabled = dis || !cxExtractSel.value;
+    mnSaveBtn.disabled = dis || !mnSel.value;
+  }
+
+  function loadNotesFor(machine) {
+    mnLoadedMachine = machine;
+    const list = mnMap.get(machine) || [];
+    mnTa.value = joinLines(list);
+    mnDirty = false;
+    mnMeta.textContent = list.length ? `已保存 ${list.length} 条` : '暂未配置专属说明';
+  }
+
+  function cleanSpecificsInForm() {
+    const changed = [];
+    const curLines = linesOf(uReview.value);
+    const nextLines = curLines.map((raw) => {
+      if (raw === '$defaults') return raw;
+      let s = raw;
+      s = s.replace(/\bWindows 11 workstation\b/gi, 'workstation');
+      s = s.replace(/\s*Claude Code runs in Git Bash and PowerShell\.?/gi, '');
+      s = s.replace(/\s*G:\s*is a cloud-synced drive[^.]*\.?/gi, '');
+      s = s.replace(/\s{2,}/g, ' ').trim();
+      if (s !== raw) changed.push('通用审查说明已改为跨平台中性表述');
+      return s;
+    }).filter(Boolean);
+    if (nextLines.join('\n') !== curLines.join('\n')) {
+      uReview.value = [...new Set(nextLines)].join('\n');
+    }
+    const oldCommitRe = /\s*The user currently wants whether to commit and what to include discussed for each task\.?/gi;
+    if (oldCommitRe.test(cxExtra.value)) {
+      cxExtra.value = cxExtra.value.replace(oldCommitRe, '').replace(/[ \t]+\n/g, '\n').trim();
+      changed.push('Codex extra_policy 已移除过时的 2026-10 commit 偏好句');
+    }
+    if (changed.length) {
+      markDirty();
+      say([...new Set(changed)].join('；') + '（尚未保存，请确认后点「保存为中心模板」）');
+    } else {
+      say('未检测到需要清理的主力机特异性文字');
+    }
+  }
+
+  async function saveMachineNotes() {
+    const machine = mnSel.value;
+    if (!machine) return null;
+    const notes = linesOf(mnTa.value);
+    busy = true; syncButtons(); say(`正在保存 ${machine} 的专属环境说明…`);
+    const r = await post('machine-notes', { machine, notes });
+    busy = false;
+    if (r && r.ok) {
+      const saved = Array.isArray(r.notes) ? r.notes : notes;
+      mnMap.set(machine, saved);
+      mnTa.value = joinLines(saved);
+      mnDirty = false;
+      mnMeta.textContent = saved.length ? `已保存 ${saved.length} 条` : '已清空';
+      say(`${machine}：专属环境说明已保存（${saved.length} 条；不会覆盖本机手写规则，点「预览/同步」生效）`);
+      if (onSaved) onSaved();
+    } else {
+      say((r && r.msg) || '保存专属环境说明失败');
+    }
+    syncButtons();
+    return r;
   }
 
   function renderImportReport(r) {
@@ -513,6 +584,10 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
 
   importBtn.addEventListener('click', () => importFromMachine(''));
   srcSel.addEventListener('change', syncButtons);
+  cleanBtn.addEventListener('click', cleanSpecificsInForm);
+  mnSel.addEventListener('change', () => { loadNotesFor(mnSel.value); syncButtons(); });
+  mnTa.addEventListener('input', () => { mnDirty = true; mnMeta.textContent = '有未保存的改动'; });
+  mnSaveBtn.addEventListener('click', saveMachineNotes);
   cxExtractBtn.addEventListener('click', extractFromMachine);
   inspectBtn.addEventListener('click', () => {
     const target = srcSel.value || cxExtractSel.value || (latestMachines.find((m) => m.online && m.version && m.version.control) || {}).name || '';
@@ -571,6 +646,16 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
         h('legend', { text: 'OpenCode (~/.config/opencode/opencode.json)' }),
         fieldRow('额外 permission JSON（合并覆盖）', ocPerm))));
 
+  const mnDetails = h('details', { class: 'fleet-perm-details fleet-perm-mn' },
+    h('summary', { text: '各机专属环境说明（按机器独立保存，不互相覆盖）' }),
+    h('div', { class: 'fleet-perm-mn-top' },
+      h('span', { text: '选择电脑' }),
+      mnSel,
+      mnMeta,
+      mnSaveBtn),
+    h('small', { class: 'fleet-perm-note', text: '适合写「G: 是云同步盘别全扫」「本机数据在 /data」「本机有哪套工具链」等机器级环境提示。同步时以托管标记写入 Claude（[machine] 前缀）和 Codex（windose-machine-notes 区块），改/删只更新托管部分，不覆盖原有手写规则。' }),
+    mnTa);
+
   root.append(
     h('div', { class: 'mcp-h' },
       h('b', { text: '权限中心模板（Permission Mode）' }),
@@ -588,7 +673,8 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
       fieldRow('工作区外读取', uReadOutside)),
     h('label', { class: 'fleet-perm-auto' }, autoChk, ' 上线或策略变更时自动同步到开启远程控制的电脑（默认关闭，需显式开启）'),
     details,
-    h('div', { class: 'fleet-perm-acts' }, inspectBtn, saveBtn, previewBtn, syncAllBtn),
+    mnDetails,
+    h('div', { class: 'fleet-perm-acts' }, inspectBtn, cleanBtn, saveBtn, previewBtn, syncAllBtn),
     resBox
   );
 
@@ -610,6 +696,17 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
       };
       syncHostSel(srcSel);
       syncHostSel(cxExtractSel);
+      mnMap.clear();
+      for (const m of latestMachines) mnMap.set(m.name, Array.isArray(m.permNotes) ? m.permNotes : []);
+      const allNames = latestMachines.map((m) => m.name);
+      const prevMn = mnSel.value;
+      mnSel.replaceChildren(
+        ...(allNames.length
+          ? allNames.map((n) => h('option', { value: n, text: n + ((mnMap.get(n) || []).length ? `（${mnMap.get(n).length} 条）` : '') }))
+          : [h('option', { value: '', text: '无已登记电脑' })])
+      );
+      if (prevMn && allNames.includes(prevMn)) mnSel.value = prevMn;
+      if (mnSel.value && (!mnDirty || mnLoadedMachine !== mnSel.value)) loadNotesFor(mnSel.value);
       if (data && data.permissionsPolicy && !dirty) {
         fill(data.permissionsPolicy, data.permissionsHash || '');
       } else if (data && data.permissionsHash) {
@@ -628,6 +725,9 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
     },
     setDetailsOpen(open) {
       details.open = !!open;
+    },
+    setNotesOpen(open) {
+      mnDetails.open = !!open;
     },
   };
 }

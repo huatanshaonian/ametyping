@@ -488,9 +488,9 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
     try { writeJSON(pendingFile, { ...p, healthy: Date.now(), healthyPid: process.pid }); } catch {}
   }
 
-  // Push normalized cross-machine harness permission policy to local CLI configs (backup + atomic merge).
-  function syncPermissions(policy, { dryRun = false, targets = null } = {}) {
-    return applyPermissionsPolicy({ policy, home, env, platform, dryRun: dryRun === true, targets });
+  // Push normalized cross-machine harness permission policy (+ per-machine notes) to local CLI configs.
+  function syncPermissions(policy, { dryRun = false, targets = null, machineNotes = [] } = {}) {
+    return applyPermissionsPolicy({ policy, home, env, platform, dryRun: dryRun === true, targets, machineNotes });
   }
 
   // Read-only export of portable [auto_review].extra_policy (machine-specific env sections stripped).
@@ -499,8 +499,8 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
   }
 
   // Read-only, allowlist-sanitized snapshot of current local permission settings plus diff against policy.
-  function inspectPermissions(policy) {
-    return inspectLocalPermissions({ policy, home, env, platform });
+  function inspectPermissions(policy, { machineNotes = [] } = {}) {
+    return inspectLocalPermissions({ policy, home, env, platform, machineNotes });
   }
 
   // Read-only: build a portable central policy draft from this machine's 5 CLI configs.

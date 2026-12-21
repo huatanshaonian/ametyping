@@ -86,8 +86,73 @@ const DEFAULT_POLICY = Object.freeze({
 
 const TOKEN_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 const MAX_EXTRA_POLICY_LEN = 150000;
+const MACHINE_NOTE_PREFIX = '[machine] ';
+const NOTES_BLOCK_START = '<!-- windose-machine-notes:start -->';
+const NOTES_BLOCK_END = '<!-- windose-machine-notes:end -->';
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const hasPath = (p) => { try { return fs.existsSync(p); } catch { return false; } };
+
+function cleanMachineNotes(list) {
+  return cleanStrings(list, { maxItems: 20, maxLen: 800 })
+    .map((s) => (s.startsWith(MACHINE_NOTE_PREFIX) ? s.slice(MACHINE_NOTE_PREFIX.length).trim() : s))
+    .filter(Boolean);
+}
+
+function upsertManagedNotesBlock(baseText, notes) {
+  const startRe = new RegExp(`\\n*${escapeRegExp(NOTES_BLOCK_START)}[\\s\\S]*?${escapeRegExp(NOTES_BLOCK_END)}\\n*`, 'g');
+  const stripped = String(baseText || '').replace(startRe, '\n\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  if (!notes.length) return stripped;
+  const block = [
+    NOTES_BLOCK_START,
+    '## Machine-specific notes',
+    ...notes.map((n) => `- ${n}`),
+    NOTES_BLOCK_END,
+  ].join('\n');
+  return stripped ? `${stripped}\n\n${block}` : block;
+}
+
+// Compute effective fingerprint for a machine: equals policyHash(policy) when no per-machine notes are set.
+function effectivePolicyHash(policy, machineNotes = []) {
+  const notes = cleanMachineNotes(machineNotes);
+  if (!notes.length) return policyHash(policy);
+  return crypto.createHash('sha256').update(policyHash(policy) + '\0' + JSON.stringify(notes)).digest('hex').slice(0, 16);
+}
+
+// Deterministically clean primary-workstation specifics from a central permission template before rollout.
+function cleanGenericTemplate(input) {
+  const p = normalizePolicy(input);
+  const changes = [];
+  const nextGuidelines = p.unified.reviewGuidelines.map((raw) => {
+    if (raw === '$defaults') return raw;
+    let s = raw;
+    s = s.replace(/\bWindows 11 workstation\b/gi, 'workstation');
+    s = s.replace(/\s*Claude Code runs in Git Bash and PowerShell\.?/gi, '');
+    s = s.replace(/\s*G:\s*is a cloud-synced drive[^.]*\.?/gi, '');
+    s = s.replace(/\s{2,}/g, ' ').trim();
+    if (s !== raw) changes.push('unified.reviewGuidelines：已改为跨平台中性表述');
+    return s;
+  }).filter(Boolean);
+
+  let nextExtra = p.codex.autoReviewExtraPolicy;
+  if (nextExtra) {
+    const oldCommitRe = /\s*The user currently wants whether to commit and what to include discussed for each task\.?/gi;
+    if (oldCommitRe.test(nextExtra)) {
+      nextExtra = nextExtra.replace(oldCommitRe, '').replace(/[ \t]+\n/g, '\n');
+      changes.push('codex.autoReviewExtraPolicy：已移除过时的 2026-10 commit 偏好句');
+    }
+  }
+
+  const next = normalizePolicy({
+    ...p,
+    unified: { ...p.unified, reviewGuidelines: [...new Set(nextGuidelines)] },
+    codex: { ...p.codex, autoReviewExtraPolicy: nextExtra },
+  });
+  return {
+    policy: next,
+    changed: changes.length > 0,
+    changes: [...new Set(changes)],
+  };
+}
 
 function cleanStrings(list, { maxItems = 100, maxLen = 300 } = {}) {
   if (!Array.isArray(list)) return [];
@@ -428,7 +493,7 @@ function writeWithBackup(file, content, backupsDir, id, dryRun) {
   return { backup };
 }
 
-function applyClaude(policy, { home, env, backupsDir, dryRun }) {
+function applyClaude(policy, { home, env, backupsDir, dryRun, machineNotes = [] }) {
   const dir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   if (!hasPath(dir)) return { id: 'claude', label: LABELS.claude, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
   const file = path.join(dir, 'settings.json');
@@ -462,22 +527,36 @@ function applyClaude(policy, { home, env, backupsDir, dryRun }) {
   }
 
   const envMode = cl.autoModeEnvMode || 'fill-if-empty';
+  const autoMode = isObj(next.autoMode) ? { ...next.autoMode } : {};
+  const curEnv = Array.isArray(autoMode.environment) ? autoMode.environment : [];
+  let envList = [...curEnv];
+  let envChanged = false;
   if (envMode !== 'keep' && cl.autoModeEnvironment.length > 0) {
-    const autoMode = isObj(next.autoMode) ? { ...next.autoMode } : {};
-    const curEnv = Array.isArray(autoMode.environment) ? autoMode.environment : [];
-    const hasCustomEnv = curEnv.some((x) => typeof x === 'string' && x.trim() && x.trim() !== '$defaults');
+    const hasCustomEnv = envList.some((x) => typeof x === 'string' && x.trim() && x.trim() !== '$defaults' && !x.startsWith(MACHINE_NOTE_PREFIX));
     if (envMode === 'merge' || !hasCustomEnv) {
-      const m = mergeUnique(curEnv, cl.autoModeEnvironment);
+      const m = mergeUnique(envList, cl.autoModeEnvironment);
       if (m.added.length > 0) {
-        let envList = m.list;
-        if (cl.autoModeEnvironment[0] === '$defaults' && envList.includes('$defaults') && envList[0] !== '$defaults') {
-          envList = ['$defaults', ...envList.filter((x) => x !== '$defaults')];
-        }
-        autoMode.environment = envList;
-        next.autoMode = autoMode;
+        envList = m.list;
+        envChanged = true;
         changes.push(`autoMode.environment +${m.added.length} 条`);
       }
     }
+  }
+  // Manage per-machine notes independently via "[machine] " prefix (never alters handwritten entries).
+  const notes = cleanMachineNotes(machineNotes);
+  const existingMachineLines = envList.filter((x) => typeof x === 'string' && x.startsWith(MACHINE_NOTE_PREFIX));
+  const wantedMachineLines = notes.map((n) => MACHINE_NOTE_PREFIX + n);
+  if (envMode !== 'keep' && JSON.stringify(existingMachineLines) !== JSON.stringify(wantedMachineLines)) {
+    envList = [...envList.filter((x) => !(typeof x === 'string' && x.startsWith(MACHINE_NOTE_PREFIX))), ...wantedMachineLines];
+    envChanged = true;
+    changes.push(wantedMachineLines.length ? `专属说明 ${wantedMachineLines.length} 条` : '已清空旧专属说明');
+  }
+  if (envChanged) {
+    if (envList.includes('$defaults') && envList[0] !== '$defaults') {
+      envList = ['$defaults', ...envList.filter((x) => x !== '$defaults')];
+    }
+    autoMode.environment = envList;
+    next.autoMode = autoMode;
   }
 
   if (!changes.length) {
@@ -651,7 +730,24 @@ function mergeCodexToml(existingText, entries) {
   return mergeCodexTomlSections(existingText, { top: entries });
 }
 
-function applyCodex(policy, { home, env, platform, backupsDir, dryRun }) {
+function readRawCodexExtraPolicy(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const secStart = lines.findIndex((l) => /^\s*\[auto_review\]\s*(?:#.*)?$/.test(l));
+  if (secStart === -1) return { found: false, value: '' };
+  let secEnd = lines.length;
+  for (let i = secStart + 1; i < lines.length; i++) {
+    if (/^\s*\[/.test(lines[i])) { secEnd = i; break; }
+  }
+  for (let i = secStart + 1; i < secEnd; i++) {
+    const m = /^\s*extra_policy\s*=\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const parsed = parseTomlStringValue(m[1]);
+    return parsed.ok ? { found: true, value: parsed.value } : { found: false, value: '' };
+  }
+  return { found: false, value: '' };
+}
+
+function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNotes = [] }) {
   const dir = env.CODEX_HOME || path.join(home, '.codex');
   if (!hasPath(dir)) return { id: 'codex', label: LABELS.codex, ok: true, status: 'skipped', file: '', msg: '未安装，跳过', changes: [] };
   const file = path.join(dir, 'config.toml');
@@ -668,11 +764,22 @@ function applyCodex(policy, { home, env, platform, backupsDir, dryRun }) {
     sections.windows = { entries: [['sandbox', cx.sandboxWin]] };
   }
   const extraMode = cx.autoReviewMode || 'fill-if-empty';
-  if (extraMode !== 'keep' && cx.autoReviewExtraPolicy) {
-    sections.auto_review = {
-      entries: [['extra_policy', cx.autoReviewExtraPolicy]],
-      onlyIfMissing: extraMode === 'fill-if-empty' ? ['extra_policy'] : [],
-    };
+  const notes = cleanMachineNotes(machineNotes);
+  if (extraMode !== 'keep') {
+    const curExtra = readRawCodexExtraPolicy(raw);
+    const hasManagedBlock = curExtra.found && curExtra.value.includes(NOTES_BLOCK_START);
+    if (extraMode === 'replace' && cx.autoReviewExtraPolicy) {
+      const nextExtra = upsertManagedNotesBlock(cx.autoReviewExtraPolicy, notes);
+      sections.auto_review = { entries: [['extra_policy', nextExtra]], onlyIfMissing: [] };
+    } else if (!curExtra.found && (cx.autoReviewExtraPolicy || notes.length)) {
+      const nextExtra = upsertManagedNotesBlock(cx.autoReviewExtraPolicy || '', notes);
+      sections.auto_review = { entries: [['extra_policy', nextExtra]], onlyIfMissing: [] };
+    } else if (curExtra.found && (notes.length > 0 || hasManagedBlock)) {
+      const nextExtra = upsertManagedNotesBlock(curExtra.value, notes);
+      if (nextExtra !== curExtra.value) {
+        sections.auto_review = { entries: [['extra_policy', nextExtra]], onlyIfMissing: [] };
+      }
+    }
   }
 
   if (!top.length && !Object.keys(sections).length) {
@@ -989,14 +1096,16 @@ function applyPermissionsPolicy({
   platform = process.platform,
   dryRun = false,
   targets = null,
+  machineNotes = [],
 } = {}) {
   const effective = compileEffectivePolicy(rawPolicy);
-  const hash = policyHash(rawPolicy);
+  const notes = cleanMachineNotes(machineNotes);
+  const hash = effectivePolicyHash(rawPolicy, notes);
   const wanted = Array.isArray(targets) && targets.length
     ? TARGETS.filter((t) => targets.includes(t))
     : TARGETS;
   const backupsDir = path.join(home, '.ametyping', 'config-backups', 'permissions');
-  const ctx = { home, env, platform, backupsDir, dryRun: dryRun === true };
+  const ctx = { home, env, platform, backupsDir, dryRun: dryRun === true, machineNotes: notes };
   const results = wanted.map((id) => {
     try { return APPLIERS[id](effective, ctx); }
     catch (e) { return { id, label: LABELS[id], ok: false, status: 'error', file: '', msg: e.message, changes: [] }; }
@@ -1195,8 +1304,9 @@ function inspectLocalPermissions({
   home = os.homedir(),
   env = process.env,
   platform = process.platform,
+  machineNotes = [],
 } = {}) {
-  const dry = applyPermissionsPolicy({ policy: rawPolicy, home, env, platform, dryRun: true });
+  const dry = applyPermissionsPolicy({ policy: rawPolicy, home, env, platform, dryRun: true, machineNotes });
   const ctx = { home, env, platform };
   const byId = new Map(dry.results.map((r) => [r.id, r]));
   const items = TARGETS.map((id) => {
@@ -1595,7 +1705,11 @@ module.exports = {
   readLocalCodexExtraPolicy,
   inspectLocalPermissions,
   buildTemplateFromLocal,
+  cleanMachineNotes,
+  cleanGenericTemplate,
+  upsertManagedNotesBlock,
   policyHash,
+  effectivePolicyHash,
   applyPermissionsPolicy,
   mergeCodexToml,
   mergeCodexTomlSections,
