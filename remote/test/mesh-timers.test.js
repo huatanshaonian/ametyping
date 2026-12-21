@@ -124,7 +124,7 @@ describe('mesh timers', () => {
     const { proj, w1, w2, master, rpc, live, due, sends } = setup();
     rpc(w1, { action: 'timer', after: '20m', text: 'a' });
     rpc(master, { action: 'timer', after: '20m', toNodeId: w2.id, text: 'b' });
-    await mesh.reviewNode({ projectId: proj.id, nodeId: w2.id, action: 'archive', fromNodeId: master.id });
+    await mesh.reviewNode({ projectId: proj.id, nodeId: w2.id, action: 'archive', fromNodeId: master.id, closeTerminal: false });
     due();
     await mesh.meshTimers.tick();
     assert.deepEqual(sends().map((c) => c.id), ['codex:w1']);

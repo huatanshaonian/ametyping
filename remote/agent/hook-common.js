@@ -300,6 +300,34 @@ function reportMeshNodeSession({ sessionId, cwd = '', timeoutMs = 1200, env = pr
   });
 }
 
+// The pet telling the server how far a mesh worker window it launched got (window / ready / sent / claimed /
+// failed), so a spawn timeout can say where it stuck. Same local mesh bridge as reportMeshNodeSession.
+function reportMeshLaunchStage({ stage, detail = '', env = process.env, home = os.homedir(), timeoutMs = 3000 } = {}) {
+  const projectId = String(env.AME_PROJECT_ID || '').trim();
+  const nodeId = String(env.AME_NODE_ID || '').trim();
+  if (!projectId || !nodeId || !stage) return Promise.resolve(false);
+  const meshPort = Number(env.AME_MESH_PORT || env.AME_MESH_BRIDGE_PORT) || 3941;
+  let token = '';
+  let port = meshPort;
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, '.ametyping', `mesh-token-${meshPort}`), 'utf8'));
+    token = String(auth.token || '');
+    if (Number(auth.port) > 0) port = Number(auth.port);
+  } catch { return Promise.resolve(false); }
+  if (!token) return Promise.resolve(false);
+  const payload = JSON.stringify({ op: 'launch_stage', projectId, nodeId, stage: String(stage), detail: String(detail || '').slice(0, 200) });
+  return new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/mesh/rpc', method: 'POST', timeout: timeoutMs,
+      headers: { 'X-Ame-Mesh': token, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode === 200));
+    });
+    req.on('timeout', () => { try { req.destroy(); } catch {} resolve(false); });
+    req.on('error', () => resolve(false));
+    req.end(payload);
+  });
+}
+
 // Keyword / cwd-based on-demand project L1 brief push for UserPromptSubmit hooks.
 // Runs locally (<2ms, zero model calls) and injects each project brief at most once per session.
 function matchProjectBriefForPrompt({ prompt = '', sessionId = '', cwd = '', home = os.homedir(), env = process.env } = {}) {
@@ -399,5 +427,6 @@ module.exports = {
   runJsonHook,
   readL1BriefIfMain,
   reportMeshNodeSession,
+  reportMeshLaunchStage,
   matchProjectBriefForPrompt,
 };

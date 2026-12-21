@@ -548,7 +548,23 @@ function codexCandidateKeys(pools, poolName) {
   return list.filter((c) => c && String(c.harness || '').toLowerCase() === 'codex').map((c) => `${String(c.harness).trim()}|${String(c.model || '').trim()}`);
 }
 
+// How far a launched worker window got, from the pet's reports (app/mesh-launch.js), for a spawn timeout.
+// -> { stage, text }: stage '' when the pet said nothing since this launch (pet not running, or older than 12-22).
+function launchStageNote(node) {
+  const s = node && node.launchStage;
+  const fresh = s && Number(s.at) >= (Number(node.launchAt) || 0) - 5000;
+  if (!fresh) return { stage: '', text: '糖糖没有回报窗口进度（糖糖可能没在运行或版本较旧）' };
+  const text = {
+    window: '窗口已打开，但契约还没送出去',
+    sent: '契约已送进窗口，但会话一直没开工、也没认领到',
+    failed: `契约没送出去：${s.detail || '原因不明'}`,
+    claimed: '会话已认领',
+  }[s.stage] || `窗口进度：${s.stage}`;
+  return { stage: s.stage, text };
+}
+
 module.exports = {
+  launchStageNote,
   handoffRoutePlan,
   MODEL_REQUIRED_TOOLS,
   toolModelsByPool,

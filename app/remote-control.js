@@ -20,6 +20,9 @@ const agySessions = require('./agy-sessions');
 const kiroCli = require('./kiro-cli');
 const kiroSessions = require('./kiro-sessions');
 const opencode = require('./opencode');
+const meshLaunch = require('./mesh-launch');
+// an agent that (re)started the pet may have left NO_COLOR / TERM=dumb in its environment: keep them out of the windows
+meshLaunch.cleanTermEnv(process.env);
 const btwPanel = require('./btw-panel');
 const claudeApi = require('./claude-api');
 // this computer's proxy for Codex (remote/agent/harness.js; a copy of the pet without remote/ has none)
@@ -32,7 +35,7 @@ const CTRL = /^ctrl[abe-y]$/;
 const ps = (x) => "'" + String(x).replace(/'/g, "''") + "'";
 
 function meshPsPrefix(mEnv) {
-  return mEnv ? Object.entries(mEnv).map(([k, v]) => `$env:${k} = ${ps(v)}; `).join('') : '';
+  return meshLaunch.PS_CLEAN_TERM + (mEnv ? Object.entries(mEnv).map(([k, v]) => `$env:${k} = ${ps(v)}; `).join('') : '');
 }
 
 // deps: { sessions, permissions, bridge, procAlive, pushBubble, home, onBtw }
@@ -342,10 +345,13 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     } else pid = await bridge.launch(exe, args, cwd);
     if (!pid) return { ok: false, msg: '启动失败' };
     if (resume && api) { const s = sessions.get(resume); if (s) s.api = api.id; }
-    if (codex) codexCli.greet(bridge, pid, thread ? '' : first, onCliUpdate).catch(() => {});
-    else if (agy) agyCli.greet(bridge, pid, agyThread ? '' : first).catch(() => {});
-    else if (kiro) kiroCli.greet(bridge, pid, kiroThread ? '' : first).catch(() => {});
-    else answerTrust(pid);
+    const greeting = codex ? codexCli.greet(bridge, pid, thread ? '' : first, onCliUpdate)
+      : agy ? agyCli.greet(bridge, pid, agyThread ? '' : first) : null;
+    if (greeting) greeting.catch(() => {});
+    // a mesh worker: report how far the window got and claim its session by the contract (mesh-launch.js)
+    if (greeting && mEnv && !resume && first) meshLaunch.followMeshLaunch({ tool: codex ? 'codex' : 'agy', cwd, meshEnv: mEnv, greet: greeting, home: home() }).catch(() => {});
+    if (kiro) kiroCli.greet(bridge, pid, kiroThread ? '' : first).catch(() => {});
+    else if (!greeting) answerTrust(pid);
     if (thread) adoptCliWindow('codex', codexCli, codexSessions, resume, pid, cwd).catch(() => {});
     if (agyThread) adoptCliWindow('agy', agyCli, agySessions, resume, pid, cwd).catch(() => {});
     if (kiroThread) adoptCliWindow('kiro', kiroCli, kiroSessions, resume, pid, cwd).catch(() => {});

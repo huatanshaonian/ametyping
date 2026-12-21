@@ -9,15 +9,17 @@ const { createSwarmTasks } = require('./swarm/tasks');
 const { createSwarmDecisions } = require('./swarm/decisions');
 const { createSwarmReview } = require('./swarm/review');
 const { createSwarmEvents } = require('./swarm/events');
+const { createSwarmCloseWindow } = require('./swarm/close-window');
 
 function createMeshSwarm(ctx) {
+  const { closeNodeWindow } = createSwarmCloseWindow(ctx);
   const { resumingNodes, deliverToNode, flushInbox, resumeNodeTerminal } = createSwarmDelivery(ctx);
   const { boardProxies, parentAccess, collectPeerBoundaries, postBoard, readBoard, manageChannel } = createSwarmBoard(ctx, { deliverToNode });
   const { projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, spawnWorker, checkNodeWorktree, removeNodeWorktree } = createSwarmSpawn(ctx, { postBoard });
-  const { handoffNode, handleQuotaExhausted, handleSpawnTimeout, handleL3Idle } = createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses });
+  const { handoffNode, handleQuotaExhausted, handleSpawnTimeout, handleL3Idle } = createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, closeNodeWindow });
   const { manageTrack, manageTask } = createSwarmTasks(ctx, { boardProxies, postBoard });
   const { manageDecision } = createSwarmDecisions(ctx, { postBoard });
-  const { reviewNode, sendMessage, reportResult } = createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode });
+  const { reviewNode, sendMessage, reportResult } = createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow });
   const { onMachineState, onSessionMeta, syncAgentTriggers, upsertTrigger, removeTrigger, emitEvent } = createSwarmEvents(ctx, { resumingNodes, deliverToNode });
 
   return {

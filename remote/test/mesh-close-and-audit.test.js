@@ -374,13 +374,13 @@ describe('Task 1: AME_NODE_ID precision terminal termination & archive close sta
       assert.equal(failArch.ok, true);
       assert.equal(failArch.terminalClosed, false);
       assert.equal(failArch.node.terminalCloseFailed, true);
-      assert.match(failArch.msg, /（终端未能自动关闭，请手动关闭窗口）$/);
+      assert.match(failArch.msg, /（终端未能自动关闭：未找到进程，请手动关闭窗口）$/);
 
       const enriched = mesh.getProject(proj.id);
       const stuckView = enriched.nodes.find((n) => n.id === stuckWorker.id);
       assert.equal(stuckView.terminalCloseFailed, true);
       assert.match(stuckView.lastAct, /阶段结单说明/);
-      assert.match(stuckView.lastAct, /（终端未能自动关闭，请手动关闭窗口）$/);
+      assert.match(stuckView.lastAct, /（终端未能自动关闭：未找到进程，请手动关闭窗口）$/);
 
       // Verify frontend topo-model reflects terminalCloseFailed on archived node without reviving liveState
       const topoSrc = fs.readFileSync(path.join(__dirname, '../public/js/apps/topo-model.js'), 'utf8');

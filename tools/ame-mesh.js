@@ -527,7 +527,7 @@ const MCP_TOOLS = [
         machine: { type: 'string', description: '仅 action=handoff 时生效；可选，指定继任节点运行机器（默认与前任同机）' },
         alias: { type: 'string', description: '仅 action=handoff 时生效；可选，继任节点别名（默认自动生成如 <原别名>-r2）' },
         boardRefs: { type: 'array', items: { type: 'number' }, description: '仅 action=handoff 时生效；可选，Master 指定继任者必读的黑板 #楼层号列表（自动与任务 boardRefs 及前任最后发帖楼层合并）' },
-        closeTerminal: { type: 'boolean', description: 'archive 时默认 false（显式传 true 才优雅退出）；handoff 时默认 true（自动关闭已耗尽/空闲前任窗口，传 false 保留；严禁关闭 master）' },
+        closeTerminal: { type: 'boolean', description: 'archive 与 handoff 默认都关闭 Worker 窗口（传 false 保留现场）；archive 时节点仍在运行则默认保留窗口，要关需同时传 forceClose:true；从不关闭 master' },
         forceClose: { type: 'boolean', description: '显式允许关闭仍在运行的终端' },
       },
       required: ['nodeId', 'action'],

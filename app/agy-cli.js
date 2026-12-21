@@ -17,19 +17,25 @@ function send(bridge, pid, text) {
   return sendMultiline(bridge, pid, text);
 }
 
-async function greet(bridge, pid, prompt) {
-  for (let n = 0; n < 45; n++) {
+// Answers the trust question, then types the first message once the input box is up (the banner alone is not
+// enough: it is drawn before the input box). Waits up to waitMs (a slow start, e.g. a slow network, took over a
+// minute on 12-21). -> 'sent' | 'ready' (nothing to type) | 'gone' (window closed) | 'timeout'
+async function greet(bridge, pid, prompt, { waitMs = 150e3 } = {}) {
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
     await sleep(700);
     const text = await bridge.screen(pid);
-    if (text == null) return;
+    if (text == null) return 'gone';
     if (/Do you trust the contents of this (?:project|directory)|Yes, I trust this folder/i.test(text)) {
       if (/❯\s*(\d\.\s*)?No, exit|›\s*2\.\s*No/.test(text)) await bridge.key(pid, 'up');
       await bridge.key(pid, 'enter');
-    } else if (/Type your message|shift\+tab|Antigravity/i.test(text)) {
-      if (prompt) await send(bridge, pid, prompt);
-      return;
+    } else if (/Type your message|shift\+tab|\? for shortcuts/i.test(text)) {
+      if (!prompt) return 'ready';
+      await send(bridge, pid, prompt);
+      return 'sent';
     }
   }
+  return 'timeout';
 }
 
 function started(bridge, pid, tries = 40) {

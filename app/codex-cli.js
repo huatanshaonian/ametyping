@@ -71,12 +71,15 @@ function codexTrustNeedsUp(text) {
   return /[›>❯]\s*(?:2\.\s*No|(?:\d+\.\s*)?(?:Open restricted|Open existing task|Quit|Back to Agent Command Center))/i.test(s);
 }
 
-async function greet(bridge, pid, prompt, onUpdate = null) {
+// -> 'sent' | 'ready' (nothing to type) | 'stopped' (a screen it does not know) | 'gone' | 'timeout'; waits up to
+// waitMs: Codex may take long to come up (MCP servers starting, a slow network).
+async function greet(bridge, pid, prompt, onUpdate = null, { waitMs = 150e3 } = {}) {
   let updateNotified = false;
-  for (let n = 0; n < 45; n++) {
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
     await sleep(700);
     const text = await bridge.screen(pid);
-    if (text == null) return;
+    if (text == null) return 'gone';
     if (isCodexTrustPrompt(text)) {
       if (codexTrustNeedsUp(text)) await bridge.key(pid, 'up');
       await bridge.key(pid, 'enter');
@@ -96,12 +99,14 @@ async function greet(bridge, pid, prompt, onUpdate = null) {
       await sleep(180);
       await bridge.key(pid, 'enter');
     } else if (/enter confirm|Press enter to continue/i.test(text) && !/Update available|New version available/i.test(text)) {
-      return;
+      return 'stopped';
     } else if (/›\s+Ask Codex to do anything/.test(text)) {
-      if (prompt) await send(bridge, pid, prompt);
-      return;
+      if (!prompt) return 'ready';
+      await send(bridge, pid, prompt);
+      return 'sent';
     }
   }
+  return 'timeout';
 }
 
 function started(bridge, pid, tries = 40) {
