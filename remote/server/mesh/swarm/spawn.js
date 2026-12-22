@@ -450,6 +450,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
             tool: attemptTool,
             pool: effectivePool,
             model: attemptModel,
+            ...(api ? { api } : {}),
             cwd,
             goal,
             stopCondition,
@@ -571,6 +572,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       // hand off within it; node.route says the model was the Master's choice, not the pool's
       pool: cleanPool || (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
       model: cleanModel,
+      ...(api ? { api } : {}),
       cwd,
       goal,
       stopCondition,

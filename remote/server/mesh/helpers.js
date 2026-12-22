@@ -548,6 +548,51 @@ function codexCandidateKeys(pools, poolName) {
   return list.filter((c) => c && String(c.harness || '').toLowerCase() === 'codex').map((c) => `${String(c.harness).trim()}|${String(c.model || '').trim()}`);
 }
 
+const AGY_SLUG_CHECK_RE = /^[a-z0-9][a-z0-9._/-]{0,119}$/;
+const AGY_LABEL_EXACT = {
+  'orchestrator (neon)': 'gemini-pro-orchestrator-neon',
+  'orchestrator (carbon)': 'gemini-pro-orchestrator',
+};
+
+const AGY_DISPLAY_SAFE_RE = /^(?:gemini|claude|orchestrator|gpt)\b[A-Za-z0-9 ._()+-]{0,100}$/i;
+
+function agyModelSlug(raw) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s || /^none$/i.test(s)) return '';
+  if (AGY_SLUG_CHECK_RE.test(s)) return s;
+  if (!AGY_DISPLAY_SAFE_RE.test(s)) return '';
+  const low = s.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(AGY_LABEL_EXACT, low)) return AGY_LABEL_EXACT[low];
+  let base = low, effort = '';
+  const ef = /^(.*?)\s*\((none|low|medium|high|xhigh|max)\)\s*$/i.exec(base);
+  if (ef) { base = ef[1].trim(); effort = ef[2].toLowerCase(); }
+  const gem4 = /^gemini(?:\s+4)?\s+(neon|carbon|hydrogen)$/.exec(base);
+  if (gem4) return `gemini-4-${gem4[1]}${effort ? '-' + effort : ''}`;
+  if (base === 'gemini helium') return `gemini-helium${effort ? '-' + effort : ''}`;
+  const cl = /^claude\s+(opus|sonnet|haiku)(?:\s+([0-9]+(?:\.[0-9]+)*))?$/.exec(base);
+  if (cl) return `claude-${cl[1]}${cl[2] ? '-' + cl[2].replace(/\./g, '-') : ''}${effort ? '-' + effort : ''}`;
+  const slugBase = base.replace(/\./g, '-').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!slugBase) return '';
+  const cand = `${slugBase}${effort ? '-' + effort : ''}`;
+  return AGY_SLUG_CHECK_RE.test(cand) ? cand : '';
+}
+
+// Normalize a session's stored/live model ({ providerID, id } or string) to a clean CLI model string.
+function sessionModelString(modelField, sessionId = '') {
+  const sid = String(sessionId || '');
+  let raw = '';
+  if (typeof modelField === 'string') raw = modelField.trim();
+  else if (modelField && typeof modelField === 'object') {
+    raw = (sid.startsWith('opencode:') && modelField.providerID && modelField.id)
+      ? `${modelField.providerID}/${modelField.id}`
+      : String(modelField.id || '').trim();
+  }
+  if (!raw) return '';
+  if (sid.startsWith('agy:')) return agyModelSlug(raw) || (AGY_SLUG_CHECK_RE.test(raw) ? raw : '');
+  if (sid.startsWith('kiro:') && raw.toLowerCase() === 'auto') return '';
+  return cleanStr(raw, 120);
+}
+
 // How far a launched worker window got, from the pet's reports (app/mesh-launch.js), for a spawn timeout.
 // -> { stage, text }: stage '' when the pet said nothing since this launch (pet not running, or older than 12-22).
 function launchStageNote(node) {
@@ -564,6 +609,8 @@ function launchStageNote(node) {
 }
 
 module.exports = {
+  agyModelSlug,
+  sessionModelString,
   launchStageNote,
   handoffRoutePlan,
   MODEL_REQUIRED_TOOLS,

@@ -1,7 +1,7 @@
 // AmeMesh Swarm delivery: per-instance resume debounce, direct/inbox message delivery to nodes,
 // inbox flush and interactive-terminal resume.
 'use strict';
-const { MAX_INBOX, idGen, deliverPromptFor, pausedBy } = require('../helpers');
+const { MAX_INBOX, idGen, deliverPromptFor, pausedBy, sessionModelString } = require('../helpers');
 
 function createSwarmDelivery(ctx) {
   const {
@@ -12,6 +12,29 @@ function createSwarmDelivery(ctx) {
   } = ctx;
 
   const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
+
+  function buildResumeRequest(proj, node, live) {
+    const sid = String(node.sessionId || '');
+    const isClaude = !/^(codex|agy|opencode|kiro):/i.test(sid) && (!node.tool || node.tool === 'claude');
+    const rawMod = isClaude ? (node.model || '') : ((live && live.model) || node.model || '');
+    const resumeModel = sid.startsWith('opencode:') ? '' : sessionModelString(rawMod, sid);
+    const rawApi = isClaude ? (node.api || (live && live.api) || '') : '';
+    const defaultCpus = node.role !== 'master' && ctx.computeQueue && typeof ctx.computeQueue.defaultCpusFor === 'function'
+      ? ctx.computeQueue.defaultCpusFor(node.machine)
+      : 0;
+    return {
+      t: 'resume',
+      id: sid,
+      ...(node.cwd ? { cwd: node.cwd } : {}),
+      ...(resumeModel ? { model: resumeModel } : {}),
+      ...(rawApi ? { api: { id: rawApi, local: true } } : {}),
+      meshEnv: {
+        AME_PROJECT_ID: proj.id,
+        AME_NODE_ID: node.id,
+        ...(defaultCpus > 0 ? { AME_CPUS: String(defaultCpus) } : {}),
+      },
+    };
+  }
 
   // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working.
   // While the user has the project paused, everything but a direct UI action (userAction) is held in the inbox.
@@ -83,12 +106,7 @@ function createSwarmDelivery(ctx) {
         save();
         return { ok: true, queued: true, resuming: true, msg: '目标会话正在恢复交互终端，消息已合并至收件箱，就绪后自动投递' };
       }
-      const resRes = await sendToAgent(targetNode.machine, {
-        t: 'resume',
-        id: targetNode.sessionId,
-        ...(targetNode.cwd ? { cwd: targetNode.cwd } : {}),
-        meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: targetNode.id },
-      });
+      const resRes = await sendToAgent(targetNode.machine, buildResumeRequest(proj, targetNode, live));
       if (resRes && resRes.ok) {
         resumingNodes.set(targetNode.id, now);
         targetNode.inbox = targetNode.inbox || [];
@@ -158,12 +176,7 @@ function createSwarmDelivery(ctx) {
     if (now - prev < 30e3) {
       return { ok: true, resuming: true, nodeId: node.id, sessionId: node.sessionId, msg: '正在拉起该终端窗口，请稍候…' };
     }
-    const r = await sendToAgent(node.machine, {
-      t: 'resume',
-      id: node.sessionId,
-      ...(node.cwd ? { cwd: node.cwd } : {}),
-      meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: node.id },
-    });
+    const r = await sendToAgent(node.machine, buildResumeRequest(proj, node, live));
     if (!r || !r.ok) {
       return { ok: false, msg: (r && r.msg) || '在目标电脑拉起原会话终端失败' };
     }

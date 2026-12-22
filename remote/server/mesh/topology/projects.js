@@ -605,6 +605,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         tool: inferredTool,
         pool: cleanStr(d.pool, 60),
         model: cleanStr(d.model, 120),
+        ...(d.api ? { api: cleanStr(d.api, 40) } : {}),
         cwd: cleanStr(d.cwd, 500),
         goal: cleanStr(d.goal, 1000),
         stopCondition: cleanStr(d.stopCondition, 1000),
@@ -642,6 +643,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (TOOLS.includes(d.tool)) node.tool = d.tool;
       if (typeof d.pool === 'string') node.pool = cleanStr(d.pool, 60);
       if (typeof d.model === 'string') node.model = cleanStr(d.model, 120);
+      if (typeof d.api === 'string' && d.api.trim()) node.api = cleanStr(d.api, 40);
       if (typeof d.cwd === 'string' && d.cwd.trim()) node.cwd = cleanStr(d.cwd, 500);
       if (typeof d.goal === 'string') node.goal = cleanStr(d.goal, 1000);
       if (typeof d.stopCondition === 'string') node.stopCondition = cleanStr(d.stopCondition, 1000);

@@ -322,9 +322,66 @@ describe('Antigravity Support Module Tests', () => {
       assert.equal(headlessAgy.threadOf('invalid-id'), null);
     });
 
-    it('execResumeArgs formats CLI arguments', () => {
-      const args = headlessAgy.execResumeArgs(ROOT_ID);
-      assert.deepEqual(args, ['--conversation', ROOT_ID, '-p', '--dangerously-skip-permissions']);
+    it('execResumeArgs formats CLI arguments with optional model', () => {
+      assert.deepEqual(headlessAgy.execResumeArgs(ROOT_ID), ['--conversation', ROOT_ID, '-p', '--dangerously-skip-permissions']);
+      assert.deepEqual(
+        headlessAgy.execResumeArgs(ROOT_ID, 'gemini-4-carbon-medium'),
+        ['--model', 'gemini-4-carbon-medium', '--conversation', ROOT_ID, '-p', '--dangerously-skip-permissions'],
+      );
+    });
+
+    it('agyDisplayToSlug maps all AGY display labels and resumeModelOf tracks latest turn or Model Selection switch', () => {
+      const pairs = [
+        ['Gemini Neon (High)', 'gemini-4-neon-high'],
+        ['Gemini 4 Neon (High)', 'gemini-4-neon-high'],
+        ['Gemini Neon (XHigh)', 'gemini-4-neon-xhigh'],
+        ['Gemini Neon (Medium)', 'gemini-4-neon-medium'],
+        ['Gemini Neon (Low)', 'gemini-4-neon-low'],
+        ['Gemini Carbon (Medium)', 'gemini-4-carbon-medium'],
+        ['Gemini Carbon (High)', 'gemini-4-carbon-high'],
+        ['Gemini Carbon (Low)', 'gemini-4-carbon-low'],
+        ['Gemini Helium (High)', 'gemini-helium-high'],
+        ['Gemini Helium (XHigh)', 'gemini-helium-xhigh'],
+        ['Gemini Helium (Medium)', 'gemini-helium-medium'],
+        ['Gemini Helium (Low)', 'gemini-helium-low'],
+        ['Gemini Hydrogen (High)', 'gemini-4-hydrogen-high'],
+        ['Gemini Hydrogen (XHigh)', 'gemini-4-hydrogen-xhigh'],
+        ['Gemini Hydrogen (Medium)', 'gemini-4-hydrogen-medium'],
+        ['Gemini Hydrogen (Low)', 'gemini-4-hydrogen-low'],
+        ['Orchestrator (Neon)', 'gemini-pro-orchestrator-neon'],
+        ['Orchestrator (Carbon)', 'gemini-pro-orchestrator'],
+        ['Claude Opus 5.5 (Low)', 'claude-opus-5-5-low'],
+        ['Claude Opus 5.5 (Medium)', 'claude-opus-5-5-medium'],
+        ['Claude Opus 5.5 (High)', 'claude-opus-5-5-high'],
+        ['Claude Sonnet 5.5 (Low)', 'claude-sonnet-5-5-low'],
+        ['Claude Sonnet 5.5 (Medium)', 'claude-sonnet-5-5-medium'],
+        ['Claude Sonnet 5.5 (High)', 'claude-sonnet-5-5-high'],
+        ['gemini-4-carbon-medium', 'gemini-4-carbon-medium'],
+      ];
+      for (const [label, slug] of pairs) {
+        assert.equal(agyRecords.agyDisplayToSlug(label), slug, label);
+      }
+
+      const swId = '99999999-1111-4222-8333-444444444444';
+      const swDir = path.join(tmpHome, 'brain', swId, '.system_generated', 'logs');
+      fs.mkdirSync(swDir, { recursive: true });
+      const swFile = path.join(swDir, 'transcript.jsonl');
+      fs.writeFileSync(swFile, [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>开始统筹</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', content: '好的' }),
+      ].join('\n') + '\n');
+      assert.equal(agyRecords.resumeModelOf(swFile, tmpHome), 'gemini-4-neon-high');
+
+      // User switches model in terminal via /model before window closes
+      fs.appendFileSync(swFile, JSON.stringify({
+        step_index: 2,
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>继续</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini Neon (High) to Claude Opus 5.5 (High). No need to comment on this change.\n</USER_SETTINGS_CHANGE>',
+      }) + '\n');
+      // Force mtime bump for metaCache invalidation
+      const bump = new Date(Date.now() + 5000);
+      fs.utimesSync(swFile, bump, bump);
+      assert.equal(agyRecords.resumeModelOf(swFile, tmpHome), 'claude-opus-5-5-high');
     });
   });
 

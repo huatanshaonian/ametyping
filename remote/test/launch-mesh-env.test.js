@@ -123,6 +123,20 @@ test('Windows launch keeps direct exe/args without meshEnv and wraps in PowerShe
     const cmd6 = Buffer.from(psArgs6[psArgs6.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
     assert.match(cmd6, /^Remove-Item Env:NO_COLOR [^\n]*; \$env:AME_PROJECT_ID = 'p_api'; \$env:AME_NODE_ID = 'n_api'; \$windosePreviousApi=/);
     assert.match(cmd6, /Start-CC\.ps1/);
+
+    // 7) Windows resume preserves session model for AGY (display label -> slug), Codex (slug + effort), and Claude
+    const agyExe = path.join(bin, 'agy.exe');
+    const codexExe = path.join(bin, 'codex.exe');
+    fs.writeFileSync(agyExe, '');
+    fs.writeFileSync(codexExe, '');
+    const u1 = '11111111-2222-3333-4444-555555555555';
+    const rAgyRes = await rc.launch(home, '', 'agy:' + u1, 'claude', null, null, 'Gemini Carbon (Medium)');
+    assert.equal(rAgyRes.ok, true, rAgyRes.msg);
+    assert.deepEqual(calls[6], [agyExe, ['--model', 'gemini-4-carbon-medium', '--conversation', u1], home]);
+
+    const rClaudeRes = await rc.launch(home, '', u1, 'claude', null, null, 'sonnet');
+    assert.equal(rClaudeRes.ok, true, rClaudeRes.msg);
+    assert.deepEqual(calls[7], [claudeExe, ['--model', 'sonnet', '--resume', u1], home]);
   } finally {
     process.env.PATH = oldPath;
     if (oldCcHome === undefined) delete process.env.AME_CC_HOME;
@@ -142,12 +156,20 @@ test('headless/launch.js passes syntax check and formats agy/other tails properl
   assert.equal(buildTail({ agy: true, prompt: '' }), '');
   assert.equal(buildTail({ agy: true, agyThread: '11111111-2222-3333-4444-555555555555', prompt: 'ignored' }),
     " --conversation '11111111-2222-3333-4444-555555555555'");
+  assert.equal(buildTail({ agy: true, agyThread: '11111111-2222-3333-4444-555555555555', model: 'Gemini Carbon (Medium)' }),
+    " --model 'gemini-4-carbon-medium' --conversation '11111111-2222-3333-4444-555555555555'");
   assert.equal(buildTail({ thread: 't-123' }), " -c check_for_update_on_startup=false resume 't-123'");
+  assert.equal(buildTail({ codex: true, thread: 't-123', model: 'gpt-6.3-astra-high' }),
+    " -c check_for_update_on_startup=false --model 'gpt-6.3-astra' -c 'model_reasoning_effort=\"high\"' resume 't-123'");
   assert.equal(buildTail({ codex: true, model: 'gpt-6.2-sol', prompt: 'hi' }), " -c check_for_update_on_startup=false --model 'gpt-6.2-sol' 'hi'");
   assert.equal(buildTail({ kiro: true, prompt: 'hi kiro' }), " chat 'hi kiro'");
   assert.equal(buildTail({ kiroThread: 'k-123' }), " chat --resume-id 'k-123'");
+  assert.equal(buildTail({ kiroThread: 'k-123', model: 'claude-opus-5.5' }), " chat --resume-id 'k-123' --model 'claude-opus-5.5'");
+  assert.equal(buildTail({ kiroThread: 'k-123', model: 'auto' }), " chat --resume-id 'k-123'");
   assert.equal(buildTail({ resume: '22222222-2222-3333-4444-555555555555' }),
     " --resume '22222222-2222-3333-4444-555555555555'");
+  assert.equal(buildTail({ resume: '22222222-2222-3333-4444-555555555555', model: 'sonnet' }),
+    " --model 'sonnet' --resume '22222222-2222-3333-4444-555555555555'");
   assert.equal(buildTail({ prompt: 'hi claude' }), " 'hi claude'");
 });
 

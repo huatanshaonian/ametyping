@@ -150,6 +150,16 @@ function metaOf(file) {
   return { id: o.session_id, cwd: typeof o.cwd === 'string' ? o.cwd : '', title: typeof o.title === 'string' ? o.title : '',
     sub: !!o.parentId, model: modelRef(o.model) };
 }
+function resumeModelOf(fileOrId) {
+  if (!fileOrId) return '';
+  const raw = String(fileOrId).replace(/^kiro:/, '');
+  const file = (/[\\/]/.test(raw) || raw.endsWith('.jsonl')) ? raw : fileOf(raw);
+  if (!file) return '';
+  const o = metadataOf(file);
+  const m = o && typeof o.model === 'string' ? o.model.trim() : '';
+  return (m && m.toLowerCase() !== 'auto' && /^[A-Za-z0-9._:/-]{1,120}$/.test(m)) ? m : '';
+}
+
 function titleOf(id) {
   const file = fileOf(id);
   const m = file && metaOf(file);
@@ -187,4 +197,4 @@ function isLive(id) {
   return fs.existsSync(path.join(kiroSessionsDir(), raw + '.lock'));
 }
 
-module.exports = { ROOT, SESSIONS, recordsOf, toolLine, toolExtra, textOf, metadataOf, metaOf, titleOf, allFiles, recentFiles, fileOf, isLive };
+module.exports = { ROOT, SESSIONS, recordsOf, toolLine, toolExtra, textOf, metadataOf, metaOf, resumeModelOf, titleOf, allFiles, recentFiles, fileOf, isLive };

@@ -111,10 +111,79 @@ function metadataOf(file) {
   }
   return payload;
 }
+const CODEX_EFFORT_RE = /-(low|medium|high|xhigh|max|ultra)$/i;
+const CODEX_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
+const modelCache = new Map(); // file -> { mtime, size, cliModel }
+
+// Read the most recent turn_context model + reasoning effort from a Codex rollout file.
+// Combines `<slug>-<effort>` (e.g. "gpt-6.3-astra-high") so launch/resume restores both model and effort.
+function resumeModelOf(fileOrId) {
+  if (!fileOrId) return '';
+  const raw = String(fileOrId).replace(/^codex:/, '');
+  const file = (/[\\/]/.test(raw) || raw.endsWith('.jsonl')) ? raw : fileOf(raw);
+  if (!file) return '';
+  let st;
+  try { st = fs.statSync(file); } catch { return ''; }
+  const hit = modelCache.get(file);
+  if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.cliModel;
+
+  let lastModel = '';
+  let lastEffort = '';
+  const scanText = (txt) => {
+    for (const l of txt.split('\n')) {
+      if (!l || (!l.includes('"turn_context"') && !l.includes('"session_meta"'))) continue;
+      try {
+        const o = JSON.parse(l);
+        const p = o && o.payload;
+        if (!p || typeof p !== 'object') continue;
+        if (o.type === 'session_meta' && typeof p.model === 'string' && CODEX_MODEL_ID_RE.test(p.model)) {
+          lastModel = p.model;
+        } else if (o.type === 'turn_context') {
+          if (typeof p.model === 'string' && CODEX_MODEL_ID_RE.test(p.model)) lastModel = p.model;
+          const ef = p.effort || (p.collaboration_mode && p.collaboration_mode.settings && p.collaboration_mode.settings.reasoning_effort) || '';
+          if (typeof ef === 'string' && /^(low|medium|high|xhigh|max|ultra)$/i.test(ef)) lastEffort = ef.toLowerCase();
+        }
+      } catch {}
+    }
+  };
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const headLen = Math.min(st.size, 65536);
+      const headBuf = Buffer.alloc(headLen);
+      fs.readSync(fd, headBuf, 0, headLen, 0);
+      scanText(headBuf.toString('utf8'));
+      if (st.size > 65536) {
+        const tailLen = Math.min(196608, st.size - 65536);
+        const tailBuf = Buffer.alloc(tailLen);
+        fs.readSync(fd, tailBuf, 0, tailLen, st.size - tailLen);
+        scanText(tailBuf.toString('utf8'));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
+
+  let cliModel = '';
+  if (lastModel && !/^codex-auto-review$/i.test(lastModel)) {
+    cliModel = (!CODEX_EFFORT_RE.test(lastModel) && lastEffort) ? `${lastModel}-${lastEffort}` : lastModel;
+  }
+  modelCache.set(file, { mtime: st.mtimeMs, size: st.size, cliModel });
+  if (modelCache.size > 500) modelCache.delete(modelCache.keys().next().value);
+  return cliModel;
+}
+
 function metaOf(file) {
   const p = metadataOf(file);
   if (!p) return null;
-  return { id: p.id, cwd: p.cwd || '', sub: !!p.parent_thread_id || !!(p.source && typeof p.source === 'object' && p.source.subagent) };
+  const sub = !!p.parent_thread_id || !!(p.source && typeof p.source === 'object' && p.source.subagent);
+  const cliModel = sub ? '' : resumeModelOf(file);
+  return {
+    id: p.id,
+    cwd: p.cwd || '',
+    sub,
+    ...(cliModel ? { cliModel, model: { providerID: 'openai', id: cliModel } } : {}),
+  };
 }
 
 // A resumed thread keeps its original date directory. Filter by file mtime, never the directory's date.
@@ -161,4 +230,4 @@ function titleOf(id) {
   return titles.get(id) || '';
 }
 
-module.exports = { recordsOf, metaOf, metadataOf, recentFiles, allFiles, fileOf, titleOf };
+module.exports = { recordsOf, metaOf, metadataOf, resumeModelOf, recentFiles, allFiles, fileOf, titleOf };

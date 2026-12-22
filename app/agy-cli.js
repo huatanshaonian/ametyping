@@ -51,11 +51,12 @@ function command(env) {
   ]);
 }
 
-function resume(id, cwd, text) {
+function resume(id, cwd, text, model = '') {
   const c = command();
   const rawId = String(id || '').replace(/^agy:/, '');
   if (!c || !AGY_UUID.test(rawId)) return null;
-  const p = spawn(c.exe, [...c.args, '--conversation', rawId, '-p', '--dangerously-skip-permissions'], {
+  const cleanM = typeof model === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(model.trim()) ? model.trim() : '';
+  const p = spawn(c.exe, [...c.args, ...(cleanM ? ['--model', cleanM] : []), '--conversation', rawId, '-p', '--dangerously-skip-permissions'], {
     cwd,
     windowsHide: true,
     stdio: ['pipe', 'ignore', 'ignore'],

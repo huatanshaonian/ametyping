@@ -15,10 +15,13 @@ const codexCli = require('./codex-cli');
 const { prepareCodexTrust } = require('./codex-trust');
 const { ensureClaudeTrust } = require('./claude-trust');
 const codexSessions = require('./codex-sessions');
+const codexRecords = require('./codex-records');
 const agyCli = require('./agy-cli');
 const agySessions = require('./agy-sessions');
+const agyRecords = require('./agy-records');
 const kiroCli = require('./kiro-cli');
 const kiroSessions = require('./kiro-sessions');
+const kiroRecords = require('./kiro-records');
 const opencode = require('./opencode');
 const meshLaunch = require('./mesh-launch');
 // an agent that (re)started the pet may have left NO_COLOR / TERM=dumb in its environment: keep them out of the windows
@@ -67,15 +70,19 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     const agy = s.provider === 'agy';
     const kiro = s.provider === 'kiro';
     const cwd = s.cwd && fs.existsSync(s.cwd) ? s.cwd : home();
+    const sModelRaw = s.model && typeof s.model === 'object' ? s.model.id : (typeof s.model === 'string' ? s.model : '');
     let p;
     if (codex) {
-      p = codexCli.resume(s.rawSession, cwd, text);
+      const m = codexRecords.resumeModelOf(s.transcript || s.rawSession) || sModelRaw;
+      p = codexCli.resume(s.rawSession, cwd, text, m);
       if (!p) return { ok: false, msg: '找不到 codex，没法在后台续聊' };
     } else if (agy) {
-      p = agyCli.resume(s.rawSession, cwd, text);
+      const m = agyRecords.resumeModelOf(s.transcript || s.rawSession, home()) || agyRecords.agyDisplayToSlug(sModelRaw);
+      p = agyCli.resume(s.rawSession, cwd, text, m);
       if (!p) return { ok: false, msg: '找不到 agy，没法在后台续聊' };
     } else if (kiro) {
-      p = kiroCli.resume(s.rawSession, cwd, text);
+      const m = kiroRecords.resumeModelOf(s.transcript || s.rawSession) || sModelRaw;
+      p = kiroCli.resume(s.rawSession, cwd, text, m);
       if (!p) return { ok: false, msg: '找不到 kiro-cli，没法在后台续聊' };
     } else {
       const exe = claudeExe();
@@ -271,11 +278,17 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
   // tool: 'codex' | 'agy' -- a new Codex or Antigravity session instead of Claude Code's
   async function launch(cwd, prompt, resume = '', tool = 'claude', apiArg = null, meshEnv = null, modelArg = null) {
     const mEnv = cleanMeshEnv(meshEnv);
-    const model = typeof modelArg === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(modelArg.trim()) ? modelArg.trim() : '';
     const thread = /^codex:/.test(resume) ? resume.slice(6) : '';
     const agyThread = /^agy:/.test(resume) ? resume.slice(4) : '';
     const kiroThread = /^kiro:/.test(resume) ? resume.slice(5) : '';
     const ocThread = /^opencode:/.test(resume) ? opencode.rawId(resume) : '';
+    const isAgyTarget = !!agyThread || (!resume && tool === 'agy');
+    const isKiroTarget = !!kiroThread || (!resume && tool === 'kiro');
+    const rawMod = typeof modelArg === 'string' ? modelArg.trim() : '';
+    const normMod = isAgyTarget ? agyRecords.agyDisplayToSlug(rawMod)
+      : (isKiroTarget && rawMod.toLowerCase() === 'auto') ? ''
+      : rawMod;
+    const model = normMod && /^[A-Za-z0-9._:/-]{1,120}$/.test(normMod) ? normMod : '';
     const openMode = !!ocThread || (!resume && tool === 'opencode');
     if (resume && !openMode && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(thread || agyThread || kiroThread || resume)) return { ok: false, msg: '无效请求' };
     if (resume && openMode && !opencode.isId(ocThread)) return { ok: false, msg: '无效请求' };
@@ -315,9 +328,10 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     if (!codex && !agy && !kiro && apiArg && !api) return { ok: false, msg: '这台电脑的本地启动入口不可用，请检查 cc-environments 配置' };
     const first = String(prompt || '').trim();
     // a Codex pool model may carry its reasoning effort as a suffix (gpt-6.3-astra-high): the model is passed without
-    // it and the effort as model_reasoning_effort (Codex has no separate model id per effort)
-    const codexEffort = !resume && model && (tool === 'codex') ? /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(String(model)) : null;
-    const modelArgs = (!resume && model) ? (codexEffort ? ['--model', codexEffort[1], '-c', `model_reasoning_effort="${codexEffort[2].toLowerCase()}"`] : ['--model', model]) : [];
+    // it and the effort as model_reasoning_effort (Codex has no separate model id per effort). Also passed on resume so
+    // a reopened session keeps its own model instead of drifting to whatever default the CLI's settings hold now.
+    const codexEffort = model && codex ? /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(String(model)) : null;
+    const modelArgs = model ? (codexEffort ? ['--model', codexEffort[1], '-c', `model_reasoning_effort="${codexEffort[2].toLowerCase()}"`] : ['--model', model]) : [];
     // (Codex/agy/kiro first message is typed into it once it is up, not passed along: it may be started through
     // cmd.exe, where a sentence with quotes or an & in it does not survive as an argument)
     const viaCmdShim = Boolean(codex && cx && /cmd\.exe$/i.test(cx.exe));
@@ -326,10 +340,10 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
     // A mesh worker's folder was checked against the project's workspaces by the server: trust it up front
     // (answerTrust below stays as the fallback for dashboard launches).
     if (!codex && !agy && !kiro && !resume && mEnv) { try { ensureClaudeTrust(cwd, { home: home() }); } catch {} }
-    const args = thread ? [...cx.args, ...codexFlags, 'resume', thread] : codex ? [...cx.args, ...codexFlags, ...modelArgs]
-      : agyThread ? [...cx.args, '--conversation', agyThread] : agy ? [...cx.args, ...modelArgs]
-      : kiroThread ? [...cx.args, 'chat', '--resume-id', kiroThread] : kiro ? [...cx.args, 'chat']
-      : [...(resume ? ['--resume', resume] : [...modelArgs, ...(first ? [first] : [])])];
+    const args = thread ? [...cx.args, ...codexFlags, ...modelArgs, 'resume', thread] : codex ? [...cx.args, ...codexFlags, ...modelArgs]
+      : agyThread ? [...cx.args, ...modelArgs, '--conversation', agyThread] : agy ? [...cx.args, ...modelArgs]
+      : kiroThread ? [...cx.args, 'chat', '--resume-id', kiroThread, ...modelArgs] : kiro ? [...cx.args, 'chat', ...modelArgs]
+      : [...(resume ? [...modelArgs, '--resume', resume] : [...modelArgs, ...(first ? [first] : [])])];
     // ~/.ametyping/launch.ps1, when it is there, runs first in the new window (e.g. `proxy`, a function of your PowerShell
     // profile: the pet's own environment has no proxy set) -- Claude Code is then started from that PowerShell, as you
     // would by hand. (The Linux service has ~/.ametyping/launch.sh for the same.) The command goes in encoded: no quoting.

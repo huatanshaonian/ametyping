@@ -438,4 +438,121 @@ describe('On-demand transparent send+resume and Master terminal restore', () => 
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('inherits and syncs active model across AGY/Codex Master restarts, Worker resumes, and pet-client local transcripts', async () => {
+    const { resolveResumeModel } = require('../agent/pet-client');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-resume-model-'));
+    const agyMasterSid = 'agy:11111111-2222-4333-8444-555555555555';
+    const claudeWorkerSid = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+    const dispatched = [];
+    const sessions = new Map([
+      [agyMasterSid, {
+        id: agyMasterSid,
+        state: 'idle',
+        cwd: 'D:/ametyping',
+        model: { providerID: 'google', id: 'Gemini Neon (High)' },
+      }],
+    ]);
+    const machines = new Map([
+      ['huatanshaonian', { name: 'huatanshaonian', online: true, control: true, files: true, sessions }],
+    ]);
+    const savedSessions = {
+      huatanshaonian: [
+        { id: agyMasterSid, cwd: 'D:/ametyping', model: { providerID: 'anthropic', id: 'Claude Opus 5.5 (High)' } },
+      ],
+    };
+    const store = {
+      sessions: () => savedSessions,
+      info: (_m, id) => savedSessions.huatanshaonian.find((x) => x.id === id) || null,
+    };
+    const mesh = createMesh({
+      dataDir: dir,
+      machines,
+      store,
+      dispatchControl: async (machine, payload) => {
+        dispatched.push({ machine, payload });
+        return { ok: true };
+      },
+    });
+    try {
+      // 1) Manually opened AGY Master binds via configureWorkspaces: object model is normalized to CLI slug (never [object Object])
+      const cfg = mesh.configureWorkspaces({
+        projectName: '模型继承测试',
+        fromMachine: 'huatanshaonian',
+        fromSessionId: agyMasterSid,
+        callerCwd: 'D:/ametyping',
+        workspaces: [{ machine: 'huatanshaonian', path: 'D:/ametyping', mode: 'rw' }],
+      });
+      assert.equal(cfg.ok, true, cfg.msg);
+      const projId = cfg.project.id;
+      let master = mesh.getProject(projId).nodes.find((n) => n.role === 'master');
+      assert.equal(master.model, 'gemini-4-neon-high');
+      assert.equal(typeof master.model, 'string');
+
+      // 2) User switches model inside AGY Master terminal via /model -> onMachineState syncs node.model automatically
+      sessions.set(agyMasterSid, {
+        id: agyMasterSid,
+        state: 'idle',
+        cwd: 'D:/ametyping',
+        model: { providerID: 'anthropic', id: 'Claude Opus 5.5 (High)' },
+      });
+      mesh.onMachineState('huatanshaonian', [...sessions.values()]);
+      master = mesh.getProject(projId).nodes.find((n) => n.role === 'master');
+      assert.equal(master.model, 'claude-opus-5-5-high');
+
+      // 3) Master dies / closes -> resumeNodeTerminal passes exact `--model` slug `claude-opus-5-5-high`
+      sessions.delete(agyMasterSid);
+      const rMaster = await mesh.resumeNodeTerminal(projId, master.id);
+      assert.equal(rMaster.ok, true, rMaster.msg);
+      assert.equal(dispatched.length, 1);
+      assert.equal(dispatched[0].payload.t, 'resume');
+      assert.equal(dispatched[0].payload.id, agyMasterSid);
+      assert.equal(dispatched[0].payload.model, 'claude-opus-5-5-high');
+
+      // 4) Claude Worker with explicit model + api profile also preserves both on wake/resume
+      const wNode = mesh.upsertNode(projId, {
+        machine: 'huatanshaonian',
+        sessionId: claudeWorkerSid,
+        role: 'worker',
+        tool: 'claude',
+        model: 'sonnet',
+        api: 'nebula',
+        cwd: 'D:/ametyping',
+      }).node;
+      const rWake = await mesh.sendMessage({
+        projectId: projId,
+        fromNodeId: master.id,
+        toNodeId: wNode.id,
+        text: '继续执行验证',
+        forceWake: true,
+      });
+      assert.equal(rWake.ok, true, rWake.msg);
+      const claudeRes = dispatched.find((d) => d.payload.t === 'resume' && d.payload.id === claudeWorkerSid);
+      assert.ok(claudeRes, 'Expected resume dispatch for closed Claude worker');
+      assert.equal(claudeRes.payload.model, 'sonnet');
+      assert.deepEqual(claudeRes.payload.api, { id: 'nebula', local: true });
+
+      // 5) Agent-side resolveResumeModel prefers local AGY / Codex transcript model on disk over stale/empty request
+      const agyFile = path.join(dir, 'transcript.jsonl');
+      fs.writeFileSync(agyFile, [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>hi</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon-medium', content: 'ok' }),
+      ].join('\n') + '\n');
+      assert.equal(resolveResumeModel(agyMasterSid, { file: agyFile, agy: true }, ''), 'gemini-4-carbon-medium');
+
+      const codexFile = path.join(dir, 'rollout-test-11111111-2222-4333-8444-555555555555.jsonl');
+      fs.writeFileSync(codexFile, [
+        JSON.stringify({ type: 'session_meta', payload: { id: '11111111-2222-4333-8444-555555555555', cwd: 'D:/ametyping' } }),
+        JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } }),
+      ].join('\n') + '\n');
+      assert.equal(
+        resolveResumeModel('codex:11111111-2222-4333-8444-555555555555', { file: codexFile, codex: true }, ''),
+        'gpt-6.3-astra-high',
+      );
+      assert.equal(resolveResumeModel('opencode:ses_abc12345', { opencode: true }, 'magpie/foo'), '');
+    } finally {
+      if (mesh.watchdog) mesh.watchdog.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

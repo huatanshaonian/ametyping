@@ -20,6 +20,7 @@ const { codexBin, threadOf } = require('./codex');
 let harnessProxy = () => '', harnessNoProxy = 'localhost,127.0.0.1,::1';
 try { ({ proxyFor: harnessProxy, NO_PROXY: harnessNoProxy } = require('../remote/agent/harness')); } catch {}
 const { agyBin, threadOf: agyThreadOf } = require('./agy');
+const { agyDisplayToSlug } = require('../app/agy-records');
 const { kiroBin, threadOf: kiroThreadOf } = require('./kiro');
 const { findUnixBin } = require('./cli-bin');
 const { cleanMeshEnv } = require('../app/cli-common');
@@ -46,18 +47,23 @@ function codexModelFlag(m) {
 
 function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model = '', trustArgs = [] }) {
   const trimmed = prompt && prompt.trim();
-  const m = !resume && !thread && !agyThread && !kiroThread ? cleanModel(model) : '';
+  const isAgy = Boolean(agy || agyThread);
+  const isKiro = Boolean(kiro || kiroThread);
+  const rawMod = typeof model === 'string' ? model.trim() : '';
+  const m = isAgy ? agyDisplayToSlug(rawMod)
+    : (isKiro && rawMod.toLowerCase() === 'auto') ? ''
+    : cleanModel(rawMod);
   const mFlag = m ? ' --model ' + q(m) : '';
   const codexNoUpdate = ' -c check_for_update_on_startup=false';
   const codexTrust = Array.isArray(trustArgs) && trustArgs.length
     ? trustArgs.map((a) => ' ' + q(a)).join('')
     : '';
   const codexFlags = codexNoUpdate + codexTrust;
-  return thread ? codexFlags + ' resume ' + q(thread) : agyThread ? ' --conversation ' + q(agyThread)
-    : kiroThread ? ' chat --resume-id ' + q(kiroThread) : kiro ? ' chat' + (trimmed ? ' ' + q(prompt) : '')
+  return thread ? codexFlags + codexModelFlag(m) + ' resume ' + q(thread) : agyThread ? mFlag + ' --conversation ' + q(agyThread)
+    : kiroThread ? ' chat --resume-id ' + q(kiroThread) + mFlag : kiro ? ' chat' + mFlag + (trimmed ? ' ' + q(prompt) : '')
     : agy ? mFlag + (trimmed ? ' -i ' + q(trimmed) : '')
     : codex ? codexFlags + codexModelFlag(m) + (trimmed ? ' ' + q(prompt) : '')
-    : resume ? ' --resume ' + q(resume) : mFlag + (trimmed ? ' ' + q(prompt) : '');
+    : resume ? mFlag + ' --resume ' + q(resume) : mFlag + (trimmed ? ' ' + q(prompt) : '');
 }
 
 const claudeBin = (env) => findUnixBin('claude', env);
@@ -68,10 +74,10 @@ const claudeBin = (env) => findUnixBin('claude', env);
 function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = null, meshEnv = null, model = '', onCliUpdate = null }) {
   return new Promise((resolve) => {
     const mEnv = cleanMeshEnv(meshEnv);
-    const cleanMod = cleanModel(model);
     const thread = threadOf(resume);
     const agyThread = agyThreadOf(resume);
     const kiroThread = kiroThreadOf(resume);
+    const cleanMod = cleanModel(model) || ((agyThread || (!resume && tool === 'agy')) ? agyDisplayToSlug(model) : '');
     const ocThread = /^opencode:/.test(resume) ? opencode.rawId(resume) : '';
     const openMode = !!ocThread || (!resume && tool === 'opencode');
     if (resume && openMode) { if (!opencode.isId(ocThread)) return resolve({ ok: false, msg: '无效请求' }); }

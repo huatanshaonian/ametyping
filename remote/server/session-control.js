@@ -1,5 +1,6 @@
 // Live machine registry, session list snapshot builder, and browser -> agent control dispatcher (`server.js`).
 'use strict';
+const { sessionModelString } = require('./mesh/helpers');
 const crypto = require('crypto');
 
 const VIA = ['terminal', 'resume', 'busy', 'none', 'unknown', 'codex', 'off'];
@@ -247,7 +248,9 @@ function createSessionControl({
       const saved = store.sessions()[m.name] || [];
       if (!s && !saved.some((e) => e.id === id)) return reply(false, '这台电脑没有这个会话');
       if (id.startsWith('codex:') || id.startsWith('agy:') || id.startsWith('kiro:') || opencodeId) {
-        out = { t: 'resume', id };
+        const stored = saved.find((e) => e.id === id);
+        const mod = !opencodeId ? sessionModelString((s && s.model) || (stored && stored.model), id) : '';
+        out = { t: 'resume', id, ...(mod ? { model: mod } : {}) };
         audit('control-resume', c.ip, m.name, id);
       } else {
         const explicit = d.api === '__none__' ? 'none' : (typeof d.api === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(d.api) ? d.api : '');

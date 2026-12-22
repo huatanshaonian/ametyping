@@ -42,15 +42,16 @@ function command(env) {
   return findWinCommand('kiro-cli', p, [path.join(localApp, 'kiro-cli', 'bin', 'kiro-cli.exe')]);
 }
 
-function resumeArgs(id, text) {
+function resumeArgs(id, text, model = '') {
   const rawId = String(id || '').replace(/^kiro:/, '');
   if (!ID.test(rawId)) return null;
-  return ['chat', '--resume-id', rawId, '--no-interactive', '--trust-all-tools', String(text)];
+  const cleanM = typeof model === 'string' && model.trim().toLowerCase() !== 'auto' && /^[A-Za-z0-9._:/-]{1,120}$/.test(model.trim()) ? model.trim() : '';
+  return ['chat', '--resume-id', rawId, ...(cleanM ? ['--model', cleanM] : []), '--no-interactive', '--trust-all-tools', String(text)];
 }
 
-function resume(id, cwd, text) {
+function resume(id, cwd, text, model = '') {
   const c = command();
-  const args = resumeArgs(id, text);
+  const args = resumeArgs(id, text, model);
   if (!c || !args) return null;
   const p = spawn(c.exe, [...c.args, ...args], { cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
   p.on('error', () => {});

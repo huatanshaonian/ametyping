@@ -4,8 +4,33 @@
 const fs = require('fs');
 const http = require('http');
 const { cleanMeshEnv } = require('../../app/cli-common');
+const agyRecords = require('../../app/agy-records');
+const codexRecords = require('../../app/codex-records');
+const kiroRecords = require('../../app/kiro-records');
 const records = require('./records');
 const { createGitWorktree, checkGitWorktree, removeGitWorktree, collectGitAudit } = require('./worktree');
+
+function resolveResumeModel(sessionId, sessionEntry, requestedModel) {
+  const sid = String(sessionId || '');
+  if (sid.startsWith('opencode:')) return ''; // OpenCode persists model in its own DB; TUI has no --model flag
+  const rawReq = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  if (sid.startsWith('agy:')) {
+    const local = sessionEntry && sessionEntry.file ? agyRecords.resumeModelOf(sessionEntry.file) : '';
+    return local || agyRecords.agyDisplayToSlug(rawReq) || '';
+  }
+  if (sid.startsWith('codex:')) {
+    const local = sessionEntry && sessionEntry.file ? codexRecords.resumeModelOf(sessionEntry.file) : '';
+    const req = /^[A-Za-z0-9._:/-]{1,120}$/.test(rawReq) ? rawReq : '';
+    return local || req || '';
+  }
+  if (sid.startsWith('kiro:')) {
+    const local = sessionEntry && sessionEntry.file ? kiroRecords.resumeModelOf(sessionEntry.file) : '';
+    const req = rawReq && rawReq.toLowerCase() !== 'auto' && /^[A-Za-z0-9._:/-]{1,120}$/.test(rawReq) ? rawReq : '';
+    return local || req || '';
+  }
+  // Claude Code: use explicit node/server model when specified (transcript message.model may carry gateway backend IDs)
+  return /^[A-Za-z0-9._:/-]{1,120}$/.test(rawReq) ? rawReq : '';
+}
 
 function apiOf(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
@@ -157,9 +182,11 @@ function createPetClient({
       }
       if (!cwd) return { ok: false, msg: '这台电脑上找不到这个会话的记录' };
       const meshEnv = cleanMeshEnv(d.meshEnv);
+      const resumeModel = resolveResumeModel(d.id, f, d.model);
       r = await petCall('POST', '/control/launch', {
         cwd,
         resume: d.id,
+        ...(resumeModel ? { model: resumeModel } : {}),
         api: /^(codex|opencode|agy|kiro):/.test(d.id) ? undefined : api || undefined,
         ...(meshEnv ? { meshEnv } : {}),
       });
@@ -197,4 +224,4 @@ function createPetClient({
   return { pet, controlOn, petCall, pollPet, control };
 }
 
-module.exports = { createPetClient, apiOf };
+module.exports = { createPetClient, apiOf, resolveResumeModel };

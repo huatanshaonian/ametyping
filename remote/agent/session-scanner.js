@@ -178,7 +178,9 @@ function createSessionScanner({
       const id = 'codex:' + m.id;
       if (now - f.mtime > idleDropMs && !petMap.has(id)) continue;
       cseen.add(id);
-      codexSess.set(id, { file: f.file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id) });
+      const cliMod = codex.resumeModelOf(f.file);
+      const modObj = cliMod ? { providerID: 'openai', id: cliMod } : null;
+      codexSess.set(id, { file: f.file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id), model: modObj, ai: aiOf(modObj) });
     }
     codexAgentRows = codexAgents.scan(subs);
     for (const [id] of petMap) {
@@ -188,7 +190,9 @@ function createSessionScanner({
       const m = file && (codexMeta.get(file) || codex.metaOf(file));
       if (!m || m.sub) continue;
       cseen.add(id);
-      codexSess.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id) });
+      const cliMod = codex.resumeModelOf(file);
+      const modObj = cliMod ? { providerID: 'openai', id: cliMod } : null;
+      codexSess.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id), model: modObj, ai: aiOf(modObj) });
     }
     for (const id of [...codexSess.keys()]) {
       if (!cseen.has(id)) codexSess.delete(id);
@@ -294,12 +298,12 @@ function createSessionScanner({
 
     for (const [id, p] of petMap) {
       if (sess.has(id) || line.parked.has(id)) continue;
-      const oc = opencodeSess.get(id), ag = agySess.get(id), ki = kiroSess.get(id);
+      const cx = codexSess.get(id), oc = opencodeSess.get(id), ag = agySess.get(id), ki = kiroSess.get(id);
       const defaultName = id.startsWith('codex:') ? 'Codex' : id.startsWith('opencode:') ? 'OpenCode' : id.startsWith('agy:') ? 'Antigravity' : id.startsWith('kiro:') ? 'Kiro' : 'Claude';
       out.push({
         id,
-        label: codexSess.get(id)?.title || ag?.title || ki?.title || p.label || defaultName,
-        project: p.project || (ag && ag.project) || (ki && ki.project) || '',
+        label: cx?.title || ag?.title || ki?.title || p.label || defaultName,
+        project: p.project || (cx && cx.project) || (ag && ag.project) || (ki && ki.project) || '',
         state: p.state,
         steps: Number(p.steps) || 0,
         t0: p.t0,
@@ -309,8 +313,8 @@ function createSessionScanner({
         perms: p.perms || [],
         agents: codexAgentRows.get(id) || agyAgentRows.get(id) || opencodeAgentRows.get(id) || [],
         api: typeof p.api === 'string' ? p.api : undefined,
-        model: p.model || (oc && oc.model) || (ag && ag.model) || (ki && ki.model) || undefined,
-        ai: p.ai || (oc && oc.ai) || (ag && ag.ai) || (ki && ki.ai) || undefined,
+        model: p.model || (cx && cx.model) || (oc && oc.model) || (ag && ag.model) || (ki && ki.model) || undefined,
+        ai: p.ai || (cx && cx.ai) || (oc && oc.ai) || (ag && ag.ai) || (ki && ki.ai) || undefined,
       });
     }
 

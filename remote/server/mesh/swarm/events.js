@@ -10,6 +10,7 @@ const {
   inferToolFromSessionId,
   sessionIdsMatch,
   pausedBy,
+  sessionModelString,
 } = require('../helpers');
 
 function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
@@ -89,6 +90,21 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       const sCwd = s.cwd || (savedInfo && savedInfo.cwd) || '';
       if (sCwd && bindPendingSpawn(machineName, s.id, sCwd, now, Number(s.t0) || 0)) {
         dirty = true;
+      }
+      // Keep bound node's model/api in sync if the user switched `/model` mid-session (e.g. inside an interactive Master window).
+      if (s.model || s.api) {
+        const matched = findBySession(machineName, s.id);
+        if (matched && matched.node && matched.node.sessionId === s.id) {
+          const liveMod = sessionModelString(s.model, s.id);
+          if (liveMod && matched.node.tool !== 'claude' && matched.node.model !== liveMod) {
+            matched.node.model = liveMod;
+            dirty = true;
+          }
+          if (typeof s.api === 'string' && s.api && matched.node.api !== s.api) {
+            matched.node.api = cleanStr(s.api, 40);
+            dirty = true;
+          }
+        }
       }
 
       const isIdle = s.state === 'idle' || s.state === 'done';

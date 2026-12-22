@@ -105,13 +105,18 @@ async function chatSend(id, text) {
   const codex = s.provider === 'codex';
   const agy = s.provider === 'agy';
   const kiro = s.provider === 'kiro';
+  const sModelRaw = s.model && typeof s.model === 'object' ? s.model.id : (typeof s.model === 'string' ? s.model : '');
+  const sModel = agy ? (agyRecords.resumeModelOf(s.transcript || s.rawSession) || agyRecords.agyDisplayToSlug(sModelRaw))
+    : codex ? (codexRecords.resumeModelOf(s.transcript || s.rawSession) || sModelRaw)
+    : kiro ? (kiroRecords.resumeModelOf(s.transcript || s.rawSession) || sModelRaw)
+    : '';
   const plan = (codex || agy || kiro) ? { ok: true, env: s.env || process.env, cleanup() {} } :
     claudeApi.resumePlan(s.api, s.env || process.env, { cwd: s.cwd, args: ['-p', '--resume', s.rawSession || s.id] });
   if (!plan.ok) return plan;
   const r = resume(s.rawSession || s.id, s.cwd, plan.env, text, () => {
     Object.assign(s, { headless: false, claudePid: null, claudeComm: null, fromPid: null, target: null, state: 'ended', last: Date.now() });
     plan.cleanup();
-  }, agy ? 'agy' : kiro ? 'kiro' : codex, '', plan.command);
+  }, agy ? 'agy' : kiro ? 'kiro' : codex, '', plan.command, sModel);
   if (!r.ok) { plan.cleanup(); return r; }
   Object.assign(s, { headless: true, state: 'message', last: Date.now() });
   return { ok: true, msg: s.provider === 'codex' ? '这个会话已经关了，在后台用 codex exec resume 续上（不会再问你确认：按 Codex 自己的沙箱设置来）'

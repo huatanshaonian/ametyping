@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { pausedBy, looksLikeQuotaError, looksLikeErrorLine } = require('./mesh/helpers');
+const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 const { createSwarmStall } = require('./mesh/watchdog-stall');
 
@@ -112,7 +112,10 @@ function createWatchdog({
   const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
   const startedAt = now();
   // W5 reopens a closed session's window (the same resume every wake uses); without a hook, a plain resume request
-  const resumeNode = onResumeNode || ((p, n) => sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id } }));
+  const resumeNode = onResumeNode || ((p, n) => {
+    const mod = n.model && !String(n.sessionId || '').startsWith('opencode:') ? sessionModelString(n.model, n.sessionId) : '';
+    return sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), ...(mod ? { model: mod } : {}), ...(n.api ? { api: { id: n.api, local: true } } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id } });
+  });
   const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, onResumeNode: resumeNode, liveSessionOf,
     recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });

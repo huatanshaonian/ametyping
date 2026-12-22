@@ -10,18 +10,19 @@ const { kiroBin, execResumeArgs: kiroResumeArgs } = require('./kiro');
 
 const claudeBin = (env) => findUnixBin('claude', env);
 
-function resume(id, cwd, env, text, onExit, codex = false, settingsFile = '', launchPlan = null) {
+function resume(id, cwd, env, text, onExit, codex = false, settingsFile = '', launchPlan = null, model = '') {
   const isAgy = codex === 'agy';
   const isKiro = codex === 'kiro';
   const isCodex = codex === true || codex === 'codex';
   const bin = launchPlan ? launchPlan.exe : isAgy ? agyBin(env) : isKiro ? kiroBin(env) : isCodex ? codexBin(env) : claudeBin(env);
   if (!bin) return { ok: false, msg: `找不到 ${isAgy ? 'agy' : isKiro ? 'kiro-cli' : isCodex ? 'codex' : 'claude'}，没法在后台续聊` };
+  const cleanM = typeof model === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(model.trim()) ? model.trim() : '';
   const args = launchPlan
     ? launchPlan.args
-    : isAgy ? agyResumeArgs(id)
-    : isKiro ? kiroResumeArgs(id, text)
-    : isCodex ? execResumeArgs(id)
-    : [...(settingsFile ? ['--settings', settingsFile] : []), '-p', '--resume', id];
+    : isAgy ? agyResumeArgs(id, cleanM)
+    : isKiro ? kiroResumeArgs(id, text, cleanM)
+    : isCodex ? execResumeArgs(id, cleanM)
+    : [...(settingsFile ? ['--settings', settingsFile] : []), ...(cleanM ? ['--model', cleanM] : []), '-p', '--resume', id];
   const p = spawn(bin, args, {
     cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(),
     env: env || process.env,

@@ -2,7 +2,7 @@
 // marks-group sync and live session lookup.
 'use strict';
 const crypto = require('crypto');
-const { cleanStr } = require('../helpers');
+const { cleanStr, sessionModelString } = require('../helpers');
 
 function createTopologyRelay(ctx) {
   const {
@@ -176,7 +176,8 @@ function createTopologyRelay(ctx) {
         state: live.state || 'idle',
         asking,
         label: live.label || '',
-        model: live.model || '',
+        model: sessionModelString(live.model, sessionId),
+        api: typeof live.api === 'string' ? live.api : '',
         lastAct: lastLine ? lastLine.text : '',
         last: live.last || 0,
         via: live.via || 'off',
@@ -189,6 +190,8 @@ function createTopologyRelay(ctx) {
         state: 'history',
         asking: false,
         label: saved.title || saved.project || '',
+        model: sessionModelString(saved.model, sessionId),
+        api: typeof saved.api === 'string' ? saved.api : '',
         lastAct: '（会话已关闭，可唤醒续聊）',
         last: saved.last || 0,
         via: 'resume',

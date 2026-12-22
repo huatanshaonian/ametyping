@@ -7,6 +7,7 @@ const {
   inferToolFromSessionId,
   sessionIdsMatch,
   shortSidLabel,
+  sessionModelString,
 } = require('../helpers');
 
 function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, upsertNode }) {
@@ -115,6 +116,18 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
     return { proj: null, node: null };
   }
 
+  function knownSessionMeta(machineName, sid) {
+    if (!machineName || !sid) return { model: '', api: '' };
+    const machines = ctx.machines;
+    const m = machines && typeof machines.get === 'function' ? machines.get(machineName) : null;
+    const live = m && m.sessions && typeof m.sessions.get === 'function' ? m.sessions.get(sid) : null;
+    const store = ctx.store;
+    const saved = store && typeof store.sessions === 'function' ? (store.sessions()[machineName] || []).find((x) => x && x.id === sid) : null;
+    const model = sessionModelString((live && live.model) || (saved && saved.model), sid);
+    const api = cleanStr((live && live.api) || (saved && saved.api) || '', 40);
+    return { model, api };
+  }
+
   // Best-known start time of a session: live scanner t0 first, then the first stored record. 0 = unknown.
   function sessionStartOf(machineName, sid) {
     if (!machineName || !sid) return 0;
@@ -153,6 +166,9 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
     if (alreadyUsed) return;
     node.sessionId = cleanSid;
     if (!node.machine && cleanMach) node.machine = cleanMach;
+    const meta = knownSessionMeta(targetMachine, cleanSid);
+    if (!node.model && meta.model) node.model = meta.model;
+    if (!node.api && meta.api) node.api = meta.api;
     node.updatedAt = Date.now();
     if (ctx.pendingSpawns) {
       for (const [spKey, arr] of ctx.pendingSpawns.entries()) {
@@ -238,6 +254,9 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
       activeMaster.sessionId = normSid;
       if (!activeMaster.machine && cleanMach) activeMaster.machine = cleanMach;
       activeMaster.tool = inferToolFromSessionId(normSid);
+      const meta = knownSessionMeta(activeMaster.machine || cleanMach, normSid);
+      if (meta.model) activeMaster.model = meta.model;
+      if (meta.api) activeMaster.api = meta.api;
       if (!activeMaster.cwd && callerCwd) activeMaster.cwd = cleanStr(callerCwd, 500);
       activeMaster.updatedAt = Date.now();
       syncMarksGroup(proj);
@@ -246,12 +265,15 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
     }
 
     if (!cleanMach) return { bound: false, node: null, sessionId: normSid };
+    const meta = knownSessionMeta(cleanMach, normSid);
     const mr = upsertNode(proj.id, {
       machine: cleanMach,
       sessionId: normSid,
       role: 'master',
       alias: '主控会话',
       cwd: callerCwd || '',
+      ...(meta.model ? { model: meta.model } : {}),
+      ...(meta.api ? { api: meta.api } : {}),
     });
     if (!mr.ok) return { bound: false, node: null, sessionId: normSid };
     return { bound: true, node: mr.node, sessionId: normSid };

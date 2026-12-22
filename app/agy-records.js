@@ -261,32 +261,107 @@ function providerOfModel(modelName) {
   return 'google';
 }
 
+const AGY_SLUG_RE = /^[a-z0-9][a-z0-9._/-]{0,119}$/;
+const AGY_EXACT_LABELS = {
+  'orchestrator (neon)': 'gemini-pro-orchestrator-neon',
+  'orchestrator (carbon)': 'gemini-pro-orchestrator',
+};
+
+const AGY_DISPLAY_LABEL_RE = /^(?:gemini|claude|orchestrator|gpt)\b[A-Za-z0-9 ._()+-]{0,100}$/i;
+
+// Map an AGY human-readable display label (e.g. "Gemini Carbon (Medium)", "Claude Opus 5.5 (High)",
+// "Orchestrator (Neon)") or an existing CLI slug to the exact `agy --model <slug>` identifier.
+function agyDisplayToSlug(raw) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s || /^none$/i.test(s)) return '';
+  if (AGY_SLUG_RE.test(s)) return s;
+  if (!AGY_DISPLAY_LABEL_RE.test(s)) return '';
+  const low = s.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(AGY_EXACT_LABELS, low)) return AGY_EXACT_LABELS[low];
+
+  // Extract trailing "(High)" / "(XHigh)" / "(Medium)" / "(Low)" effort tag if present
+  let base = low;
+  let effort = '';
+  const efMatch = /^(.*?)\s*\((none|low|medium|high|xhigh|max)\)\s*$/i.exec(base);
+  if (efMatch) {
+    base = efMatch[1].trim();
+    effort = efMatch[2].toLowerCase();
+  }
+
+  // "Gemini [4] Neon|Carbon|Hydrogen" -> "gemini-4-<tier>[-<effort>]"
+  const gem4 = /^gemini(?:\s+4)?\s+(neon|carbon|hydrogen)$/.exec(base);
+  if (gem4) return `gemini-4-${gem4[1]}${effort ? '-' + effort : ''}`;
+
+  // "Gemini Helium" -> "gemini-helium[-<effort>]"
+  if (base === 'gemini helium') return `gemini-helium${effort ? '-' + effort : ''}`;
+
+  // "Claude Opus|Sonnet|Haiku 5.5" -> "claude-opus-5-5[-<effort>]"
+  const claudeM = /^claude\s+(opus|sonnet|haiku)(?:\s+([0-9]+(?:\.[0-9]+)*))?$/.exec(base);
+  if (claudeM) {
+    const ver = claudeM[2] ? '-' + claudeM[2].replace(/\./g, '-') : '';
+    return `claude-${claudeM[1]}${ver}${effort ? '-' + effort : ''}`;
+  }
+
+  // Generic safe fallback for future AGY display labels (e.g. "Gemini 5 Foo (High)" -> "gemini-5-foo-high")
+  const slugBase = base.replace(/\./g, '-').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!slugBase) return '';
+  const candidate = `${slugBase}${effort ? '-' + effort : ''}`;
+  return AGY_SLUG_RE.test(candidate) ? candidate : '';
+}
+
 const metaCache = new Map();
-// The model the conversation runs on now: AGY tells the model about every switch in the user's turn, as
-// "<USER_SETTINGS_CHANGE> The user changed setting `Model Selection` from X to Y. No need to comment..." -- the last
-// such turn wins (the name keeps its dots: "Claude Opus 5.5 (Medium)"). Only USER_INPUT steps count: the same words
-// in a reply or a tool's output are not a switch. Head and tail are read, not the whole (long) transcript.
+// The model the conversation runs on now:
+// - PLANNER_RESPONSE steps carry `"model": "<cli-slug>"` (e.g. "gemini-4-carbon-medium");
+// - USER_INPUT steps carry `<USER_SETTINGS_CHANGE> ... changed setting Model Selection from X to Y. No need...`
+//   whenever the user switches `/model` (even before the next turn runs).
+// Walk head then tail in chronological order so whichever happened last in the session wins.
 const SELECTION_RE = /changed setting `Model Selection` from [\s\S]{0,120}? to ([\s\S]{1,120}?)\.(?:\s|\\[rn])+No need/g;
-function selectedModel(file, size, head) {
-  const lastIn = (text) => {
-    let last = '';
+const PLANNER_MODEL_RE = /"type"\s*:\s*"PLANNER_RESPONSE"[\s\S]*?"model"\s*:\s*"([A-Za-z0-9._/-]{1,120})"/;
+const PLANNER_MODEL_REV_RE = /"model"\s*:\s*"([A-Za-z0-9._/-]{1,120})"[\s\S]*?"type"\s*:\s*"PLANNER_RESPONSE"/;
+
+function scanTranscriptModels(file, size, head) {
+  let displayModel = '';
+  let cliModel = '';
+  const modM = /\bModel:\s*([^\s\r\n"\\]+)/i.exec(head);
+  if (modM) {
+    displayModel = modM[1].trim();
+    cliModel = agyDisplayToSlug(displayModel) || (AGY_SLUG_RE.test(displayModel) ? displayModel : '');
+  }
+  const scanChunk = (text) => {
+    if (!text) return;
     for (const line of text.split('\n')) {
-      if (!line.includes('Model Selection') || !/"type"\s*:\s*"USER_INPUT"/.test(line)) continue;
-      let m; SELECTION_RE.lastIndex = 0;
-      while ((m = SELECTION_RE.exec(line))) last = m[1];
+      if (!line) continue;
+      if (line.includes('PLANNER_RESPONSE') && line.includes('"model"')) {
+        const pm = PLANNER_MODEL_RE.exec(line) || PLANNER_MODEL_REV_RE.exec(line);
+        if (pm && pm[1]) {
+          cliModel = pm[1].trim();
+          if (!displayModel) displayModel = cliModel;
+        }
+      }
+      if (line.includes('Model Selection') && /"type"\s*:\s*"USER_INPUT"/.test(line)) {
+        let m;
+        SELECTION_RE.lastIndex = 0;
+        let picked = '';
+        while ((m = SELECTION_RE.exec(line))) picked = m[1];
+        picked = picked.replace(/\\[rnt]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (picked && !/^none$/i.test(picked)) {
+          displayModel = picked;
+          const mapped = agyDisplayToSlug(picked);
+          if (mapped) cliModel = mapped;
+        }
+      }
     }
-    return last.replace(/\\[rnt]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
   };
-  let tail = '';
+  scanChunk(head);
   if (size > 131072) {
     try {
       const fd = fs.openSync(file, 'r');
       const len = Math.min(262144, size - 131072), buf = Buffer.alloc(len);
       try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
-      tail = buf.toString('utf8');
+      scanChunk(buf.toString('utf8'));
     } catch {}
   }
-  return lastIn(tail) || lastIn(head);
+  return { modelName: displayModel || cliModel, cliModel: cliModel || agyDisplayToSlug(displayModel) };
 }
 
 function metadataOf(file, home) {
@@ -303,7 +378,7 @@ function metadataOf(file, home) {
   const hist = historyMeta(root, id);
   const subDesc = subagentDescriptor(root, id);
 
-  let fileTitle = '', fileCwd = '', modelName = '';
+  let fileTitle = '', fileCwd = '', modelName = '', cliModel = '';
   try {
     const fd = fs.openSync(file, 'r');
     const buf = Buffer.alloc(131072);
@@ -312,10 +387,9 @@ function metadataOf(file, home) {
     const head = buf.toString('utf8', 0, n);
     const reqM = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(head);
     if (reqM) fileTitle = reqM[1].replace(/\s+/g, ' ').trim().slice(0, 80);
-    const modM = /\bModel:\s*([^\s\r\n"\\]+)/i.exec(head);
-    if (modM) modelName = modM[1].trim();
-    const picked = selectedModel(file, st.size, head);
-    if (picked) modelName = picked;
+    const scanned = scanTranscriptModels(file, st.size, head);
+    modelName = scanned.modelName;
+    cliModel = scanned.cliModel;
     const cwdM = /Active Workspaces:\r?\n-\s*([^\r\n]+)/.exec(head);
     if (cwdM) fileCwd = cwdM[1].trim();
   } catch {}
@@ -331,6 +405,7 @@ function metadataOf(file, home) {
     cwd: cwd || null,
     title: title || null,
     model: modelObj || null,
+    cliModel: cliModel || null,
     ai: aiOf(modelObj),
     sub: Boolean(parent),
     parent: parent || null,
@@ -350,11 +425,31 @@ function metaOf(file, home) {
     cwd: m.cwd,
     title: m.title,
     model: m.model,
+    ...(m.cliModel ? { cliModel: m.cliModel } : {}),
     ai: m.ai,
     sub: m.sub,
     parent: m.parent,
     agentName: m.agentName,
   };
+}
+
+function resumeModelOf(fileOrId, home) {
+  if (!fileOrId) return '';
+  const isPath = /[\\/]/.test(String(fileOrId)) || String(fileOrId).endsWith('.jsonl');
+  const file = isPath ? String(fileOrId) : fileOf(fileOrId, home);
+  if (!file) return '';
+  const m = metadataOf(file, home);
+  if (m) return m.cliModel || (m.model && agyDisplayToSlug(m.model.id)) || '';
+  try {
+    const st = fs.statSync(file);
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(Math.min(st.size, 131072));
+    let n = 0;
+    try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+    return scanTranscriptModels(file, st.size, buf.toString('utf8', 0, n)).cliModel || '';
+  } catch {
+    return '';
+  }
 }
 
 function titleOf(id, home) {
@@ -473,6 +568,8 @@ module.exports = {
   fileOf,
   metadataOf,
   metaOf,
+  resumeModelOf,
+  agyDisplayToSlug,
   titleOf,
   recordsOf,
   fileUriToPath,
