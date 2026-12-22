@@ -241,4 +241,66 @@ describe('AmeMesh standardized handoff & error-state quota failover', () => {
     assert.equal(allowed.ok, true);
     assert.equal(allowed.terminalClosed, false);
   });
+
+  it('handoff preserves predecessor gitBaseline.headSha and injects protocol + dynamic AME_CPUS envelope so committed predecessor edits pass gitAudit', async () => {
+    const { mesh, proj, master, calls } = setupHarness({
+      accounts: [{ provider: 'claude', status: 'ok', windows: [{ name: '5h', remaining: 90, limit: 100, display: '90%' }] }],
+    });
+    mesh.modelRouter.savePools({
+      'fast-coder': [
+        { harness: 'codex', model: 'gpt-6.1-terra', magpieProvider: 'openai' },
+        { harness: 'claude', model: 'sonnet', magpieProvider: 'claude' },
+      ],
+    });
+    const baseSha = '1111111111111111111111111111111111111111';
+    const afterCommitSha = '2222222222222222222222222222222222222222';
+    const w1 = mesh.upsertNode(proj.id, {
+      machine: 'pc-a',
+      sessionId: 'codex:w1',
+      alias: 'worker-git',
+      role: 'worker',
+      tool: 'codex',
+      model: 'gpt-6.1-terra',
+      pool: 'fast-coder',
+      cwd: 'D:\\repo',
+      boundaries: ['src/solver.py'],
+      doneWhen: ['1. 单测通过'],
+    }).node;
+    // Simulate gitBaseline captured when w1 first launched before w1 committed its work
+    w1.gitBaseline = { files: [], fingerprints: {}, headSha: baseSha, capturedAt: Date.now() };
+
+    const hr = await mesh.reviewNode({
+      projectId: proj.id,
+      nodeId: w1.id,
+      action: 'handoff',
+      pool: 'fast-coder',
+      fromNodeId: master.id,
+    });
+    assert.equal(hr.ok, true, hr.msg);
+    const launchCall = calls.find((c) => c.payload.t === 'launch' && c.payload.meshEnv && c.payload.meshEnv.AME_NODE_ID === hr.toNode.id);
+    assert.ok(launchCall, 'Expected launch call for successor');
+    assert.equal(launchCall.payload.baselineHeadSha, baseSha);
+    assert.match(launchCall.payload.prompt, /mesh_report/);
+    assert.match(launchCall.payload.prompt, /AME_CPUS/);
+
+    // Successor verifies predecessor's commit (working tree is clean, HEAD moved from baseSha to afterCommitSha) and calls mesh_report
+    const rep = await mesh.reportResult({
+      projectId: proj.id,
+      fromNodeId: hr.toNode.id,
+      summary: '前任提交已复核通过',
+      doneWhenStatus: ['1. 单测通过：通过，pytest 12/12'],
+      gitAudit: {
+        checked: true,
+        isGit: true,
+        repoRoot: 'D:/repo',
+        headSha: afterCommitSha,
+        changedFiles: [],
+        committedFiles: ['src/solver.py'],
+      },
+    });
+    assert.equal(rep.ok, true, rep.msg);
+    assert.equal(rep.audit.ok, true);
+    assert.equal(rep.audit.emptyChange, false);
+    assert.doesNotMatch(rep.entry.text, /边界对账告警/);
+  });
 });

@@ -313,8 +313,8 @@ function createSessionScanner({
         perms: p.perms || [],
         agents: codexAgentRows.get(id) || agyAgentRows.get(id) || opencodeAgentRows.get(id) || [],
         api: typeof p.api === 'string' ? p.api : undefined,
-        model: p.model || (cx && cx.model) || (oc && oc.model) || (ag && ag.model) || (ki && ki.model) || undefined,
-        ai: p.ai || (cx && cx.ai) || (oc && oc.ai) || (ag && ag.ai) || (ki && ki.ai) || undefined,
+        model: (cx && cx.model) || (oc && oc.model) || (ag && ag.model) || (ki && ki.model) || p.model || undefined,
+        ai: (cx && cx.ai) || (oc && oc.ai) || (ag && ag.ai) || (ki && ki.ai) || p.ai || undefined,
       });
     }
 
@@ -513,7 +513,7 @@ function createSessionScanner({
       controlOn,
       profiles,
       [...line.parked],
-      ...list.map((s) => [s.id, s.label, s.state, s.last, s.via, s.perms.map((p) => p.id), tailT(s), (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
+      ...list.map((s) => [s.id, s.label, s.state, s.last, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
     ]);
     if (sig !== lastSig || force === true) {
       lastSig = sig;

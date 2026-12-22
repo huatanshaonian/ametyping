@@ -204,9 +204,12 @@ function createPetClient({
 
     if (!r) return { ok: false, msg: '本机糖糖没在运行，没法操作' };
     if (r.ok === false && !petAllows) return { ok: false, msg: '糖糖菜单里没勾「允许远程控制」' };
-    if (r.ok && d.t === 'launch' && gitBaselines && gitBaseline && gitBaseline.headSha) {
+    if (r.ok && d.t === 'launch' && gitBaselines) {
       const env = cleanMeshEnv(d.meshEnv);
-      if (env && env.AME_NODE_ID) gitBaselines.record(env.AME_NODE_ID, gitBaseline.headSha);
+      const baseSha = (typeof d.baselineHeadSha === 'string' && /^[0-9a-f]{40}$/i.test(d.baselineHeadSha))
+        ? d.baselineHeadSha
+        : (gitBaseline && gitBaseline.headSha ? gitBaseline.headSha : '');
+      if (env && env.AME_NODE_ID && baseSha) gitBaselines.record(env.AME_NODE_ID, baseSha);
     }
     onAfterControl();
     return {

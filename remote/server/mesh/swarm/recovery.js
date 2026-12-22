@@ -15,6 +15,7 @@ const {
   launchStageNote,
   classifyLaunchFailure,
   handoffRoutePlan,
+  meshNodeProtocolLines,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -135,6 +136,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       Array.isArray(target.boundaries) && target.boundaries.length ? `- 允许修改边界（Boundaries）：${target.boundaries.join(', ')}` : null,
       Array.isArray(target.doneWhen) && target.doneWhen.length ? `- 验收条件（Done When）：\n${target.doneWhen.map((x, i) => `  ${i + 1}. ${String(x).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
       Array.isArray(target.checks) && target.checks.length ? `- 必跑验证命令：${target.checks.join(' ; ')}` : null,
+      ...(!isMaster ? meshNodeProtocolLines(Boolean(roleDef && roleDef.readOnly)) : []),
     ].filter(Boolean);
     const optional = [
       isMaster ? masterContextBlock(proj, target) : null,
@@ -162,24 +164,9 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
   }
 
   async function handoffNode({
-    proj,
-    target,
-    pool = '',
-    tool = '',
-    model = '',
-    machine = '',
-    alias = '',
-    boardRefs = null,
-    note = '',
-    reason = '',
-    exclude = [],
-    closeTerminal = true,
-    forceClose = false,
-    auto = false,
-    callerNode = null,
-    allowMaster = false,
-    summarize = true,
-    userAction = false,
+    proj, target, pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, note = '', reason = '',
+    exclude = [], closeTerminal = true, forceClose = false, auto = false, callerNode = null, allowMaster = false,
+    summarize = true, userAction = false,
   } = {}) {
     if (!proj || !target) return { ok: false, msg: '找不到项目或交接源节点' };
     const holder = userAction ? null : pausedBy(proj, data.projects);
@@ -347,6 +334,13 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         const newNode = nr.node;
         newNode.handoffFrom = target.id;
         newNode.handoffRefs = mergedRefs;
+        if (!isMaster && targetMachine === target.machine && target.gitBaseline && typeof target.gitBaseline === 'object') {
+          newNode.gitBaseline = {
+            ...target.gitBaseline,
+            ...(Array.isArray(target.gitBaseline.files) ? { files: [...target.gitBaseline.files] } : {}),
+            ...(target.gitBaseline.fingerprints ? { fingerprints: { ...target.gitBaseline.fingerprints } } : {}),
+          };
+        }
         if (!isMaster || target.memoryMode) newNode.memoryMode = target.memoryMode || 'summary';
         newNode.lastReadSeq = board.latestSeq(proj.id);
 
@@ -382,6 +376,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           prompt: deliverPromptFor(fbTool, relayPrompt),
           tool: fbTool,
           ...(fbModel ? { model: fbModel } : {}),
+          ...(newNode.gitBaseline && newNode.gitBaseline.headSha ? { baselineHeadSha: newNode.gitBaseline.headSha } : {}),
           env: isMaster
             ? (newNode.memoryMode ? { AME_MEMORY_MODE: newNode.memoryMode } : {})
             : { AME_MEMORY_MODE: newNode.memoryMode, AME_MESH_WORKER: '1' },

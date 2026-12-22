@@ -174,19 +174,38 @@ export function openSpawnDialog(proj, { say }) {
     ...(proj.workspaces || []).map((w) => h('option', { value: `${w.machine}|${w.path}`, text: `${w.machine} : ${w.path} (${w.tagLabel || w.mode})` }))
   ) : null;
 
-  const toolSel = h('select', { class: 'field' },
-    h('option', { value: 'claude', text: 'Claude Code' }),
-    h('option', { value: 'agy', text: 'Antigravity (agy)' }),
-    h('option', { value: 'codex', text: 'Codex' }),
-    h('option', { value: 'opencode', text: 'OpenCode' }),
-    h('option', { value: 'kiro', text: 'Kiro CLI' })
+  const poolSel = h('select', { class: 'field', style: 'flex:1.15', title: '模型能力池：由服务端路由按实时额度健康度自动选模型并故障回落' },
+    h('option', { value: 'fast-coder', text: 'fast-coder (日常开发/跑批)' }),
+    h('option', { value: 'flagship', text: 'flagship (复杂攻坚/验收)' }),
+    h('option', { value: 'heavy-reasoner', text: 'heavy-reasoner (强推理/架构)' })
   );
-  const wsModeSel = h('select', { class: 'field' },
+  mesh.getPools().then((res) => {
+    const names = Object.keys((res && res.pools) || {}).filter((p) => p !== 'image-gen');
+    if (!names.length) return;
+    const cur = poolSel.value || 'fast-coder';
+    const labels = {
+      'fast-coder': 'fast-coder (日常开发/跑批)',
+      flagship: 'flagship (复杂攻坚/验收)',
+      'heavy-reasoner': 'heavy-reasoner (强推理/架构)',
+    };
+    poolSel.replaceChildren(...names.map((p) => h('option', { value: p, text: labels[p] || p, selected: p === cur })));
+  }).catch(() => {});
+
+  const toolSel = h('select', { class: 'field', style: 'flex:1', title: '默认由模型池自动挑额度健康的 Agent；仅在确需指定客户端时限定' },
+    h('option', { value: '', text: '自动选 Agent (推荐)' }),
+    h('option', { value: 'claude', text: '限定 Claude Code' }),
+    h('option', { value: 'agy', text: '限定 Antigravity (agy)' }),
+    h('option', { value: 'codex', text: '限定 Codex' }),
+    h('option', { value: 'opencode', text: '限定 OpenCode' }),
+    h('option', { value: 'kiro', text: '限定 Kiro CLI' })
+  );
+  const wsModeSel = h('select', { class: 'field', style: 'flex:1.15' },
     h('option', { value: 'inherit', text: 'inherit (共用目录)' }),
-    h('option', { value: 'worktree', text: 'worktree (独立 Git Worktree 分支)' })
+    h('option', { value: 'worktree', text: 'worktree (独立分支工作树)' })
   );
   const branchIn = h('input', {
     class: 'field',
+    style: 'flex:1',
     type: 'text',
     placeholder: '分支名（可选，留空自动生成）',
     disabled: true,
@@ -195,13 +214,13 @@ export function openSpawnDialog(proj, { say }) {
     branchIn.disabled = wsModeSel.value !== 'worktree';
     if (branchIn.disabled) branchIn.value = '';
   });
-  const aliasIn = h('input', { class: 'field', type: 'text', placeholder: '如：电脑B-FEKO求解Worker' });
-  const goalIn = h('input', { class: 'field', type: 'text', placeholder: '如：从 GitHub 拉取最新代码并跑完球体双站 RCS 误差对比' });
+  const aliasIn = h('input', { class: 'field', style: 'flex:0 0 145px', type: 'text', placeholder: '别名: worker-feko' });
+  const goalIn = h('input', { class: 'field', style: 'flex:1', type: 'text', placeholder: '阶段目标，如：完成乘波体双站 RCS 误差对比' });
   const stopIn = h('input', { class: 'field', type: 'text', value: '产出结果图表与误差数据后立即停下汇报，等待主控会话 Review' });
   const promptIn = h('textarea', { class: 'field xnote-ta', rows: 3, placeholder: '首轮详细执行指令…' });
 
   const done = () => wrap.remove();
-  const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
+  const form = h('form', { class: 'dlgbox xnote-dlg', style: 'width:min(480px,92vw)', autocomplete: 'off' },
     h('div', { class: 'dlgt' }, h('span', { text: '在远程电脑派生新协同节点 (Spawn Worker)' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
     h('div', { class: 'dlgb' },
       wsQuick ? h('label', { class: 'xnote-lbl', text: '从项目工作区快选：' }) : null,
@@ -210,10 +229,10 @@ export function openSpawnDialog(proj, { say }) {
       h('div', { style: 'display:flex;gap:6px' }, machSel, cwdIn),
       h('label', { class: 'xnote-lbl', text: '工作区模式与分支名：' }),
       h('div', { style: 'display:flex;gap:6px' }, wsModeSel, branchIn),
-      h('label', { class: 'xnote-lbl', text: 'Coding Agent 类型与节点别名：' }),
-      h('div', { style: 'display:flex;gap:6px' }, toolSel, aliasIn),
-      h('label', { class: 'xnote-lbl', text: '明确目标 (Goal)：' }),
-      goalIn,
+      h('label', { class: 'xnote-lbl', text: '模型能力池与 Agent 选型：' }),
+      h('div', { style: 'display:flex;gap:6px' }, poolSel, toolSel),
+      h('label', { class: 'xnote-lbl', text: '节点别名与明确目标 (Goal)：' }),
+      h('div', { style: 'display:flex;gap:6px' }, aliasIn, goalIn),
       h('label', { class: 'xnote-lbl', text: '停机检视边界 (Stop & Review Gate)：' }),
       stopIn,
       h('label', { class: 'xnote-lbl', text: '首轮具体指令：' }),
@@ -243,7 +262,8 @@ export function openSpawnDialog(proj, { say }) {
       fromNodeId: master ? master.id : undefined,
       machine: machSel.value,
       cwd: cwdIn.value.trim(),
-      tool: toolSel.value,
+      pool: poolSel.value || 'fast-coder',
+      ...(toolSel.value ? { tool: toolSel.value } : {}),
       workspaceMode: wsModeSel.value,
       branch: wsModeSel.value === 'worktree' ? branchIn.value.trim() : '',
       alias: aliasIn.value.trim(),

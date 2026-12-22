@@ -593,6 +593,14 @@ function sessionModelString(modelField, sessionId = '') {
   return cleanStr(raw, 120);
 }
 
+function meshNodeProtocolLines(isReadOnly = false) {
+  return [
+    '- 黑板与交卷：进展/提问用 mesh_board_post（用 at+节点别名 点名、#楼层号 引用历史；需裁定开头写 [blocked]，等算例/他人开头写 [waiting 至 HH:MM]）。交卷只用 mesh_report（自动发帖并送审，勿再用 mesh_board_post 重复，帖子写 [done] 不算交卷；待审期间收到无异常回调勿重复交卷）。',
+    '- 计算、定时与传文件：长耗时求解/跑批用 mesh_run 后台脱离运行后结束本轮（结束自动唤醒）；定时检查用 mesh_trigger(action="timer") 后结束本轮，禁止 sleep 空等；跨机传文件直接调 mesh_transfer（2.5GbE 无大小上限）。',
+    !isReadOnly ? '- 提交与动态超参包络：未经契约或主控指令授权不执行 git commit，严禁擅自 git push。运行期算力与性能超参（如并行物理核数 -np、线程数、批大小、内存水位）优先读取队列注入的 AME_CPUS / AME_MEM_GIB，并允许在机器物理资源安全包络内按主控后续黑板/mesh_send 调度动态调整。' : null,
+  ].filter(Boolean);
+}
+
 // How far a launched worker window got, from the pet's reports (app/mesh-launch.js), for a spawn timeout.
 // -> { stage, text }: stage '' when the pet said nothing since this launch (pet not running, or older than 12-22).
 function launchStageNote(node) {
@@ -609,6 +617,7 @@ function launchStageNote(node) {
 }
 
 module.exports = {
+  meshNodeProtocolLines,
   agyModelSlug,
   sessionModelString,
   launchStageNote,
