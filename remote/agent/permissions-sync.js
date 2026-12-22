@@ -70,9 +70,11 @@ const DEFAULT_POLICY = Object.freeze({
     autoReviewMode: 'fill-if-empty',
     autoReviewExtraPolicy: '',
   }),
+  // Note (tested 2026-12-22 on agy 1.6.2): agy drops agentMode:"auto" at runtime when sandbox is inactive,
+  // causing toolPermission:"proceed-in-sandbox" to prompt on every command. Keep accept-edits + always-proceed.
   agy: Object.freeze({
-    agentMode: 'auto',
-    toolPermission: 'proceed-in-sandbox',
+    agentMode: 'accept-edits',
+    toolPermission: 'always-proceed',
     allowNonWorkspaceAccess: true,
     allow: Object.freeze([]),
   }),
@@ -440,8 +442,8 @@ function compileEffectivePolicy(input) {
     auto: {
       codexApproval: 'on-request',
       codexReviewer: 'auto_review',
-      agyMode: 'auto',
-      agyPerm: 'proceed-in-sandbox',
+      agyMode: 'accept-edits',
+      agyPerm: 'always-proceed',
       ocEdit: 'allow',
     },
   };

@@ -208,7 +208,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   // Unified cross-harness intent controls
   const uEnabled = h('input', { type: 'checkbox' });
   const uMode = h('select', { class: 'field' },
-    h('option', { value: 'auto', text: '自动审查（auto：Claude autoMode / Codex auto_review / agy auto）' }),
+    h('option', { value: 'auto', text: '自动审查（auto：Claude autoMode / Codex auto_review / agy always-proceed）' }),
     h('option', { value: 'accept-edits', text: '仅自动改文件（accept-edits：命令仍审查）' }),
     h('option', { value: 'ask', text: '每次询问（ask）' }));
   const uReadOutside = boolSelect(true, { trueText: '允许（true）', falseText: '阻止（false）' });
@@ -249,8 +249,8 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
     ...['auto', 'accept-edits', 'default', 'plan'].map((v) => h('option', { value: v })));
   const agPermList = h('datalist', { id: 'fleet-agy-perm' },
     ...['proceed-in-sandbox', 'request-review', 'always-proceed', 'strict'].map((v) => h('option', { value: v })));
-  const agMode = h('input', { class: 'field', type: 'text', list: 'fleet-agy-mode', placeholder: '如 auto，留空不改动' });
-  const agPerm = h('input', { class: 'field', type: 'text', list: 'fleet-agy-perm', placeholder: '如 proceed-in-sandbox，留空不改动' });
+  const agMode = h('input', { class: 'field', type: 'text', list: 'fleet-agy-mode', placeholder: '如 accept-edits，留空不改动' });
+  const agPerm = h('input', { class: 'field', type: 'text', list: 'fleet-agy-perm', placeholder: '如 always-proceed，留空不改动' });
   const agNonWs = boolSelect(true, { trueText: '允许（true）', falseText: '禁止（false）' });
   const agAllow = h('textarea', { class: 'field fleet-perm-ta', rows: 2, spellcheck: 'false', placeholder: '额外规则（每行一条，不要填本机路径）' });
 
