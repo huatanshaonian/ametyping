@@ -231,10 +231,12 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
     ...['on-request', 'on-failure', 'untrusted', 'never'].map((v) => h('option', { value: v })));
   const cxRevList = h('datalist', { id: 'fleet-codex-reviewer' },
     ...['auto_review', 'user'].map((v) => h('option', { value: v })));
+  const cxSandboxList = h('datalist', { id: 'fleet-codex-sandbox' },
+    ...['danger-full-access', 'workspace-write', 'read-only'].map((v) => h('option', { value: v })));
   const cxApproval = h('input', { class: 'field', type: 'text', list: 'fleet-codex-approval', placeholder: '留空不改动' });
   const cxReviewer = h('input', { class: 'field', type: 'text', list: 'fleet-codex-reviewer', placeholder: '留空不改动' });
+  const cxSandboxMode = h('input', { class: 'field', type: 'text', list: 'fleet-codex-sandbox', placeholder: '如 danger-full-access，留空不动' });
   const cxSandboxWin = h('input', { class: 'field', type: 'text', placeholder: '写入 [windows].sandbox，如 elevated' });
-  const cxSandboxLinux = h('input', { class: 'field', type: 'text', placeholder: '写入顶层 sandbox_mode，留空不动' });
   const cxExtraMode = h('select', { class: 'field' },
     h('option', { value: 'fill-if-empty', text: '仅空缺时填入（保留主力机完整版，推荐）' }),
     h('option', { value: 'replace', text: '覆盖替换目标机的 extra_policy' }),
@@ -309,7 +311,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
 
   for (const el of [autoChk, uEnabled, uMode, uReadOutside, uWebSearch, uSyncOpenCode, uShell, uReview,
     clBlockReads, clAllow, clEnvMode, clAutoEnv,
-    cxApproval, cxReviewer, cxSandboxWin, cxSandboxLinux, cxExtraMode, cxExtra,
+    cxApproval, cxReviewer, cxSandboxMode, cxSandboxWin, cxExtraMode, cxExtra,
     agMode, agPerm, agNonWs, agAllow, krShell, ocPerm]) {
     el.addEventListener(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text') ? 'input' : 'change', markDirty);
   }
@@ -333,8 +335,8 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
 
     cxApproval.value = cx.approvalPolicy || '';
     cxReviewer.value = cx.approvalsReviewer || '';
+    cxSandboxMode.value = cx.sandboxMode || cx.sandboxLinux || '';
     cxSandboxWin.value = cx.sandboxWin || '';
-    cxSandboxLinux.value = cx.sandboxLinux || '';
     cxExtraMode.value = cx.autoReviewMode || 'fill-if-empty';
     cxExtra.value = cx.autoReviewExtraPolicy || '';
 
@@ -387,8 +389,9 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
         codex: {
           approvalPolicy: cxApproval.value.trim(),
           approvalsReviewer: cxReviewer.value.trim(),
+          sandboxMode: cxSandboxMode.value.trim(),
           sandboxWin: cxSandboxWin.value.trim(),
-          sandboxLinux: cxSandboxLinux.value.trim(),
+          sandboxLinux: '',
           autoReviewMode: cxExtraMode.value,
           autoReviewExtraPolicy: cxExtra.value.trim(),
         },
@@ -609,7 +612,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
   const fieldRow = (label, el) => h('label', { class: 'fleet-perm-row' }, h('span', { text: label }), el);
   const details = h('details', { class: 'fleet-perm-details' },
     h('summary', { text: '编辑统一基线与各 Harness 规则（Claude Code / Codex / Antigravity / Kiro / OpenCode）' }),
-    cxPolicyList, cxRevList, agModeList, agPermList,
+    cxPolicyList, cxRevList, cxSandboxList, agModeList, agPermList,
     h('fieldset', { class: 'fleet-perm-fs fleet-perm-unified' },
       h('legend', { text: '跨 Harness 统一规则（写一次，自动翻译到 5 家 CLI）' }),
       h('div', { class: 'fleet-perm-ugrid' },
@@ -630,8 +633,8 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
         h('legend', { text: 'Codex (~/.codex/config.toml)' }),
         fieldRow('approval_policy（统一层启用时自动接管）', cxApproval),
         fieldRow('approvals_reviewer（统一层启用时自动接管）', cxReviewer),
-        fieldRow('[windows].sandbox', cxSandboxWin),
-        fieldRow('sandbox_mode (Linux)', cxSandboxLinux)),
+        fieldRow('sandbox_mode（全平台顶层）', cxSandboxMode),
+        fieldRow('[windows].sandbox', cxSandboxWin)),
       h('fieldset', { class: 'fleet-perm-fs fleet-perm-wide' },
         h('legend', { text: 'Codex [auto_review].extra_policy（跨机共享自动审查规则）' }),
         h('div', { class: 'fleet-perm-extract' },

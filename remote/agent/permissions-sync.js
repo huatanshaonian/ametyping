@@ -65,6 +65,7 @@ const DEFAULT_POLICY = Object.freeze({
   codex: Object.freeze({
     approvalPolicy: 'on-request',
     approvalsReviewer: 'auto_review',
+    sandboxMode: 'danger-full-access',
     sandboxWin: 'elevated',
     sandboxLinux: '',
     autoReviewMode: 'fill-if-empty',
@@ -379,6 +380,9 @@ function normalizePolicy(input) {
       approvalsReviewer: cx.approvalsReviewer !== undefined
         ? cleanToken(cx.approvalsReviewer, '')
         : DEFAULT_POLICY.codex.approvalsReviewer,
+      sandboxMode: cx.sandboxMode !== undefined
+        ? cleanToken(cx.sandboxMode, '')
+        : (cx.sandboxLinux ? cleanToken(cx.sandboxLinux, '') : DEFAULT_POLICY.codex.sandboxMode),
       sandboxWin: cx.sandboxWin !== undefined
         ? cleanToken(cx.sandboxWin, '')
         : DEFAULT_POLICY.codex.sandboxWin,
@@ -914,10 +918,11 @@ function applyCodex(policy, { home, env, platform, backupsDir, dryRun, machineNo
   const file = path.join(dir, 'config.toml');
   const raw = hasPath(file) ? fs.readFileSync(file, 'utf8') : '';
   const cx = policy.codex;
+  const effectiveSandboxMode = cx.sandboxMode || (platform !== 'win32' ? cx.sandboxLinux : '');
   const top = [
     ['approval_policy', cx.approvalPolicy],
     ['approvals_reviewer', cx.approvalsReviewer],
-    ...(platform !== 'win32' && cx.sandboxLinux ? [['sandbox_mode', cx.sandboxLinux]] : []),
+    ...(effectiveSandboxMode ? [['sandbox_mode', effectiveSandboxMode]] : []),
   ].filter(([, v]) => !!v);
 
   const sections = {};
@@ -1589,6 +1594,7 @@ function buildTemplateFromLocal({
   let inferredMode = '';
   let codexMode = '';
   let agyModeInferred = '';
+  let codexSandboxMode = DEFAULT_POLICY.codex.sandboxMode;
   let codexSandboxWin = DEFAULT_POLICY.codex.sandboxWin;
   let codexSandboxLinux = '';
   let codexExtraPolicy = '';
@@ -1691,7 +1697,7 @@ function buildTemplateFromLocal({
       else if (ap === 'on-request' || ap === 'on-failure') codexMode = 'accept-edits';
       if (codexMode) imported.push(`Codex：审批策略 ${ap || '—'} / ${rv || '—'} → unified.mode = ${codexMode}`);
       if (sbWin) { codexSandboxWin = sbWin; imported.push(`Codex：[windows].sandbox = "${sbWin}"`); }
-      if (sbMode) { codexSandboxLinux = sbMode; imported.push(`Codex：sandbox_mode = "${sbMode}"`); }
+      if (sbMode) { codexSandboxMode = sbMode; imported.push(`Codex：sandbox_mode = "${sbMode}"`); }
       if (trustCount) dropped.push(`Codex：剥离本机 [projects.*] 信任条目 ${trustCount} 条`);
 
       const exp = readLocalCodexExtraPolicy({ home, env });
@@ -1847,6 +1853,7 @@ function buildTemplateFromLocal({
       autoModeEnvironment: [],
     },
     codex: {
+      sandboxMode: codexSandboxMode,
       sandboxWin: codexSandboxWin,
       sandboxLinux: codexSandboxLinux,
       autoReviewMode: 'fill-if-empty',

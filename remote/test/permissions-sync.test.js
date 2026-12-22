@@ -207,11 +207,12 @@ describe('permissions-sync module', () => {
     assert.ok(mSec.content.includes('[windows]\r\nsandbox = "elevated"'));
     assert.ok(mSec.content.includes('[auto_review]\r\nextra_policy = "line1\\n\\"line2\\""'));
 
-    // On a Windows config already having [windows].sandbox="elevated" and [auto_review].extra_policy, fill-if-empty is unchanged
+    // On a Windows config already having sandbox_mode="danger-full-access", [windows].sandbox="elevated" and extra_policy, fill-if-empty is unchanged
     const codexFile = path.join(home, '.codex', 'config.toml');
     write(codexFile, [
       'approval_policy = "on-request"',
       'approvals_reviewer = "auto_review"',
+      'sandbox_mode = "danger-full-access"',
       '',
       '[windows]',
       'sandbox = "elevated"',
@@ -232,14 +233,14 @@ describe('permissions-sync module', () => {
     assert.equal(rReplace.results.find((r) => r.id === 'codex').status, 'updated');
     assert.ok(fs.readFileSync(codexFile, 'utf8').includes('extra_policy = "shared replacement"'));
 
-    // Linux writes neither [windows] nor sandbox_mode when sandboxLinux is empty
+    // Linux writes top-level sandbox_mode="danger-full-access" (default) without creating [windows]
     const linuxFile = path.join(home, '.codex', 'config.toml');
     write(linuxFile, 'model = "gpt-5"\n');
     const rLinux = applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'linux' });
     assert.equal(rLinux.results.find((r) => r.id === 'codex').status, 'updated');
     const linuxText = fs.readFileSync(linuxFile, 'utf8');
     assert.equal(linuxText.includes('[windows]'), false);
-    assert.equal(linuxText.includes('sandbox_mode'), false);
+    assert.ok(linuxText.includes('sandbox_mode = "danger-full-access"'));
     assert.ok(linuxText.includes('[auto_review]'));
     assert.equal(applyPermissionsPolicy({ policy: DEFAULT_POLICY, home, env: {}, platform: 'linux' }).results.find((r) => r.id === 'codex').status, 'unchanged');
   });
@@ -408,6 +409,7 @@ describe('permissions-sync module', () => {
     write(codexFile, [
       'approval_policy = "on-request"',
       'approvals_reviewer = "auto_review"',
+      'sandbox_mode = "danger-full-access"',
       '[windows]',
       'sandbox = "elevated"',
       '[auto_review]',
@@ -501,6 +503,7 @@ describe('permissions-sync module', () => {
     write(codexFile, [
       'approval_policy = "on-request"',
       'approvals_reviewer = "auto_review"',
+      'sandbox_mode = "danger-full-access"',
       '[windows]',
       'sandbox = "elevated"',
       "[projects.'d:\\existing']",
