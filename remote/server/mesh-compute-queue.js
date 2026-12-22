@@ -7,7 +7,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 const { cleanStr: cleanStrRaw } = require('./lib/http-util');
-const { createGpuHealth, memoryWait, parseMemGiB } = require('./compute-health');
+const {
+  createGpuHealth, memoryWait, parseMemGiB, parseCpusRequest,
+  inferSlotPhysicalCores, resolveAssignedPhysicalCpus, machinePhysicalSummary,
+} = require('./compute-health');
 
 const RESOURCES = ['gpu', 'cpu'];
 const PRIORITIES = { urgent: 0, normal: 1, low: 2 };
@@ -152,12 +155,16 @@ function createComputeQueue({
     if (probe && Array.isArray(probe.numaNodes) && probe.numaNodes.length > 0) {
       numaNodes = probe.numaNodes
         .filter((n) => n && Number.isFinite(Number(n.id)))
-        .map((n) => ({
-          id: Math.trunc(Number(n.id)),
-          cpuList: cleanStr(n.cpuList || '', 120),
-          cpuCount: Number.isFinite(Number(n.cpuCount)) && Number(n.cpuCount) > 0 ? Math.trunc(Number(n.cpuCount)) : 0,
-          busy: Boolean(n.busy),
-        }))
+        .map((n) => {
+          const phys = inferSlotPhysicalCores(n, probe);
+          return {
+            id: Math.trunc(Number(n.id)),
+            cpuList: cleanStr(n.cpuList || '', 120),
+            cpuCount: Number.isFinite(Number(n.cpuCount)) && Number(n.cpuCount) > 0 ? Math.trunc(Number(n.cpuCount)) : 0,
+            ...(phys > 0 ? { physicalCpuCount: phys } : {}),
+            busy: Boolean(n.busy),
+          };
+        })
         .sort((a, b) => a.id - b.id);
       if (customCpu > 0) {
         if (customCpu < numaNodes.length) numaNodes = numaNodes.slice(0, customCpu);
@@ -198,12 +205,20 @@ function createComputeQueue({
 
   // resetGpuBaseline: the machine's cards changed on purpose (card removed / swapped), or an Xid was looked at and
   // accepted without a reboot -- take what the latest probe shows as the new baseline and forget older Xids.
-  function setSlots({ machine, gpu, cpu, resetGpuBaseline = false } = {}) {
+  function defaultCpusFor(machine) {
+    const m = cleanStr(machine, 60);
+    if (!m) return 0;
+    return machinePhysicalSummary(topologyFor(m), getFreshProbe(m), state.slots[m] || {}).defaultSlotPhysicalCpus;
+  }
+
+  function setSlots({ machine, gpu, cpu, reservedCpus, maxCpus, resetGpuBaseline = false } = {}) {
     const m = cleanStr(machine, 60);
     if (!m) return { ok: false, msg: '缺少 machine 参数' };
     const cur = { ...(state.slots[m] || {}) };
     if (gpu !== undefined && Number.isFinite(Number(gpu)) && Number(gpu) >= 1 && Number(gpu) <= 16) cur.gpu = Math.trunc(Number(gpu));
     if (cpu !== undefined && Number.isFinite(Number(cpu)) && Number(cpu) >= 1 && Number(cpu) <= 32) cur.cpu = Math.trunc(Number(cpu));
+    if (reservedCpus !== undefined && Number.isInteger(Number(reservedCpus)) && Number(reservedCpus) >= 0) cur.reservedCpus = Number(reservedCpus);
+    if (maxCpus !== undefined && Number.isInteger(Number(maxCpus)) && Number(maxCpus) >= 0) { if (Number(maxCpus) === 0) delete cur.maxCpus; else cur.maxCpus = Number(maxCpus); }
     state.slots[m] = cur;
     if (resetGpuBaseline === true || resetGpuBaseline === 'true') gpuHealth.resetBaseline(m);
     reconcile();
@@ -241,13 +256,12 @@ function createComputeQueue({
     return changed;
   }
 
-  function resolveNumaCpuInfo(numaIds, numaNodes) {
-    const matched = numaIds
-      .map((id) => numaNodes.find((n) => n.id === id))
-      .filter(Boolean);
+  function resolveNumaCpuInfo(numaIds, numaNodes, job = null, probe = null, customSlot = {}) {
+    const matched = numaIds.map((id) => numaNodes.find((n) => n.id === id)).filter(Boolean);
     const assignedCpus = matched.map((n) => n.cpuList).filter(Boolean).join(',');
     const assignedCpuCount = matched.reduce((sum, n) => sum + (Number(n.cpuCount) || 0), 0);
-    return { assignedCpus, assignedCpuCount };
+    const assignedPhysicalCpus = resolveAssignedPhysicalCpus({ numaIds, numaNodes, probe, requestedCpus: job && job.cpus, customSlot });
+    return { assignedCpus, assignedCpuCount, assignedPhysicalCpus };
   }
 
   function reconcile() {
@@ -393,9 +407,10 @@ function createComputeQueue({
             affinitySet.push(topo.numaNodes[0].id);
           }
           job.assignedNuma = affinitySet;
-          const { assignedCpus, assignedCpuCount } = resolveNumaCpuInfo(affinitySet, topo.numaNodes);
+          const { assignedCpus, assignedCpuCount, assignedPhysicalCpus } = resolveNumaCpuInfo(affinitySet, topo.numaNodes, job, probe, state.slots[machine]);
           job.assignedCpus = assignedCpus;
           job.assignedCpuCount = assignedCpuCount;
+          job.assignedPhysicalCpus = assignedPhysicalCpus;
 
           job.status = 'running';
           job.startedAt = now();
@@ -457,9 +472,10 @@ function createComputeQueue({
         if (freeNumas.length >= reqNuma) {
           const picked = freeNumas.slice(0, reqNuma);
           job.assignedNuma = picked.map((n) => n.id);
-          const { assignedCpus, assignedCpuCount } = resolveNumaCpuInfo(job.assignedNuma, topo.numaNodes);
+          const { assignedCpus, assignedCpuCount, assignedPhysicalCpus } = resolveNumaCpuInfo(job.assignedNuma, topo.numaNodes, job, probe, state.slots[machine]);
           job.assignedCpus = assignedCpus;
           job.assignedCpuCount = assignedCpuCount;
+          job.assignedPhysicalCpus = assignedPhysicalCpus;
 
           job.status = 'running';
           job.startedAt = now();
@@ -493,40 +509,11 @@ function createComputeQueue({
   }
 
   function enqueue({
-    machine,
-    resource = 'gpu',
-    gpus,
-    numa,
-    priority = 'normal',
-    mode = 'local',
-    providerType = 'local-agent',
-    colabGpu = '',
-    gpu = '',
-    fallbackGpus,
-    colabHighMem = false,
-    acquireRetries,
-    acquireWaitSec,
-    acquireTimeoutMin,
-    maxDurationMin,
-    minBalanceCcu,
-    uploadPaths,
-    downloadPath = '',
-    outputDir = '',
-    sugonProfile = '',
-    profile = '',
-    partition = '',
-    nodes,
-    ntasks,
-    walltime = '',
-    remoteWorkDir = '',
-    cwd = '',
-    label = '',
-    projectId = '',
-    nodeId = '',
-    batchId = '',
-    notifyMode = '',
-    memGiB,
-    command = '',
+    machine, resource = 'gpu', gpus, numa, cpus, priority = 'normal', mode = 'local', providerType = 'local-agent',
+    colabGpu = '', gpu = '', fallbackGpus, colabHighMem = false, acquireRetries, acquireWaitSec, acquireTimeoutMin,
+    maxDurationMin, minBalanceCcu, uploadPaths, downloadPath = '', outputDir = '', sugonProfile = '', profile = '',
+    partition = '', nodes, ntasks, walltime = '', remoteWorkDir = '', cwd = '', label = '', projectId = '', nodeId = '',
+    batchId = '', notifyMode = '', memGiB, command = '',
   } = {}) {
     const provType = cleanStr(providerType, 32) || 'local-agent';
     let m = cleanStr(machine, 60);
@@ -565,6 +552,8 @@ function createComputeQueue({
     const mem = parseMemGiB(memGiB);
     if (mem.error) return { ok: false, msg: mem.error };
     const reqMemGiB = mem.value;
+    const cpuReq = parseCpusRequest(cpus);
+    if (cpuReq.error) return { ok: false, msg: cpuReq.error };
 
     const colabOpts = provType === 'colab' ? {
       colabGpu: cleanStr(colabGpu || gpu || 'A100', 24).toUpperCase() || 'A100',
@@ -618,6 +607,7 @@ function createComputeQueue({
       resource: r,
       gpus: reqGpus,
       numa: reqNuma,
+      ...(cpuReq.value > 0 ? { cpus: cpuReq.value } : {}),
       ...(reqMemGiB > 0 ? { memGiB: reqMemGiB } : {}),
       priority: cleanPriority(priority),
       mode: mode === 'remote' ? 'remote' : 'local',
@@ -628,6 +618,7 @@ function createComputeQueue({
       assignedNuma: [],
       assignedCpus: '',
       assignedCpuCount: 0,
+      assignedPhysicalCpus: 0,
       label: cleanStr(label, 120) || `${r.toUpperCase()} 计算作业`,
       projectId: cleanStr(projectId, 40),
       nodeId: cleanStr(nodeId, 40),
@@ -759,24 +750,8 @@ function createComputeQueue({
   }
 
   return {
-    enqueue,
-    poll,
-    heartbeat,
-    findSugonJob,
-    complete,
-    cancel,
-    setPriority,
-    clearDone,
-    setSlots,
-    list,
-    reconcile,
-    slotsFor,
-    topologyFor,
-    observeProbe,
-    healthFor,
-    registerProvider,
-    getProvider,
-    listProviders,
+    enqueue, poll, heartbeat, findSugonJob, complete, cancel, setPriority, clearDone, setSlots, list, reconcile,
+    slotsFor, defaultCpusFor, topologyFor, observeProbe, healthFor, registerProvider, getProvider, listProviders,
   };
 }
 

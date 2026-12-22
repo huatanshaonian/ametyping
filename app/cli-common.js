@@ -15,6 +15,8 @@ function cleanMeshEnv(v) {
   for (const k of ['AME_PROJECT_ID', 'AME_NODE_ID']) {
     if (typeof v[k] === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(v[k])) out[k] = v[k];
   }
+  if (typeof v.AME_CPUS === 'string' && /^[1-9][0-9]{0,3}$/.test(v.AME_CPUS)) out.AME_CPUS = v.AME_CPUS;
+  if (typeof v.AME_MEM_GIB === 'string' && /^[1-9][0-9]{0,3}(?:\.[0-9])?$/.test(v.AME_MEM_GIB)) out.AME_MEM_GIB = v.AME_MEM_GIB;
   return Object.keys(out).length ? out : null;
 }
 

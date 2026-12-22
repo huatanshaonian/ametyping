@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readJsonSafe, writeJsonAtomic, writeFileAtomic } = require('../lib/json-store');
+const { machinePhysicalSummary } = require('../compute-health');
 const { cleanStr, normFolderPath } = require('./helpers');
 
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
@@ -210,10 +211,16 @@ function createMeshStores(ctx) {
           numaNode: g.numaNode,
           managedBy: (runningJobs.find((j) => j.resource === 'gpu' && Array.isArray(j.assignedGpus) && j.assignedGpus.includes(g.index)) || {}).id || '',
         }));
+    const physSummary = machinePhysicalSummary(topo, probe);
     return {
       hasGpu: Boolean((probe && probe.hasGpu) || probeGpus.length > 0),
       gpus,
       cpuCount: (probe && probe.cpuCount) || (probe && probe.cores) || 0,
+      ...(physSummary.physicalCores > 0 ? {
+        physicalCores: physSummary.physicalCores,
+        usablePhysicalCpus: physSummary.usablePhysicalCpus,
+        defaultAmeCpus: typeof computeQueue.defaultCpusFor === 'function' ? computeQueue.defaultCpusFor(mName) : physSummary.defaultSlotPhysicalCpus,
+      } : {}),
       cpuBusy: Boolean(probe && probe.cpuBusy),
       load1: (probe && probe.load1) || 0,
       numaCount: topo.numaNodes.length,

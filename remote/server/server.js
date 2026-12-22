@@ -244,7 +244,13 @@ const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,c
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
 push = createPush({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), subject: /^https:\/\//.test(cfg.origin || '') ? cfg.origin : 'mailto:windose@localhost',
   request: (url, opts) => googleHttp.request(url, opts, pushEgress), log: console.log, audit: (...a) => audit(...a) });
-const pushEvents = createPushEvents({ push });
+const pushEvents = createPushEvents({
+  push,
+  isMeshSubNode: (machineName, sid) => {
+    const found = mesh && typeof mesh.findBySession === 'function' ? mesh.findBySession(machineName, sid) : null;
+    return Boolean(found && found.node && !found.node.archived && found.node.role !== 'master');
+  },
+});
 const google = createGoogle({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), origin: cfg.origin, notes, todos, reports: () => summary && summary.reports,
   egress: gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null, audit: (...a) => audit(...a),
   onChange: () => broadcast({ t: 'google' }) });                              // (the tray's Google warning)

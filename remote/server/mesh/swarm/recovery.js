@@ -385,7 +385,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           env: isMaster
             ? (newNode.memoryMode ? { AME_MEMORY_MODE: newNode.memoryMode } : {})
             : { AME_MEMORY_MODE: newNode.memoryMode, AME_MESH_WORKER: '1' },
-          meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: newNode.id },
+          meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: newNode.id, ...(!isMaster && ctx.computeQueue && ctx.computeQueue.defaultCpusFor(targetMachine) > 0 ? { AME_CPUS: String(ctx.computeQueue.defaultCpusFor(targetMachine)) } : {}) },
         });
 
         if (launchRes && launchRes.ok) {

@@ -279,14 +279,24 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const normDoneWhen = normalizeStrArray(doneWhen, 30, 400);
     const normChecks = normalizeStrArray(checks, 20, 300);
 
+    const defaultAmeCpus = ctx.computeQueue && typeof ctx.computeQueue.defaultCpusFor === 'function'
+      ? ctx.computeQueue.defaultCpusFor(machine)
+      : 0;
+    const workerMeshEnv = {
+      AME_PROJECT_ID: proj.id,
+      AME_NODE_ID: workerNodeId,
+      ...(defaultAmeCpus > 0 ? { AME_CPUS: String(defaultAmeCpus) } : {}),
+    };
+
     const cat = fsCatalog ? fsCatalog.get(machine, cwd) : null;
+    const isReadOnlyRole = Boolean(roleDef && roleDef.readOnly);
     const baseContextLines = [
       `[AmeMesh 协同任务契约 | 项目：${proj.name}]`,
       masterNode ? `- 主控节点：${masterNode.alias || masterNode.id} (${masterNode.machine})` : null,
       `- 节点身份标识（调用 mesh_board_post / mesh_report / mesh_send / mesh_task / mesh_run 时务必携带，避免同目录多节点并行时身份串台）：projectId="${proj.id}", nodeId="${workerNodeId}", role="${cleanRole}"`,
       `- 工作目录：${cwd}`,
       roleDef && roleDef.body ? `- 角色规范（${roleDef.name}）：\n${roleDef.body}` : null,
-      roleDef && roleDef.readOnly ? '- [只读验收硬约束] 当前角色 readOnly=true：严禁修改、新建或删除任何业务代码与配置文件，仅可读取源码、审阅黑板并运行验证命令。' : null,
+      isReadOnlyRole ? '- [只读验收硬约束] 当前角色 readOnly=true：严禁修改、新建或删除任何业务代码与配置文件，仅可读取源码、审阅黑板并运行验证命令。' : null,
       cat && cat.tag ? `- 目录角色标签：${fsCatalog.TAG_LABELS[cat.tag] || cat.tag}` : null,
       cat && cat.userNote ? `- 用户目录备注（请严格遵守）：${cat.userNote}` : null,
       cat && cat.aiNote ? `- AI 历史备注：${cat.aiNote}` : null,
@@ -295,10 +305,9 @@ function createSwarmSpawn(ctx, { postBoard }) {
       normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
       normDoneWhen.length ? `- 验收条件（Done When；交卷时用 mesh_report 的 doneWhenStatus 按顺序逐条写「通过/未通过 + 依据」，少一条会被拒收）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
       normChecks.length ? `- 必跑验证命令（Checks）：${normChecks.join(' ; ')}` : null,
-      '- 协作黑板约定：可通过 mesh_board_post 与成员公开协同（正文里用 at+节点别名 点名、用 #楼层号 引用历史帖子）；严禁擅自 git commit/push。',
-      '- 发帖与交卷：进展、提问直接 mesh_board_post；需要主控裁定时帖子开头写 [blocked]（自动送达主控）；在等算例、等别人时写 [waiting 至 HH:MM]（只上黑板，不打扰主控）。交卷只用 mesh_report（它会自动发帖，不要再用 mesh_board_post 重复同一内容）；帖子写 [done] 不算交卷。',
-      '- 长时间计算约定：预计耗时超过 10 分钟的求解或跑批任务，请使用 mesh_run 工具或 `node tools/ame-mesh.js run --label "任务名" -- <命令>` 在后台脱离运行，然后结束本轮回复；计算结束会自动唤醒你，期间不用汇报。',
-      '- 汇报去重约定：已交卷且正等待主控批复时，收到后台命令退出通知等无新变化的事件，不要重复调用 mesh_report，静默等待主控回复即可。',
+      '- 黑板与交卷：进展/提问用 mesh_board_post（用 at+节点别名 点名、#楼层号 引用历史；需裁定开头写 [blocked]，等算例/他人开头写 [waiting 至 HH:MM]）。交卷只用 mesh_report（自动发帖并送审，勿再用 mesh_board_post 重复，帖子写 [done] 不算交卷；待审期间收到无异常回调勿重复交卷）。',
+      '- 计算、定时与传文件：长耗时求解/跑批用 mesh_run 后台脱离运行后结束本轮（结束自动唤醒）；定时检查用 mesh_trigger(action="timer") 后结束本轮，禁止 sleep 空等；跨机传文件直接调 mesh_transfer（2.5GbE 无大小上限）。',
+      !isReadOnlyRole ? '- 提交与动态超参包络：未经契约或主控指令授权不执行 git commit，严禁擅自 git push。运行期算力与性能超参（如并行物理核数 -np、线程数、批大小、内存水位）优先读取队列注入的 AME_CPUS / AME_MEM_GIB，并允许在机器物理资源安全包络内按主控后续黑板/mesh_send 调度动态调整。' : null,
     ].filter(Boolean);
 
     const buildFullPrompt = (quirksText) => {
@@ -478,7 +487,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           ...(attemptModel ? { model: attemptModel } : {}),
           api: api ? { id: api, local: true } : undefined,
           env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
-          meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: workerNodeId },
+          meshEnv: workerMeshEnv,
           ...worktreeLaunchFields,
         });
         if (launchRes && launchRes.ok) {
@@ -590,7 +599,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       ...(cleanModel ? { model: cleanModel } : {}),
       api: api ? { id: api, local: true } : undefined,
       env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
-      meshEnv: { AME_PROJECT_ID: proj.id, AME_NODE_ID: workerNodeId },
+      meshEnv: workerMeshEnv,
       ...worktreeLaunchFields,
     });
     if (!launchRes.ok) {

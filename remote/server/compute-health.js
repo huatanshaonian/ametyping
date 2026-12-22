@@ -140,4 +140,100 @@ function parseMemGiB(memGiB) {
   return { value: Math.round(v * 10) / 10 };
 }
 
-module.exports = { createGpuHealth, memoryWait, parseMemGiB, CRITICAL_XID, MEM_ADMIT_RATIO, GPU_LOSS_STREAK };
+// Validates the explicit physical-core quota `cpus` of a submit -> { value } or { error }
+function parseCpusRequest(cpus) {
+  if (cpus === undefined || cpus === null || cpus === '' || String(cpus).trim().toLowerCase() === 'auto') return { value: 0 };
+  const v = Number(cpus);
+  if (!Number.isFinite(v) || v < 1 || v > 1024 || Math.trunc(v) !== v) {
+    return { error: 'cpus 需为 1~1024 的正整数（申请的物理核数配额）' };
+  }
+  return { value: v };
+}
+
+// Physical core count of a NUMA node: prefers explicit probe physicalCpuCount, then machine physicalCores share,
+// then classic Linux 2-way SMT disjoint equal-range cpulist (e.g. "0-25,52-77" -> 26), else logical cpuCount.
+function inferSlotPhysicalCores(node, probe = null) {
+  if (!node || typeof node !== 'object') return 0;
+  if (Number.isFinite(Number(node.physicalCpuCount)) && Number(node.physicalCpuCount) > 0) {
+    return Math.trunc(Number(node.physicalCpuCount));
+  }
+  const logical = Math.max(0, Math.trunc(Number(node.cpuCount) || 0));
+  if (probe && Number.isFinite(Number(probe.physicalCores)) && Number(probe.physicalCores) > 0) {
+    const totalLogical = Math.max(1, Number(probe.cpuCount || probe.cores) || logical || 1);
+    const totalPhys = Math.min(totalLogical, Math.trunc(Number(probe.physicalCores)));
+    return logical > 0 ? Math.max(1, Math.min(logical, Math.round(totalPhys * (logical / totalLogical)))) : totalPhys;
+  }
+  const segs = String(node.cpuList || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (segs.length === 2) {
+    const m0 = /^(\d+)-(\d+)$/.exec(segs[0]);
+    const m1 = /^(\d+)-(\d+)$/.exec(segs[1]);
+    if (m0 && m1) {
+      const a0 = Number(m0[1]), b0 = Number(m0[2]), a1 = Number(m1[1]), b1 = Number(m1[2]);
+      const len0 = b0 - a0 + 1, len1 = b1 - a1 + 1;
+      if (len0 >= 1 && len0 === len1 && a1 > b0 + 1) return len0;
+    }
+  }
+  return logical;
+}
+
+// Machine-wide reserved physical cores for OS / SSH / agent / background daemons so solver MPI ranks never starve the host.
+function defaultReservedPhysicalCores(totalPhysical, customReserved) {
+  if (totalPhysical <= 0) return 0;
+  if (customReserved !== undefined && customReserved !== null && Number.isInteger(Number(customReserved)) && Number(customReserved) >= 0) {
+    return Math.min(Math.max(0, totalPhysical - 1), Number(customReserved));
+  }
+  if (totalPhysical >= 16) return 4;
+  if (totalPhysical >= 8) return 2;
+  if (totalPhysical >= 4) return 1;
+  return 0;
+}
+
+function resolveAssignedPhysicalCpus({ numaIds = [], numaNodes = [], probe = null, requestedCpus = 0, customSlot = {} } = {}) {
+  const nodes = Array.isArray(numaNodes) ? numaNodes : [];
+  const totalPhysical = nodes.reduce((s, n) => s + inferSlotPhysicalCores(n, probe), 0);
+  const picked = (Array.isArray(numaIds) && numaIds.length)
+    ? numaIds.map((id) => nodes.find((n) => n && n.id === id)).filter(Boolean)
+    : (nodes.length === 1 ? nodes : []);
+  const matchedPhysical = picked.reduce((s, n) => s + inferSlotPhysicalCores(n, probe), 0);
+  const req = Number(requestedCpus) > 0 ? Math.trunc(Number(requestedCpus)) : 0;
+  if (req > 0) {
+    // Cap at the allocated slot's physical cores when known so Hyper-Threading logical threads are never oversubscribed.
+    return matchedPhysical > 0 ? Math.max(1, Math.min(req, matchedPhysical)) : req;
+  }
+  if (matchedPhysical <= 0) return 0;
+  const machineReserve = defaultReservedPhysicalCores(totalPhysical || matchedPhysical, customSlot && customSlot.reservedCpus);
+  const slotReserve = totalPhysical > 0 ? Math.round(machineReserve * (matchedPhysical / totalPhysical)) : machineReserve;
+  let usable = Math.max(1, matchedPhysical - slotReserve);
+  if (customSlot && Number.isFinite(Number(customSlot.maxCpus)) && Number(customSlot.maxCpus) >= 1) {
+    usable = Math.min(usable, Math.trunc(Number(customSlot.maxCpus)));
+  }
+  return usable;
+}
+
+function machinePhysicalSummary(topo, probe = null, customSlot = {}) {
+  const nodes = (topo && Array.isArray(topo.numaNodes)) ? topo.numaNodes : [];
+  const totalPhysical = nodes.reduce((s, n) => s + inferSlotPhysicalCores(n, probe), 0)
+    || (probe && Number(probe.physicalCores) > 0 ? Math.trunc(Number(probe.physicalCores)) : 0);
+  if (totalPhysical <= 0) return { physicalCores: 0, usablePhysicalCpus: 0, defaultSlotPhysicalCpus: 0 };
+  const allIds = nodes.map((n) => n.id);
+  const usablePhysicalCpus = resolveAssignedPhysicalCpus({ numaIds: allIds, numaNodes: nodes, probe, customSlot });
+  const firstIds = nodes.length ? [nodes[0].id] : [];
+  const defaultSlotPhysicalCpus = firstIds.length
+    ? resolveAssignedPhysicalCpus({ numaIds: firstIds, numaNodes: nodes, probe, customSlot })
+    : usablePhysicalCpus;
+  return { physicalCores: totalPhysical, usablePhysicalCpus, defaultSlotPhysicalCpus };
+}
+
+module.exports = {
+  createGpuHealth,
+  memoryWait,
+  parseMemGiB,
+  parseCpusRequest,
+  inferSlotPhysicalCores,
+  defaultReservedPhysicalCores,
+  resolveAssignedPhysicalCpus,
+  machinePhysicalSummary,
+  CRITICAL_XID,
+  MEM_ADMIT_RATIO,
+  GPU_LOSS_STREAK,
+};

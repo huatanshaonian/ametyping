@@ -22,8 +22,15 @@ function buildRemoteComputeEnv(job) {
     env.AME_ASSIGNED_NUMA = job.assignedNuma.join(',');
   }
   if (job.assignedCpus) env.AME_ASSIGNED_CPUS = job.assignedCpus;
-  if (job.resource === 'cpu' && job.assignedCpuCount > 0 && Array.isArray(job.assignedNuma) && job.assignedNuma.length === 1) {
-    env.OMP_NUM_THREADS = String(Math.max(1, Math.min(32, Math.floor(job.assignedCpuCount / 2) || job.assignedCpuCount)));
+  const physCpus = Number(job.assignedPhysicalCpus) || 0;
+  if (physCpus > 0) env.AME_CPUS = String(physCpus);
+  if (Number(job.memGiB) > 0) env.AME_MEM_GIB = String(job.memGiB);
+  if (job.resource === 'cpu') {
+    if (physCpus > 0) {
+      env.OMP_NUM_THREADS = String(physCpus);
+    } else if (job.assignedCpuCount > 0 && Array.isArray(job.assignedNuma) && job.assignedNuma.length === 1) {
+      env.OMP_NUM_THREADS = String(Math.max(1, Math.min(32, Math.floor(job.assignedCpuCount / 2) || job.assignedCpuCount)));
+    }
   }
   return env;
 }

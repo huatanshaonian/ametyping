@@ -10,10 +10,10 @@ const DEFAULT_GPU_MEM_RATIO = 0.15; // >= 15% VRAM used -> external GPU process 
 const DEFAULT_GPU_UTIL_PCT = 25;    // >= 25% GPU utilization -> busy
 const DEFAULT_CPU_LOAD_RATIO = 0.85;
 
-function parseCpuListCount(cpuList) {
+function expandCpuList(cpuList) {
   const s = String(cpuList || '').trim();
-  if (!s) return 0;
-  let total = 0;
+  if (!s) return [];
+  const out = [];
   for (const part of s.split(',')) {
     const seg = part.trim();
     if (!seg) continue;
@@ -21,13 +21,87 @@ function parseCpuListCount(cpuList) {
     if (range.length === 2) {
       const a = Number(range[0]);
       const b = Number(range[1]);
-      if (Number.isInteger(a) && Number.isInteger(b) && b >= a) total += (b - a + 1);
+      if (Number.isInteger(a) && Number.isInteger(b) && b >= a && b - a <= 4096) {
+        for (let i = a; i <= b; i++) out.push(i);
+      }
     } else {
       const n = Number(seg);
-      if (Number.isInteger(n) && n >= 0) total += 1;
+      if (Number.isInteger(n) && n >= 0) out.push(n);
     }
   }
-  return total;
+  return out;
+}
+
+function parseCpuListCount(cpuList) {
+  return expandCpuList(cpuList).length;
+}
+
+function readLinuxPhysicalCountForCpuList(cpuList, { cpuDir = '/sys/devices/system/cpu', fsImpl = fs } = {}) {
+  if (!cpuDir) return 0;
+  const cpus = Array.isArray(cpuList) ? cpuList : expandCpuList(cpuList);
+  if (!cpus.length) return 0;
+  const cores = new Set();
+  let matched = 0;
+  for (const c of cpus) {
+    const topoDir = path.join(cpuDir, `cpu${c}`, 'topology');
+    try {
+      const sib = fsImpl.readFileSync(path.join(topoDir, 'thread_siblings_list'), 'utf8').trim();
+      const canonical = expandCpuList(sib).sort((a, b) => a - b).join(',');
+      if (canonical) {
+        cores.add(`sib:${canonical}`);
+        matched++;
+        continue;
+      }
+    } catch {}
+    try {
+      const coreId = fsImpl.readFileSync(path.join(topoDir, 'core_id'), 'utf8').trim();
+      if (coreId !== '') {
+        let pkgId = '0';
+        try { pkgId = fsImpl.readFileSync(path.join(topoDir, 'physical_package_id'), 'utf8').trim() || '0'; } catch {}
+        cores.add(`pkg:${pkgId}:core:${coreId}`);
+        matched++;
+      }
+    } catch {}
+  }
+  return matched > 0 ? cores.size : 0;
+}
+
+let cachedWinPhysicalCores = null;
+function detectWinPhysicalCores({ execFileSync = child_process.execFileSync } = {}) {
+  const useCache = execFileSync === child_process.execFileSync;
+  if (useCache && cachedWinPhysicalCores !== null) return cachedWinPhysicalCores;
+  let count = 0;
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', '(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum'],
+      { timeout: 3000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const n = Number(String(out || '').trim());
+    if (Number.isInteger(n) && n >= 1) count = n;
+  } catch {}
+  if (useCache) cachedWinPhysicalCores = count;
+  return count;
+}
+
+function detectPhysicalCores({
+  cores = 1,
+  platform = process.platform,
+  cpuDir = '/sys/devices/system/cpu',
+  fsImpl = fs,
+  execFileSync = child_process.execFileSync,
+} = {}) {
+  const safeCores = Math.max(1, Number(cores) || 1);
+  if (platform === 'linux') {
+    const allIdx = [];
+    for (let i = 0; i < safeCores; i++) allIdx.push(i);
+    const phys = readLinuxPhysicalCountForCpuList(allIdx, { cpuDir, fsImpl });
+    if (phys > 0) return Math.min(safeCores, phys);
+  } else if (platform === 'win32') {
+    const phys = detectWinPhysicalCores({ execFileSync });
+    if (phys > 0) return Math.min(safeCores, phys);
+  }
+  return safeCores;
 }
 
 function normalizePciBusId(pciBusId) {
@@ -199,12 +273,15 @@ function createXidWatcher({ platform = process.platform, execFile = child_proces
 
 function readNumaNodes({
   cores = 1,
+  physicalCores = 0,
   cpuBusy = false,
   platform = process.platform,
   numaDir = '/sys/devices/system/node',
+  cpuDir = '',
   fsImpl = fs,
 } = {}) {
   const safeCores = Math.max(1, Number(cores) || 1);
+  const safePhys = Number.isInteger(physicalCores) && physicalCores > 0 ? Math.min(safeCores, physicalCores) : 0;
   if (platform === 'linux') {
     try {
       const entries = fsImpl.readdirSync(numaDir, { withFileTypes: true });
@@ -221,10 +298,14 @@ function readNumaNodes({
           const cpuList = fsImpl.readFileSync(path.join(numaDir, `node${id}`, 'cpulist'), 'utf8').trim();
           const count = parseCpuListCount(cpuList);
           if (count > 0 || cpuList) {
+            const logical = count || Math.max(1, Math.floor(safeCores / nodeIds.length));
+            const topoPhys = cpuDir ? readLinuxPhysicalCountForCpuList(cpuList, { cpuDir, fsImpl }) : 0;
+            const nodePhys = topoPhys || (safePhys > 0 ? Math.max(1, Math.round(safePhys * (logical / safeCores))) : 0);
             nodes.push({
               id,
               cpuList,
-              cpuCount: count || Math.max(1, Math.floor(safeCores / nodeIds.length)),
+              cpuCount: logical,
+              ...(nodePhys > 0 ? { physicalCpuCount: Math.min(logical, nodePhys) } : {}),
               busy: Boolean(cpuBusy),
             });
           }
@@ -239,21 +320,35 @@ function readNumaNodes({
       id: 0,
       cpuList: safeCores > 1 ? `0-${safeCores - 1}` : '0',
       cpuCount: safeCores,
+      ...(safePhys > 0 ? { physicalCpuCount: safePhys } : {}),
       busy: Boolean(cpuBusy),
     },
   ];
 }
 
-function probeCpu({ loadRatioThreshold = DEFAULT_CPU_LOAD_RATIO, platform = process.platform, numaDir = '/sys/devices/system/node', fsImpl = fs } = {}) {
-  const cores = Math.max(1, (os.cpus() || []).length);
+function probeCpu({
+  loadRatioThreshold = DEFAULT_CPU_LOAD_RATIO,
+  platform = process.platform,
+  numaDir = '/sys/devices/system/node',
+  cpuDir = '/sys/devices/system/cpu',
+  fsImpl = fs,
+  execFileSync = child_process.execFileSync,
+  cores: coresOverride,
+  physicalCores: physicalOverride,
+} = {}) {
+  const cores = Math.max(1, Number(coresOverride) || (os.cpus() || []).length);
+  const physicalCores = Number(physicalOverride) > 0
+    ? Math.min(cores, Math.trunc(Number(physicalOverride)))
+    : detectPhysicalCores({ cores, platform, cpuDir, fsImpl, execFileSync });
   const load1 = Array.isArray(os.loadavg()) ? Number(os.loadavg()[0]) || 0 : 0;
   // On Windows os.loadavg() always returns [0, 0, 0]; treat as not overloaded unless explicitly measured
   const loadRatio = platform === 'win32' ? 0 : load1 / cores;
   const cpuBusy = loadRatio >= loadRatioThreshold;
-  const numaNodes = readNumaNodes({ cores, cpuBusy, platform, numaDir, fsImpl });
+  const numaNodes = readNumaNodes({ cores, physicalCores, cpuBusy, platform, numaDir, cpuDir, fsImpl });
   return {
     cores,
     cpuCount: cores,
+    physicalCores,
     load1: Number(load1.toFixed(2)),
     loadRatio: Number(loadRatio.toFixed(3)),
     cpuBusy,
@@ -280,7 +375,10 @@ module.exports = {
   parseXidLines,
   createXidWatcher,
   parseNvidiaSmiOutput,
+  expandCpuList,
   parseCpuListCount,
+  readLinuxPhysicalCountForCpuList,
+  detectPhysicalCores,
   normalizePciBusId,
   readPciNumaNode,
   readNumaNodes,

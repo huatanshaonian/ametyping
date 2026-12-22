@@ -59,3 +59,38 @@ test('ctxLeft handles claude, codex, opencode, and agy context windows properly'
   assert.equal(ctxLeft('opencode:ses_1', { used: 100000, win: 200000 }), 50);
   assert.equal(ctxLeft('agy:1', { used: 100000, win: 1000000 }), 90);
 });
+
+test('suppresses generic per-turn done push for active mesh sub-nodes while keeping master/standalone done and approval pushes', () => {
+  const sent = [];
+  const origNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  try {
+    const subNodes = new Set(['pc1|worker-sid']);
+    const ev = createPushEvents({
+      push: { notify: (kind, msg) => sent.push({ kind, msg }) },
+      permGraceMs: 0,
+      isMeshSubNode: (m, sid) => subNodes.has(`${m}|${sid}`),
+    });
+    const perm = { id: 'pw1', provider: 'claude', tool: 'Bash', input: JSON.stringify({ command: 'runfeko' }) };
+    ev.sessions('pc1', [
+      { id: 'worker-sid', label: 'Worker FEKO', state: 'thinking', perms: [perm], lines: [] },
+      { id: 'master-sid', label: 'Master', state: 'thinking', perms: [], lines: [] },
+    ], true);
+    // Approval push still fires for a worker stuck on permission
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].kind, 'approval');
+
+    now += (DONE_MIN * 60e3) + 15e3;
+    ev.sessions('pc1', [
+      { id: 'worker-sid', label: 'Worker FEKO', state: 'done', perms: [], lines: [{ text: '阶段一完成' }] },
+      { id: 'master-sid', label: 'Master', state: 'done', perms: [], lines: [{ text: '项目统筹完毕' }] },
+    ], true);
+    // Only Master gets generic done push; worker sub-node turn stop is muted
+    const donePushes = sent.filter((x) => x.kind === 'done');
+    assert.equal(donePushes.length, 1);
+    assert.match(donePushes[0].msg.title, /Master/);
+  } finally {
+    Date.now = origNow;
+  }
+});

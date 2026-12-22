@@ -239,6 +239,7 @@ function createMesh({
   return {
     listProjects: ctx.listProjects,
     getProject: ctx.getProject,
+    findBySession: ctx.findBySession,
     scopedViewFor: ctx.scopedViewFor,
     saveProject: ctx.saveProject,
     setProjectStatus: ctx.setProjectStatus,

@@ -230,7 +230,7 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
     const masterGuard = (selfNode && selfNode.role === 'master' && enriched.strictMaster)
       ? {
           strictMaster: true,
-          rule: '已开启「主控禁动手」物理围栏：仅允许读写 .md 文档、任意 git 操作、只读查看、ame-mesh 调度与 hpc 只读查询；修改非 .md 文件、执行测试/脚本命令、调用 hpc_submit/cancel/prioritize 会被 Hook 硬拦截，请通过 mesh_spawn 派给专职 Worker。',
+          rule: '已开启「主控禁动手」：仅允许读写 .md、git/只读命令、ame-mesh 调度与 hpc 只读查询；写代码/跑脚本/投算例请派给 Worker。',
         }
       : null;
     return {

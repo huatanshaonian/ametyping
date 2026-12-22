@@ -604,4 +604,126 @@ describe('mesh-compute-queue (Mini-Slurm multi-GPU & dual-socket NUMA scheduler)
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('detects physical cores (ignoring Hyper-Threading), reserves host cores, injects AME_CPUS/AME_MEM_GIB, and sets worker meshEnv + dynamic contract envelope', async () => {
+    const { readLinuxPhysicalCountForCpuList, detectPhysicalCores } = require('../agent/compute-probe');
+    const { buildRemoteComputeEnv } = require('../server/mesh/hpc');
+    const { createMesh } = require('../server/mesh');
+
+    // 1) Linux sysfs thread_siblings_list dedupes SMT pairs (e.g. 8 logical threads -> 4 physical cores)
+    const fakeLinuxCpuFs = {
+      readFileSync(p) {
+        const norm = String(p).replace(/\\/g, '/');
+        const m = /\/cpu(\d+)\/topology\/thread_siblings_list$/.exec(norm);
+        if (!m) throw new Error('ENOENT');
+        const c = Number(m[1]);
+        const base = c % 4;
+        return `${base},${base + 4}\n`;
+      },
+    };
+    assert.equal(readLinuxPhysicalCountForCpuList('0-7', { cpuDir: '/sys/devices/system/cpu', fsImpl: fakeLinuxCpuFs }), 4);
+    assert.equal(detectPhysicalCores({ cores: 8, platform: 'linux', cpuDir: '/sys/devices/system/cpu', fsImpl: fakeLinuxCpuFs }), 4);
+
+    // 2) Windows Win32_Processor NumberOfCores sum (e.g. 48 physical / 96 logical with HT enabled)
+    const winPhys = detectPhysicalCores({
+      cores: 96,
+      platform: 'win32',
+      execFileSync: () => '48\r\n',
+    });
+    assert.equal(winPhys, 48);
+
+    // 3) Queue schedules strictly on physical cores: 48C/96T reserves 4 cores -> default AME_CPUS=44, OMP_NUM_THREADS=44 (not capped at 32, never 96)
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-phys-'));
+    try {
+      let curTime = 8000000;
+      const win48Probe = {
+        at: curTime,
+        hasGpu: true,
+        gpuBusy: false,
+        gpus: [{ index: 0, name: 'RTX 4090', memUsedMiB: 100, memTotalMiB: 24564, utilPct: 0, busy: false, numaNode: 0 }],
+        cores: 96,
+        cpuCount: 96,
+        physicalCores: 48,
+        cpuBusy: false,
+        memTotalMiB: 131072,
+        memAvailMiB: 120000,
+        numaNodes: [{ id: 0, cpuList: '0-95', cpuCount: 96, physicalCpuCount: 48, busy: false }],
+      };
+      const q = createComputeQueue({
+        dataDir: tmp,
+        now: () => curTime,
+        getMachineProbe: (m) => (m === 'dell211' ? win48Probe : (m === 'dell97' ? makeDell97Probe({ at: curTime }) : null)),
+      });
+
+      assert.equal(q.defaultCpusFor('dell211'), 44);
+      assert.equal(q.defaultCpusFor('dell97'), 24); // 26 physical per socket - 2 reserved per socket = 24
+
+      // Default auto physical allocation on 48C/96T -> 44 physical cores
+      const autoJob = q.enqueue({ machine: 'dell211', resource: 'cpu', memGiB: 64, label: 'FEKO auto' });
+      assert.equal(autoJob.granted, true);
+      assert.equal(autoJob.job.assignedPhysicalCpus, 44);
+      const remoteEnv = buildRemoteComputeEnv(autoJob.job);
+      assert.equal(remoteEnv.AME_CPUS, '44');
+      assert.equal(remoteEnv.OMP_NUM_THREADS, '44');
+      assert.equal(remoteEnv.AME_MEM_GIB, '64');
+      const localEnv = buildAssignedEnv(autoJob.job, { AME_CPUS: '16' }); // overrides worker window default AME_CPUS
+      assert.equal(localEnv.AME_CPUS, '44');
+      assert.equal(localEnv.OMP_NUM_THREADS, '44');
+      assert.equal(localEnv.AME_MEM_GIB, '64');
+      q.complete(autoJob.job.id, { ok: true });
+
+      // Explicit cpus=16 respected; explicit cpus=96 (HT count) clamped down to 48 physical cores
+      const c16 = q.enqueue({ machine: 'dell211', resource: 'cpu', cpus: 16, label: 'FEKO 16' });
+      assert.equal(c16.job.assignedPhysicalCpus, 16);
+      q.complete(c16.job.id, { ok: true });
+
+      const cOver = q.enqueue({ machine: 'dell211', resource: 'cpu', cpus: 96, label: 'FEKO over' });
+      assert.equal(cOver.job.assignedPhysicalCpus, 48);
+      q.complete(cOver.job.id, { ok: true });
+
+      // Dual-socket dell97: numa=1 -> 24, numa='all' -> 48
+      const d1 = q.enqueue({ machine: 'dell97', resource: 'cpu', numa: 1, label: 'Socket 0' });
+      assert.equal(d1.job.assignedPhysicalCpus, 24);
+      q.complete(d1.job.id, { ok: true });
+      const dAll = q.enqueue({ machine: 'dell97', resource: 'cpu', numa: 'all', label: 'Dual socket' });
+      assert.equal(dAll.job.assignedPhysicalCpus, 48);
+      q.complete(dAll.job.id, { ok: true });
+
+      // 4) mesh_spawn injects default AME_CPUS into worker meshEnv and includes dynamic hyperparameter envelope in prompt
+      const launches = [];
+      const machines = new Map([['dell211', {
+        name: 'dell211',
+        online: true,
+        control: true,
+        computeProbe: { ...win48Probe, at: Date.now() },
+        sessions: new Map(),
+      }]]);
+      const mesh = createMesh({
+        dataDir: tmp,
+        machines,
+        dispatchControl: async (mach, payload) => { launches.push({ mach, payload }); return { ok: true }; },
+      });
+      try {
+        const sp = await mesh.spawnWorker({
+          projectName: 'FEKO 动态配额测试',
+          machine: 'dell211',
+          cwd: 'D:\\feko_work',
+          tool: 'claude',
+          alias: 'worker-feko',
+          goal: '完成 FEKO 扫频',
+          prompt: '使用 runfeko model -np $env:AME_CPUS 求解',
+        });
+        assert.equal(sp.ok, true, sp.msg);
+        assert.equal(launches.length, 1);
+        assert.equal(launches[0].payload.meshEnv.AME_CPUS, '44');
+        assert.match(launches[0].payload.prompt, /AME_CPUS/);
+        assert.match(launches[0].payload.prompt, /动态超参包络/);
+        assert.doesNotMatch(launches[0].payload.prompt, /严禁擅自 git commit\/push/);
+      } finally {
+        if (mesh.watchdog) mesh.watchdog.stop();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

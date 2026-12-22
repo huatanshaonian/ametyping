@@ -24,7 +24,7 @@ function ctxLeft(id, c) {
   return Math.max(0, Math.min(100, Math.round(left * 100)));
 }
 
-function createPushEvents({ push, permGraceMs = PERM_GRACE_MS }) {
+function createPushEvents({ push, permGraceMs = PERM_GRACE_MS, isMeshSubNode = () => false }) {
   const seenPerms = new Map();             // "machine|perm id" -> when seen (an approval is told once)
   const pendingPerms = new Map();          // "machine|perm id" -> { timer, machine } (grace window for auto-approved prompts)
   const work = new Map();                  // "machine|session" -> { since, working }
@@ -72,7 +72,7 @@ function createPushEvents({ push, permGraceMs = PERM_GRACE_MS }) {
       else if (s.state === 'waiting' && w && w.working) { /* keep work.since while waiting for approval */ }
       else if (!working && w && w.working) {
         work.set(key, { working: false });
-        if (STOPPED.has(s.state) && Date.now() - w.since >= DONE_MIN * 60e3) {
+        if (STOPPED.has(s.state) && Date.now() - w.since >= DONE_MIN * 60e3 && !isMeshSubNode(machine, s.id)) {
           const line = [...(s.lines || [])].reverse().find((l) => l && l.text);
           push.notify('done', { title: `完成 · ${s.label}`, body: clip(`${machine}${line ? '：' + line.text : ''}`, 160), tag: 'done-' + key, url: at(machine, s.id) });
         }

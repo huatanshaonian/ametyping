@@ -91,23 +91,25 @@ function buildAssignedEnv(job, baseEnv = process.env) {
   if (typeof job.assignedCpus === 'string' && job.assignedCpus.trim()) {
     if (env.AME_ASSIGNED_CPUS === undefined) env.AME_ASSIGNED_CPUS = job.assignedCpus.trim();
   }
-  // For single-NUMA CPU jobs, set a sensible OMP_NUM_THREADS (physical cores estimate) to avoid cross-socket jitter
-  if (
-    job.resource === 'cpu'
-    && Array.isArray(job.assignedNuma)
-    && job.assignedNuma.length === 1
-    && env.OMP_NUM_THREADS === undefined
-  ) {
-    const cpuCount = Number(job.assignedCpuCount) || 0;
-    if (cpuCount > 0) {
-      const threads = cpuCount >= 4 ? Math.max(1, Math.floor(cpuCount / 2)) : cpuCount;
-      env.OMP_NUM_THREADS = String(threads);
+  const physCpus = Number(job.assignedPhysicalCpus) || 0;
+  if (physCpus > 0) env.AME_CPUS = String(physCpus);
+  if (Number(job.memGiB) > 0) env.AME_MEM_GIB = String(job.memGiB);
+  // Set OMP_NUM_THREADS to physical cores allocated to this CPU job (never Hyper-Threading logical threads)
+  if (job.resource === 'cpu' && env.OMP_NUM_THREADS === undefined) {
+    if (physCpus > 0) {
+      env.OMP_NUM_THREADS = String(physCpus);
+    } else if (Array.isArray(job.assignedNuma) && job.assignedNuma.length === 1) {
+      const cpuCount = Number(job.assignedCpuCount) || 0;
+      if (cpuCount > 0) {
+        const threads = cpuCount >= 4 ? Math.max(1, Math.floor(cpuCount / 2)) : cpuCount;
+        env.OMP_NUM_THREADS = String(threads);
+      }
     }
   }
   return env;
 }
 
-async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectId, nodeId, sessionId, resource = 'none', gpus, numa, opts = {} }) {
+async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectId, nodeId, sessionId, resource = 'none', gpus, numa, cpus, memGiB, opts = {} }) {
   const startMs = Date.now();
   const logDir = path.dirname(logFile);
   try { fs.mkdirSync(logDir, { recursive: true }); } catch {}
@@ -131,6 +133,8 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       };
       if (gpus !== undefined && gpus !== null && gpus !== '') enqPayload.gpus = gpus;
       if (numa !== undefined && numa !== null && numa !== '') enqPayload.numa = numa;
+      if (cpus !== undefined && cpus !== null && cpus !== '') enqPayload.cpus = cpus;
+      if (memGiB !== undefined && memGiB !== null && memGiB !== '') enqPayload.memGiB = memGiB;
       const enq = await rpc('queue', enqPayload, rpcOpts);
       if (enq && enq.ok && enq.job) {
         queueJobId = enq.job.id;
@@ -156,7 +160,7 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
             ? [
               grantedJob.assignedGpus && grantedJob.assignedGpus.length ? `GPU=[${grantedJob.assignedGpus.join(',')}]` : '',
               grantedJob.assignedNuma && grantedJob.assignedNuma.length ? `NUMA=[${grantedJob.assignedNuma.join(',')}]` : '',
-              grantedJob.assignedCpus ? `CPUS=${grantedJob.assignedCpus}` : '',
+              grantedJob.assignedPhysicalCpus ? `AME_CPUS=${grantedJob.assignedPhysicalCpus}` : (grantedJob.assignedCpus ? `CPUS=${grantedJob.assignedCpus}` : ''),
             ].filter(Boolean).join(' ')
             : '';
           outStream.write(`[AmeMesh 算力队列] 已获得 ${cleanRes.toUpperCase()} 槽位${allocSummary ? '（' + allocSummary + '）' : ''}，开始执行。\n`);
@@ -319,6 +323,7 @@ async function runBgMcp(args = {}, opts = {}) {
       resource: resource === 'none' ? 'gpu' : resource,
       ...(args.gpus !== undefined ? { gpus: args.gpus } : {}),
       ...(args.numa !== undefined ? { numa: args.numa } : {}),
+      ...(args.cpus !== undefined ? { cpus: args.cpus } : {}),
       ...(args.memGiB !== undefined ? { memGiB: args.memGiB } : {}),
       priority,
       cwd,
@@ -339,8 +344,9 @@ async function runBgMcp(args = {}, opts = {}) {
       position: r.position || 0,
       assignedGpus: j.assignedGpus || [],
       assignedNuma: j.assignedNuma || [],
+      ...(j.assignedPhysicalCpus ? { assignedPhysicalCpus: j.assignedPhysicalCpus } : {}),
       msg: r.granted
-        ? `远程算例「${label}」已在 ${j.machine} 直接开跑（${j.id}，分配 GPU=${(j.assignedGpus || []).join(',') || '—'}）。完成后结果与日志将自动回传项目看板并唤醒主控。`
+        ? `远程算例「${label}」已在 ${j.machine} 直接开跑（${j.id}，分配 GPU=${(j.assignedGpus || []).join(',') || '—'}${j.assignedPhysicalCpus ? `，AME_CPUS=${j.assignedPhysicalCpus}` : ''}）。完成后结果与日志将自动回传项目看板并唤醒主控。`
         : `远程算例「${label}」已进入 ${j.machine} 排队（${j.id}，队位 #${r.position || 1}，${j.waitReason || '等待资源空闲'}）。空出资源后自动开跑并回传结果。`,
     };
   }
@@ -357,6 +363,8 @@ async function runBgMcp(args = {}, opts = {}) {
     resource,
     ...(args.gpus !== undefined ? { gpus: args.gpus } : {}),
     ...(args.numa !== undefined ? { numa: args.numa } : {}),
+    ...(args.cpus !== undefined ? { cpus: args.cpus } : {}),
+    ...(args.memGiB !== undefined ? { memGiB: args.memGiB } : {}),
   };
   const child = child_process.spawn(
     process.execPath,
@@ -588,9 +596,10 @@ const MCP_TOOLS = [
         machine: { type: 'string', description: '可选目标算力机名（如 dell97 / dell211）；传入后直接通过 NAS 中心队列远程无头执行，无需在目标机拉起 Worker 会话，跑完自动回传项目看板' },
         priority: { type: 'string', enum: ['urgent', 'normal', 'low'], default: 'normal', description: '可选排队优先级（urgent 紧急插队 / normal 普通 / low 低优）' },
         resource: { type: 'string', enum: ['none', 'gpu', 'cpu'], default: 'none', description: '可选算力排队锁：gpu 或 cpu 时自动按机排队（若外部进程正占硬件自动等待空闲再跑，默认 none 直接执行）' },
-        gpus: { description: '可选（resource="gpu" 时生效）：申请的 GPU 卡数，支持正整数（如 1、2）或 "all"（整机合并），默认 1；拿到槽位后自动注入 CUDA_VISIBLE_DEVICES / AME_ASSIGNED_GPUS / AME_ASSIGNED_NUMA' },
-        numa: { description: '可选（resource="cpu" 时生效）：申请的 NUMA 节点槽位数，支持正整数（如 1、2）或 "all"，默认 1；拿到槽位后自动注入 AME_ASSIGNED_NUMA / AME_ASSIGNED_CPUS / OMP_NUM_THREADS' },
-        memGiB: { type: 'number', description: '可选（传 machine 远程排队时生效）：作业预计占用的主机内存 GiB；同机运行中作业申报之和加本作业超过总内存 90% 时排队等待' },
+        gpus: { description: '可选（resource="gpu" 时生效）：申请的 GPU 卡数，支持正整数（如 1、2）或 "all"（整机合并），默认 1；拿到槽位后自动注入 CUDA_VISIBLE_DEVICES / AME_ASSIGNED_GPUS / AME_ASSIGNED_NUMA / AME_CPUS' },
+        numa: { description: '可选（resource="cpu" 时生效）：申请的 NUMA 节点槽位数，支持正整数（如 1、2）或 "all"，默认 1；拿到槽位后自动注入 AME_ASSIGNED_NUMA / AME_ASSIGNED_CPUS / AME_CPUS / OMP_NUM_THREADS' },
+        cpus: { type: 'integer', minimum: 1, maximum: 1024, description: '可选：本次作业申请的并行物理核数配额（自动注入环境变量 AME_CPUS，命令中统一写 -np $env:AME_CPUS 或 -np $AME_CPUS，严禁超线程凑数；不填则按所分配 NUMA 槽位的物理核数扣减系统预留核自动计算）' },
+        memGiB: { type: 'number', description: '可选：作业预计占用的主机内存 GiB（自动注入 AME_MEM_GIB；同机运行中作业申报之和加本作业超过总内存 90% 时排队等待）' },
       },
       required: ['command'],
     },
@@ -827,7 +836,7 @@ function startMcpStdio(opts = {}) {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
             serverInfo: { name: 'ame-mesh', version: '1.0.0' },
-            instructions: 'ame-mesh 用于跨机协同派活、黑板协同（#seq 引用历史帖子）、跨机大文件直传（mesh_transfer）与后台长计算托管（mesh_run）。调用前先读 ame-team skill；严禁擅自 git commit 或 git push。',
+            instructions: 'ame-mesh 用于跨机协同派活、黑板协同（#seq 引用历史帖子）、跨机大文件直传（mesh_transfer）与后台长计算托管（mesh_run）。调用前先读 ame-team skill；未经契约或主控指令授权不执行 git commit，严禁擅自 git push。',
           },
         }) + '\n');
       } else if (msg.method === 'tools/list') {
@@ -903,6 +912,8 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
     const resource = runFlags.resource === 'gpu' || runFlags.resource === 'cpu' ? runFlags.resource : 'none';
     const gpus = runFlags.gpus !== undefined ? (String(runFlags.gpus).toLowerCase() === 'all' ? 'all' : Number(runFlags.gpus)) : undefined;
     const numa = runFlags.numa !== undefined ? (String(runFlags.numa).toLowerCase() === 'all' ? 'all' : Number(runFlags.numa)) : undefined;
+    const cpus = runFlags.cpus !== undefined ? Number(runFlags.cpus) : undefined;
+    const memGiB = runFlags.memGiB !== undefined ? Number(runFlags.memGiB) : undefined;
     const isFg = Boolean(runFlags.fg);
     const runPayload = {
       commandArgs,
@@ -915,6 +926,8 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
       resource,
       ...(gpus !== undefined ? { gpus } : {}),
       ...(numa !== undefined ? { numa } : {}),
+      ...(cpus !== undefined ? { cpus } : {}),
+      ...(memGiB !== undefined ? { memGiB } : {}),
     };
     if (isFg) {
       const r = await executeCommandWorker(runPayload);

@@ -20,9 +20,13 @@ description: >
 1. **先静默摸底**：第一时间调用 **`mesh_status`**，掌握当前在线机器、可用目录、**`roleCatalog`** 与 **`pools`** 健康状态。
 2. **只反问缺失的关键信息（最多 2~3 问，已有信息绝不重复问）**：
    - **计划文档**：我们是否已有核心设计/计划文件（`.md` 路径），还是需要先从 0 一起梳理出计划文档？
-   - **跨机目录围栏**：若尚未建项目/配围栏，结合 `mesh_status` 拟一份建议的跨机器 `rw`/`ro` 目录清单，请用户点头确认（用户确认后立刻调用 **`mesh_workspace`** 一次性落盘并上锁 `lock=true`）。
+   - **大课题与子协作局（一件事开一个干净的新局）**：先看 `mesh_status` 返回的 **`suggestedParent`**（服务端已按当前目录自动匹配归属大课题）。**新任务一律在大课题下新建独立子协作局**（调用 `mesh_workspace(projectName="本次任务名", parentId="<suggestedParent.id>", sessionId="...")`，自动继承父课题跨机目录围栏、免重复配目录、记忆与复盘自动归口父课题），干完再单独 `project_complete` 结项——不要把新任务混进大课题本体或已做完的旧局；只有**同一件事尚未收尾、继续推进**时，才复用那个进行中的子协作局。
+   - **跨机目录围栏**：若无匹配的大课题（全新课题），结合 `mesh_status` 拟一份建议的跨机器 `rw`/`ro` 目录清单，请用户点头确认（用户确认后立刻调用 **`mesh_workspace`** 传 `parentId=""` 一次性落盘并上锁 `lock=true`）。
    - **推进范围**：若文档含多阶段，确认本次先推进哪一阶段（默认 **Phase 1**）。
-   - **交付放行档位（Delivery Gate）**：默认 **L1（保守档）**——在隔离分支/工作树验证全绿后允许直接提交到该分支，随后停下等你确认再合并、推送和部署（不在中途分批提交）；若你明确指定 **L2（受锁自动上线验证档）**，Master 在测试与 `verifier` 全绿后自动走带排他锁的 `deploy.js` 合并上线并跑实测；若指定 **L3（硬门禁跨阶段自治档）**，仅在定量指标达标且零冲突时自动进入下一阶段（遇到代码冲突、指标不达标或主观架构分叉立刻停下找你）。
+   - **交付放行档位（Delivery Gate，开工前必问，全项目通用）**：若用户未明确指定，Master **必须先主动询问本次项目采用哪一档**（在支持交互选择题的工具如 AGY 中直接调用 `ask_question` 弹出三选一卡片，默认推荐 **L1**；其他 CLI 用一句话提问），确认后再开工：
+     - **L1（保守档，默认推荐）**：在隔离分支/工作树完成并通过验证后，**允许直接在该隔离分支/工作树提交 commit** 再停下汇报（不在中途分批提交），但不自动合入主干、不自动推送、不自动发布/部署，也不自动覆写正式基线数据；
+     - **L2（单阶段闭环档）**：全部测试、定量校验与只读 `verifier` 全绿后，自动完成本阶段的最终生效动作（软件类如合并/推送/上线，科研类如正式归档 `.npz`/出图/更新文档）再汇报；
+     - **L3（硬指标跨阶段自治档）**：在存在明确可量化验收红线（如单测全绿、误差达标、零冲突）时，本阶段达标后自动推进下一阶段；一旦遇到冲突、指标不达标或主观架构/方案分叉立刻停下找你。
 3. **之后全流程自动执行，不再要求用户重复任何协作细节**：
    - 用户只需确认目标与围栏，后续的 **读胶水定契约 → `mesh_task` 建表拆无碰撞 `boundaries` → 按难度选 `pool` 派生 Worker 与只读 `verifier` → 黑板 `@mention`/`#seq` 接力 → `gitAudit` + 真实证据双验收**，全部由主控按本手册自动完成。
 4. **守住主控边界（Do not do the work）**：
@@ -45,6 +49,12 @@ description: >
 2. **串行复用原则**：任务 B 强依赖任务 A 的产出且无并行收益 → **不开新节点**，优先用 **`mesh_send`** 复用上下文热乎的现有 Worker 接着干，避免重拉冷启动新会话。
 3. **只为三类硬价值开新节点**：① 真正可并行的无交集文件边界；② 跨机 / 跨硬件（GPU、Linux）；③ 需要独立视角的只读 **`verifier`**。
 
+### 组织模式选择（能确定性流转，就别让 Master 逐轮传话）
+- **确定性流水线（Sequential）**：步骤固定、前后依赖明确（如 `网格 → 求解 → 后处理`），在 `mesh_task` 中配好 `blockedBy` 与下游 `ownerNodeId`；前置任务标 `done` 并附 `artifacts` 后，服务端会自动接力唤醒下游节点，无需绕道 Master。
+- **生成-验收迭代闭环（Iterative）**：派单 `mesh_spawn` 时传入 `verifierNodeId` 与 `maxRejects`（默认 3）；Worker 交卷直接路由给只读 `verifier`，轮次内打回直接唤醒 Worker 返工，仅在**验收通过**或**超限熔断**时才唤醒 Master 拍板。
+- **并行扇出（Parallel）**：互不重叠的子模块用无交集 `boundaries` 并行推进，最后统一汇总验收。
+- **层级子泳道（Hierarchical）**：仅在子模块内部多轮试错噪音大、需隔绝主控上下文时，才开 `track_upsert` 子频道。
+
 > **选机参考**：`mesh_status` 会返回每台机器的在线状态、已安装 `harnesses`（以及 `meshReadyHarnesses`）和用户在 Windose「Skill 与协同」中维护的机器角色/硬件备忘，派单前先核对再选机。
 > **当前 Harness 避坑**：暂不指派 `kiro`（响应极慢且静默不报错），也不在 `opencode` 下选用 Claude Opus 模型（优先由模型池自动调度 `claude` / `agy` 原生 Claude / Gemini 与 `opencode` 的 GPT 系列）。
 
@@ -52,9 +62,12 @@ description: >
 
 ## 3. 派单前必做三件事（防翻车）
 
-### ① 亲读核心胶水代码，定死接口与数据契约
-- 派单前先读入口文件、公共数据结构、IPC/RPC 协议或文件格式定义；
-- 把字段名、函数签名、目录路径、输出格式写死在 `mesh_spawn` 的 `goal` / `prompt` / `stopCondition` 里，禁止让下游节点自由发挥架构设计。
+### ① 亲读核心胶水代码定契约，严分「真安全红线」与「可调性能包络」（防分类器误拦）
+- 派单前先读入口文件、公共数据结构、IPC/RPC 协议或文件格式定义，把字段名、函数签名、目录路径、输出格式在 `mesh_spawn` 的 `goal` / `prompt` / `stopCondition` 里定清楚，禁止下游自由发挥架构设计。
+- **严分「真安全红线」与「可调性能超参」（Claude Code Auto-Mode 安全分类器铁律）**：
+  - 外置安全分类器把开局第 1 条消息（`mesh_spawn` 初始契约）视为不可逾越的权限天花板；后续黑板帖子或 `mesh_send` 属于跨 Agent 消息，**不能用来放宽首条契约里写死的硬限制**（严禁教 Worker 绕过分类器）。
+  - **真安全红线才用禁止句式写死**（关乎数据安全、硬件风险、业务隔离）：如“禁写健康告警的 C: 盘”、“严禁触碰同机 GPU 或正在运行的旁路算例目录”、“不改求解器源码”。
+  - **性能与算力超参绝不写死武断数字上限**：并行物理核数（`-np`）、线程数、`mpl`、角步长、批大小、内存水位一律按**物理核数**规划（开超线程也不按逻辑线程凑数，防止资源挤兑），命令中优先引用队列注入的环境变量 **`-np $env:AME_CPUS`**（Linux 写 **`-np $AME_CPUS`**，内存读 **`AME_MEM_GIB`**）；若在契约文字中给出初值，必须写成**「默认建议 + 动态上限包络」**（如：*“并行物理核数默认建议 16（优先读 `$env:AME_CPUS`），允许按目标机实测空闲物理核数、Mini-Slurm 配额及主控后续黑板调度在 `1 ～ (物理核数-4)` 与可用物理内存安全水位内动态调整”*）。
 
 ### ② 用 `mesh_task` 建推进泳道并切出无碰撞 `boundaries`（仅 Master 模式）
 - **克制原则（零额外废话）**：仅在用户明确开启协同/大项目（由你担任 Master）时才建任务表；普通单线项目直接用默认 `main` 泳道，填好 `phase`（阶段列，如 `Phase 1 · 接口基准`）和 `blockedBy` 即可自动生成「推进泳道」图，**不要为小任务强行拆子泳道**。
@@ -88,6 +101,12 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
   alias="worker-a", goal="...", stopCondition="...", boundaries=[...], doneWhen=[...], checks=[...])
 ```
 
+### ④ 模块化单文件红线（派单时写进 `doneWhen`，防止向大文件堆砌）
+- **行数两档**（计数口径同 `wc -l`）：新建或改动的服务端模块**目标 ≤ 600 行，硬线 ≤ 800 行**。已超硬线的存量文件只登记冻结、只减不增，不再往里加新功能。
+- **独立子功能单开子模块**：新增的独立子功能超过约 150 行时，单独开子模块，经顶层薄 Facade 接线；同一职责的子模块放进同名子目录（如 `mesh/swarm/*.js` 配 `mesh/swarm.js`），子目录内不建 `index.js`。
+- **装配约定**：`require` 只用静态字面量相对路径；同层子模块之间通过显式 `deps` 参数传函数，不从 `ctx` 解构同层函数，也不互相 `require`，依赖图保持无环；晚于本工厂创建的 `ctx` 成员（如 `ctx.federation`）在调用时再读；实例状态（`Map` 等）在工厂函数内创建，不提到模块顶层。
+- **派单落地**：Master 给涉及大文件的任务写 `doneWhen` 时，附上“改动文件 ≤ 800 行、无新增循环依赖”一条；仓库有机械门禁时把它列进 `checks`（AmeTyping 为 `node --test remote/test/mesh-module-hygiene.test.js`，覆盖行数红线、零循环依赖、Facade 导出快照与装配期 `ctx` 严检）。
+
 ---
 
 ## 4. 黑板协同与双重验收闭环
@@ -103,6 +122,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
   - 帖子开头写 `[done]` 或传 `done=true` **不算交卷**，只会在返回值里提示改用 `mesh_report`。
   - 后台算例（`mesh_run`）跑着时不用发帖，结束事件会自动唤醒你；**不要用 `mesh_report(reviewStatus="blocked")` 表示「在等计算」**。
 - **`@mention` 只作门铃**：只 `@` 需要立即行动的节点（如 `@verifier`、`@worker-a`），不当抄送；同伴打回与接力直接平级 `@` 对方，仅完工、阻塞或需拍板时 `@master`。
+- **非阻塞人工决策队列（`mesh_decision`）**：遇到必须由人拍板的局部方案分叉、需求歧义或高风险取舍时，由 **Master 汇总去重后** 调用 `mesh_decision(action="ask", title="...", question="...", options=[...], taskIds=[...], files=["path:line"], boardRefs=[...], quote="...")` 发起待决策卡片（自动挂起关联 `taskIds` 并绑定糖糖看板会话/黑板/文件锚点），**严禁因此停住其他不依赖该决策的独立任务**——Master 与 L3 裁判会继续推进所有无依赖旁路；待用户在看板批量批复后，系统自动解锁任务并 `@master` 唤醒接续。
 - **长计算脱离**：凡超过数分钟的求解或批处理，一律要求节点使用 **`mesh_run`** 后台脱离运行，禁止占用会话死等。
 
 ### 交卷双重验收（缺一不可）
@@ -118,15 +138,78 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
 
 ### Worker 复用与生命周期管理
 - **热上下文复用（优先于重拉新节点）**：当某个已完工的 Worker 所在子领域有后续串联/修补任务时，**不要重新 `mesh_spawn`**，直接调用 **`mesh_send(toNodeId=..., text=..., goal=..., stopCondition=...)`** 复用这个上下文还热乎的节点接着干。
+- **热复用短指令纪律**：`mesh_send` 复用节点派发长契约时，`text` 只写短指令，长内容改为指针——计划 `.md` 的路径与章节（如 `plan.md「Phase 3」`）或黑板楼层 `#seq`，由对方自行 `Read` / `mesh_board_read`。**不要把上千字长文直接注入对方终端**：长多行文本粘进 Codex 等 CLI 输入框容易吞掉回车，服务端对 ≥500 字的直发也会自动降级为指向 `#seq` 的门铃。
 - **静默批准结单**：节点处于 `waiting_review` 且验收通过时，直接调用 **`mesh_review(nodeId=..., action="approve")`** 静默结单（不用借道 `mesh_report`）。
 - **打回返工**：发现问题时调用 **`mesh_review(nodeId=..., action="reject", note="具体问题与修改要求")`**，自动切回 `running` 并在黑板发帖唤醒该节点。
 - **额度耗尽 / 换人接力的标准化交接（`handoff`）**：
   - 子节点撞上 5h 限额/429/报错态额度耗尽时（未绑 `pool` 的按其 tool/model 推断所在模型池，同组内换），看门狗会自动冷却原模型、按实时余量档位挑充足候选拉起继任节点（`<原别名>-r2`），自动画 `handoff` 边、过户未完成任务与 `verifierNodeId`、并归档关闭旧终端；
   - 若节点所用工具不在任何池里、池子已空需换池，或 Master 主动想让新 AI 接盘某个卡住/耗尽的节点并指定必读黑板楼层，**一律调用标准动作**：`mesh_review(action="handoff", nodeId="<旧节点>", pool="fast-coder", boardRefs=[12, 38], note="从 #38 驳回项继续修复")`。服务端会自动继承原契约/工作树/边界、合并 `boardRefs` 并指令继任者先 `mesh_board_read(seqList=[...])` + `git status` 盘点现场后再续做，严禁手工抄契约重派。
-  - **用户暂停项目时**（`mesh_spawn` / `handoff` 返回 `paused: true`）：所有自动唤醒、黑板 @ 投递、派活与交接都被扣下，消息进收件箱，用户恢复后自动投出。不要重试、不要调用 `watchdog_resume` / `project_reopen` 试图恢复（会被拒绝），收尾本轮手头工作后停下等待用户。
 - **手动开启的 Master 精准自报家门**：首次调用 `mesh_workspace` 或 `mesh_spawn` 启动协同项目时，若已知自身会话 ID（例如 Antigravity 上下文中的 `Conversation ID`，格式传 `sessionId: "agy:<Conversation ID>"`），**务必一并传入 `sessionId`**，服务端会 100% 精准把当前会话绑定为项目 Master，后续 Worker 交卷即可自动唤醒你且绝不串台。
 - **定时回来检查一律用 `timer`，不要空等**：协同节点（含 Master）需要「过 20 分钟再看一眼」时，调用 **`mesh_trigger(action="timer", after="20m", text="醒来后要做什么")`**，然后**直接结束本轮回复**；到点服务端会把 `text` 作为唤醒消息投给你，项目被用户暂停时自动推迟到恢复后。等后台算例用 `mesh_run`（跑完自动唤醒），等文件生成用 `mesh_trigger(action="add")` 目录触发器。**禁止**用 `sleep N` / `Start-Sleep` / `timeout /t` / `ScheduleWakeup` / `CronCreate` 等纯等待命令占着会话：节点的 PreToolUse Hook 会拦下整条只做等待（≥60 秒）的命令，自动改登记为 timer 并提示你结束本轮。脚本内部的等待、`sleep 5; npm test` 这类带真实工作的命令不受影响。`timer_list` 查看、`timer_cancel(timerId=...)` 取消。
-- **算力作业与远端计算规范（Mini-Slurm）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、NUMA、排队数）、`software`（软件基建）与 `computeDirs`（计算分支目录），直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", priority="normal"|"urgent")` 投递到 NAS 中心队列无头执行，跑完自动把结果/报错回传项目看板；**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
+- **算力作业与远端计算规范（Mini-Slurm 物理核配额与环境变量解耦）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、`physicalCores` 物理核数、`defaultAmeCpus` 默认扣减预留后的可用物理核、NUMA、排队数）、`software` 与 `computeDirs`，直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", numa=1|2|"all", cpus=..., memGiB=..., priority="normal"|"urgent")`（或 `hpc_submit`）投递到 NAS 中心队列无头执行；队列按**物理核数**（自动扣减系统预留核、绝不超线程超发）注入 **`AME_CPUS`** 与 **`AME_MEM_GIB`**，作业命令统一写 `-np $env:AME_CPUS` / `-np $AME_CPUS`，调配核数直接在队列/`cpus` 参数侧改，无需改 Worker 命令字面量。**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
+- **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。
 - **上下文压缩 / 重启恢复硬规则**：会话发生上下文压缩（Context Compaction）或重启后，首次调用 `mesh_spawn` / `mesh_review` 前，**必须重新阅读本 `SKILL.md` 及对应 MCP 工具 schema**，严禁凭记忆传参（如误传不存在的 `harness` 字段）；日常派活默认只传 `pool`（如 `fast-coder` / `flagship` / `heavy-reasoner`）由路由自动选型，仅在确需指定特定 CLI 时才显式传 `tool`（若该 CLI 额度耗尽，服务端会直接报错拒绝拉起）。
 - **选组与指定 Agent（服务端硬限制）**：先按任务难度选组——`fast-coder` 日常编码与跑批、`flagship` 复杂改动与验收、`heavy-reasoner` 物理判据与架构裁定。确需某个 Agent 时用 `tool + pool`（在该组里只挑这个 Agent 的模型，额度与回落照常生效）或 `tool + model`。**`agy` / `opencode` 只传 `tool` 会被拒绝**（它们不带模型启动会沿用上次的模型），拒绝消息会列出各组里它的候选，补上 `pool` 或 `model` 再调一次即可。
 - **退役归档（保留拓扑痕迹）**：确认某个 Worker 或 `verifier` 彻底干完活、不再需要参与后续阶段时，调用 **`mesh_review(nodeId=..., action="archive")`** 将其归档退役（**默认关闭它的窗口**：先发 `/exit`，再由 agent 清理残留进程并确认窗口真的没了；要保留现场排查时传 `closeTerminal=false`；节点仍在运行时默认只归档、窗口保留；服务端硬限制绝不关闭 `master`）——归档后不再被看门狗巡检、不再参与 `@all` 唤醒、不再占用活跃并发配额，但**永久保留在拓扑图与黑板历史痕迹中**。若返回 `terminalClosed: false`（消息里会写明原因），**Master 必须主动在回复中列出未关闭的节点别名/窗口，提醒用户手动关闭**，避免桌面残留僵尸终端。
+- **归档关终端硬纪律（禁止盲杀活跃窗口）**：显式发 `mesh_review(action="archive", closeTerminal=true)` **之前必须先调 `mesh_status`**，确认目标节点的实时状态是 `idle / done / error / offline` 等非运行态。目标处于 `thinking / working / reading / message` 时服务端会拒绝关闭并返回 `activeSession: true`、`liveState`、`lastAct`；这时先等它停下或问清楚，**不要反手加 `forceClose: true` 硬关**。`forceClose` 只在用户明确要求、或已确认该窗口卡死无产出时使用，并在回复中说明理由。
+- **暂停看门狗与项目结项归档（仅 Master）**：
+  - 项目阶段性搁置或长时间等待外部算例/目录文件就绪时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；外部触发器保持生效，事件到达时会自动恢复巡检。这只是「静默等待」，节点间消息照常投递。
+  - **用户暂停项目**（`mesh_trigger(action="watchdog_status")` 返回 `paused: true`，或 mesh_spawn / handoff 返回 `paused: true`）：用户在项目管理里按了「暂停项目」，所有自动唤醒、黑板 @ 投递、派活与交接都被扣下，消息进收件箱，恢复后自动投出。此时不要重试派活、不要调用 `watchdog_resume` 或 `project_reopen` 试图恢复（都会被拒绝），收尾本轮手头工作后停下等待用户。
+  - 全部阶段验收交付后，主动调用 **`mesh_trigger(action="project_complete", summary="核心结论与最终产物")`** 正式结项——彻底停止看门狗、自动折叠进已结项列表，并生成组织画像与项目记忆复盘（后续需要继续时可调用 `project_reopen` 重开）。
+
+---
+
+## 5. 两级联邦：总 Master 统管多个子协作局（双黑板）
+
+### 三种组织方式怎么选（三选一）
+
+| 方式 | 适用场景 | 黑板 | Master | 怎么开 |
+|---|---|---|---|---|
+| **无总 Master 的独立子局**（默认） | 大课题下一件独立的事，没人需要统筹多个子局 | 只有子局黑板 | 子局自己的 Master | `mesh_workspace(projectName=..., parentId="<suggestedParent.id>")` |
+| **同局子泳道** | 同一件事里有一条噪音大、需要隔离的支线，但人员和产出都在本局 | 本局黑板 + 子频道 | 本局 Master（子泳道 `leadNodeId` 带队） | `mesh_task(action="track_upsert", ...)` |
+| **有总 Master 的双黑板两级联邦** | 大课题拆成多个各自要多轮迭代、各带团队的子局，且子局之间有接口要对齐、有先后依赖 | 父课题总黑板（总 Master + 各 Sub-Master）+ 各子局内部黑板（Sub-Master + 本局 Workers） | 总 Master 统筹，各子局 Sub-Master 带队 | 总 Master 调 `mesh_spawn(asMission=true, ...)` |
+
+只在第三种情况开联邦。子局之间没有接口和依赖时用第一种；只是一条支线时用第二种。数据层只有两级：子局内部不再开子局，需要细分就用子泳道。
+
+### 总 Master：开子局与绑定父任务
+- 只有**顶层父课题的 Master** 能开子局（子局内调用会被拒绝）：
+  ```text
+  mesh_spawn(asMission=true, missionName="气动网格", mentionAlias="mesh",
+    missionWorkspaces=[{machine:"dell97", path:"/work/repo/mesh", mode:"rw"}],
+    parentTaskId="T1", machine="dell97", cwd="/work/repo/mesh", pool="flagship",
+    goal="...", stopCondition="...", prompt="契约见 plan.md「Phase 2」")
+  ```
+- `missionWorkspaces` 只能收窄父课题围栏，不能扩大。`mentionAlias` 是父黑板上的短别名；与父课题节点或兄弟子局撞名时该别名当次不生效，此时用保底唯一的 `@<mission.id>`（形如 `@proj_xxxxxxxxxx`）。
+- **Sub-Master Harness 约束与大项目并发统计**：`asMission=true` 创建的子局 Sub-Master 默认仅允许使用 `agy`（可在 Windose「AI 与额度 › 模型路由与能力池 › 并发上限与角色约束」随时增减或放开）；单项目硬上限（`projectMax`）按顶层大项目及下属全部未结项子局合并计算。
+- 传 `parentTaskId` 时，该父任务自动绑定 `missionId` 并置为 `in_progress`。拉起 Sub-Master 失败时，服务端会删掉空壳子局，父任务保持原状态，可直接重试。
+- 父任务的依赖照常用 `blockedBy` 表达，例如 `T2(missionId=求解子局) blockedBy=[T1(missionId=网格子局)]`，拓扑图会画出跨局依赖边。
+
+### 双黑板分工
+- **父课题总黑板**：管理层群，只有总 Master、父课题自身节点和各子局 Sub-Master 能读写。子局 Workers 读写父黑板会被拒绝；兄弟 Sub-Master 也不能读写对方子局的内部黑板。
+- **子局黑板**：部门内部群，Sub-Master + 本局 Workers / Verifier，对外封闭。
+- Sub-Master 的 `mesh_board_post` / `mesh_board_read` **默认作用于本子局**。回复或读取父黑板必须显式传 `projectId="parent"`（或父课题 ID）。
+- 父黑板上 `@master` 只唤醒总 Master，不会唤醒任何 Sub-Master；要找某个子局，用 `@<mission.id>` 或 `@<mentionAlias>`。
+
+### 兄弟 Sub-Master 对齐接口
+- 兄弟子局之间的接口（字段、文件格式、目录约定）在**父课题总黑板**上公开 `@<mission.id>` / `@<mentionAlias>` 对齐，让总 Master 随时能看到和纠偏；不要私下改对方的文件。
+- 乒乓熔断：不同 Sub-Master 在父黑板交替发言、互相唤醒累计达到 `maxSiblingRounds`（默认 6 次，约 3 个来回）后，服务端暂停兄弟间的互相唤醒（帖子仍留痕），并发系统帖 `@master`。总 Master 读完争议楼层后发帖拍板，熔断即解除。被熔断时 Sub-Master 停止追发，等总 Master 结论。
+
+### 上报时机（`toParent: true`）
+- `mesh_report` 默认只在本子局内交卷。只在以下时刻显式传 `toParent: true` 上报父课题，并 `@master`：
+  1. 一个阶段完成，下游子局可以开始依赖你的产出；
+  2. 发现需要总 Master 拍板的接口变更、围栏变更或方案分叉；
+  3. 本局阻塞，靠本局无法解除。
+- 上报只写摘要加指针（`artifacts` 路径、本局 `#seq`），不要贴长日志。本局内部的日常往来不上浮。
+- 子局全部完成后照常 `mesh_trigger(action="project_complete", summary=...)`；服务端会在父黑板发短格式结项简报，并引用最近一次阶段上报的 `#seq`。
+
+### 验收与驳回闭环
+- 默认（父课题 `autoAcceptMission` 关闭）：子局结项后，绑定它的父任务进入 **`review`（待验收）**，下游 `blockedBy` 任务保持锁定，并 `@master` 唤醒总 Master。
+- 总 Master 核实证据（真实测试输出、截图、`npz` 产物）后：
+  - 通过：`mesh_task(action="update", taskId=..., status="done")`，下游任务自动解锁；
+  - 不通过：`mesh_task(action="update", taskId=..., status="in_progress", rejectNote="具体问题与返工要求")`。服务端会自动重开该子局、在父黑板发驳回帖并唤醒 Sub-Master 返工。
+- 父课题开启 `autoAcceptMission` 后，子局结项直接把父任务置为 `done` 并解锁下游。只在流水线的验收标准已经完全由子局内部 verifier 把关时开启。
+
+### 共用仓库串行合入
+- 多个子局改同一个仓库时，每个子局只在自己的分支或 worktree 内开发和验收，**不自行合入主干**。
+- 合入由总 Master 在父层按依赖顺序串行进行：合一个、跑一次全量回归、再合下一个。出现冲突时回到对应子局解决，不在主干上手工拼接。
+- 交付档位（L1/L2/L3）对整个联邦统一生效，子局不得自行升档。

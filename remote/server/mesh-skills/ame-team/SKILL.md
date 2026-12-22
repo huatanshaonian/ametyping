@@ -62,9 +62,12 @@ description: >
 
 ## 3. 派单前必做三件事（防翻车）
 
-### ① 亲读核心胶水代码，定死接口与数据契约
-- 派单前先读入口文件、公共数据结构、IPC/RPC 协议或文件格式定义；
-- 把字段名、函数签名、目录路径、输出格式写死在 `mesh_spawn` 的 `goal` / `prompt` / `stopCondition` 里，禁止让下游节点自由发挥架构设计。
+### ① 亲读核心胶水代码定契约，严分「真安全红线」与「可调性能包络」（防分类器误拦）
+- 派单前先读入口文件、公共数据结构、IPC/RPC 协议或文件格式定义，把字段名、函数签名、目录路径、输出格式在 `mesh_spawn` 的 `goal` / `prompt` / `stopCondition` 里定清楚，禁止下游自由发挥架构设计。
+- **严分「真安全红线」与「可调性能超参」（Claude Code Auto-Mode 安全分类器铁律）**：
+  - 外置安全分类器把开局第 1 条消息（`mesh_spawn` 初始契约）视为不可逾越的权限天花板；后续黑板帖子或 `mesh_send` 属于跨 Agent 消息，**不能用来放宽首条契约里写死的硬限制**（严禁教 Worker 绕过分类器）。
+  - **真安全红线才用禁止句式写死**（关乎数据安全、硬件风险、业务隔离）：如“禁写健康告警的 C: 盘”、“严禁触碰同机 GPU 或正在运行的旁路算例目录”、“不改求解器源码”。
+  - **性能与算力超参绝不写死武断数字上限**：并行物理核数（`-np`）、线程数、`mpl`、角步长、批大小、内存水位一律按**物理核数**规划（开超线程也不按逻辑线程凑数，防止资源挤兑），命令中优先引用队列注入的环境变量 **`-np $env:AME_CPUS`**（Linux 写 **`-np $AME_CPUS`**，内存读 **`AME_MEM_GIB`**）；若在契约文字中给出初值，必须写成**「默认建议 + 动态上限包络」**（如：*“并行物理核数默认建议 16（优先读 `$env:AME_CPUS`），允许按目标机实测空闲物理核数、Mini-Slurm 配额及主控后续黑板调度在 `1 ～ (物理核数-4)` 与可用物理内存安全水位内动态调整”*）。
 
 ### ② 用 `mesh_task` 建推进泳道并切出无碰撞 `boundaries`（仅 Master 模式）
 - **克制原则（零额外废话）**：仅在用户明确开启协同/大项目（由你担任 Master）时才建任务表；普通单线项目直接用默认 `main` 泳道，填好 `phase`（阶段列，如 `Phase 1 · 接口基准`）和 `blockedBy` 即可自动生成「推进泳道」图，**不要为小任务强行拆子泳道**。
@@ -143,7 +146,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
   - 若节点所用工具不在任何池里、池子已空需换池，或 Master 主动想让新 AI 接盘某个卡住/耗尽的节点并指定必读黑板楼层，**一律调用标准动作**：`mesh_review(action="handoff", nodeId="<旧节点>", pool="fast-coder", boardRefs=[12, 38], note="从 #38 驳回项继续修复")`。服务端会自动继承原契约/工作树/边界、合并 `boardRefs` 并指令继任者先 `mesh_board_read(seqList=[...])` + `git status` 盘点现场后再续做，严禁手工抄契约重派。
 - **手动开启的 Master 精准自报家门**：首次调用 `mesh_workspace` 或 `mesh_spawn` 启动协同项目时，若已知自身会话 ID（例如 Antigravity 上下文中的 `Conversation ID`，格式传 `sessionId: "agy:<Conversation ID>"`），**务必一并传入 `sessionId`**，服务端会 100% 精准把当前会话绑定为项目 Master，后续 Worker 交卷即可自动唤醒你且绝不串台。
 - **定时回来检查一律用 `timer`，不要空等**：协同节点（含 Master）需要「过 20 分钟再看一眼」时，调用 **`mesh_trigger(action="timer", after="20m", text="醒来后要做什么")`**，然后**直接结束本轮回复**；到点服务端会把 `text` 作为唤醒消息投给你，项目被用户暂停时自动推迟到恢复后。等后台算例用 `mesh_run`（跑完自动唤醒），等文件生成用 `mesh_trigger(action="add")` 目录触发器。**禁止**用 `sleep N` / `Start-Sleep` / `timeout /t` / `ScheduleWakeup` / `CronCreate` 等纯等待命令占着会话：节点的 PreToolUse Hook 会拦下整条只做等待（≥60 秒）的命令，自动改登记为 timer 并提示你结束本轮。脚本内部的等待、`sleep 5; npm test` 这类带真实工作的命令不受影响。`timer_list` 查看、`timer_cancel(timerId=...)` 取消。
-- **算力作业与远端计算规范（Mini-Slurm）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、NUMA、排队数）、`software`（软件基建）与 `computeDirs`（计算分支目录），直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", priority="normal"|"urgent")` 投递到 NAS 中心队列无头执行，跑完自动把结果/报错回传项目看板；**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
+- **算力作业与远端计算规范（Mini-Slurm 物理核配额与环境变量解耦）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、`physicalCores` 物理核数、`defaultAmeCpus` 默认扣减预留后的可用物理核、NUMA、排队数）、`software` 与 `computeDirs`，直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", numa=1|2|"all", cpus=..., memGiB=..., priority="normal"|"urgent")`（或 `hpc_submit`）投递到 NAS 中心队列无头执行；队列按**物理核数**（自动扣减系统预留核、绝不超线程超发）注入 **`AME_CPUS`** 与 **`AME_MEM_GIB`**，作业命令统一写 `-np $env:AME_CPUS` / `-np $AME_CPUS`，调配核数直接在队列/`cpus` 参数侧改，无需改 Worker 命令字面量。**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
 - **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。
 - **上下文压缩 / 重启恢复硬规则**：会话发生上下文压缩（Context Compaction）或重启后，首次调用 `mesh_spawn` / `mesh_review` 前，**必须重新阅读本 `SKILL.md` 及对应 MCP 工具 schema**，严禁凭记忆传参（如误传不存在的 `harness` 字段）；日常派活默认只传 `pool`（如 `fast-coder` / `flagship` / `heavy-reasoner`）由路由自动选型，仅在确需指定特定 CLI 时才显式传 `tool`（若该 CLI 额度耗尽，服务端会直接报错拒绝拉起）。
 - **选组与指定 Agent（服务端硬限制）**：先按任务难度选组——`fast-coder` 日常编码与跑批、`flagship` 复杂改动与验收、`heavy-reasoner` 物理判据与架构裁定。确需某个 Agent 时用 `tool + pool`（在该组里只挑这个 Agent 的模型，额度与回落照常生效）或 `tool + model`。**`agy` / `opencode` 只传 `tool` 会被拒绝**（它们不带模型启动会沿用上次的模型），拒绝消息会列出各组里它的候选，补上 `pool` 或 `model` 再调一次即可。

@@ -28,6 +28,14 @@ test('cleanMeshEnv accepts only valid AME_PROJECT_ID and AME_NODE_ID strings', (
       { AME_PROJECT_ID: maxId, AME_NODE_ID: 'node_01-alpha' },
     );
     assert.deepEqual(clean({ AME_PROJECT_ID: 'proj-1' }), { AME_PROJECT_ID: 'proj-1' });
+    assert.deepEqual(
+      clean({ AME_PROJECT_ID: 'proj-1', AME_NODE_ID: 'node-1', AME_CPUS: '44', AME_MEM_GIB: '64.5' }),
+      { AME_PROJECT_ID: 'proj-1', AME_NODE_ID: 'node-1', AME_CPUS: '44', AME_MEM_GIB: '64.5' },
+    );
+    assert.deepEqual(
+      clean({ AME_PROJECT_ID: 'proj-1', AME_CPUS: '0', AME_MEM_GIB: '32;calc' }),
+      { AME_PROJECT_ID: 'proj-1' },
+    );
   }
 });
 
