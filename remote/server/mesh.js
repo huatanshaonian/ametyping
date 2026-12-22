@@ -15,6 +15,7 @@ const { createMeshTimers } = require('./mesh-timers');
 const { idGen, isSubPath, formatEnvelope } = require('./mesh/helpers');
 const { createMeshStores } = require('./mesh/stores');
 const { createMeshHpc } = require('./mesh/hpc');
+const { createHpcAlerts } = require('./mesh/hpc-alerts');
 const { createMeshTopology } = require('./mesh/topology');
 const { createMeshTransfer } = require('./mesh/transfer');
 const { createMeshSwarm } = require('./mesh/swarm');
@@ -179,6 +180,7 @@ function createMesh({
     },
   });
 
+  ctx.hpcAlerts = createHpcAlerts(ctx);
   Object.assign(ctx, createMeshHpc(ctx));
   Object.assign(ctx, createMeshTopology(ctx));
   ctx.federation = createFederation(ctx);
@@ -227,6 +229,10 @@ function createMesh({
   ctx.meshTimers = createMeshTimers(ctx);
   const timerTimer = setInterval(() => { ctx.meshTimers.tick().catch((e) => console.error('定时唤醒失败：' + e.message)); }, 15000);
   if (timerTimer.unref) timerTimer.unref();
+  const alertTimer = setInterval(() => {
+    ctx.hpcAlerts.tick().catch((e) => console.error('HPC 告警检查失败：' + e.message));
+  }, 60000);
+  alertTimer.unref();
 
   Object.assign(ctx, createMeshRoutes(ctx));
 

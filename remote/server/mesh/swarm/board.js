@@ -166,6 +166,7 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     });
 
     if (fromNode) {
+      if (!proxySource && !isUiOrigin) ctx.hpcAlerts?.acknowledge(proj, fromNode, entry);
       const postKey = proxySource ? 'parentLastPostSeq' : 'lastPostSeq';
       const readKey = proxySource ? 'parentLastReadSeq' : 'lastReadSeq';
       fromNode[postKey] = entry.seq;

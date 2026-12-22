@@ -257,7 +257,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       downloadPath: typeof d.downloadPath === 'string' ? d.downloadPath : '',
       outputDir: typeof d.outputDir === 'string' ? d.outputDir : '',
       signal: ac.signal,
-      onHeartbeat: () => sendJSON({ t: 'compute-heartbeat', jobId }),
+      onHeartbeat: ({ slurmJobId, profileId } = {}) => sendJSON({ t: 'compute-heartbeat', jobId, slurmJobId, profileId }),
     })
       .then((res) => {
         activeSugonJobs.delete(jobId);

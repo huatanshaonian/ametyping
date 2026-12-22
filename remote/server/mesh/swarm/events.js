@@ -152,7 +152,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
           if (parts.length > 0) {
             const combined = parts.join('\n\n---\n\n');
             sendToAgent(machineName, { t: 'send', id: s.id, text: combined }).then((r) => {
-              if (!r || !r.ok) {
+              if (r?.ok) {
+                ctx.hpcAlerts?.inboxDelivered(found.project, node, autoMsgs);
+              } else {
                 const fallbackMsgs = [...autoMsgs.map((m) => ({ ...m, ...(r && r.busy ? {} : { needsManualWake: true }) }))];
                 if (unreadWakeText) {
                   fallbackMsgs.push({ id: idGen('msg'), text: unreadWakeText, at: Date.now(), ...(r && r.busy ? {} : { needsManualWake: true }) });
@@ -260,15 +262,15 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
 
   const recentEventDebounce = new Map();
 
-  async function emitEvent(d) {
+  async function emitEvent(d, job = null) {
     if (!d || typeof d !== 'object') return { ok: false, msg: '无效事件' };
     const nowTs = Date.now();
     const dedupeKey = `${d.projectId || ''}|${d.triggerId || ''}|${d.source || ''}|${d.machine || ''}|${d.sessionId || ''}|${d.nodeId || ''}|${d.kind || ''}|${d.label || ''}|${(d.files || []).join(',')}`;
-    const lastSeen = recentEventDebounce.get(dedupeKey) || 0;
+    const lastSeen = recentEventDebounce.get(job?.id || dedupeKey) || 0;
     if (nowTs - lastSeen < 5000) {
       return { ok: true, deduped: true };
     }
-    recentEventDebounce.set(dedupeKey, nowTs);
+    recentEventDebounce.set(job?.id || dedupeKey, nowTs);
     if (recentEventDebounce.size > 500) {
       for (const [k, v] of recentEventDebounce.entries()) {
         if (nowTs - v > 60000) recentEventDebounce.delete(k);
@@ -311,7 +313,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       targetNode = (proj.nodes || []).find((n) => n.id === d.targetNodeId);
     }
     if (!targetNode && d.nodeId) {
-      targetNode = (proj.nodes || []).find((n) => n.id === d.nodeId);
+      targetNode = (proj.nodes || []).find((n) => n.id === d.nodeId && !n.archived);
     }
     if (!targetNode && trig && trig.targetNodeId) {
       targetNode = (proj.nodes || []).find((n) => n.id === trig.targetNodeId);
@@ -338,8 +340,12 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       machine: d.machine || (targetNode ? targetNode.machine : ''),
       nodeId: targetNode ? targetNode.id : null,
       summary,
-      payload: { ...d },
+      payload: { ...d, ...(job ? { jobId: job.id } : {}) },
     };
+    // A successful last job may still carry an exit_err summary of earlier
+    // failures. Their individual deadlines already exist (or were handled).
+    const failed = d.source === 'run' && d.exitCode !== 0 && (!job || job.status === 'failed');
+    const instruction = failed && proj.status !== 'completed' ? ctx.hpcAlerts.track(proj, targetNode, evt, job) : '';
     recordEvent(proj, evt);
 
     // 外部事件（目录触发 / 后台计算完成回调）到达时，自动恢复 Master 的静默等待（watchdog_pause）；
@@ -355,7 +361,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');
     if (d.source === 'run') {
-      envelopeText = `[AmeMesh 计算进程结束事件 | 项目：${proj.name} | 机器：${machLabel}]\n作业名称：${d.label || '后台作业'}\n退出码：${d.exitCode}（耗时 ${Math.round((d.durationMs || 0) / 1000)}s）\n${d.tail ? '日志末尾：\n' + d.tail + '\n' : ''}请检查计算结果并继续后续处理；契约目标全部达成时用 mesh_report 交卷，否则不必汇报。`;
+      envelopeText = `[AmeMesh 计算进程结束事件 | 项目：${proj.name} | 机器：${machLabel}]\n作业名称：${d.label || '后台作业'}\n退出码：${d.exitCode}（耗时 ${Math.round((d.durationMs || 0) / 1000)}s）\n${d.tail ? '日志末尾：\n' + d.tail + '\n' : ''}${instruction || '请检查计算结果并继续后续处理；契约目标全部达成时用 mesh_report 交卷，否则不必汇报。'}`;
     } else if (d.source === 'folder') {
       envelopeText = `[AmeMesh 目录文件就绪事件 | 项目：${proj.name} | 机器：${machLabel}]\n监听目录：${d.path}\n新增/变更文件：${(d.files || []).join(', ')}\n请读取上述文件继续任务。`;
     } else {
@@ -367,18 +373,11 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
         targetNode.reviewStatus = 'running';
         targetNode.waitingUntil = 0;
       }
-      await deliverToNode(proj, targetNode, envelopeText);
+      await deliverToNode(proj, targetNode, envelopeText, instruction ? { hpcKey: job?.id || evt.id } : {});
     }
 
     if (d.source === 'run' && typeof notify === 'function') {
-      if (d.exitCode !== 0) {
-        notify({
-          title: `后台作业异常退出 (${d.exitCode}) · ${d.label || '后台作业'}`,
-          body: `${proj.name} (${machLabel})`,
-          tag: `run-${evt.id}`,
-          url: `/#proj=${proj.id}`,
-        });
-      } else if (!targetNode || !targetNode.sessionId) {
+      if (d.exitCode === 0 && (!targetNode || !targetNode.sessionId)) {
         notify({
           title: `后台作业已完成 · ${d.label || '后台作业'}`,
           body: `${proj.name} (${machLabel})（未绑定可唤醒会话，请到看板查看结果）`,

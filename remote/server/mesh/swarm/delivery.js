@@ -15,12 +15,13 @@ function createSwarmDelivery(ctx) {
 
   // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working.
   // While the user has the project paused, everything but a direct UI action (userAction) is held in the inbox.
-  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false } = {}) {
+  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false, hpcKey = '' } = {}) {
     const inboxItem = (extra = {}) => ({
       id: idGen('msg'),
       text: envelopeText,
       at: Date.now(),
       projectId: boardProjectId || proj.id,
+      ...(hpcKey ? { hpcKey } : {}),
       ...(seq ? { seq } : {}),
       ...extra,
     });
@@ -126,11 +127,14 @@ function createSwarmDelivery(ctx) {
     const node = proj && proj.nodes.find((n) => n.id === nodeId);
     if (!proj || !node) return { ok: false, msg: '找不到该节点' };
     if (!node.inbox || !node.inbox.length) return { ok: true, msg: '收件箱为空' };
-    const combined = node.inbox.map((m) => m.text).join('\n\n---\n\n');
+    const messages = node.inbox;
+    const combined = messages.map((m) => m.text).join('\n\n---\n\n');
     node.inbox = [];
     save();
     // Only the Web UI's 「立即唤醒投递」 calls this, so it goes through even while the project is paused.
-    return deliverToNode(proj, node, combined, { forceWake: true, userAction: true });
+    const result = await deliverToNode(proj, node, combined, { forceWake: true, userAction: true });
+    if (result.delivered) ctx.hpcAlerts?.inboxDelivered(proj, node, messages);
+    return result;
   }
 
   // On-demand resume of a specific node's interactive terminal (e.g. one-click Master restore from Projects UI).

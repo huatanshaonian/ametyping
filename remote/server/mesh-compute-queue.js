@@ -230,6 +230,7 @@ function createComputeQueue({
       if (j.status === 'running' && t - (j.heartbeatAt || j.startedAt || j.createdAt) > leaseMs) {
         j.status = 'failed';
         j.reason = '心跳超时自动回收槽位';
+        j.heartbeatLost = true;
         j.endedAt = t;
         changed = true;
         lost.push(j);
@@ -666,6 +667,17 @@ function createComputeQueue({
     return { ok: true, job, granted: job.status === 'running', position };
   }
 
+  // Match independent sacct alerts even when the scanner wins the race with compute-done.
+  function noteSlurm(job, { slurmJobId, profileId }) {
+    if (job.providerType !== 'sugon' || !slurmJobId) return;
+    job.slurmJobId = cleanStr(String(slurmJobId), 60);
+    job.sugonProfile = cleanStr(profileId, 80) || job.sugonProfile;
+  }
+
+  function findSugonJob(profileId, slurmJobId) {
+    return state.jobs.find((j) => j.providerType === 'sugon' && j.sugonProfile === profileId && j.slurmJobId === String(slurmJobId));
+  }
+
   // mem: { memUsedGiB, memPeakGiB } the agent measured for the job's unit (Linux); kept for the memory admission
   function heartbeat(jobId, mem = {}) {
     const job = state.jobs.find((j) => j.id === jobId);
@@ -673,23 +685,24 @@ function createComputeQueue({
     if (job.status === 'running') {
       job.heartbeatAt = now();
       noteMem(job, mem);
+      noteSlurm(job, mem);
       save();
     }
     return { ok: true, job };
   }
 
-  function complete(jobId, { ok = true, reason = '', exitCode = null, durationMs = 0, tail = '', memPeakGiB } = {}) {
+  function complete(jobId, { ok = true, reason = '', exitCode = null, durationMs = 0, tail = '', memPeakGiB, slurmJobId, profileId } = {}) {
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, msg: '找不到作业' };
-    if (job.status === 'queued' || job.status === 'running') {
-      noteMem(job, { memPeakGiB });
-      job.status = ok ? 'done' : 'failed';
-      job.reason = cleanStr(reason, 200);
-      if (exitCode !== null && exitCode !== undefined) job.exitCode = Number(exitCode);
-      if (durationMs) job.durationMs = Math.max(0, Number(durationMs) || 0);
-      if (tail) job.tail = String(tail).slice(-2000);
-      job.endedAt = now();
-    }
+    if (job.status !== 'queued' && job.status !== 'running') return { ok: true, job, duplicate: true };
+    noteSlurm(job, { slurmJobId, profileId });
+    noteMem(job, { memPeakGiB });
+    job.status = ok ? 'done' : 'failed';
+    job.reason = cleanStr(reason, 200);
+    if (exitCode !== null && exitCode !== undefined) job.exitCode = Number(exitCode);
+    if (durationMs) job.durationMs = Math.max(0, Number(durationMs) || 0);
+    if (tail) job.tail = String(tail).slice(-2000);
+    job.endedAt = now();
     reconcile();
     save();
     if (typeof onChange === 'function') { try { onChange(); } catch {} }
@@ -749,6 +762,7 @@ function createComputeQueue({
     enqueue,
     poll,
     heartbeat,
+    findSugonJob,
     complete,
     cancel,
     setPriority,

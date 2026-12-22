@@ -141,16 +141,16 @@ function createMeshHpc(ctx) {
     onChange();
   }
 
+  function dispatchFailed(job, error) {
+    return onComputeDone(job.machine, { jobId: job.id, error, exitCode: 1, tail: error });
+  }
+
   function dispatchRemoteComputeJob(job) {
     if (!job || !job.command) return;
     if (job.providerType === 'sugon') {
       const { machine: gwMachine, sock } = resolveSugonGateway(job.machine);
       if (!sock) {
-        computeQueue.complete(job.id, {
-          ok: false,
-          reason: `曙光超算网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法提交曙光作业`,
-        });
-        return;
+        return dispatchFailed(job, `曙光超算网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法提交曙光作业`);
       }
       if (gwMachine && job.machine !== gwMachine) job.machine = gwMachine;
       try {
@@ -171,18 +171,14 @@ function createMeshHpc(ctx) {
           outputDir: job.outputDir || '',
         }));
       } catch (e) {
-        computeQueue.complete(job.id, { ok: false, reason: '下发曙光作业失败：' + (e && e.message) });
+        return dispatchFailed(job, '下发曙光作业失败：' + (e && e.message));
       }
       return;
     }
     if (job.providerType === 'colab') {
       const { machine: gwMachine, sock } = resolveColabGateway(job.machine);
       if (!sock) {
-        computeQueue.complete(job.id, {
-          ok: false,
-          reason: `Google Colab 网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法执行 Colab 作业`,
-        });
-        return;
+        return dispatchFailed(job, `Google Colab 网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法执行 Colab 作业`);
       }
       if (gwMachine && job.machine !== gwMachine) job.machine = gwMachine;
       try {
@@ -205,7 +201,7 @@ function createMeshHpc(ctx) {
           minBalanceCcu: job.minBalanceCcu != null ? job.minBalanceCcu : 15,
         }));
       } catch (e) {
-        computeQueue.complete(job.id, { ok: false, reason: '下发 Colab 作业失败：' + (e && e.message) });
+        return dispatchFailed(job, '下发 Colab 作业失败：' + (e && e.message));
       }
       return;
     }
@@ -213,8 +209,7 @@ function createMeshHpc(ctx) {
     const m = machines && machines.get(job.machine);
     const sock = m && m.sockets && [...m.sockets].reverse().find((s) => s.readyState === 1 && s.remoteControlAllowed === true);
     if (!sock) {
-      computeQueue.complete(job.id, { ok: false, reason: `机器 ${job.machine} 不在线或未开启远程控制，无法执行远程算例` });
-      return;
+      return dispatchFailed(job, `机器 ${job.machine} 不在线或未开启远程控制，无法执行远程算例`);
     }
     const env = buildRemoteComputeEnv(job);
     try {
@@ -227,7 +222,7 @@ function createMeshHpc(ctx) {
         env,
       }));
     } catch (e) {
-      computeQueue.complete(job.id, { ok: false, reason: '下发远程作业失败：' + (e && e.message) });
+      return dispatchFailed(job, '下发远程作业失败：' + (e && e.message));
     }
   }
 
@@ -256,8 +251,12 @@ function createMeshHpc(ctx) {
   }
 
   const recentSugonAlerts = new Map(); // key -> ts (dedupe 30 min)
-  async function onSugonAlert(machineName, alert = {}) {
+  async function onSugonAlert(machineName, alert = {}, job = null) {
     if (!alert || typeof alert !== 'object') return { ok: false };
+    if (!job && alert.slurmJobId && computeQueue.findSugonJob(alert.profileId, alert.slurmJobId)) {
+      return { ok: true, deduped: true };
+    }
+    const managed = Boolean(job?.projectId);
     const key = `${alert.profileId || ''}:${alert.slurmJobId || alert.jobId || ''}`;
     const nowMs = Date.now();
     if (key !== ':' && recentSugonAlerts.has(key) && nowMs - recentSugonAlerts.get(key) < 30 * 60000) {
@@ -276,7 +275,7 @@ function createMeshHpc(ctx) {
       egress: typeof getEgress === 'function' ? getEgress() : null,
       magpie: typeof getMagpie === 'function' ? getMagpie() : null,
     });
-    if (typeof notify === 'function') {
+    if (!managed && typeof notify === 'function') {
       try {
         notify({
           title: diag.header,
@@ -292,7 +291,7 @@ function createMeshHpc(ctx) {
           projectId: targetPid,
           agent: '超算巡检',
           kind: 'alert',
-          text: `@master ${diag.summaryText}`,
+          text: managed ? diag.summaryText : `@master ${diag.summaryText}`,
         });
       } catch {}
     }
@@ -307,6 +306,7 @@ function createMeshHpc(ctx) {
     const durationMs = Math.max(0, Number(d.durationMs) || 0);
     const tail = typeof d.tail === 'string' ? d.tail.slice(-2000) : '';
     const r = computeQueue.complete(jobId, {
+      slurmJobId: d.slurmJobId, profileId: d.profileId,
       memPeakGiB: d.memPeakGiB,
       ok,
       reason: ok ? '' : (cleanStr(d.error, 160) || `exit ${exitCode}`),
@@ -314,8 +314,14 @@ function createMeshHpc(ctx) {
       durationMs,
       tail,
     });
-    const job = r && r.job;
-    if (job && job.providerType === 'sugon' && !ok) {
+    // A kill or a replayed completion can arrive after the terminal state was saved.
+    if (!r.job) return;
+    if (r.duplicate) {
+      if (ok && r.job.machine === machineName && r.job.heartbeatLost) ctx.hpcAlerts.recovered(r.job);
+      return;
+    }
+    const job = r.job;
+    if (job.providerType === 'sugon' && !ok) {
       onSugonAlert(machineName || job.machine, {
         profileId: d.profileId || job.sugonProfile || '',
         profileLabel: d.profileId || job.sugonProfile || '曙光超算',
@@ -328,9 +334,9 @@ function createMeshHpc(ctx) {
         command: job.command || '',
         logTail: tail,
         projectId: job.projectId || '',
-      }).catch(() => {});
+      }, job).catch(() => {});
     }
-    if (job && job.projectId) {
+    if (job.projectId) {
       const notifyMode = job.notifyMode || (job.batchId ? 'batch_or_error' : 'each');
       try {
         if (notifyMode === 'error_only') {
@@ -346,7 +352,7 @@ function createMeshHpc(ctx) {
               durationMs,
               tail,
               cwd: job.cwd || '',
-            });
+            }, job);
           }
         } else if (notifyMode === 'batch_or_error') {
           const allJobs = (computeQueue.list({}).jobs || []);
@@ -369,7 +375,7 @@ function createMeshHpc(ctx) {
                 durationMs,
                 tail,
                 cwd: job.cwd || '',
-              });
+              }, job);
             }
           } else {
             // Last job in batch finished: emit a single consolidated summary event.
@@ -401,7 +407,7 @@ function createMeshHpc(ctx) {
               durationMs: totalDurationMs,
               tail: summaryLines.join('\n').slice(0, 2000),
               cwd: job.cwd || '',
-            });
+            }, job);
           }
         } else {
           await ctx.emitEvent({
@@ -415,9 +421,9 @@ function createMeshHpc(ctx) {
             durationMs,
             tail,
             cwd: job.cwd || '',
-          });
+          }, job);
         }
-      } catch {}
+      } catch (err) { console.error('HPC 作业事件投递失败', job.id, err.message); }
     }
   }
 
@@ -468,7 +474,7 @@ function createMeshHpc(ctx) {
       Promise.resolve(ctx.emitEvent({ source: 'run', kind: 'exit_err', machine: job.machine, projectId: job.projectId, nodeId: job.nodeId || '',
         label: `${job.label || String(job.command || '').slice(0, 60)}（心跳超时，按失败回收）`, exitCode: -1,
         durationMs: Math.max(0, (job.endedAt || 0) - (job.startedAt || job.createdAt || 0)),
-        tail: '执行这个作业的机器长时间没有回报心跳，作业状态已丢失并按失败回收。请检查那台机器和作业的实际情况。', cwd: job.cwd || '' })).catch(() => {});
+        tail: '执行这个作业的机器长时间没有回报心跳，作业状态已丢失并按失败回收。请检查那台机器和作业的实际情况。', cwd: job.cwd || '' }, job)).catch(() => {});
     },
     onHealthChange: (mName, h) => {
       if (typeof notify !== 'function') return;

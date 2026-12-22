@@ -7,7 +7,7 @@ const INSTRUCTIONS = [
   'Windose 统一超算与算力调度 MCP（覆盖曙光/SCNet 多中心集群、Google Colab 与本地 GPU/NUMA 算力机）。',
   '1. 提交前先调 hpc_status 查看可用集群/分区/GPU 负载与 Colab 余额；',
   '2. 曙光大算例产物需要高速回传（rayfile-c 720Mbps）时，工作目录应落在对应账号的快传共享根目录下（如合肥 huatan 的 /public/home/huatan/workspace/... 或 acc143g266 的 /public/home/acc143g266/TangYC/...），outputDir 指向 /mnt/nas/sugon-out/...；',
-  '3. 批量投产（>=2 个作业）务必传相同的 batchId（默认 notifyMode="batch_or_error"）：单作业 exit 0 静默记账不唤醒，非 0 立刻报警，整批全部结束后统一汇总唤醒一次以大幅节省 token；作业脚本末尾应自带物理/数据硬自检并在异常时返回非 0 退出码，防止 exit 0 假成功；',
+  '3. 批量投产（>=2 个作业）务必传相同的 batchId（默认 notifyMode="batch_or_error"）：单作业 exit 0 静默记账不唤醒，非 0 立即通知负责节点，整批结束后统一汇总。失败时按事件中的说明反馈处置结果，10 分钟内无处理回执才向用户升级。作业脚本末尾应自带物理/数据硬自检并在异常时返回非 0 退出码，防止 exit 0 假成功；',
   '4. 科研算例失败严禁盲目重投或擅改科研代码，先调 hpc_logs / hpc_history 收集报错证据向用户或 Master 汇报。',
 ].join('\n');
 
