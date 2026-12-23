@@ -83,17 +83,17 @@ describe('every special case reaches the user or the Master', () => {
 
   it('a running node found closed with nothing waiting: not reopened, the user is told once (also across a watchdog pause)', () => {
     const a = setup();
-    a.tick(); a.tick(15e3);
+    a.tick(); a.tick(60e3); // exitConfirmSec
     assert.equal(a.n.watchdogAlert.code, 'W5_CLOSED');
     assert.equal(a.notes.filter((x) => /会话已关闭/.test(x.title)).length, 1);
     a.wd.clearProjectTracking('p');
-    a.tick(15e3);
+    a.tick(15e3); a.tick(60e3);
     assert.equal(a.notes.filter((x) => /会话已关闭/.test(x.title)).length, 1, 'not pushed again');
   });
 
   it('closed but its job still runs: no push (the job end wakes it)', () => {
     const a = setup({ jobs: true });
-    a.tick(); a.tick(15e3);
+    a.tick(); a.tick(60e3);
     assert.equal(a.notes.length, 0);
   });
 

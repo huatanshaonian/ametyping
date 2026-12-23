@@ -85,24 +85,28 @@ describe('1+6. watchdog W5 guards', () => {
   }
 
   it('a session already ended at the first look (restart / watchdog resume) is left in history (and flagged)', () => {
-    const { wd, sent, node } = setup();
+    const { wd, sent, node, advance } = setup();
     wd.tick();
+    advance(60e3); // exitConfirmSec
     wd.tick();
     assert.equal(sent.length, 0, 'not reopened');
     assert.equal(node.watchdogAlert.code, 'W5_CLOSED', 'the user is told it is closed (2026-12-21 audit)');
   });
 
   it('...but is revived once when it has unread inbox messages', () => {
-    const { wd, sent, node } = setup({ inbox: [{ text: 'hi' }] });
+    const { wd, sent, node, advance } = setup({ inbox: [{ text: 'hi' }] });
     wd.tick();
+    advance(60e3);
     wd.tick();
     assert.equal(sent.length, 1);
     assert.equal(node.watchdogAlert.code, 'W5_RESTARTED');
   });
 
   it('...and not while one of its background jobs is still running', () => {
-    const { wd, sent, proj, node } = setup({}, { jobs: true });
+    const { wd, sent, proj, node, advance } = setup({}, { jobs: true });
     proj.tasks.push({ id: 't1', ownerNodeId: node.id, status: 'in_progress' });
+    wd.tick();
+    advance(60e3);
     wd.tick();
     assert.equal(sent.length, 0);
   });
@@ -114,6 +118,9 @@ describe('1+6. watchdog W5 guards', () => {
     advance(60e3);
     live.set(`pc1|${node.sessionId}`, { online: true, state: 'history' });
     wd.tick();
+    assert.equal(sent.length, 0, 'not before exitConfirmSec');
+    advance(60e3);
+    wd.tick();
     assert.equal(sent.length, 1);
   });
 
@@ -123,6 +130,8 @@ describe('1+6. watchdog W5 guards', () => {
     wd.tick();
     advance(60e3);
     live.set(`pc1|${node.sessionId}`, { online: true, state: 'history' });
+    wd.tick();
+    advance(60e3);
     wd.tick();
     wd.tick();
     assert.equal(sent.length, 0);

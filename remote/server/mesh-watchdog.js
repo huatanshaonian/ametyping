@@ -16,6 +16,7 @@ const DEFAULT_CONFIG = {
   loopNudge: true,
   autoRestart: true,
   restartWindowMin: 30,
+  exitConfirmSec: 60, // W5: a session must stay ended this long to count as an exit (a pet/agent restart is a gap of seconds); 0 = at once
   offlineAlertMin: 2,
   folderPollSec: 30,
   triggerMaxPerHour: 6,
@@ -416,6 +417,9 @@ function createWatchdog({
           if (inStartupGrace || inReconnectGrace || masterWithNoActiveWorkers) {
             continue;
           }
+          // not yet confirmed: the local pet restarting empties the agent's live table for a few seconds
+          const exitConfirmMs = Math.max(0, Number(cfg.exitConfirmSec) || 0) * 1000;
+          if (!track.handlingExit && curTime - (track.stateSince || curTime) < exitConfirmMs) continue;
           if (guards.holdExit(track, proj, node, curTime)) continue; // never-seen-alive / other harness's session
           if (!track.handlingExit) {
             track.handlingExit = true;

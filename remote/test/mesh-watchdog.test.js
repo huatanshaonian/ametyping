@@ -302,6 +302,10 @@ describe('mesh-watchdog', () => {
         last: curTime,
       });
       watchdog.tick();
+      assert.equal(workerNode.watchdogAlert, null, 'not counted before exitConfirmSec (60 s)');
+      assert.ok(!agentMessages.some((m) => m.payload.t === 'resume'));
+      curTime += 60e3;
+      watchdog.tick();
 
       // First exit: the window is reopened (resume, foreground), nothing typed into it, NO phone push
       assert.equal(workerNode.watchdogAlert.code, 'W5_RESTARTED');
@@ -331,6 +335,8 @@ describe('mesh-watchdog', () => {
       });
       const msgsBefore = agentMessages.length;
       watchdog.tick();
+      curTime += 60e3;
+      watchdog.tick();
 
       // Second exit: should NOT auto restart again; MUST push to phone
       assert.equal(workerNode.watchdogAlert.code, 'W5_EXIT');
@@ -345,6 +351,8 @@ describe('mesh-watchdog', () => {
       curTime += 60e3;
       liveStateMap.set('pc-worker|sess-worker', { online: true, state: 'history', asking: false, lastAct: '', last: curTime });
       watchdog.tick();
+      curTime += 60e3;
+      watchdog.tick();
       assert.equal(workerNode.watchdogAlert.code, 'W5_RESTARTED');
       curTime += 60e3;
       watchdog.tick();
@@ -358,6 +366,29 @@ describe('mesh-watchdog', () => {
       curTime += 15e3;
       watchdog.tick();
       assert.equal(workerNode.watchdogAlert, null);
+    });
+
+    it('W5: a gap shorter than exitConfirmSec (the local pet restarting) is not an exit; a lasting one still is', () => {
+      const set = (state) => liveStateMap.set('pc-worker|sess-worker', { online: true, state, asking: false, lastAct: '', last: curTime });
+      set('working'); // (working, not idle: 20 min idle would bring W1 into this test)
+      watchdog.tick();
+      // pet restarted twice, 20 min apart (2026-12-23 field case): each time the session is gone for one or two ticks
+      for (let i = 0; i < 2; i += 1) {
+        curTime += 15e3; set('history'); watchdog.tick();
+        curTime += 15e3; watchdog.tick();
+        curTime += 15e3; set('working'); watchdog.tick();
+        curTime += 20 * 60e3; watchdog.tick();
+      }
+      assert.equal(workerNode.watchdogAlert, null);
+      assert.ok(!agentMessages.some((m) => m.payload.t === 'resume'), 'no window reopened for a live session');
+      assert.ok(!recordedEvents.some((e) => /^W5_/.test(e.kind)));
+      assert.equal(pushNotifs.length, 0);
+      // a real exit: ended for 60 s
+      set('history'); watchdog.tick();
+      curTime += 45e3; watchdog.tick();
+      assert.equal(workerNode.watchdogAlert, null);
+      curTime += 15e3; watchdog.tick();
+      assert.equal(workerNode.watchdogAlert.code, 'W5_RESTARTED');
     });
 
     it('W5 false-positive guards: startup/reconnect grace, auto-clear on recovery, and idle master skip', () => {
