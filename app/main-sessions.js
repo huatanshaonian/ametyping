@@ -119,6 +119,7 @@ function createSessionRuntime({
     if (s.state === 'ended') return 'resume';
     if (s.headless) return 'busy';
     if (s.provider === 'opencode') return s.claudePid ? 'terminal' : 'unknown';
+    if (s.claudePid && s.codexDaemon) return 'codex-api';
     if (s.claudePid && s.terminal) return 'terminal';
     return s.claudePid ? 'none' : 'unknown';
   }
@@ -149,7 +150,7 @@ function createSessionRuntime({
     const chatUi = chatMode() || settings.panelMode === 'pchan';
     const list = listed().sort((x, y) => x.born - y.born).map((s) => ({
       id: s.id, label: sessionLabel(s), project: s.project, state: s.state, lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: sessionLineage().bg.has(s.id),
-      provider: s.provider, via: replyVia(s), canFocus: Boolean(s.claudePid && s.state !== 'ended' && !s.headless), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
+      provider: s.provider, via: replyVia(s), canFocus: Boolean(!s.codexDaemon && s.claudePid && s.state !== 'ended' && !s.headless), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
       mesh: s.mesh || undefined,
     }));
     sendPanel();

@@ -3,7 +3,7 @@
 const { sessionModelString } = require('./mesh/helpers');
 const crypto = require('crypto');
 
-const VIA = ['terminal', 'resume', 'busy', 'none', 'unknown', 'codex', 'off'];
+const VIA = ['terminal', 'resume', 'busy', 'none', 'unknown', 'codex', 'codex-api', 'off'];
 const AGENT_STATES = ['run', 'done', 'stop'];
 const ACTION_MAX = 60;
 const ACTION_WIN = 60e3;
@@ -244,7 +244,7 @@ function createSessionControl({
       if (!opencodeId && !/^(codex:|agy:|kiro:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
         return reply(false, '无效请求');
       }
-      if (s && s.via === 'terminal') return reply(false, '这个会话还开着，直接在这里回复就行');
+      if (s && ['terminal', 'codex-api'].includes(s.via)) return reply(false, '这个会话还开着，直接在这里回复就行');
       const saved = store.sessions()[m.name] || [];
       if (!s && !saved.some((e) => e.id === id)) return reply(false, '这台电脑没有这个会话');
       if (id.startsWith('codex:') || id.startsWith('agy:') || id.startsWith('kiro:') || opencodeId) {

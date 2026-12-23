@@ -20,6 +20,7 @@ import { askCard, questionsOf } from './dash-ask.js';
 
 // the reply box's hint, by how the session can be reached
 const PLACEHOLDER = {
+  'codex-api': 'Codex 后台：回复或输入 / 指令，执行中发送会追加到当前轮次',
   terminal: '回复（空框时按键直达终端）',
   resume: '已关闭：发送会在后台续上',
   busy: '后台续聊中…',
@@ -322,7 +323,7 @@ function mount(current) {
         title: `已用约 ${Math.round(s.ctx.used / 1000)}k / ${Math.round(s.ctx.win / 1000)}k tokens（${provOf(s.id) === 'codex' ? 'Codex' : '到自动压缩前'}）` }));
     }
     resume.hidden = !(s && s.resume);
-    reopen.hidden = !(s && s.online && s.via !== 'terminal');
+    reopen.hidden = !(s && s.online && !['terminal', 'codex-api'].includes(s.via));
     apiWrap.hidden = !(s && s.resume && provOf(s.id) === 'claude');
     if (s) { ensureApis(s.machine); renderResumeApi(s); } else resumeApi.replaceChildren();
     if (s && s.resume) { const cmd = commandFor(s, resumeApi.value); if (rcmd.textContent !== cmd) rcmd.textContent = cmd; }
@@ -343,7 +344,7 @@ function mount(current) {
   function renderControls() {
     const s = find(sel);
     const via = s ? (s.online ? s.via || 'off' : 'off') : null;
-    say.disabled = !s || sending || !['terminal', 'resume'].includes(via);
+    say.disabled = !s || sending || !['terminal', 'codex-api', 'resume'].includes(via);
     say.placeholder = !s ? '先选一个会话' : s.state === 'history' ? '历史会话：用上面的命令继续' : s.online ? PLACEHOLDER[provOf(s.id) === 'opencode' && via !== 'off' ? 'opencode' : via] || PLACEHOLDER.off : '机器离线';
     const asking = !!(s && s.online && (s.perms || []).length);
     if (asking) { say.disabled = true; say.placeholder = '先处理确认卡片'; }
@@ -352,7 +353,7 @@ function mount(current) {
     sendBtn.disabled = say.disabled || !say.value.trim();
     const isOc = provOf(s && s.id) === 'opencode';
     const ocLive = !!(s && s.online && via === 'terminal' && isOc);
-    termOk = !!(s && s.online && via === 'terminal' && !isOc);
+    termOk = !!(s && s.online && ['terminal', 'codex-api'].includes(via) && !isOc);
     keys.hidden = !((termOk || ocLive) && showKeys);
     for (const b of keys.querySelectorAll('button[data-key]')) {
       const k = b.dataset.key;
@@ -432,7 +433,8 @@ function mount(current) {
       else if (drafts.get(key) === text) { drafts.delete(key); prefs.set('dash.drafts', Object.fromEntries(drafts)); }
       showNote(r.msg || '已发送');
       // a command that opens a menu in the terminal (/model, /resume...): the screen is shown so it can be answered
-      if (opensMenu(text) && sel === key && termOk) { if (!showKeys) { showKeys = true; renderControls(); } if (term.open) term.load(900); else { term.show(true); term.load(900); } }
+      const menuRequested = s.via === 'codex-api' ? typeof r.screen === 'string' : opensMenu(text);
+      if (menuRequested && sel === key && termOk) { if (!showKeys) { showKeys = true; renderControls(); } if (term.open) term.load(900); else { term.show(true); term.load(900); } }
     } else showNote(r.msg || '发送失败', true);
     renderControls();
   });

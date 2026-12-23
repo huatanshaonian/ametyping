@@ -52,6 +52,7 @@ async function adoptRunning({ sessions, bridge, home, isClaude, isTerminal, onCh
       if (r.identity && identity !== r.identity) { spec.registry.forget(r.id, home); continue; }
       if (sessions.has(id)) continue;
       const t = Date.now();
+      const codexDaemon = spec.provider === 'codex' && !c.own && require('./codex-daemon').isDaemon(c.pid, home);
       const transcript = r.transcript || spec.records.fileOf(r.id) || undefined;
       const meta = spec.withMeta && transcript ? spec.records.metaOf(transcript) : null;
       const cwd = r.cwd || (meta && meta.cwd) || '';
@@ -75,7 +76,8 @@ async function adoptRunning({ sessions, bridge, home, isClaude, isTerminal, onCh
         processIdentity: identity,
         fromPid: null,
         headless: c.own,
-        terminal: !c.own && !!c.parent && isTerminal(c.parent.name),
+        codexDaemon,
+        terminal: !codexDaemon && !c.own && !!c.parent && isTerminal(c.parent.name),
       });
       n++;
     }

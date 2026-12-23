@@ -71,8 +71,11 @@ function createSessionRegistry({
       });
       if (saved.get(file) === data && fs.existsSync(file)) return;
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      for (const r of list(home)) {
-        if (r.pid === pid && r.id !== id) forget(r.id, home);
+      // The shared Codex daemon serves multiple independent threads under one PID.
+      if (!s.codexDaemon) {
+        for (const r of list(home)) {
+          if (r.pid === pid && r.id !== id) forget(r.id, home);
+        }
       }
       const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
       try {
