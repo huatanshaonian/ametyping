@@ -105,7 +105,7 @@ async function onControl(req, res, body) {
   if (req.method === 'POST' && req.url === '/control/send') {
     const text = typeof d.text === 'string' ? d.text : '';
     if (typeof d.id !== 'string' || !text.trim() || text.length > 8000) return out(400, { ok: false, msg: '内容为空或太长' });
-    return out(200, await rc.chatSend(d.id, text));
+    return out(200, await rc.chatSend(d.id, text, { deferIfBusy: d.deferIfBusy === true }));
   }
   if (req.method === 'POST' && req.url === '/control/key') {
     if (typeof d.id !== 'string' || typeof d.key !== 'string') return out(400, { ok: false, msg: '无效请求' });

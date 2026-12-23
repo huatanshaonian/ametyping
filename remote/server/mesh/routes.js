@@ -512,7 +512,7 @@ function createMeshRoutes(ctx) {
         }
         let probeMsg = '';
         if (probedNode) {
-          const sendRes = await sendToAgent(probedNode.machine, { t: 'send', id: probedNode.sessionId, text: '/usage' });
+          const sendRes = await sendToAgent(probedNode.machine, { t: 'send', id: probedNode.sessionId, text: '/usage', deferIfBusy: true });
           probeMsg = sendRes && sendRes.ok
             ? `已向空闲节点 ${probedNode.alias || probedNode.id} 发送 /usage 探活`
             : `发送 /usage 探活失败：${(sendRes && sendRes.msg) || ''}`;

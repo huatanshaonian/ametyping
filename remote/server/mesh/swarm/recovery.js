@@ -751,6 +751,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         t: 'send',
         id: masterNode.sessionId,
         text: `[L3 Auto-Mode 裁判指令 ${proj.autoJudgeCount}/${cap}]\n${verdictRes.followupPrompt}`,
+        deferIfBusy: true,
       });
       save();
       return verdictRes;

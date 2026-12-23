@@ -94,7 +94,39 @@ function createSessionRuntime({
     return hit ? hit.mesh : null;
   }
 
+  const PROVIDER_RECORDS = {
+    codex: codexRecords,
+    opencode: opencodeRecords,
+    agy: agyRecords,
+    kiro: kiroRecords,
+  };
+  const PROVIDER_REGISTRIES = {
+    codex: codexSessions,
+    agy: agySessions,
+    kiro: kiroSessions,
+  };
+
+  function syncRecordTitle(s, force = false) {
+    if (!s || !s.rawSession) return false;
+    const recMod = PROVIDER_RECORDS[s.provider];
+    if (!recMod || typeof recMod.titleOf !== 'function') return false;
+    // Codex caches session_index.jsonl by mtimeMs so re-checking is cheap and picks up /rename;
+    // other providers only retry while untitled.
+    if (s.provider !== 'codex' && s.title) return false;
+    const now = Date.now();
+    if (!force && now - (s.titleCheckedAt || 0) < 3000) return false;
+    s.titleCheckedAt = now;
+    let t = '';
+    try { t = String(recMod.titleOf(s.rawSession) || '').trim().slice(0, 60); } catch {}
+    if (!t || t === s.title) return false;
+    s.title = t;
+    const reg = PROVIDER_REGISTRIES[s.provider];
+    if (reg) reg.remember(s);
+    return true;
+  }
+
   function sessionLabel(s) {
+    syncRecordTitle(s);
     if (s.title) return s.title;
     const same = [...sessions.values()].filter((o) => o.provider === s.provider && o.project === s.project && !o.title);
     const base = s.project || (s.provider === 'codex' ? 'Codex' : s.provider === 'opencode' ? 'OpenCode' : s.provider === 'agy' ? 'Antigravity' : s.provider === 'kiro' ? 'Kiro' : 'Claude');
@@ -204,6 +236,7 @@ function createSessionRuntime({
     s.dormant = false;
     if (d.project && !((d.provider === 'codex' || d.provider === 'agy') && d.agentId)) s.project = String(d.project).slice(0, 40);
     if (d.title) s.title = String(d.title).slice(0, 60);
+    syncRecordTitle(s);
     if (d.transcript) s.transcript = String(d.transcript);
     if (d.cwd && !((d.provider === 'codex' || d.provider === 'agy') && d.agentId)) s.cwd = String(d.cwd);
     if (meshId(d.projectId)) {
@@ -277,7 +310,9 @@ function createSessionRuntime({
     if (!win || win.isDestroyed()) return;
     const t = Date.now();
     let changed = false;
+    let titleChanged = false;
     for (const [id, s] of sessions) {
+      if (syncRecordTitle(s)) titleChanged = true;
       if (WORKING.has(s.state) && t - s.last > STALE_WORK_MS) { s.state = 'idle'; changed = true; }
       if (s.claudePid && !s.headless && !s.checking && s.state !== 'ended' && t - s.last > 60e3 && t - (s.aliveAt || 0) > GONE_CHECK_MS) {
         s.checking = true; s.aliveAt = t;
@@ -314,6 +349,8 @@ function createSessionRuntime({
     if (changed) {
       if (![...sessions.values()].some((s) => WORKING.has(s.state))) win.webContents.send('claude', 'idle');
       pushBubble(null);
+    } else if (titleChanged) {
+      pushBubble(null);
     }
   }, 5000);
 
@@ -329,24 +366,18 @@ function createSessionRuntime({
     return null;
   }
 
-  const PROVIDER_RECORDS = {
-    codex: codexRecords,
-    opencode: opencodeRecords,
-    agy: agyRecords,
-    kiro: kiroRecords,
-  };
-
   function pushChat(force) {
     const bubbleWin = getBubbleWin();
     const s = chatSel && sessions.get(chatSel);
     const chatUi = chatMode() || settings.panelMode === 'pchan';
     if (!s || !chatUi || !bubbleWin || bubbleWin.isDestroyed() || !bubbleWin.isVisible()) return;
     const recMod = PROVIDER_RECORDS[s.provider];
-    if (recMod && !s.transcript && Date.now() - (s.lookedAt || 0) > 5000) {
-      s.lookedAt = Date.now();
-      s.transcript = recMod.fileOf(s.rawSession);
-      const title = recMod.titleOf(s.rawSession);
-      if (title && !s.title) { s.title = title.slice(0, 60); pushBubble(null); }
+    if (recMod) {
+      if (syncRecordTitle(s, force)) pushBubble(null);
+      if (!s.transcript && Date.now() - (s.lookedAt || 0) > 5000) {
+        s.lookedAt = Date.now();
+        s.transcript = recMod.fileOf(s.rawSession);
+      }
     }
     if (recMod && !s.transcript) {
       if (force || s.chatPushed !== s.last) {
@@ -455,14 +486,19 @@ function createSessionRuntime({
     }
     if (req.method === 'POST' && req.url === '/control/title') {
       const s = typeof d.id === 'string' && sessions.get(d.id), t = typeof d.title === 'string' ? d.title.trim().slice(0, 60) : '';
-      if (s && t && t !== s.title) { s.title = t; pushBubble(null); }
+      if (s && t && t !== s.title) {
+        s.title = t;
+        const reg = PROVIDER_REGISTRIES[s.provider];
+        if (reg) reg.remember(s);
+        pushBubble(null);
+      }
       return out(200, { ok: !!s });
     }
     if (!settings.remoteControl) return out(200, { ok: false, msg: '桌宠菜单里没勾「允许远程控制」' });
     if (req.method === 'POST' && req.url === '/control/send') {
       const text = typeof d.text === 'string' ? d.text : '';
       if (typeof d.id !== 'string' || !text.trim() || text.length > 8000) return out(400, { ok: false, msg: '内容为空或太长' });
-      return out(200, await chatSend(d.id, text));
+      return out(200, await chatSend(d.id, text, { deferIfBusy: d.deferIfBusy === true }));
     }
     if (req.method === 'POST' && req.url === '/control/key') {
       if (typeof d.id !== 'string' || typeof d.key !== 'string') return out(400, { ok: false, msg: '无效请求' });

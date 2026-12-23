@@ -125,7 +125,7 @@ function createSwarmDelivery(ctx) {
       // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
     }
 
-    const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope });
+    const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope, deferIfBusy: true });
     if (!r.ok) {
       if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
         return { ok: true, skippedRead: true, msg: '目标节点在投递期间已主动读过该黑板楼层，跳过收件箱暂存' };

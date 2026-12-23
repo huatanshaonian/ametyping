@@ -56,7 +56,20 @@ test('reply to a Codex session through remote-control: its terminal when it is o
   assert.deepEqual(await rc.chatKey(s.id, 'esc'), { ok: true });                   // keys reach it like Claude Code's
   cards = [{ id: 1 }];
   assert.match((await rc.chatSend(s.id, 'x')).msg, /等你确认/);
-  cards = []; s.terminal = false;
+  cards = [];
+  // Manual send (dashboard / pet) reaches a busy Codex terminal directly so users can steer/queue input;
+  // automated project delivery passes deferIfBusy: true and still defers when the terminal screen is busy.
+  b.screen = async () => '• Working (4s • esc to interrupt)';
+  b.log.length = 0;
+  const deferred = await rc.chatSend(s.id, '自动派发', { deferIfBusy: true });
+  assert.equal(deferred.ok, false);
+  assert.equal(deferred.busy, true);
+  assert.deepEqual(b.log, []);
+  const manual = await rc.chatSend(s.id, '手动插话');
+  assert.deepEqual(manual, { ok: true });
+  assert.deepEqual(b.log.map((x) => x[0] + ':' + x[2]), ['key:clear', 'send:手动插话']);
+  delete b.screen;
+  s.terminal = false;
   assert.match((await rc.chatSend(s.id, 'x')).msg, /不在终端里/);                    // the desktop app
 });
 

@@ -506,6 +506,7 @@ function createWatchdog({
                 t: 'send',
                 id: node.sessionId,
                 text: '[AmeMesh Watchdog 提醒] 检测到短时间内反复出现相同错误。请停止盲目重试，用 mesh_board_post 发帖、开头写 [blocked]，附上错误详情等待检视。',
+                deferIfBusy: true,
               });
             }
             recordEvent(proj, {
@@ -579,6 +580,7 @@ function createWatchdog({
                   t: 'send',
                   id: node.sessionId,
                   text: `[AmeMesh Watchdog 催醒 (${track.mentionNudgeCount}/2)] 你在黑板 #${lastMentionedSeq} 被 @，看起来还没处理（之后没有醒来工作过，也没有任何回应）。请 mesh_board_read 看一下：需要回应或动手的就处理，不需要就忽略。`,
+                  deferIfBusy: true,
                 });
                 save();
               }
@@ -631,6 +633,7 @@ function createWatchdog({
                 t: 'send',
                 id: node.sessionId,
                 text: '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。',
+                deferIfBusy: true,
               });
               save();
             };

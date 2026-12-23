@@ -222,7 +222,8 @@ function createStore(dir) {
   // project / title / cwd reported without new lines (a session that was already fully stored)
   function meta(m, id, d) {
     const e = state[m] && state[m][id];
-    if (!e) return;
+    if (!e) return { changed: false };
+    const named = e.title;
     let changed = false;
     for (const [k, n] of [['project', 60], ['title', 80], ['cwd', 500], ['api', 40]]) {
       if (typeof d[k] === 'string' && d[k] && e[k] !== d[k].slice(0, n)) { e[k] = d[k].slice(0, n); changed = true; }
@@ -231,6 +232,7 @@ function createStore(dir) {
     if (model && JSON.stringify(model) !== JSON.stringify(e.model)) { e.model = model; changed = true; }
     if (ai && JSON.stringify(ai) !== JSON.stringify(e.ai)) { e.ai = ai; changed = true; }
     if (changed) dirty = true;
+    return { changed, title: e.title && e.title !== named ? e.title : undefined };
   }
   // every stored session that has said something: machine -> [{ id, project, title, cwd, first, last }]
   function sessions() {

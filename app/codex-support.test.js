@@ -174,3 +174,33 @@ test('child hooks keep the parent cwd and transcript while showing child progres
   assert.equal(s.transcript, 'root.jsonl');
   assert.equal(s.state, 'thinking');
 });
+
+test('Codex session label picks up async session_index title even when hook already supplied transcript', () => {
+  const sessions = require('../headless/sessions').createSessions();
+  const asyncId = '01900000-0000-7000-8000-000000000099';
+  const d = { session: 'codex:' + asyncId, rawSession: asyncId, provider: 'codex', cwd: 'C:\\Users\\TOP\\Desktop', project: 'Desktop', transcript: 'rollout-async.jsonl' };
+  sessions.event('idle', d);
+  const s = sessions.map.get(d.session);
+  assert.equal(sessions.label(s), 'Desktop');
+  // Simulate Codex writing the generated title to session_index.jsonl after the first turn
+  const idx = path.join(process.env.CODEX_HOME, 'session_index.jsonl');
+  fs.appendFileSync(idx, L({ id: asyncId, thread_name: '检查 vbuntu 失联日志' }));
+  const bumped = new Date(Date.now() + 5000);
+  fs.utimesSync(idx, bumped, bumped);
+  s.titleCheckedAt = 0;
+  assert.equal(sessions.label(s), '检查 vbuntu 失联日志');
+  // Store meta() reports title transitions so server can push /control/title back to the pet
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-store-meta-'));
+  try {
+    const store = require('../remote/server/store').createStore(storeDir);
+    store.accept('pc', { id: d.session, from: 0, to: 10, project: 'Desktop', title: '', recs: [{ role: 'user', text: 'hi', t: Date.now() }] });
+    const mr1 = store.meta('pc', d.session, { title: '检查 vbuntu 失联日志' });
+    assert.equal(mr1.changed, true);
+    assert.equal(mr1.title, '检查 vbuntu 失联日志');
+    const mr2 = store.meta('pc', d.session, { title: '检查 vbuntu 失联日志' });
+    assert.equal(mr2.changed, false);
+    assert.equal(mr2.title, undefined);
+  } finally {
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});

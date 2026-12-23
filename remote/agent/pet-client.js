@@ -143,7 +143,7 @@ function createPetClient({
     let gitBaseline = null;
 
     if (d.t === 'send' && typeof d.id === 'string' && typeof d.text === 'string' && d.text.trim() && d.text.length <= 8000) {
-      r = await petCall('POST', '/control/send', { id: d.id, text: d.text });
+      r = await petCall('POST', '/control/send', { id: d.id, text: d.text, ...(d.deferIfBusy === true ? { deferIfBusy: true } : {}) });
     } else if (d.t === 'key' && typeof d.id === 'string' && typeof d.key === 'string' && /^(up|down|left|right|enter|esc|tab|btab|bksp|ctrlxs|ctrl[abe-y]|btwfork|c:[^\x00-\x1f\x7f]{1,200})$/.test(d.key)) {
       r = await petCall('POST', '/control/key', { id: d.id, key: d.key, screen: d.screen === true, hl: d.hl === true });
     } else if (d.t === 'screen' && typeof d.id === 'string') {

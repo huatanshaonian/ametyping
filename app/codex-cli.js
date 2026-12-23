@@ -25,7 +25,7 @@ function screenTail(screen, lines = 8) {
 
 async function send(bridge, pid, text, opts = {}) {
   const str = String(text || '');
-  if (typeof bridge.screen === 'function') {
+  if (opts.checkBusy !== false && typeof bridge.screen === 'function') {
     const screen = await Promise.resolve(bridge.screen(pid)).catch(() => null);
     if (typeof screen === 'string' && CODEX_BUSY_RE.test(screenTail(screen))) {
       return { ok: false, busy: true, msg: 'Codex 正在忙碌或等待确认，延迟至空闲自动投递' };

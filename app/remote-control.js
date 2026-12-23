@@ -128,7 +128,8 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     return { pid: s.claudePid };
   }
 
-  async function chatSend(id, text) {
+  async function chatSend(id, text, opts = {}) {
+    const deferIfBusy = !!(opts && opts.deferIfBusy === true);
     // OpenCode: there is no terminal; the plugin answers through OpenCode's own session API (and it knows the
     // session even when the panel has not seen it yet -- a session reopened from the dashboard's history)
     if (String(id).startsWith('opencode:')) {
@@ -185,7 +186,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
         await bridge.key(t.pid, 'clear');
         await new Promise((res) => setTimeout(res, 150));
       }
-      const r = claude ? await bridge.send(t.pid, text) : s.provider === 'agy' ? await agyCli.send(bridge, t.pid, text) : s.provider === 'kiro' ? await kiroCli.send(bridge, t.pid, text) : await codexCli.send(bridge, t.pid, text, { clearBeforeSend: true });
+      const r = claude ? await bridge.send(t.pid, text) : s.provider === 'agy' ? await agyCli.send(bridge, t.pid, text) : s.provider === 'kiro' ? await kiroCli.send(bridge, t.pid, text) : await codexCli.send(bridge, t.pid, text, { clearBeforeSend: true, checkBusy: deferIfBusy });
       if (r.ok && claude && btwPanel.isBtw(text)) btw.sent(s, consoleIo(t.pid), btwPanel.questionOf(text));
       return r.ok ? { ok: true } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
     }

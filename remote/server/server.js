@@ -403,6 +403,17 @@ function pushConvTo(c) {
   try { c.ws.send(JSON.stringify({ t: 'conv', machine: c.sub.machine, id: c.sub.id, msgs })); } catch {}
 }
 
+function notifySessionTitle(m, id, title) {
+  if (!title) return;
+  broadcastSoon();
+  const s = m.sessions.get(id);
+  if (s) {
+    s.label = title;
+    const msg = JSON.stringify({ t: 'title', machine: m.name, id, title });
+    for (const a of machines.values()) if (a.online && a.sockets) for (const sock of a.sockets) { try { sock.send(msg); } catch {} }
+  }
+}
+
 // ---------- agent -> server messages (the ONLY thing the server accepts from a machine) ----------
 // hello  {machine, control, apis, files}  after token auth; marks the machine online (apis: it may receive the aliases)
 // state  {control, sessions:[{id,label,project,state,steps,t0,last,lines,via,perms}]}   full session list
@@ -454,18 +465,15 @@ function onAgentMessage(m, raw, ws) {
     if (r.modeChanged) { const i = store.info(m.name, d.id); if (i) pushEvents.ctx(m.name, d.id, i.ctx, (m.sessions.get(d.id) || {}).label || i.title); }
     // a session renamed (/rename in its terminal): every page's list at once, and every machine's agent -- the one
     // it runs on tells its pet (/rename runs no hook there). Not for the history an agent streams in (not running).
-    if (r.title) {
-      broadcastSoon();
-      const s = m.sessions.get(d.id);
-      if (s) {
-        s.label = r.title;
-        const msg = JSON.stringify({ t: 'title', machine: m.name, id: d.id, title: r.title });
-        for (const a of machines.values()) if (a.online && a.sockets) for (const sock of a.sockets) { try { sock.send(msg); } catch {} }
-      }
-    }
+    if (r.title) notifySessionTitle(m, d.id, r.title);
     return;
   }
-  if (d.t === 'meta' && typeof d.id === 'string') { store.meta(m.name, d.id, d); if (d.cwd) mesh.onSessionMeta(m.name, d.id, d.cwd); return; }
+  if (d.t === 'meta' && typeof d.id === 'string') {
+    const mr = store.meta(m.name, d.id, d);
+    if (d.cwd) mesh.onSessionMeta(m.name, d.id, d.cwd);
+    if (mr && mr.title) notifySessionTitle(m, d.id, mr.title);
+    return;
+  }
   // a /btw question and, later, its answer as the terminal showed it (Claude Code writes neither to the transcript; the
   // pet read it off the screen: app/btw-panel.js) -- into the conversation like the rest of it
   if (d.t === 'btw' && typeof d.id === 'string' && typeof d.k === 'string' && typeof d.q === 'string' && Number.isFinite(d.at)) {

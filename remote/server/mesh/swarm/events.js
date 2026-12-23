@@ -185,7 +185,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
 
           if (parts.length > 0) {
             const combined = parts.join('\n\n---\n\n');
-            sendToAgent(machineName, { t: 'send', id: s.id, text: combined }).then((r) => {
+            sendToAgent(machineName, { t: 'send', id: s.id, text: combined, deferIfBusy: true }).then((r) => {
               if (r?.ok) {
                 ctx.hpcAlerts?.inboxDelivered(found.project, node, autoMsgs);
               } else {

@@ -3,9 +3,42 @@
 // kept for a while so it can still be resumed from the dashboard.
 'use strict';
 const proc = require('./proc-linux');
+const codexRecords = require('../app/codex-records');
 const codexSessions = require('../app/codex-sessions');
+const opencodeRecords = require('../app/opencode-records');
+const agyRecords = require('../app/agy-records');
 const agySessions = require('../app/agy-sessions');
+const kiroRecords = require('../app/kiro-records');
 const kiroSessions = require('../app/kiro-sessions');
+
+const PROVIDER_RECORDS = {
+  codex: codexRecords,
+  opencode: opencodeRecords,
+  agy: agyRecords,
+  kiro: kiroRecords,
+};
+const PROVIDER_REGISTRIES = {
+  codex: codexSessions,
+  agy: agySessions,
+  kiro: kiroSessions,
+};
+
+function syncRecordTitle(s) {
+  if (!s || !s.rawSession) return false;
+  const recMod = PROVIDER_RECORDS[s.provider];
+  if (!recMod || typeof recMod.titleOf !== 'function') return false;
+  if (s.provider !== 'codex' && s.title) return false;
+  const now = Date.now();
+  if (now - (s.titleCheckedAt || 0) < 3000) return false;
+  s.titleCheckedAt = now;
+  let t = '';
+  try { t = String(recMod.titleOf(s.rawSession) || '').trim().slice(0, 60); } catch {}
+  if (!t || t === s.title) return false;
+  s.title = t;
+  const reg = PROVIDER_REGISTRIES[s.provider];
+  if (reg) reg.remember(s);
+  return true;
+}
 
 const WORKING = new Set(['message', 'thinking', 'reading', 'error']);
 const STALE_WORK_MS = 10 * 60e3, WAIT_SHOW_MS = 10 * 60e3, KEEP_MS = 12 * 3600e3;
@@ -39,6 +72,7 @@ function createSessions() {
     const s = ensure(id, d);
     if (d.project && !((d.provider === 'codex' || d.provider === 'agy') && d.agentId)) s.project = String(d.project).slice(0, 40);
     if (d.title) s.title = String(d.title).slice(0, 60);
+    syncRecordTitle(s);
     if (d.transcript) s.transcript = String(d.transcript);
     if (d.cwd && !((d.provider === 'codex' || d.provider === 'agy') && d.agentId)) s.cwd = String(d.cwd);
     if (d.model) s.model = d.model;
@@ -100,6 +134,7 @@ function createSessions() {
   }
 
   function label(s) {
+    syncRecordTitle(s);
     if (s.title) return s.title;
     const same = [...map.values()].filter((o) => o.provider === s.provider && o.project === s.project && !o.title);
     const base = s.project || (s.provider === 'codex' ? 'Codex' : s.provider === 'opencode' ? 'OpenCode' : s.provider === 'agy' ? 'Antigravity' : s.provider === 'kiro' ? 'Kiro' : 'Claude');
