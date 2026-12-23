@@ -47,6 +47,8 @@ function createMailNotice({ BrowserWindow, ipcMain, screen, anchor, enabled, das
     hideT = setTimeout(() => { hide(); again = true; }, SHOW_MS);               // not seen to: once more on the next key
   }
   function hide() { clearTimeout(hideT); if (win && win.isVisible()) win.hide(); }
+  // Windows ignores relativeLevel: every re-assert of the pet's topmost puts it above us, so main.js calls this after.
+  function raise() { if (win && !win.isDestroyed() && win.isVisible()) { win.setAlwaysOnTop(true, 'screen-saver', 1); win.moveTop(); } }
   // seen to (clicked, or ×): no more of these
   function settle() { waiting = []; again = false; hide(); }
 
@@ -65,7 +67,7 @@ function createMailNotice({ BrowserWindow, ipcMain, screen, anchor, enabled, das
   });
   ipcMain.on('mail-notice-close', (e) => { if (win && e.sender === win.webContents) settle(); });
 
-  return { add, onKey, hide, waiting: () => waiting.slice() };
+  return { add, onKey, hide, raise, waiting: () => waiting.slice() };
 }
 
 module.exports = { createMailNotice };

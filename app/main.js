@@ -161,7 +161,7 @@ runtime = createSessionRuntime({
   placeBubble: ui.placeBubble,
   hideBubble: ui.hideBubble,
   sendPanel: ui.sendPanel,
-  keepAmeOnTop: ui.keepAmeOnTop,
+  keepAmeOnTop: () => { ui.keepAmeOnTop(); raiseNotices(); },
   morning: () => morning,
   mailNotice: () => mailNotice,
   quotaNotice: () => quotaNotice,
@@ -429,6 +429,15 @@ function applyAlwaysOnTop(bringFront = false) {
     if (bw.isVisible()) bw.moveTop();
   }
   if (bgmWindow) bgmWindow.applyZOrder();
+  raiseNotices();
+}
+
+// 日报 / 邮件 / 额度 bubbles overlap the pet window. On Windows relativeLevel is ignored, so any re-assert of the pet's
+// (or panel's) topmost puts the bar background over them; lift the visible ones again afterwards.
+function raiseNotices() {
+  for (const n of [morning, mailNotice, quotaNotice]) {
+    try { if (n && n.raise) n.raise(); } catch {}
+  }
 }
 
 function bringPetToFront() {
@@ -442,6 +451,7 @@ function bringPetToFront() {
     bw.moveTop();
   }
   if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
+  raiseNotices();
 }
 
 ipcMain.on('pet-always-on-top', (e, v) => {
@@ -562,7 +572,7 @@ function createWindow() {
   });
   win.on('move', () => ui.placeBubble());
   win.on('resize', () => ui.placeBubble());
-  win.on('focus', () => ui.keepAmeOnTop());
+  win.on('focus', () => { ui.keepAmeOnTop(); raiseNotices(); });
   win.on('blur', () => ui.endGesture());
   win.on('moved', () => { const [px, py] = win.getPosition(); settings.x = px; settings.y = py; save(); });
   applyClickThrough();
@@ -991,6 +1001,7 @@ app.whenReady().then(() => {
       }
       if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
     }
+    raiseNotices();
   }, 6000);
 
   if (ui.chatMode()) {

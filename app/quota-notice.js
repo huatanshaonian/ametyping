@@ -41,7 +41,8 @@ function createQuotaNotice({ app, BrowserWindow, ipcMain, screen, anchor, dashbo
     next();
   });
   app.whenReady().then(() => { if (queue.length) next(); });
-  return { add(input) {
+  return { raise() { if (win && !win.isDestroyed() && win.isVisible()) { win.setAlwaysOnTop(true, 'screen-saver', 1); win.moveTop(); } },
+    add(input) {
     const n = cleanNotice(input); if (!n) return false;
     if (seen[n.id] || showing?.id === n.id || queue.some(x => x.id === n.id)) return true;
     // Durable acceptance allows the agent to acknowledge, even before the bubble paints.

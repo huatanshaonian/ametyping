@@ -76,6 +76,8 @@ function createMorning({ app, BrowserWindow, ipcMain, screen, anchor, enabled, d
     clearTimeout(hideT); hideT = setTimeout(hide, SHOW_MS);
   }
   function hide() { clearTimeout(hideT); if (win && win.isVisible()) win.hide(); }
+  // Windows ignores relativeLevel: every re-assert of the pet's topmost puts it above us, so main.js calls this after.
+  function raise() { if (win && !win.isDestroyed() && win.isVisible()) { win.setAlwaysOnTop(true, 'screen-saver', 1); win.moveTop(); } }
 
   function onKey() {
     const now = Date.now();
@@ -105,7 +107,7 @@ function createMorning({ app, BrowserWindow, ipcMain, screen, anchor, enabled, d
   });
   ipcMain.on('morning-close', (e) => { if (win && e.sender === win.webContents) hide(); });
 
-  return { setNote, onKey, show, hide, note: () => st.note };
+  return { setNote, onKey, show, hide, raise, note: () => st.note };
 }
 
 module.exports = { createMorning };
