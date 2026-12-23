@@ -181,6 +181,11 @@ fs.writeFileSync(path.join(DATA, 'notices.json'), JSON.stringify({ items: [
     await click('#noticepop .nc-tab:nth-child(2)'); await sleep(900);
     await shot('n6-gothic-history.png');
     chk('gothic: the panel opens with the history', (await items()).length >= 8, await items());
+    // cold start: Windose not open when the phone notification is tapped (sw.js openWindow with the link)
+    await call('Page.navigate', { url: `http://127.0.0.1:${PORT}/#s=` + encodeURIComponent('box|' + SID2) }); await sleep(4000);
+    const cold = await evalJs("(() => { const w = [...document.querySelectorAll('.win')].find(x => x.querySelector('.dash')); return w ? (w.querySelector('.dash .head b') || {}).textContent : null; })()");
+    chk('cold start: a notification link opens that session', cold === '第二个会话', cold);
+    await shot('n7-cold-start.png');
   } catch (e) { errors.push('script: ' + e.stack); }
   finally {
     console.log(res.join('\n'));
