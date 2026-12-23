@@ -472,7 +472,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_spawn',
-    description: '在目标电脑的指定文件夹启动一个新的 Worker 协同会话（支持 claude / codex / opencode / agy / kiro），自动加入当前项目拓扑与糖糖看板分组，并下发包含「执行目标 Goal」与「停机检视条件 Stop Gate」的任务契约。选型：按任务难度传 pool（fast-coder / flagship / heavy-reasoner），由路由按额度挑 Agent 与模型；只有确需某个 Agent 时才加 tool，agy / opencode 还必须带 pool 或 model。',
+    description: '在目标电脑的指定文件夹启动一个新的 Worker 协同会话（或传入 resumeSessionId 直接挂载/恢复本机既有历史对话并弹出原窗口续做；支持 claude / codex / opencode / agy / kiro），自动加入当前项目拓扑与糖糖看板分组，并下发包含「执行目标 Goal」与「停机检视条件 Stop Gate」的任务契约。选型：按任务难度传 pool（fast-coder / flagship / heavy-reasoner），由路由按额度挑 Agent 与模型；只有确需某个 Agent 时才加 tool，agy / opencode 还必须带 pool 或 model。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -484,6 +484,7 @@ const MCP_TOOLS = [
         missionWorkspaces: { type: 'array', items: { type: 'object' }, description: '子局工作区围栏，须收窄父课题围栏' },
         parentTaskId: { type: 'string', description: '关联父课题任务 ID' },
         sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；手动开启的 Master 首次派活或补绑时传入，服务端精准绑定为 Master（绝不盲猜）' },
+        resumeSessionId: { type: 'string', description: '可选，传入目标电脑上已有的历史会话 ID（如 "agy:<UUID>"、"codex:<UUID>" 或 Claude "<UUID>"）：不新建空白对话，而是将该历史对话挂载/解除归档并经桌宠/无头服务在目标电脑弹出原对话窗口（保留完整上下文与原模型）续做' },
         machine: { type: 'string', description: '目标电脑名称' },
         cwd: { type: 'string', description: '目标电脑上的工作目录绝对路径（需在项目允许访问范围内）' },
         tool: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'], description: '可选，指定 Coding Agent。日常派活不传 tool、只传 pool。传 tool 时：tool+model 按指定拉起；tool+pool 在该组里只挑这个 Agent 的模型；agy / opencode 必须带 pool 或 model，否则拒绝（它们不带模型会沿用上次的模型）' },
@@ -519,6 +520,7 @@ const MCP_TOOLS = [
         sessionId: { type: 'string', description: '可选，发送方自己的会话 ID（agy 传 agy:<UUID>，Codex 传 codex:<UUID>）；自动识别不到身份、消息被记成「项目管理中心」时传入' },
         goal: { type: 'string', description: '可选，更新目标节点的阶段 Goal' },
         stopCondition: { type: 'string', description: '可选，更新目标节点的停机检视条件 Stop Gate' },
+        unarchive: { type: 'boolean', description: '可选，目标节点已归档时是否自动解除归档并在目标电脑弹出原对话窗口投递（Master 调用时默认自动解除归档，普通节点需显式传 true）' },
       },
       required: ['toNodeId', 'text'],
     },
@@ -544,14 +546,14 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_review',
-    description: 'Master 专用结单与节点生命周期管理：approve（静默批准结单）、reject（打回返工并可附反馈唤醒）、archive（归档退役：停止唤醒与看门狗监控，但永久保留拓扑与黑板痕迹）、handoff（标准化交接接力：自动继承契约/任务/verifier 引用、注入指定黑板 #楼层与工作区检查指令、按模型池选余量充足的新节点接续并归档前任）。',
+    description: 'Master 专用结单与节点生命周期管理：approve（静默批准结单）、reject（打回返工并可附反馈唤醒）、archive（归档退役：停止唤醒与看门狗监控，但永久保留拓扑与黑板痕迹）、unarchive（解除归档并经桌宠/无头服务在目标电脑重新弹出该节点原对话窗口继续工作，保留完整历史与原模型，可选传 note 直接下发续做指令）、handoff（标准化交接接力：自动继承契约/任务/verifier 引用、注入指定黑板 #楼层与工作区检查指令、按模型池选余量充足的新节点接续并归档前任）。',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID' },
         nodeId: { type: 'string', description: '目标节点 ID 或别名' },
-        action: { type: 'string', enum: ['approve', 'reject', 'archive', 'handoff'], description: 'approve=静默批准结单, reject=打回返工, archive=退役归档保留痕迹, handoff=标准化交接给新节点继续工作' },
-        note: { type: 'string', description: '可选，结单备注、打回返工意见或交接补充指令' },
+        action: { type: 'string', enum: ['approve', 'reject', 'archive', 'unarchive', 'handoff'], description: 'approve=静默批准结单, reject=打回返工, archive=退役归档保留痕迹, unarchive=解除归档并重弹原对话窗口恢复工作, handoff=标准化交接给新节点继续工作' },
+        note: { type: 'string', description: '可选，结单备注、打回返工意见、解除归档后的续做指令或交接补充指令' },
         pool: { type: 'string', description: '仅 action=handoff 时生效；可选，指定继任者使用的模型池（默认沿用前任模型池或角色默认池并排除前任模型）' },
         tool: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode', 'kiro'], description: '仅 action=handoff 时生效；可选，显式指定继任 CLI（不传则由模型池自动按余量选型）' },
         model: { type: 'string', description: '仅 action=handoff 时生效；可选，配合 tool 指定具体模型名' },
@@ -559,6 +561,7 @@ const MCP_TOOLS = [
         alias: { type: 'string', description: '仅 action=handoff 时生效；可选，继任节点别名（默认自动生成如 <原别名>-r2）' },
         boardRefs: { type: 'array', items: { type: 'number' }, description: '仅 action=handoff 时生效；可选，Master 指定继任者必读的黑板 #楼层号列表（自动与任务 boardRefs 及前任最后发帖楼层合并）' },
         closeTerminal: { type: 'boolean', description: 'archive 与 handoff 默认都关闭 Worker 窗口（传 false 保留现场）；archive 时节点仍在运行则默认保留窗口，要关需同时传 forceClose:true；从不关闭 master' },
+        openTerminal: { type: 'boolean', description: '仅 action=unarchive 时生效：是否同时在目标电脑弹出恢复原会话终端窗口（默认 true；传 false 则仅解除归档状态，待后续发消息时按需唤醒）' },
         forceClose: { type: 'boolean', description: '显式允许关闭仍在运行的终端' },
       },
       required: ['nodeId', 'action'],
@@ -648,11 +651,13 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_board_read',
-    description: '按楼层读取黑板；默认本子局，读取父黑板须显式传 projectId="parent" 或父课题 ID。',
+    description: '按楼层读取黑板（同时自动推进当前节点的已读游标并清理收件箱中已读楼层的待投递唤醒）；默认本子局，读取父黑板须显式传 projectId="parent" 或父课题 ID。',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID' },
+        nodeId: { type: 'string', description: '可选，当前读取节点 ID（同目录多节点并行或手动开启的 Master 建议传入，以便精准同步已读游标并消去收件箱滞后通知）' },
+        sessionId: { type: 'string', description: '可选，当前会话 ID（如 agy:<UUID>）' },
         since: { type: 'number', description: '可选，从该楼层号之后开始增量拉取' },
         limit: { type: 'number', description: '可选，最多拉取条数' },
         channel: { type: 'string', description: '可选，按频道过滤' },
@@ -980,8 +985,9 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
       '  node tools/ame-mesh.js status [--projectId <id>] [--sessionId <id>]',
       '  node tools/ame-mesh.js tree --path <dir> [--machine <pc>] [--refresh]',
       '  node tools/ame-mesh.js note --path <dir> --aiNote <text> [--machine <pc>] [--tag <tag>]',
-      '  node tools/ame-mesh.js spawn --machine <pc> --cwd <dir> --goal <goal> --prompt <text> [--stopCondition <gate>] [--tool claude|codex|opencode|agy|kiro] [--role <role>] [--pool <pool>] [--model <model>] [--alias <name>] [--workspaceMode inherit|worktree] [--branch <name>]',
-      '  node tools/ame-mesh.js send --toNodeId <node> --text <msg> [--goal <goal>] [--stopCondition <gate>]',
+      '  node tools/ame-mesh.js spawn --machine <pc> --cwd <dir> --goal <goal> --prompt <text> [--resumeSessionId <sid>] [--stopCondition <gate>] [--tool claude|codex|opencode|agy|kiro] [--role <role>] [--pool <pool>] [--model <model>] [--alias <name>] [--workspaceMode inherit|worktree] [--branch <name>]',
+      '  node tools/ame-mesh.js send --toNodeId <node> --text <msg> [--goal <goal>] [--stopCondition <gate>] [--unarchive]',
+      '  node tools/ame-mesh.js review --nodeId <node> --action approve|reject|archive|unarchive|handoff [--note <text>] [--openTerminal true|false]',
       '  node tools/ame-mesh.js report --summary <text> [--reviewStatus waiting_review|done|blocked] [--artifacts a.png,b.csv]',
       '  node tools/ame-mesh.js transfer --fromMachine <pc1> --fromPath <p1> --toMachine <pc2> --toPath <p2> [--size <bytes>] [--note <text>]',
       '  node tools/ame-mesh.js run [--cwd <dir>] [--label <name>] [--log <file>] [--projectId <id>] [--nodeId <id>] [--resource none|gpu|cpu] [--gpus <n|all>] [--numa <n|all>] [--fg] -- <cmd> [args...]',
@@ -1013,8 +1019,10 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
       if (Number.isFinite(n)) flags[key] = n;
     }
   }
-  if (flags.done === true || flags.done === 'true') flags.done = true;
-  else if (flags.done === false || flags.done === 'false') flags.done = false;
+  for (const key of ['done', 'openTerminal', 'closeTerminal', 'forceClose', 'unarchive']) {
+    if (flags[key] === true || flags[key] === 'true') flags[key] = true;
+    else if (flags[key] === false || flags[key] === 'false') flags[key] = false;
+  }
   delete flags._;
   const CLI_OP_MAP = {
     'board-post': 'board_post',

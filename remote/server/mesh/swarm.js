@@ -19,7 +19,7 @@ function createMeshSwarm(ctx) {
   const { handoffNode, handleQuotaExhausted, handleSpawnTimeout, handleL3Idle } = createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, closeNodeWindow });
   const { manageTrack, manageTask } = createSwarmTasks(ctx, { boardProxies, postBoard });
   const { manageDecision } = createSwarmDecisions(ctx, { postBoard });
-  const { reviewNode, sendMessage, reportResult } = createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow });
+  const { reviewNode, sendMessage, reportResult } = createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow });
   const { onMachineState, onSessionMeta, syncAgentTriggers, upsertTrigger, removeTrigger, emitEvent } = createSwarmEvents(ctx, { resumingNodes, deliverToNode });
 
   return {

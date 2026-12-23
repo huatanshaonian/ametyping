@@ -11,6 +11,7 @@ const {
   sessionIdsMatch,
   pausedBy,
   sessionModelString,
+  isStaleReadInboxItem,
 } = require('../helpers');
 
 function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
@@ -119,6 +120,16 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
           const parts = [];
           let autoMsgs = [];
           if (Array.isArray(node.inbox) && node.inbox.length > 0) {
+            const staleMsgs = node.inbox.filter((m) => isStaleReadInboxItem(found.project, node, m));
+            if (staleMsgs.length > 0) {
+              node.inbox = node.inbox.filter((m) => !isStaleReadInboxItem(found.project, node, m));
+              for (const sm of staleMsgs) {
+                const isOther = Boolean(sm.projectId && sm.projectId !== found.project.id);
+                const k = isOther ? 'parentLastNudgedSeq' : 'lastNudgedSeq';
+                node[k] = Math.max(node[k] || 0, Number(sm.seq) || 0);
+              }
+              dirty = true;
+            }
             autoMsgs = node.inbox.filter((m) => !m.needsManualWake);
             if (autoMsgs.length > 0) {
               node.inbox = node.inbox.filter((m) => m.needsManualWake);

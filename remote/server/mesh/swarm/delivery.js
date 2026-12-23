@@ -1,7 +1,7 @@
 // AmeMesh Swarm delivery: per-instance resume debounce, direct/inbox message delivery to nodes,
 // inbox flush and interactive-terminal resume.
 'use strict';
-const { MAX_INBOX, idGen, deliverPromptFor, pausedBy, sessionModelString } = require('../helpers');
+const { MAX_INBOX, idGen, deliverPromptFor, pausedBy, sessionModelString, isStaleReadInboxItem } = require('../helpers');
 
 function createSwarmDelivery(ctx) {
   const {
@@ -39,11 +39,15 @@ function createSwarmDelivery(ctx) {
   // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working.
   // While the user has the project paused, everything but a direct UI action (userAction) is held in the inbox.
   async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false, hpcKey = '' } = {}) {
+    const effectiveBoardId = boardProjectId || (proj && proj.id) || '';
+    if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
+      return { ok: true, skippedRead: true, msg: '目标节点已主动读过该黑板楼层，跳过重复唤醒与收件箱排队' };
+    }
     const inboxItem = (extra = {}) => ({
       id: idGen('msg'),
       text: envelopeText,
       at: Date.now(),
-      projectId: boardProjectId || proj.id,
+      projectId: effectiveBoardId,
       ...(hpcKey ? { hpcKey } : {}),
       ...(seq ? { seq } : {}),
       ...extra,
@@ -123,6 +127,9 @@ function createSwarmDelivery(ctx) {
 
     const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope });
     if (!r.ok) {
+      if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
+        return { ok: true, skippedRead: true, msg: '目标节点在投递期间已主动读过该黑板楼层，跳过收件箱暂存' };
+      }
       targetNode.inbox = targetNode.inbox || [];
       if (targetNode.inbox.length < MAX_INBOX) {
         targetNode.inbox.push(inboxItem(r.busy === true ? {} : { needsManualWake: true }));
@@ -145,7 +152,13 @@ function createSwarmDelivery(ctx) {
     const node = proj && proj.nodes.find((n) => n.id === nodeId);
     if (!proj || !node) return { ok: false, msg: '找不到该节点' };
     if (!node.inbox || !node.inbox.length) return { ok: true, msg: '收件箱为空' };
-    const messages = node.inbox;
+    const freshMessages = node.inbox.filter((m) => !isStaleReadInboxItem(proj, node, m));
+    if (!freshMessages.length) {
+      node.inbox = [];
+      save();
+      return { ok: true, prunedStale: true, msg: '收件箱中的滞后通知均已被该节点主动读过，已静默清理' };
+    }
+    const messages = freshMessages;
     const combined = messages.map((m) => m.text).join('\n\n---\n\n');
     node.inbox = [];
     save();

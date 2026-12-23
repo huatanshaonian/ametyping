@@ -9,6 +9,7 @@ const {
   shortSidLabel,
   evaluateGitAudit,
   formatAuditWarnings,
+  advanceReadCursorOnOwnPost,
 } = require('../helpers');
 const { parseStatusTag, HANDIN_HINT } = require('../post-status');
 
@@ -170,7 +171,7 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       const postKey = proxySource ? 'parentLastPostSeq' : 'lastPostSeq';
       const readKey = proxySource ? 'parentLastReadSeq' : 'lastReadSeq';
       fromNode[postKey] = entry.seq;
-      fromNode[readKey] = Math.max(fromNode[readKey] || 0, entry.seq);
+      advanceReadCursorOnOwnPost(fromNode, entry.seq, readKey);
       if (!proxySource) fromNode.lastPostAt = entry.ts;           // the watchdog's W1: a node that posted has spoken up
       fromNode.updatedAt = Date.now();
     }
@@ -311,29 +312,47 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       seqList = d.seqList.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => Number.isSafeInteger(n) && n > 0);
     }
 
+    const cleanCh = cleanStr(d.channel, 40);
     const { entries, latestSeq } = board.read(proj.id, {
       since: Number(d.since) || 0,
       limit: Number(d.limit) || 50,
-      channel: cleanStr(d.channel, 40),
+      channel: cleanCh,
       seqList,
     });
 
-    if (node && entries.length) {
-      const maxSeq = entries.reduce((mx, e) => (e.seq > mx ? e.seq : mx), 0);
+    if (node) {
       const readKey = isParent ? 'parentLastReadSeq' : 'lastReadSeq';
-      node[readKey] = Math.max(node[readKey] || 0, maxSeq);
+      const prevRead = Number(node[readKey]) || 0;
+      const readSeqs = new Set(entries.map((e) => e.seq));
+      const partialFilter = Boolean((Array.isArray(seqList) && seqList.length) || cleanCh);
+      if (entries.length) {
+        if (partialFilter) {
+          let cur = prevRead;
+          while (readSeqs.has(cur + 1)) cur += 1;
+          node[readKey] = cur;
+        } else {
+          const maxSeq = entries.reduce((mx, e) => (e.seq > mx ? e.seq : mx), 0);
+          node[readKey] = Math.max(prevRead, maxSeq);
+        }
+      }
+      let inboxChanged = false;
       if (Array.isArray(node.inbox) && node.inbox.length) {
         // Only clear inbox items belonging to this project; items from other boards (e.g. parent)
         // are kept. Items without a projectId belong to this project (legacy) and keep the old
-        // "no seq -> cleared" semantics.
+        // "no seq -> cleared" semantics on unfiltered reads.
+        const clearLegacyNoSeq = entries.length > 0 && !partialFilter;
+        const beforeLen = node.inbox.length;
         node.inbox = node.inbox.filter((m) => {
           if (!m) return false;
           const itemProjId = m.projectId || (isParent ? resolved.sourceProject.id : proj.id);
           if (itemProjId !== proj.id) return true;
-          return Boolean(m.seq) && m.seq > node[readKey];
+          if (!m.seq) return !clearLegacyNoSeq;
+          if (readSeqs.has(m.seq)) return false;
+          return m.seq > (node[readKey] || 0);
         });
+        inboxChanged = node.inbox.length !== beforeLen;
       }
-      save();
+      if ((node[readKey] || 0) !== prevRead || inboxChanged) save();
     }
 
     return {

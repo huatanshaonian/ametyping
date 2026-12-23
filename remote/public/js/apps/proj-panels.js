@@ -114,7 +114,20 @@ export function renderNodeCard(proj, n, { say, openSendDialog }) {
       } }))),
     nodeEdgeRow(proj, n, { say }),
     h('div', { class: 'pm-node-btns' },
-      h('button', { class: 'btn go', type: 'button', text: '下发指令 / 改契约', onclick: () => openSendDialog(proj, n) }),
+      n.archived ? h('button', {
+        class: 'btn go',
+        type: 'button',
+        title: n.sessionId
+          ? '解除归档，并在目标电脑重新弹出该节点的原对话终端窗口（保留完整上下文与原模型）'
+          : '解除该节点的归档状态，恢复为活跃节点',
+        text: n.sessionId ? '↺ 恢复并拉起窗口' : '↺ 解除归档',
+        onclick: async () => {
+          say(n.sessionId ? '正在解除归档并恢复原对话窗口…' : '正在解除归档…');
+          const r = await mesh.unarchiveNode(proj.id, n.id, { openTerminal: Boolean(n.sessionId) });
+          say((r && r.msg) || (r && r.ok ? '已恢复节点' : '恢复失败'));
+        },
+      }) : null,
+      h('button', { class: n.archived ? 'btn' : 'btn go', type: 'button', text: '下发指令 / 改契约', onclick: () => openSendDialog(proj, n) }),
       n.reviewStatus === 'waiting_review' ? h('button', { class: 'btn', type: 'button', text: '静默批准结单', onclick: async () => {
         const r = await mesh.reviewNode(proj.id, n.id, 'approve');
         say(r.msg || (r.ok ? '已批准结单' : '操作失败'));

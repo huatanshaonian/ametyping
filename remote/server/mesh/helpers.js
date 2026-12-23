@@ -16,7 +16,7 @@ const NOISE_CWD_RE = /^(?:\/tmp(?:\/|$)|\/var\/tmp|[a-z]:\/windows\/system32|[a-
 const SPAWN_ALLOWED_KEYS = new Set([
   'projectId', 'projectName', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'api',
   'alias', 'goal', 'stopCondition', 'prompt', 'boundaries', 'doneWhen', 'checks',
-  'workspaceMode', 'branch',
+  'workspaceMode', 'branch', 'resumeSessionId',
   'verifierNodeId', 'maxRejects', 'asMission', 'missionName', 'mentionAlias', 'missionWorkspaces', 'parentTaskId',
   // Internal RPC / caller identity fields
   't', 'rid', 'op', 'sessionId', 'nodeId', 'fromNodeId', 'fromMachine', 'fromSessionId', 'callerCwd',
@@ -313,6 +313,7 @@ function compactProjectForRpc(proj) {
       workspaceMode: n.workspaceMode || 'inherit',
       worktreeBranch: n.worktreeBranch || '',
       reviewStatus: n.reviewStatus || 'running',
+      ...(n.archived ? { archived: true } : {}),
       liveState: n.liveState || '',
       lastReport: n.lastReport || '',
     })),
@@ -616,7 +617,28 @@ function launchStageNote(node) {
   return { stage: s.stage, text };
 }
 
+// Check whether a queued board-wake inbox item has already been read by `node` on its board.
+// Items without a numeric `seq` (e.g. HPC job exit callbacks, folder triggers, timers) are never treated as stale.
+function isStaleReadInboxItem(proj, node, item) {
+  if (!item || !node) return false;
+  const seq = Number(item.seq) || 0;
+  if (!(seq > 0)) return false;
+  const isOtherBoard = Boolean(item.projectId && proj && item.projectId !== proj.id);
+  const readSeq = Number(isOtherBoard ? node.parentLastReadSeq : node.lastReadSeq) || 0;
+  return seq <= readSeq;
+}
+
+// Advance a node's read cursor on its own newly appended post ONLY when there are no unread floors in between.
+// Prevents a busy node's own outbound post (#301) from jumping `lastReadSeq` over an unread inbound post (#300).
+function advanceReadCursorOnOwnPost(node, seq, readKey = 'lastReadSeq') {
+  if (!node || !(seq > 0)) return;
+  const cur = Number(node[readKey]) || 0;
+  if (cur >= seq - 1) node[readKey] = Math.max(cur, seq);
+}
+
 module.exports = {
+  isStaleReadInboxItem,
+  advanceReadCursorOnOwnPost,
   meshNodeProtocolLines,
   agyModelSlug,
   sessionModelString,

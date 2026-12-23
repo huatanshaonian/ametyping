@@ -22,6 +22,9 @@ const {
   shortSidLabel,
   pausedBy,
   meshNodeProtocolLines,
+  inferToolFromSessionId,
+  sessionIdsMatch,
+  sessionModelString,
 } = require('../helpers');
 const SWARM_SPAWN_ALLOWED_KEYS = new Set([...SPAWN_ALLOWED_KEYS, 'memoryMode', '_origin', '_allowedHarnesses']);
 
@@ -132,6 +135,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       checks = [],
       workspaceMode = '',
       branch = '',
+      resumeSessionId = '',
       memoryMode = 'minimal',
       verifierNodeId = '',
       maxRejects = 3,
@@ -250,6 +254,114 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const hasExplicitTool = Boolean(cleanTool && TOOLS.includes(cleanTool));
     const cleanPool = cleanStr(pool, 60);
     const cleanModel = cleanStr(model, 120);
+    // Resume / adopt an existing conversation on `machine` (either an archived node in this project or a standalone
+    // local session ID such as `agy:<uuid>` / `<uuid>`) and pop up its original terminal window instead of a blank session.
+    const rawResumeSid = cleanStr(resumeSessionId, 120);
+    if (rawResumeSid) {
+      let normResumeSid = typeof ctx.normSidFor === 'function' ? ctx.normSidFor(rawResumeSid, machine) : rawResumeSid;
+      if (normResumeSid && !normResumeSid.includes(':') && ['agy', 'codex', 'kiro', 'opencode'].includes(cleanTool)) {
+        normResumeSid = `${cleanTool}:${normResumeSid}`;
+      }
+      if (!normResumeSid) {
+        return { ok: false, msg: `resumeSessionId 格式无效：「${rawResumeSid}」` };
+      }
+      const crossOwner = data.projects.find((p) => p && p.id !== proj.id && p.status !== 'completed'
+        && (p.nodes || []).some((n) => n && !n.archived && (!machine || !n.machine || n.machine === machine) && sessionIdsMatch(n.sessionId, normResumeSid)));
+      if (crossOwner) {
+        return { ok: false, conflictProjectId: crossOwner.id, msg: `该会话已绑定在其他活跃项目「${crossOwner.name || crossOwner.id}」，不能跨项目抢占恢复。` };
+      }
+      const existingSame = (proj.nodes || []).find((n) => n && (!machine || !n.machine || n.machine === machine) && sessionIdsMatch(n.sessionId, normResumeSid)) || null;
+      const resumeTool = cleanTool || (existingSame && existingSame.tool) || inferToolFromSessionId(normResumeSid);
+      const liveInfo = typeof ctx.liveSessionOf === 'function' ? ctx.liveSessionOf(machine, normResumeSid) : null;
+      const resolvedModel = cleanModel || (existingSame && existingSame.model) || (liveInfo && liveInfo.model) || '';
+      const normBoundariesR = normalizeStrArray(boundaries, 40, 300);
+      const normDoneWhenR = normalizeStrArray(doneWhen, 30, 400);
+      const normChecksR = normalizeStrArray(checks, 20, 300);
+
+      let targetNode = existingSame;
+      if (targetNode) {
+        targetNode.archived = false;
+        targetNode.autoResumeClosed = true;
+        targetNode.terminalCloseFailed = false;
+        targetNode.watchdogAlert = null;
+        if (cleanAlias) targetNode.alias = cleanAlias;
+        if (cwd) targetNode.cwd = cleanStr(cwd, 500);
+        if (goal) targetNode.goal = cleanStr(goal, 1000);
+        if (stopCondition) targetNode.stopCondition = cleanStr(stopCondition, 1000);
+        if (resolvedModel) targetNode.model = sessionModelString(resolvedModel, normResumeSid) || resolvedModel;
+        if (normBoundariesR.length) targetNode.boundaries = normBoundariesR;
+        if (normDoneWhenR.length) targetNode.doneWhen = normDoneWhenR;
+        if (normChecksR.length) targetNode.checks = normChecksR;
+        if (verifierNodeId) targetNode.verifierNodeId = cleanStr(verifierNodeId, 60);
+        targetNode.reviewStatus = 'running';
+        targetNode.updatedAt = Date.now();
+      } else {
+        const up = upsertNode(proj.id, {
+          machine,
+          sessionId: normResumeSid,
+          alias: cleanAlias || (liveInfo && liveInfo.label) || defaultAlias,
+          role: cleanRole,
+          tool: resumeTool,
+          pool: cleanPool || (roleDef && roleDef.defaultPool) || 'fast-coder',
+          model: sessionModelString(resolvedModel, normResumeSid) || resolvedModel,
+          ...(api ? { api } : {}),
+          cwd,
+          goal,
+          stopCondition,
+          boundaries: normBoundariesR,
+          doneWhen: normDoneWhenR,
+          checks: normChecksR,
+          verifierNodeId: cleanStr(verifierNodeId, 60),
+          maxRejects,
+          fromNodeId: masterNode ? masterNode.id : undefined,
+          edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
+        });
+        if (!up.ok) return up;
+        targetNode = up.node;
+      }
+
+      const resumePromptLines = [
+        `[AmeMesh 恢复原会话续做契约 | 项目：${proj.name}]`,
+        `- 节点身份标识：projectId="${proj.id}", nodeId="${targetNode.id}", role="${targetNode.role}"`,
+        goal ? `- 本阶段目标（Goal）：${goal}` : null,
+        stopCondition ? `- 停机与检视边界（Stop & Review Gate）：${stopCondition}` : null,
+        normBoundariesR.length ? `- 允许修改边界（Boundaries）：${normBoundariesR.join(', ')}` : null,
+        normDoneWhenR.length ? `- 验收条件（Done When）：\n${normDoneWhenR.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
+        normChecksR.length ? `- 必跑验证命令（Checks）：${normChecksR.join(' ; ')}` : null,
+        ...meshNodeProtocolLines(Boolean(roleDef && roleDef.readOnly)),
+        prompt ? `\n具体执行指令：\n${prompt}` : null,
+      ].filter(Boolean).join('\n').slice(0, 7800);
+
+      const briefEntry = board.append(proj.id, {
+        channel: 'main',
+        kind: 'brief',
+        agent: masterNode ? (masterNode.alias || masterNode.id) : '主控会话',
+        nodeId: masterNode ? masterNode.id : null,
+        text: `@${targetNode.alias || targetNode.id} [恢复原对话续做] 契约已下发\n${resumePromptLines}`,
+        mentions: [targetNode.alias || targetNode.id],
+        skipTextMentionParse: true,
+      });
+      targetNode.lastMentionedSeq = briefEntry.seq;
+      targetNode.lastMentionedAt = briefEntry.ts;
+
+      const targetClosed = !liveInfo || liveInfo.state === 'history' || liveInfo.state === 'ended';
+      const deliv = typeof ctx.deliverToNode === 'function'
+        ? await ctx.deliverToNode(proj, targetNode, resumePromptLines, { forceWake: targetClosed, seq: briefEntry.seq, userAction: isUiOrigin })
+        : { ok: false, msg: '投递通道未就绪' };
+      save();
+      const warning = unboundMasterWarning(proj);
+      return {
+        ok: Boolean(deliv && deliv.ok !== false),
+        resumedExisting: true,
+        unarchived: Boolean(existingSame),
+        node: targetNode,
+        delivery: deliv,
+        project: enrichProject(proj),
+        ...(warning ? { warning } : {}),
+        msg: (deliv && deliv.msg) || `已在 ${machine} 恢复既有会话 ${normResumeSid} 并下发续做契约`,
+      };
+    }
+
     // OpenCode / agy started with no model open on whatever model they used last, not a configured default, and no
     // quota check can see which: an explicit one needs a model, or a pool to pick its model from. The Master chooses
     // the tier (tasks differ), the system does not guess it.

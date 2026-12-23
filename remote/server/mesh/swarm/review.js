@@ -9,9 +9,11 @@ const {
   mentionTokenOf,
   evaluateGitAudit,
   formatAuditWarnings,
+  pausedBy,
+  advanceReadCursorOnOwnPost,
 } = require('../helpers');
 
-function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow }) {
+function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow }) {
   const {
     data,
     notify,
@@ -26,7 +28,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     resolveCaller,
   } = ctx;
 
-  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, closeTerminal, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, closeTerminal, openTerminal = true, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
     let proj = resolved.project;
@@ -223,6 +225,109 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       };
     }
 
+    if (act === 'unarchive' || act === 'restore') {
+      const isUiOrigin = _origin === 'ui';
+      const holder = isUiOrigin ? null : pausedBy(proj, data.projects);
+      if (holder) {
+        return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不恢复归档节点；请等待用户在项目管理中恢复项目。` };
+      }
+      const wasArchived = Boolean(target.archived);
+      target.archived = false;
+      target.autoResumeClosed = true;
+      target.terminalCloseFailed = false;
+      target.watchdogAlert = null;
+      target.reviewStatus = cleanNote ? 'running' : 'done';
+      target.updatedAt = Date.now();
+      recordEvent(proj, {
+        source: isUiOrigin ? 'ui' : 'mesh',
+        kind: 'UNARCHIVE',
+        machine: target.machine,
+        nodeId: target.id,
+        summary: `节点「${target.alias || target.id}」已解除归档${openTerminal !== false && target.sessionId ? '并请求恢复原对话窗口' : ''}${cleanNote ? '：' + cleanNote.slice(0, 80) : ''}`,
+        payload: { wasArchived, openTerminal: openTerminal !== false, hasNote: Boolean(cleanNote) },
+      });
+
+      const live = target.sessionId ? liveSessionOf(target.machine, target.sessionId) : null;
+      const isClosed = !live || live.state === 'history' || live.state === 'ended';
+      let terminalRes = null;
+      let deliveryRes = null;
+      let boardSeq = 0;
+
+      if (cleanNote) {
+        const fromLabel = callerNode ? (callerNode.alias || callerNode.id) : (isUiOrigin ? '管理员' : '主控会话');
+        const toTag = target.alias || target.id;
+        const entry = board.append(proj.id, {
+          channel: 'main',
+          kind: 'post',
+          agent: fromLabel,
+          nodeId: callerNode ? callerNode.id : null,
+          text: `@${toTag} [恢复归档续做] ${cleanNote}`,
+          mentions: [toTag],
+        });
+        boardSeq = entry.seq;
+        if (callerNode) {
+          callerNode.lastPostSeq = entry.seq;
+          callerNode.lastPostAt = entry.ts;
+          advanceReadCursorOnOwnPost(callerNode, entry.seq);
+        }
+        target.lastMentionedSeq = entry.seq;
+        target.lastMentionedAt = entry.ts;
+        const envelope = formatEnvelope({
+          project: proj,
+          fromNode: callerNode,
+          toNode: target,
+          type: target.role === 'peer' ? 'cowork' : 'command',
+          text: cleanNote,
+        });
+        const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: target }) : envelope;
+        if (openTerminal === false && isClosed) {
+          target.autoResumeClosed = false;
+          deliveryRes = await deliverToNode(proj, target, wakeText, { forceWake: false, seq: entry.seq, userAction: isUiOrigin });
+          target.autoResumeClosed = true;
+          if (Array.isArray(target.inbox) && target.inbox.length) {
+            delete target.inbox[target.inbox.length - 1].needsManualWake;
+          }
+        } else {
+          deliveryRes = await deliverToNode(proj, target, wakeText, {
+            forceWake: openTerminal !== false && isClosed,
+            seq: entry.seq,
+            userAction: isUiOrigin,
+          });
+          terminalRes = !isClosed
+            ? { ok: true, alreadyOnline: true }
+            : { ok: Boolean(deliveryRes && deliveryRes.ok), resumed: Boolean(deliveryRes && deliveryRes.resumed), resuming: Boolean(deliveryRes && deliveryRes.resuming), msg: (deliveryRes && deliveryRes.msg) || '' };
+        }
+      } else if (openTerminal !== false && target.sessionId && typeof resumeNodeTerminal === 'function') {
+        terminalRes = await resumeNodeTerminal(proj.id, target.id);
+      }
+
+      const termNote = !target.sessionId
+        ? '（该节点无历史 sessionId，仅解除归档状态）'
+        : openTerminal === false
+          ? '（未自动拉起窗口，后续发消息时按需唤醒）'
+          : (terminalRes && terminalRes.alreadyOnline)
+            ? '，原会话当前已在线'
+            : (terminalRes && terminalRes.ok)
+              ? '，已在目标电脑重新拉起原对话窗口'
+              : `（已解除归档，但拉起原窗口未成功：${(terminalRes && terminalRes.msg) || '原因不明'}）`;
+      target.lastAct = `已解除归档恢复原会话${termNote}${cleanNote ? '：' + cleanNote.slice(0, 80) : ''}`;
+      target.updatedAt = Date.now();
+      save();
+      return {
+        ok: true,
+        projectId: proj.id,
+        action: 'unarchive',
+        wasArchived,
+        terminalResumed: Boolean(terminalRes && (terminalRes.resumed || terminalRes.resuming)),
+        alreadyOnline: Boolean(terminalRes && terminalRes.alreadyOnline),
+        ...(terminalRes && !terminalRes.ok ? { terminalError: terminalRes.msg || '' } : {}),
+        ...(boardSeq ? { boardSeq } : {}),
+        ...(deliveryRes ? { delivery: deliveryRes } : {}),
+        node: { id: target.id, alias: target.alias, sessionId: target.sessionId, reviewStatus: target.reviewStatus, archived: false },
+        msg: `节点「${target.alias || target.id}」已解除归档${termNote}${cleanNote ? '，续做指令已投递' : ''}`,
+      };
+    }
+
     if (act === 'handoff') {
       if (typeof handoffNode !== 'function') return { ok: false, msg: '当前环境未启用标准化交接引擎' };
       return handoffNode({
@@ -247,7 +352,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       });
     }
 
-    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive / handoff）' };
+    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive / unarchive / handoff）' };
   }
 
   async function sendMessage({
@@ -264,6 +369,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     stopCondition,
     type,
     forceWake = false,
+    unarchive = false,
     _origin,
   }) {
     const cleanText = cleanStr(text, 6000);
@@ -338,6 +444,36 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
       return { ok: false, msg: '在当前项目拓扑中找不到目标会话节点' };
     }
 
+    let autoUnarchived = false;
+    if (toNode.archived) {
+      const isUiOrigin = _origin === 'ui';
+      const canUnarchive = Boolean(unarchive === true || isUiOrigin || (fromNode && fromNode.role === 'master'));
+      if (!canUnarchive) {
+        return {
+          ok: false,
+          archived: true,
+          msg: `目标节点「${toNode.alias || toNode.id}」已归档退役；如需唤醒其原对话继续工作，请由 Master 调用 mesh_review(nodeId="${toNode.id}", action="unarchive") 或在 mesh_send 中传 unarchive=true。`,
+        };
+      }
+      const holder = isUiOrigin ? null : pausedBy(proj, data.projects);
+      if (holder) {
+        return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不恢复归档节点。` };
+      }
+      toNode.archived = false;
+      toNode.autoResumeClosed = true;
+      toNode.terminalCloseFailed = false;
+      toNode.watchdogAlert = null;
+      autoUnarchived = true;
+      recordEvent(proj, {
+        source: isUiOrigin ? 'ui' : 'mesh',
+        kind: 'UNARCHIVE',
+        machine: toNode.machine,
+        nodeId: toNode.id,
+        summary: `发消息自动解除节点「${toNode.alias || toNode.id}」归档并唤醒原会话`,
+        payload: { by: fromNode ? fromNode.id : 'ui' },
+      });
+    }
+
     if (typeof goal === 'string' && goal.trim()) toNode.goal = cleanStr(goal, 1000);
     if (typeof stopCondition === 'string' && stopCondition.trim()) toNode.stopCondition = cleanStr(stopCondition, 1000);
     toNode.reviewStatus = 'running';
@@ -360,13 +496,18 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     if (fromNode) {
       fromNode.lastPostSeq = entry.seq;
       fromNode.lastPostAt = entry.ts;      // a mesh_send reply is speaking up too (watchdog W1)
-      fromNode.lastReadSeq = Math.max(fromNode.lastReadSeq || 0, entry.seq);
+      advanceReadCursorOnOwnPost(fromNode, entry.seq);
     }
     toNode.lastMentionedSeq = entry.seq;
     toNode.lastMentionedAt = entry.ts;
 
     const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
-    const res = await deliverToNode(proj, toNode, wakeText, { forceWake, seq: entry.seq, userAction: _origin === 'ui' });
+    const liveTo = toNode.sessionId ? liveSessionOf(toNode.machine, toNode.sessionId) : null;
+    const toClosed = !liveTo || liveTo.state === 'history' || liveTo.state === 'ended';
+    const res = await deliverToNode(proj, toNode, wakeText, { forceWake: forceWake || (autoUnarchived && toClosed), seq: entry.seq, userAction: _origin === 'ui' });
+    if (autoUnarchived && res && typeof res === 'object') {
+      res.unarchived = true;
+    }
     // an agent the server could not place: say so, so it passes its fromNodeId / sessionId next time
     if (!fromNode && _origin !== 'ui' && res && typeof res === 'object') {
       res.senderUnknown = true;
@@ -497,7 +638,7 @@ function createSwarmReview(ctx, { deliverToNode, boardProxies, parentAccess, col
     });
     workerNode.lastPostSeq = entry.seq;
     workerNode.lastPostAt = entry.ts;
-    workerNode.lastReadSeq = Math.max(workerNode.lastReadSeq || 0, entry.seq);
+    advanceReadCursorOnOwnPost(workerNode, entry.seq);
     if (masterNode) {
       masterNode.lastMentionedSeq = entry.seq;
       masterNode.lastMentionedAt = entry.ts;
