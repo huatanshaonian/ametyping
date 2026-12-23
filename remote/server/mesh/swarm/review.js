@@ -43,6 +43,9 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     const cleanNote = cleanStr(note, 2000);
     const act = String(action || 'approve').trim().toLowerCase();
     const callerNode = (resolved && resolved.node) || null;
+    if (['archive', 'unarchive', 'restore', 'handoff'].includes(act) && _origin !== 'ui' && callerNode && callerNode.role !== 'master') {
+      return { ok: false, forbidden: true, msg: '仅 Master 主控节点或 Web 管理面板可执行节点的归档、恢复与交接操作' };
+    }
     if (callerNode) callerNode.lastActAt = Date.now();   // approving / rejecting a hand-in answers its @ (watchdog W7)
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== target.id) || null;
 
@@ -233,7 +236,8 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       }
       const wasArchived = Boolean(target.archived);
       target.archived = false;
-      target.autoResumeClosed = true;
+      target.autoResumeClosed = target.role !== 'discuss';
+      target.discussSeenAlive = false;
       target.terminalCloseFailed = false;
       target.watchdogAlert = null;
       target.reviewStatus = cleanNote ? 'running' : 'done';
@@ -460,7 +464,8 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
         return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不恢复归档节点。` };
       }
       toNode.archived = false;
-      toNode.autoResumeClosed = true;
+      toNode.autoResumeClosed = toNode.role !== 'discuss';
+      toNode.discussSeenAlive = false;
       toNode.terminalCloseFailed = false;
       toNode.watchdogAlert = null;
       autoUnarchived = true;

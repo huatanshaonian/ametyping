@@ -69,7 +69,7 @@ export function createList({ el, current, selected, onSelect, onNote }) {
       if (!n) return 4;
       if (n.archived) return 5;
       if (n.role === 'master') return 0;
-      if (n.role === 'verifier' || n.role === 'peer') return 1;
+      if (n.role === 'verifier' || n.role === 'peer' || n.role === 'discuss') return 1;
       return 2;
     };
     let quietGrpN = 0;
@@ -161,7 +161,7 @@ export function createList({ el, current, selected, onSelect, onNote }) {
     const modelStr = (mn && mn.node && mn.node.model) || s.model || '';
     const modelBadge = modelStr ? `<span class="mrole mdl" title="模型：${esc(modelStr)}">${esc(shortModel(modelStr))}</span>` : '';
     const wdBadge = mn && mn.node.watchdogAlert ? `<span class="mrole wd-alert" title="看门狗告警：${esc(mn.node.watchdogAlert.label)}">告警:${esc(mn.node.watchdogAlert.label)}</span>` : '';
-    const roleLbl = mn ? (mn.node.role === 'master' ? 'Master' : mn.node.role === 'verifier' ? 'Verifier' : mn.node.role === 'peer' || mn.node.role === 'cowork' ? 'Peer' : 'Worker') : '';
+    const roleLbl = mn ? (mn.node.role === 'master' ? 'Master' : mn.node.role === 'discuss' ? 'Discuss' : mn.node.role === 'verifier' ? 'Verifier' : mn.node.role === 'peer' || mn.node.role === 'cowork' ? 'Peer' : 'Worker') : '';
     const meshBadge = mn
       ? `<span class="mrole ${esc(mn.node.role)}" title="所属项目：${esc(mn.project.name)}">${roleLbl}</span>` +
         modelBadge +

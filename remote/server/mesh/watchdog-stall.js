@@ -31,7 +31,7 @@ function createSwarmStall({ liveSessionOf = () => null, hasPendingJobs = () => f
 
   function check(proj, projects, curTime, cfg, pt) {
     const open = (proj.tasks || []).filter((t) => t && t.status !== 'done');
-    const nonMaster = [...(proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master'), ...activeFederationNodes(projects, proj)];
+    const nonMaster = [...(proj.nodes || []).filter((n) => n && !n.archived && n.role !== 'master' && n.role !== 'discuss'), ...activeFederationNodes(projects, proj).filter((n) => n.role !== 'discuss')];
     const why = open.length && nonMaster.length ? excuse(proj, projects, curTime, open, nonMaster) : 'nothing';
     if (why) { pt.stallSince = 0; pt.stallAlerted = false; return why; }
     if (!pt.stallSince) pt.stallSince = curTime;

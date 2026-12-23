@@ -80,6 +80,7 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
   // W1 is not for: a node that posted this round, one whose background job is still queued/running (the protocol
   // says "end the turn, the job wakes you"), or a verifier with nothing handed in to it (idle is its normal state)
   function skipW1(proj, node, track) {
+    if (node.role === 'discuss') return true;
     if (postedThisRound(node, track) || hasPendingJobs(proj, node)) return true;
     if (node.role !== 'verifier') return false;
     return !(proj.nodes || []).some((n) => n && !n.archived && n.id !== node.id && n.reviewStatus === 'waiting_review'

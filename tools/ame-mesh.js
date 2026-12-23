@@ -488,7 +488,7 @@ const MCP_TOOLS = [
         machine: { type: 'string', description: '目标电脑名称' },
         cwd: { type: 'string', description: '目标电脑上的工作目录绝对路径（需在项目允许访问范围内）' },
         tool: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'], description: '可选，指定 Coding Agent。日常派活不传 tool、只传 pool。传 tool 时：tool+model 按指定拉起；tool+pool 在该组里只挑这个 Agent 的模型；agy / opencode 必须带 pool 或 model，否则拒绝（它们不带模型会沿用上次的模型）' },
-        role: { type: 'string', description: '可选，节点角色名（内置 master/worker/verifier/peer 或自定义角色，自动加载对应规范）。只填角色，节点显示名/别名请用 alias 字段' },
+        role: { type: 'string', description: '可选，节点角色名（内置 master / worker / verifier / peer / discuss 或自定义角色，自动加载对应规范；其中 discuss 为「人机讨论节点」，供用户直接推敲方案、免看门狗催交卷/自动转交，用户敲 /exit 或关窗即自动归档，用户授意时发帖 @master 转达结论）。只填角色，节点显示名/别名请用 alias 字段' },
         pool: { type: 'string', description: '模型能力组：fast-coder（日常编码）/ flagship（复杂任务）/ heavy-reasoner（强推理、物理与架构判断），按任务难度选；由路由按额度健康度自动选模型并故障回落。与 tool 同时传时只在该组里挑这个 Agent 的模型' },
         model: { type: 'string', description: '可选，显式指定具体模型名' },
         alias: { type: 'string', description: '给该节点起一个易读别名（如：FEKO求解节点）' },

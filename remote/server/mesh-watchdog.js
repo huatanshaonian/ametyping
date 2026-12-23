@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString } = require('./mesh/helpers');
+const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString, autoArchiveDiscussNode } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 const { createSwarmStall } = require('./mesh/watchdog-stall');
 
@@ -402,8 +402,12 @@ function createWatchdog({
           continue; // Machine is offline, skip online session rules
         }
 
-        // W5: 会话意外退出
+        // W5: 会话意外退出（discuss 讨论节点由用户关窗或 /exit 时直接自动归档，不触发重拉与告警）
         if (['history', 'ended'].includes(liveState)) {
+          if (node.role === 'discuss') {
+            if (node.discussSeenAlive || track.seenActive) autoArchiveDiscussNode(proj, node, recordEvent, curTime);
+            continue;
+          }
           const inStartupGrace = startupGraceMs > 0 && (curTime - startedAt) < startupGraceMs;
           const reconnectedAt = machReconnectedAt.get(node.machine) || 0;
           const inReconnectGrace = reconnectGraceMs > 0 && reconnectedAt > 0 && (curTime - reconnectedAt) < reconnectGraceMs;
@@ -469,8 +473,8 @@ function createWatchdog({
           continue;
         }
 
-        // W4: 反复报同一个错
-        const isErr = looksLikeErrorLine(live.lastAct, liveState); // "在跑：<command with fail in it>" is no error
+        // W4: 反复报同一个错（discuss 节点由用户现场对话把控，不自动注入提醒）
+        const isErr = node.role !== 'discuss' && looksLikeErrorLine(live.lastAct, liveState); // "在跑：<command with fail in it>" is no error
         if (isErr && live.lastAct) {
           const sig = normalizeErrorSig(live.lastAct);
           if (sig && live.last && live.last !== track.lastErrorTs) {
@@ -546,7 +550,7 @@ function createWatchdog({
               node.watchdogAlert = null;
             }
           }
-        } else if (node.lastMentionedAt > 0 && isIdle) {
+        } else if (node.role !== 'discuss' && node.lastMentionedAt > 0 && isIdle) {
           if (hasQuotaErr) {
             // Already handled by the universal quota check above; do not nudge
           } else if (curTime - node.lastMentionedAt >= cfg.mentionTimeoutMin * 60e3) {
@@ -663,9 +667,9 @@ function createWatchdog({
           }
         }
 
-        // W3: 长时间工作不汇报 (仅适用于非主控执行节点)
+        // W3: 长时间工作不汇报 (仅适用于非主控执行节点，排除人机自由讨论的 discuss 节点)
         const isWorking = ['working', 'thinking', 'reading', 'message'].includes(liveState);
-        if (node.role !== 'master' && isWorking) {
+        if (node.role !== 'master' && node.role !== 'discuss' && isWorking) {
           const silentMaxMin = node.maxSilentMin || cfg.silentAlertMin;
           const workSilentDuration = curTime - (track.lastProgressAt || curTime);
           if (workSilentDuration >= silentMaxMin * 60e3 && !track.activeAlerts.has('W3_SILENT')) {

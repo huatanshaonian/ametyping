@@ -611,7 +611,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         stopCondition: cleanStr(d.stopCondition, 1000),
         reviewStatus: 'running',
         archived: Boolean(d.archived),
-        autoResumeClosed: d.autoResumeClosed !== false,
+        autoResumeClosed: typeof d.autoResumeClosed === 'boolean' ? d.autoResumeClosed : roleVal !== 'discuss',
         inbox: [],
         lastReport: '',
         artifacts: [],
@@ -665,7 +665,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     const fromId = cleanStr(d.fromNodeId, 40);
     if (fromId && fromId !== node.id && proj.nodes.some((n) => n.id === fromId)) {
       const fromNode = proj.nodes.find((n) => n.id === fromId);
-      const edgeType = d.edgeType === 'cowork' || node.role === 'peer'
+      const edgeType = d.edgeType === 'cowork' || node.role === 'peer' || node.role === 'discuss'
         ? 'cowork'
         : (fromNode && fromNode.role === 'master' ? 'master-worker' : 'handoff');
       const exists = proj.edges.some((e) => e.from === fromId && e.to === node.id);

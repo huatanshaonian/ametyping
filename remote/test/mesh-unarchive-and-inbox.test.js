@@ -453,3 +453,148 @@ describe('Stale inbox suppression when target node already read the board floor'
     }
   });
 });
+
+describe('Discuss role: human-interactive sub-node without watchdog nagging and with auto-archive on window exit', () => {
+  it('spawns with flagship discuss template, posts ideas to @master on demand, blocks non-master archive RPC, skips W1/W3/W7/W8, and auto-archives when user closes window', async () => {
+    const fx = makeFixture();
+    try {
+      // Configure flagship pool so spawnWorker(role="discuss") picks from flagship by default
+      fx.mesh.modelRouter.savePools({
+        'fast-coder': [{ harness: 'claude', model: 'sonnet' }],
+        flagship: [{ harness: 'agy', model: 'gemini-4-neon-high' }],
+        'heavy-reasoner': [{ harness: 'agy', model: 'gemini-4-neon-high' }],
+      });
+
+      fx.dispatched.length = 0;
+      const sp = await fx.mesh.spawnWorker({
+        projectId: fx.proj.id,
+        fromNodeId: fx.master.id,
+        machine: 'pc-a',
+        cwd: 'G:\\neural_em\\main',
+        role: 'discuss',
+        alias: 'discuss-aero',
+        goal: '与用户探讨前缘半径加密策略与双站误差来源',
+        prompt: '请先结合黑板背景准备好前缘散射机理讨论要点，等待用户提问。',
+      });
+      assert.equal(sp.ok, true);
+      assert.equal(sp.node.role, 'discuss');
+      assert.equal(sp.node.pool, 'flagship');
+      assert.equal(sp.node.autoResumeClosed, false);
+
+      const launchMsg = fx.dispatched.find((d) => d.t === 'launch');
+      assert.ok(launchMsg);
+      assert.match(launchMsg.prompt, /AmeMesh 人机讨论会话背景/);
+      assert.doesNotMatch(launchMsg.prompt, /交卷只用 mesh_report/);
+
+      const projView1 = fx.mesh.getProject(fx.proj.id);
+      const edge = projView1.edges.find((e) => e.from === fx.master.id && e.to === sp.node.id);
+      assert.ok(edge && edge.type === 'cowork');
+
+      // Bind the launched AGY session as active (`idle`)
+      const discSid = 'agy:dddd2222-3333-4444-8555-666666666666';
+      fx.machine.sessions.set(discSid, {
+        id: discSid,
+        label: 'Aero Edge Discussion',
+        cwd: 'G:\\neural_em\\main',
+        state: 'idle',
+        model: 'Gemini 4 Neon (High)',
+        via: 'terminal',
+        t0: Date.now(),
+        perms: [],
+        lines: [],
+      });
+      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
+      const boundDiscuss = () => fx.mesh.getProject(fx.proj.id).nodes.find((n) => n.id === sp.node.id);
+      assert.equal(boundDiscuss().sessionId, discSid);
+      assert.equal(boundDiscuss().archived, false);
+
+      // Non-master nodes (including discuss / worker) cannot call archive/unarchive/handoff via MCP
+      const selfArchAttempt = await fx.mesh.reviewNode({
+        projectId: fx.proj.id,
+        nodeId: sp.node.id,
+        fromNodeId: sp.node.id,
+        fromMachine: 'pc-a',
+        fromSessionId: discSid,
+        action: 'archive',
+      });
+      assert.equal(selfArchAttempt.ok, false);
+      assert.equal(selfArchAttempt.forbidden, true);
+
+      // Watchdog W1 / W3 / W7 do not nag or forward replies while user pauses 30+ minutes during discussion
+      const { createWatchdog } = require('../server/mesh');
+      let fakeNow = Date.now() + 60e3;
+      let idleForwarded = 0;
+      const wdNudges = [];
+      const wd = createWatchdog({
+        dataDir: path.join(fx.tmp, 'wd-test'),
+        getProjects: () => [fx.mesh.getProject(fx.proj.id)],
+        getMachines: () => new Map([['pc-a', fx.machine]]),
+        liveSessionOf: (mach, sid) => (mach === 'pc-a' ? fx.machine.sessions.get(sid) || null : null),
+        sendToAgent: async (_m, payload) => { wdNudges.push(payload); return { ok: true }; },
+        onIdleReply: async () => { idleForwarded += 1; return { ok: true, seq: 99 }; },
+        now: () => fakeNow,
+      });
+      wd.tick();
+      fakeNow += 25 * 60e3; // 25 min idle (> W1 3 min + 10 min)
+      wd.tick();
+      assert.equal(idleForwarded, 0, 'Watchdog W1 must never auto-forward user discussion turns to Master');
+      assert.equal(wdNudges.length, 0, 'Watchdog must never inject W1/W7 nudges into discuss window');
+
+      // When the user finishes brainstorming, discuss node can post the agreed idea to @master on blackboard
+      fx.dispatched.length = 0;
+      const ideaPost = await fx.mesh.postBoard({
+        projectId: fx.proj.id,
+        fromNodeId: sp.node.id,
+        text: '@master 我和用户刚推敲定稿：前缘曲率区加密到 lambda/15，其余平滑面维持 lambda/8，请派 Worker 落地。',
+      });
+      assert.equal(ideaPost.ok, true);
+      const masterDeliveries = fx.dispatched.filter((d) => d.t === 'send' && d.id === fx.master.sessionId);
+      assert.equal(masterDeliveries.length, 1);
+      assert.match(masterDeliveries[0].text, /lambda\/15/);
+
+      // User types `/exit` (or closes window -> session drops / state='ended'): server auto-archives the discuss node!
+      fx.machine.sessions.delete(discSid);
+      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
+      assert.equal(boundDiscuss().archived, true, 'Closing discuss terminal window auto-archives the node');
+      assert.equal(boundDiscuss().reviewStatus, 'done');
+      assert.ok(fx.mesh.getProject(fx.proj.id).events.some((ev) => ev.kind === 'DISCUSS_AUTO_ARCHIVE' && ev.nodeId === sp.node.id));
+
+      // Reopening via unarchive works and keeps auto-archive-on-close behavior for round 2!
+      fx.machine.sessions.set(discSid, {
+        id: discSid,
+        label: 'Aero Edge Discussion',
+        cwd: 'G:\\neural_em\\main',
+        state: 'history',
+        model: 'Gemini 4 Neon (High)',
+        perms: [],
+        lines: [],
+      });
+      fx.dispatched.length = 0;
+      const reopen = await fx.mesh.reviewNode({
+        projectId: fx.proj.id,
+        nodeId: sp.node.id,
+        fromNodeId: fx.master.id,
+        action: 'unarchive',
+      });
+      assert.equal(reopen.ok, true);
+      assert.equal(boundDiscuss().archived, false);
+      assert.equal(boundDiscuss().autoResumeClosed, false);
+      assert.equal(fx.dispatched.filter((d) => d.t === 'resume' && d.id === discSid).length, 1);
+
+      // Transient history frame while window is still opening does NOT prematurely re-archive
+      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
+      assert.equal(boundDiscuss().archived, false);
+
+      // Window comes alive (`idle`), user chats, then types `/exit` (`ended`) -> auto-archives a 2nd time!
+      fx.machine.sessions.get(discSid).state = 'idle';
+      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
+      assert.equal(boundDiscuss().archived, false);
+
+      fx.machine.sessions.get(discSid).state = 'ended';
+      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
+      assert.equal(boundDiscuss().archived, true);
+    } finally {
+      fx.cleanup();
+    }
+  });
+});

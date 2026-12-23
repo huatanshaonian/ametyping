@@ -193,7 +193,7 @@ function mount(current) {
     const mn = sel ? mesh.nodeOfKey(sel) : null;
     if (!mn) { meshBar.hidden = true; meshBar.replaceChildren(); return; }
     const { project, node } = mn;
-    const roleLbl = node.role === 'master' ? 'Master' : node.role === 'verifier' ? 'Verifier' : node.role === 'peer' ? 'Peer' : 'Worker';
+    const roleLbl = node.role === 'master' ? 'Master' : node.role === 'discuss' ? 'Discuss' : node.role === 'verifier' ? 'Verifier' : node.role === 'peer' ? 'Peer' : 'Worker';
     const modelTxt = [node.tool, node.model].filter(Boolean).join(':');
     meshBar.hidden = false;
     meshBar.replaceChildren(...[

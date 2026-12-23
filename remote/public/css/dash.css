@@ -327,6 +327,7 @@
 .rchip:hover { background: var(--hover); }
 .rchip.on { background: var(--fill); color: var(--on-fill); border-color: var(--line-strong); font-weight: bold; }
 .mrole.verifier { background: var(--accent-wash); border: 1px solid var(--line-strong); color: var(--line-strong); }
+.mrole.discuss { background: var(--ok-bg); border: 1px solid var(--ok-line); color: var(--ok-fg); }
 .mrole.mdl { background: var(--tint); border: 1px solid var(--edge); color: var(--muted); font-family: var(--font-mono); font-size: var(--fs-xs); }
 .mrole.arch { background: var(--bg-tint); border: 1px solid var(--line); color: var(--muted); }
 .dash-mesh-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--edge); background: var(--head-bg); font-size: var(--fs-meta); flex-wrap: wrap; }

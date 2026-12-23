@@ -12,6 +12,7 @@ const {
   pausedBy,
   sessionModelString,
   isStaleReadInboxItem,
+  autoArchiveDiscussNode,
 } = require('../helpers');
 
 function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
@@ -93,16 +94,22 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
         dirty = true;
       }
       // Keep bound node's model/api in sync if the user switched `/model` mid-session (e.g. inside an interactive Master window).
-      if (s.model || s.api) {
+      if (s.model || s.api || s.state) {
         const matched = findBySession(machineName, s.id);
         if (matched && matched.node && matched.node.sessionId === s.id) {
-          const liveMod = sessionModelString(s.model, s.id);
-          if (liveMod && matched.node.tool !== 'claude' && matched.node.model !== liveMod) {
-            matched.node.model = liveMod;
-            dirty = true;
+          if (s.model) {
+            const liveMod = sessionModelString(s.model, s.id);
+            if (liveMod && matched.node.tool !== 'claude' && matched.node.model !== liveMod) {
+              matched.node.model = liveMod;
+              dirty = true;
+            }
           }
           if (typeof s.api === 'string' && s.api && matched.node.api !== s.api) {
             matched.node.api = cleanStr(s.api, 40);
+            dirty = true;
+          }
+          if (!matched.node.archived && matched.node.role === 'discuss' && !['history', 'ended', 'offline'].includes(s.state) && !matched.node.discussSeenAlive) {
+            matched.node.discussSeenAlive = true;
             dirty = true;
           }
         }
@@ -191,6 +198,19 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
               }
             }).catch(() => {});
           }
+        }
+      }
+    }
+    // Auto-archive `discuss` nodes on this machine once their live session exits (`/exit` or window closed).
+    const liveById = new Map((sessionsList || []).filter((x) => x && typeof x.id === 'string').map((x) => [x.id, x]));
+    for (const proj of data.projects) {
+      if (!proj || proj.status === 'completed') continue;
+      for (const node of proj.nodes || []) {
+        if (!node || node.archived || node.role !== 'discuss' || node.machine !== machineName || !node.sessionId) continue;
+        if (!node.discussSeenAlive || resumingNodes.has(node.id)) continue;
+        const cur = liveById.get(node.sessionId);
+        if (!cur || cur.state === 'ended' || cur.state === 'history') {
+          if (autoArchiveDiscussNode(proj, node, recordEvent, now)) dirty = true;
         }
       }
     }

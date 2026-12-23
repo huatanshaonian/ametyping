@@ -57,7 +57,10 @@ function nodeEdgeRow(proj, n, { say }) {
 }
 
 export function renderNodeCard(proj, n, { say, openSendDialog }) {
-  const [rCls, rText] = REVIEW_NAMES[n.reviewStatus] || ['run', n.reviewStatus || '就绪'];
+  const isDiscuss = n.role === 'discuss';
+  const [rCls, rText] = isDiscuss && n.reviewStatus === 'running'
+    ? ['run', '对话中 (关窗自动归档)']
+    : (REVIEW_NAMES[n.reviewStatus] || ['run', n.reviewStatus || '就绪']);
   const inboxCount = Array.isArray(n.inbox) ? n.inbox.length : 0;
   const hasWorktree = n.workspaceMode === 'worktree' || !!n.worktreeBranch;
   const wtBranch = n.worktreeBranch || '隔离分支';
@@ -93,8 +96,8 @@ export function renderNodeCard(proj, n, { say, openSendDialog }) {
       } })
     ) : null,
     h('div', { class: 'pm-contract' },
-      h('div', {}, h('b', { text: '目标 (Goal)：' }), h('span', { text: n.goal || '（未设定明确目标）' })),
-      h('div', {}, h('b', { text: '停机检视边界 (Stop Gate)：' }), h('span', { text: n.stopCondition || '（完成本轮或遇阻塞即停）' }))
+      h('div', {}, h('b', { text: isDiscuss ? '讨论主题：' : '目标 (Goal)：' }), h('span', { text: n.goal || (isDiscuss ? '（与用户自由讨论推敲）' : '（未设定明确目标）') })),
+      h('div', {}, h('b', { text: isDiscuss ? '协作与退出约定：' : '停机检视边界 (Stop Gate)：' }), h('span', { text: n.stopCondition || (isDiscuss ? '（用户授意时发黑板 @master，敲 /exit 或关窗即自动归档）' : '（完成本轮或遇阻塞即停）') }))
     ),
     n.lastReport ? h('div', { class: 'pm-node-rep', text: `📋 最新汇报：${n.lastReport}` }) : null,
     n.lastAct ? h('div', { class: 'pm-node-act', text: `实时状态 [${n.liveState}]：${n.lastAct}` }) : null,

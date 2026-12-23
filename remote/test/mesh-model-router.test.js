@@ -26,7 +26,7 @@ describe('mesh-roles hot-reload role library', () => {
     const store = createRoleStore({ dataDir: tmpDir });
     const list = store.list();
     const names = list.map((r) => r.name);
-    assert.deepEqual(names.slice(0, 4), ['master', 'worker', 'verifier', 'peer']);
+    assert.deepEqual(names.slice(0, 5), ['master', 'worker', 'verifier', 'peer', 'discuss']);
 
     const verifier = store.get('verifier');
     assert.equal(verifier.readOnly, true);
@@ -271,7 +271,7 @@ describe('mesh Swarm Phase 2 integration (roles + model pool fallback + HTTP API
 
       await mesh.handle({ method: 'GET' }, {}, new URL('http://localhost/api/mesh/roles'), '127.0.0.1', jsonFn, async () => '{}', () => true);
       assert.equal(responses[0].body.ok, true);
-      assert.equal(responses[0].body.roles.length, 4);
+      assert.equal(responses[0].body.roles.length, 5);
 
       await mesh.handle(
         { method: 'POST' },

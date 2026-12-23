@@ -281,7 +281,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       let targetNode = existingSame;
       if (targetNode) {
         targetNode.archived = false;
-        targetNode.autoResumeClosed = true;
+        targetNode.autoResumeClosed = targetNode.role !== 'discuss';
+        targetNode.discussSeenAlive = false;
         targetNode.terminalCloseFailed = false;
         targetNode.watchdogAlert = null;
         if (cleanAlias) targetNode.alias = cleanAlias;
@@ -314,7 +315,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           verifierNodeId: cleanStr(verifierNodeId, 60),
           maxRejects,
           fromNodeId: masterNode ? masterNode.id : undefined,
-          edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
+          edgeType: (cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
         });
         if (!up.ok) return up;
         targetNode = up.node;
@@ -328,7 +329,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
         normBoundariesR.length ? `- 允许修改边界（Boundaries）：${normBoundariesR.join(', ')}` : null,
         normDoneWhenR.length ? `- 验收条件（Done When）：\n${normDoneWhenR.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
         normChecksR.length ? `- 必跑验证命令（Checks）：${normChecksR.join(' ; ')}` : null,
-        ...meshNodeProtocolLines(Boolean(roleDef && roleDef.readOnly)),
+        ...meshNodeProtocolLines(Boolean(roleDef && roleDef.readOnly), targetNode.role === 'discuss'),
         prompt ? `\n具体执行指令：\n${prompt}` : null,
       ].filter(Boolean).join('\n').slice(0, 7800);
 
@@ -403,8 +404,9 @@ function createSwarmSpawn(ctx, { postBoard }) {
 
     const cat = fsCatalog ? fsCatalog.get(machine, cwd) : null;
     const isReadOnlyRole = Boolean(roleDef && roleDef.readOnly);
+    const isDiscussRole = cleanRole === 'discuss';
     const baseContextLines = [
-      `[AmeMesh 协同任务契约 | 项目：${proj.name}]`,
+      `[${isDiscussRole ? 'AmeMesh 人机讨论会话背景' : 'AmeMesh 协同任务契约'} | 项目：${proj.name}]`,
       masterNode ? `- 主控节点：${masterNode.alias || masterNode.id} (${masterNode.machine})` : null,
       `- 节点身份标识（调用 mesh_board_post / mesh_report / mesh_send / mesh_task / mesh_run 时务必携带，避免同目录多节点并行时身份串台）：projectId="${proj.id}", nodeId="${workerNodeId}", role="${cleanRole}"`,
       `- 工作目录：${cwd}`,
@@ -413,12 +415,14 @@ function createSwarmSpawn(ctx, { postBoard }) {
       cat && cat.tag ? `- 目录角色标签：${fsCatalog.TAG_LABELS[cat.tag] || cat.tag}` : null,
       cat && cat.userNote ? `- 用户目录备注（请严格遵守）：${cat.userNote}` : null,
       cat && cat.aiNote ? `- AI 历史备注：${cat.aiNote}` : null,
-      goal ? `- 本阶段目标（Goal）：${goal}` : null,
-      stopCondition ? `- 停机与检视边界（Stop & Review Gate）：${stopCondition}` : `- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review`,
+      goal ? `- ${isDiscussRole ? '讨论主题（Topic）' : '本阶段目标（Goal）'}：${goal}` : null,
+      stopCondition ? `- 协作与收尾约定：${stopCondition}` : (isDiscussRole
+        ? '- 协作与收尾约定：与用户自由讨论推敲；仅在用户明确要求转达时用 mesh_board_post 发帖 @master，无需调 mesh_report 交卷；讨论结束由用户关窗或输入 /exit 自动归档'
+        : '- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review'),
       normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
       normDoneWhen.length ? `- 验收条件（Done When；交卷时用 mesh_report 的 doneWhenStatus 按顺序逐条写「通过/未通过 + 依据」，少一条会被拒收）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
       normChecks.length ? `- 必跑验证命令（Checks）：${normChecks.join(' ; ')}` : null,
-      ...meshNodeProtocolLines(isReadOnlyRole),
+      ...meshNodeProtocolLines(isReadOnlyRole, isDiscussRole),
     ].filter(Boolean);
 
     const buildFullPrompt = (quirksText) => {
@@ -573,7 +577,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
             verifierNodeId: cleanStr(verifierNodeId, 60),
             maxRejects,
             fromNodeId: masterNode ? masterNode.id : undefined,
-            edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
+            edgeType: (cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
           });
           if (!nr.ok) return nr;
         } else {

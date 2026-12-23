@@ -4,6 +4,7 @@ import { renderCiteNodes } from './cite-link.js';
 
 export const ROLE_NAMES = {
   master: 'Master 主控',
+  discuss: 'Discuss 讨论',
   worker: 'Worker 执行',
   peer: 'Cowork 平级',
   verifier: 'Verifier 验收',

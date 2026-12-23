@@ -42,6 +42,8 @@
 .pm-node.role-master { border-left: 4px solid var(--border); }
 .pm-node.role-worker { border-left: 4px solid var(--info-line); }
 .pm-node.role-peer { border-left: 4px solid var(--line-strong); }
+.pm-node.role-discuss { border-left: 4px solid var(--ok-line); }
+.pm-role-tag.discuss { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-line); }
 .pm-node-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pm-role-tag { padding: 1px 6px; font-size: var(--fs-meta); font-weight: bold; background: var(--fill); color: var(--on-fill); }
 .pm-node-mach { font-size: var(--fs-meta); color: var(--muted); }
@@ -1791,6 +1793,8 @@ body.night .clippy-mini-pill:hover {
 .pm-gnode.role-master .pm-gnode-role { border-color: var(--line-strong); color: var(--line-strong); background: var(--accent-wash); }
 .pm-gnode.role-verifier { border-color: var(--line-strong); }
 .pm-gnode.role-verifier .pm-gnode-role { border-color: var(--line-strong); color: var(--line-strong); background: var(--accent-wash); }
+.pm-gnode.role-discuss { border-color: var(--ok-line); }
+.pm-gnode.role-discuss .pm-gnode-role { border-color: var(--ok-line); color: var(--ok-fg); background: var(--ok-bg); }
 .pm-gnode.arch { border-style: dashed; background: var(--bg-raised); }
 .pm-gnode.arch .pm-gnode-name { font-weight: normal; color: var(--ink); }
 .pm-gnode.grp { border-style: double; border-width: 3px; background: var(--bg-raised); color: var(--ok-fg); justify-content: center; }

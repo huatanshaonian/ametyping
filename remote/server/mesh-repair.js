@@ -3,13 +3,13 @@
 'use strict';
 const crypto = require('crypto');
 
-const BUILTIN_ROLES = ['master', 'worker', 'verifier', 'peer'];
+const BUILTIN_ROLES = ['master', 'worker', 'verifier', 'peer', 'discuss'];
 const EDGE_TYPES = ['master-worker', 'cowork', 'handoff'];
 
 // Infer a builtin role from a free-form string by prefix (e.g. "worker-m3-clippy" -> worker); default worker
 function inferRole(s) {
   const low = String(s || '').trim().toLowerCase();
-  for (const r of ['master', 'verifier', 'peer', 'worker']) {
+  for (const r of ['master', 'verifier', 'peer', 'discuss', 'worker']) {
     if (low.startsWith(r)) return r;
   }
   return 'worker';

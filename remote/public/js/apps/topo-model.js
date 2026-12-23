@@ -7,7 +7,7 @@ const KEY_RE = /^\s*([A-Za-z]+\d+)\s*[-‐–]/;
 export const OTHER_KEY = '其他';
 export const UNASSIGNED_KEY = '未挂任务';
 const LIVE_STATES = ['working', 'thinking', 'reading', 'message'];
-const STD_ROLES = ['master', 'worker', 'verifier', 'peer'];
+const STD_ROLES = ['master', 'worker', 'verifier', 'peer', 'discuss'];
 
 /** 'M2-1: xxx' → 'M2'；无前缀 → '其他' */
 export function threadKeyOfTask(task) {

@@ -5,7 +5,7 @@ const path = require('path');
 const { writeFileAtomic } = require('./lib/json-store');
 
 const ROLE_NAME_RE = /^[a-z0-9_-]{1,32}$/i;
-const BUILTIN_ORDER = ['master', 'worker', 'verifier', 'peer'];
+const BUILTIN_ORDER = ['master', 'worker', 'verifier', 'peer', 'discuss'];
 
 function parseFrontmatter(rawText, fallbackName) {
   const normalized = String(rawText || '').replace(/\r\n/g, '\n');

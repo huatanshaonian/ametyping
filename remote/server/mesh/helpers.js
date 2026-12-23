@@ -594,12 +594,41 @@ function sessionModelString(modelField, sessionId = '') {
   return cleanStr(raw, 120);
 }
 
-function meshNodeProtocolLines(isReadOnly = false) {
+function meshNodeProtocolLines(isReadOnly = false, isDiscuss = false) {
+  if (isDiscuss) {
+    return [
+      '- 黑板与转达：可用 mesh_board_read 按 #楼层号 查阅项目历史背景；日常与用户讨论无需发帖、也无需调用 mesh_report 交卷；当用户明确要求将新想法或定稿结论转达主控时，调用 mesh_board_post 简要发帖并 at+主控别名（如 @master）。',
+      '- 退出与归档：讨论结束由用户在终端输入原生 /exit 或直接关闭窗口，系统会自动将本节点归档保留痕迹。长耗时计算可用 mesh_run，跨机传文件直接调 mesh_transfer。',
+    ];
+  }
   return [
     '- 黑板与交卷：进展/提问用 mesh_board_post（用 at+节点别名 点名、#楼层号 引用历史；需裁定开头写 [blocked]，等算例/他人开头写 [waiting 至 HH:MM]）。交卷只用 mesh_report（自动发帖并送审，勿再用 mesh_board_post 重复，帖子写 [done] 不算交卷；待审期间收到无异常回调勿重复交卷）。',
     '- 计算、定时与传文件：长耗时求解/跑批用 mesh_run 后台脱离运行后结束本轮（结束自动唤醒）；定时检查用 mesh_trigger(action="timer") 后结束本轮，禁止 sleep 空等；跨机传文件直接调 mesh_transfer（2.5GbE 无大小上限）。',
     !isReadOnly ? '- 提交与动态超参包络：未经契约或主控指令授权不执行 git commit，严禁擅自 git push。运行期算力与性能超参（如并行物理核数 -np、线程数、批大小、内存水位）优先读取队列注入的 AME_CPUS / AME_MEM_GIB，并允许在机器物理资源安全包络内按主控后续黑板/mesh_send 调度动态调整。' : null,
   ].filter(Boolean);
+}
+
+// Auto-archive a `discuss` node once the user exits its interactive session (`/exit` or closing the terminal window).
+function autoArchiveDiscussNode(proj, node, recordEvent, now = Date.now()) {
+  if (!proj || !node || node.archived || node.role !== 'discuss') return false;
+  node.archived = true;
+  node.autoResumeClosed = false;
+  node.discussSeenAlive = false;
+  node.terminalCloseFailed = false;
+  node.reviewStatus = 'done';
+  node.watchdogAlert = null;
+  node.lastAct = '用户已退出讨论窗口，节点自动归档（保留黑板与拓扑痕迹）';
+  node.updatedAt = now;
+  if (typeof recordEvent === 'function') {
+    recordEvent(proj, {
+      source: 'mesh',
+      kind: 'DISCUSS_AUTO_ARCHIVE',
+      machine: node.machine || '',
+      nodeId: node.id,
+      summary: `讨论节点「${node.alias || node.id}」会话已关闭，自动归档退役`,
+    });
+  }
+  return true;
 }
 
 // How far a launched worker window got, from the pet's reports (app/mesh-launch.js), for a spawn timeout.
@@ -637,6 +666,7 @@ function advanceReadCursorOnOwnPost(node, seq, readKey = 'lastReadSeq') {
 }
 
 module.exports = {
+  autoArchiveDiscussNode,
   isStaleReadInboxItem,
   advanceReadCursorOnOwnPost,
   meshNodeProtocolLines,

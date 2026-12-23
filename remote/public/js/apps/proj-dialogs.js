@@ -174,6 +174,18 @@ export function openSpawnDialog(proj, { say }) {
     ...(proj.workspaces || []).map((w) => h('option', { value: `${w.machine}|${w.path}`, text: `${w.machine} : ${w.path} (${w.tagLabel || w.mode})` }))
   ) : null;
 
+  const DEFAULT_STOP_BY_ROLE = {
+    worker: '产出结果图表与误差数据后立即停下汇报，等待主控会话 Review',
+    discuss: '与用户自由讨论推敲；用户拍板要求同步时发黑板 @master，敲 /exit 或关窗即自动归档',
+    verifier: '只读核查代码/测试/产物，通过则静默批准，不达标则打回返工',
+    peer: '围绕共享黑板平级协同联调，阶段达成即停',
+  };
+  const roleSel = h('select', { class: 'field', style: 'flex:1.25', title: '节点职责角色：Discuss 专供与用户自由推敲方案（免看门狗催交卷、关窗自动归档）' },
+    h('option', { value: 'worker', text: 'Worker 执行节点 (领契约交卷)' }),
+    h('option', { value: 'discuss', text: 'Discuss 人机讨论 (关窗自动归档)' }),
+    h('option', { value: 'verifier', text: 'Verifier 只读验收 (独立复核)' }),
+    h('option', { value: 'peer', text: 'Cowork 平级协作 (联合调试)' })
+  );
   const poolSel = h('select', { class: 'field', style: 'flex:1.15', title: '模型能力池：由服务端路由按实时额度健康度自动选模型并故障回落' },
     h('option', { value: 'fast-coder', text: 'fast-coder (日常开发/跑批)' }),
     h('option', { value: 'flagship', text: 'flagship (复杂攻坚/验收)' }),
@@ -199,38 +211,50 @@ export function openSpawnDialog(proj, { say }) {
     h('option', { value: 'opencode', text: '限定 OpenCode' }),
     h('option', { value: 'kiro', text: '限定 Kiro CLI' })
   );
-  const wsModeSel = h('select', { class: 'field', style: 'flex:1.15' },
+  const wsModeSel = h('select', { class: 'field', style: 'flex:1' },
     h('option', { value: 'inherit', text: 'inherit (共用目录)' }),
     h('option', { value: 'worktree', text: 'worktree (独立分支工作树)' })
   );
   const branchIn = h('input', {
     class: 'field',
-    style: 'flex:1',
     type: 'text',
-    placeholder: '分支名（可选，留空自动生成）',
-    disabled: true,
+    placeholder: '独立工作树分支名（可选，留空自动生成）',
+    hidden: true,
   });
   wsModeSel.addEventListener('change', () => {
-    branchIn.disabled = wsModeSel.value !== 'worktree';
-    if (branchIn.disabled) branchIn.value = '';
+    branchIn.hidden = wsModeSel.value !== 'worktree';
+    if (branchIn.hidden) branchIn.value = '';
   });
   const aliasIn = h('input', { class: 'field', style: 'flex:0 0 145px', type: 'text', placeholder: '别名: worker-feko' });
   const goalIn = h('input', { class: 'field', style: 'flex:1', type: 'text', placeholder: '阶段目标，如：完成乘波体双站 RCS 误差对比' });
-  const stopIn = h('input', { class: 'field', type: 'text', value: '产出结果图表与误差数据后立即停下汇报，等待主控会话 Review' });
-  const promptIn = h('textarea', { class: 'field xnote-ta', rows: 3, placeholder: '首轮详细执行指令…' });
+  const stopIn = h('input', { class: 'field', type: 'text', value: DEFAULT_STOP_BY_ROLE.worker });
+  let lastAutoStop = DEFAULT_STOP_BY_ROLE.worker;
+  roleSel.addEventListener('change', () => {
+    const r = roleSel.value;
+    const nextPool = (r === 'discuss' || r === 'verifier') ? 'flagship' : 'fast-coder';
+    if ([...poolSel.options].some((o) => o.value === nextPool)) poolSel.value = nextPool;
+    aliasIn.placeholder = r === 'discuss' ? '别名: discuss-plan' : r === 'verifier' ? '别名: verifier-qa' : '别名: worker-feko';
+    goalIn.placeholder = r === 'discuss' ? '讨论主题，如：推敲下一阶段网格加密与误差判据' : '阶段目标，如：完成乘波体双站 RCS 误差对比';
+    if (!stopIn.value.trim() || stopIn.value === lastAutoStop) {
+      lastAutoStop = DEFAULT_STOP_BY_ROLE[r] || DEFAULT_STOP_BY_ROLE.worker;
+      stopIn.value = lastAutoStop;
+    }
+  });
+  const promptIn = h('textarea', { class: 'field xnote-ta', rows: 3, placeholder: '首轮详细执行指令或讨论背景…' });
 
   const done = () => wrap.remove();
-  const form = h('form', { class: 'dlgbox xnote-dlg', style: 'width:min(480px,92vw)', autocomplete: 'off' },
+  const form = h('form', { class: 'dlgbox xnote-dlg', style: 'width:min(496px,92vw)', autocomplete: 'off' },
     h('div', { class: 'dlgt' }, h('span', { text: '在远程电脑派生新协同节点 (Spawn Worker)' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
     h('div', { class: 'dlgb' },
       wsQuick ? h('label', { class: 'xnote-lbl', text: '从项目工作区快选：' }) : null,
       wsQuick,
       h('label', { class: 'xnote-lbl', text: '目标电脑与工作目录：' }),
       h('div', { style: 'display:flex;gap:6px' }, machSel, cwdIn),
-      h('label', { class: 'xnote-lbl', text: '工作区模式与分支名：' }),
-      h('div', { style: 'display:flex;gap:6px' }, wsModeSel, branchIn),
-      h('label', { class: 'xnote-lbl', text: '模型能力池与 Agent 选型：' }),
-      h('div', { style: 'display:flex;gap:6px' }, poolSel, toolSel),
+      h('label', { class: 'xnote-lbl', text: '节点角色与 Agent 选型：' }),
+      h('div', { style: 'display:flex;gap:6px' }, roleSel, toolSel),
+      h('label', { class: 'xnote-lbl', text: '模型能力池与工作区模式：' }),
+      h('div', { style: 'display:flex;gap:6px' }, poolSel, wsModeSel),
+      branchIn,
       h('label', { class: 'xnote-lbl', text: '节点别名与明确目标 (Goal)：' }),
       h('div', { style: 'display:flex;gap:6px' }, aliasIn, goalIn),
       h('label', { class: 'xnote-lbl', text: '停机检视边界 (Stop & Review Gate)：' }),
@@ -262,6 +286,7 @@ export function openSpawnDialog(proj, { say }) {
       fromNodeId: master ? master.id : undefined,
       machine: machSel.value,
       cwd: cwdIn.value.trim(),
+      role: roleSel.value || 'worker',
       pool: poolSel.value || 'fast-coder',
       ...(toolSel.value ? { tool: toolSel.value } : {}),
       workspaceMode: wsModeSel.value,
@@ -332,6 +357,7 @@ export function openBindSessionDialog(proj, { say }) {
   const allSessions = [...sessionsByMachine.values()].flat();
   const roleSel = h('select', { class: 'field' },
     h('option', { value: 'master', text: 'Master 主控会话（负责统筹与检视）' }),
+    h('option', { value: 'discuss', text: 'Discuss 人机讨论会话（免催交卷，关窗或 /exit 自动归档）' }),
     h('option', { value: 'worker', text: 'Worker 执行会话（负责子任务计算与汇报）' }),
     h('option', { value: 'verifier', text: 'Verifier 验收会话（只读核查与打回返工）' }),
     h('option', { value: 'peer', text: 'Cowork 平级会话（对等联调协作）' })

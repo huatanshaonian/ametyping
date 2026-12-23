@@ -5,11 +5,11 @@ import { nodePhaseMap, nodeStatus, findNode } from './topo-model.js';
 import { createTopoOverview } from './topo-overview.js';
 import { BOARD_KIND_LABELS, TOPO_EDGE_TYPE_NAMES, matchNodeByToken, extractMentionTokens } from './proj-const.js';
 
-const TOPO_ROLES = ['master', 'verifier', 'peer', 'worker'];
-const TOPO_ROLE_TAG = { master: '主控', verifier: '验收', peer: '协理', worker: '执行' };
+const TOPO_ROLES = ['master', 'discuss', 'verifier', 'peer', 'worker'];
+const TOPO_ROLE_TAG = { master: '主控', discuss: '讨论', verifier: '验收', peer: '协理', worker: '执行' };
 const TOPO_NODE_H = 26;
 const topoRoleOf = (n) => (TOPO_ROLES.includes(n.role) ? n.role : 'worker');
-const topoRank = (n) => (n.group ? 3 : n.role === 'master' ? 0 : (n.role === 'verifier' || n.role === 'peer') ? 1 : 2);
+const topoRank = (n) => (n.group ? 3 : n.role === 'master' ? 0 : (n.role === 'verifier' || n.role === 'peer' || n.role === 'discuss') ? 1 : 2);
 const topoName = (n) => n.alias || n.label || n.id;
 
 // 估算药丸宽度：圆点 + 名称 + 角色标签 + 内边距（12px 字体，CJK 约 12px、ASCII 约 7px）
@@ -1045,9 +1045,10 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
     const archived = nodes.filter((n) => n.archived);
     const byRole = (list, pred) => list.filter(pred);
     const masters = byRole(active, (n) => n.role === 'master');
+    const discusses = byRole(active, (n) => n.role === 'discuss');
     const peers = byRole(active, (n) => n.role === 'peer');
     const verifiers = byRole(active, (n) => n.role === 'verifier');
-    const workers = byRole(active, (n) => !['master', 'peer', 'verifier'].includes(n.role));
+    const workers = byRole(active, (n) => !['master', 'discuss', 'peer', 'verifier'].includes(n.role));
     const lane = (title, list) => (list.length
       ? h('div', { class: 'pm-lane' }, h('div', { class: 'pm-lane-hd', text: title }), ...list.map((n) => nodeCard(curProj, n)))
       : null);
@@ -1072,6 +1073,7 @@ export function createTopologyView(proj, { nodeCard, openSpawnDialog, openBindSe
       ) : null,
       h('div', { class: 'pm-lanes' },
         lane('主控层 (Master)', masters),
+        lane('人机讨论层 (Discuss · 关窗自动归档)', discusses),
         lane('平级协作层 (Cowork Peers)', peers),
         lane('验收层 (Verifier)', verifiers),
         lane('执行层 (Workers)', workers),
