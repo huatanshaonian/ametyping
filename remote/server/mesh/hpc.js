@@ -139,7 +139,7 @@ function createMeshHpc(ctx) {
           notify({
             title: '曙光超算 SSH 密钥即将到期',
             body: due.map((k) => `${k.label || k.id}：${k.keyExpireAt}（剩 ${k.keyDaysLeft != null ? k.keyDaysLeft : '?'} 天）`).join('\n') + '\n请在 Win98「算力与作业」中点「更新密钥」直接上传新文件。',
-            tag: 'sugon-key-expiry',
+            tag: 'sugon-key-expiry', url: '/#infra?tab=compute',
           });
         } catch {}
       }
@@ -282,17 +282,19 @@ function createMeshHpc(ctx) {
       egress: typeof getEgress === 'function' ? getEgress() : null,
       magpie: typeof getMagpie === 'function' ? getMagpie() : null,
     });
+    const targetPid = cleanStr(alert.projectId, 40);
+    const knownProject = !!targetPid && data.projects.some((p) => p.id === targetPid);
     if (!managed && typeof notify === 'function') {
       try {
         notify({
           title: diag.header,
           body: `${diag.category}：${diag.rootCause}\n建议：${diag.suggestion}`,
           tag: `sugon-alert-${alert.slurmJobId || nowMs}`,
+          url: knownProject ? `/#proj=${encodeURIComponent(targetPid)}` : '/#infra?tab=compute',
         });
       } catch {}
     }
-    const targetPid = cleanStr(alert.projectId, 40);
-    if (targetPid && data.projects.some((p) => p.id === targetPid)) {
+    if (knownProject) {
       try {
         await ctx.postBoard({
           projectId: targetPid,
@@ -488,8 +490,8 @@ function createMeshHpc(ctx) {
       if (typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName)) return; // not an HPC machine: no GPU alerts
       try {
         notify(h.degraded
-          ? { title: `⚠ ${mName} 显卡异常，已暂停派发新的 GPU 作业`, body: `${h.reasons.join('；')}\n正在运行的作业不受影响。重启恢复后自动解除；确认换卡/减卡后可重置基线（set_slots resetGpuBaseline）。`, tag: `gpu-health-${mName}` }
-          : { title: `${mName} 显卡已恢复`, body: `应有 ${h.expectedGpus} 张卡均已在线，恢复派发 GPU 作业。`, tag: `gpu-health-${mName}` });
+          ? { title: `⚠ ${mName} 显卡异常，已暂停派发新的 GPU 作业`, body: `${h.reasons.join('；')}\n正在运行的作业不受影响。重启恢复后自动解除；确认换卡/减卡后可重置基线（set_slots resetGpuBaseline）。`, tag: `gpu-health-${mName}`, url: '/#infra?tab=compute' }
+          : { title: `${mName} 显卡已恢复`, body: `应有 ${h.expectedGpus} 张卡均已在线，恢复派发 GPU 作业。`, tag: `gpu-health-${mName}`, url: '/#infra?tab=compute', resolve: true });
       } catch {}
     },
   });

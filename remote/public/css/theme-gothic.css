@@ -372,6 +372,11 @@ html[data-theme="gothic"] #volpop .vt { color: var(--border); }
 html[data-theme="gothic"] #volpop .vgroove { border: 1px solid var(--g-hair); background: var(--g-field-bg); }
 html[data-theme="gothic"] #volpop .vticks { background: repeating-linear-gradient(180deg, var(--g-orn) 0 1px, transparent 1px 12px); }
 html[data-theme="gothic"] #volpop .vthumb { background: var(--fill); border: 1px solid var(--g-orn); }
+html[data-theme="gothic"] #noticepop, html[data-theme="gothic"] #noticeballoon {
+  background: var(--body); border: 1px solid var(--g-outer);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--g-orn);
+}
+html[data-theme="gothic"] .nc-item { background: var(--g-field-bg); border-color: var(--g-hair); }
 
 /* ---------- 7. Start menu ---------- */
 html[data-theme="gothic"] #startmenu {

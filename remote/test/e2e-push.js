@@ -61,7 +61,7 @@ function decrypt(b, body) {
     const info = await api('/api/push');
     chk('subscribe: two devices, all kinds on, the key for the page', s1.ok && s2.ok && info.devices.length === 2 && info.devices.every((d) => d.kinds.approval && d.kinds.mail) && info.key === push.publicKey(), info);
     // events
-    const ev = createPushEvents({ push });
+    const ev = createPushEvents({ push, permGraceMs: 0 });   // (the grace window has its own test: push-events.test.js)
     const S = (state, perms = [], lines = []) => ({ id: 'S1', label: 'demo 会话', state, perms, lines });
     const P = { id: 'p1', tool: 'Bash', input: JSON.stringify({ command: 'npm test' }) };
     ev.sessions('box', [S('waiting', [P])], true);

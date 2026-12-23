@@ -33,6 +33,7 @@ import * as shade from './shade.js';
 import * as backnav from './backnav.js';
 import './alerts.js';
 import './volume.js';
+import './notices.js';
 
 let current = prefs.get('machine', null);          // the computer whose desktop is shown
 

@@ -40,6 +40,9 @@ export function handleHash(rawHash = location.hash) {
   const body = raw.startsWith('#') ? raw.slice(1) : raw;
   if (!body) return false;
 
+  // #app=<name>: an older spelling (phone notifications already sent used #app=ai) -- the same as #<name>
+  if (body.startsWith('app=')) return handleHash('#' + decodeURIComponent(body.slice(4)));
+
   // #report=<date | week-YYYY-MM-DD | draft> or #report?date=... or #reports
   if (body === 'reports' || body === 'report') {
     clearHash();

@@ -171,7 +171,7 @@ const knowledge = createVaultService({dir:path.resolve(path.dirname(CONFIG),cfg.
   getModelRouter:()=>mesh&&mesh.modelRouter,
   fresh:auth.isFresh,audit,log:console.error,
   ask:(...args)=>{if(!summary)throw Error('AI 功能未启用');return summary.ai.ask(...args);},model:()=>summary?summary.ai.pick('memory'):null,
-  onAutoReview:r=>{broadcast({t:'knowledge-review',...r});if(r.pendingManual>0&&push)push.notify('infra',{title:r.kind==='monthly'?`月度记忆体检待确认 (${r.month||''})`:'记忆自动审阅待裁决',body:r.kind==='monthly'?`月度记忆整理已生成 ${r.pendingManual} 组修订建议（过度防御/表达润色/过时更新），未自动修改，请手动审阅确认。`:`已自动入库 ${r.autoApplied||0} 条无争议记忆；另有 ${r.pendingManual} 组存在矛盾或需确认归属，请在「记忆与存档」中审阅。`});}});
+  onAutoReview:r=>{broadcast({t:'knowledge-review',...r});if(r.pendingManual>0&&push)push.notify('infra',{title:r.kind==='monthly'?`月度记忆体检待确认 (${r.month||''})`:'记忆自动审阅待裁决',body:r.kind==='monthly'?`月度记忆整理已生成 ${r.pendingManual} 组修订建议（过度防御/表达润色/过时更新），未自动修改，请手动审阅确认。`:`已自动入库 ${r.autoApplied||0} 条无争议记忆；另有 ${r.pendingManual} 组存在矛盾或需确认归属，请在「记忆与存档」中审阅。`,tag:'knowledge-review',url:'/#knowledge?tab=review'});}});
 // Opt-in for the server host so disposable/test servers never inspect the invoking user's home.
 const hostKnowledge=cfg.knowledge&&cfg.knowledge.local===true?attachLocal({service:knowledge,machine:machine('nas'),control:CONTROL,
   archive:cfg.knowledge.archive!==false,memory:cfg.knowledge.memory!==false,confirmedDir:cfg.knowledge.confirmedDir||''}):null;
@@ -243,7 +243,8 @@ const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,c
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
 push = createPush({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), subject: /^https:\/\//.test(cfg.origin || '') ? cfg.origin : 'mailto:windose@localhost',
-  request: (url, opts) => googleHttp.request(url, opts, pushEgress), log: console.log, audit: (...a) => audit(...a) });
+  request: (url, opts) => googleHttp.request(url, opts, pushEgress), log: console.log, audit: (...a) => audit(...a),
+  onNotices: ({ active }) => broadcast({ t: 'notices', active }) });   // the page's 通知中心 (push/notices.js)
 const pushEvents = createPushEvents({
   push,
   isMeshSubNode: (machineName, sid) => {

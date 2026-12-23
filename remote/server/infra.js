@@ -127,7 +127,7 @@ function createInfra({
             title: `⚠️ 网络与设备告警 (${nodeId})`,
             body: ev.summary,
             tag: `infra-${nodeId}`,
-            url: '/#infra',
+            url: `/#infra?tab=topo&node=${encodeURIComponent(nodeId)}`,
           });
         } catch {}
       }

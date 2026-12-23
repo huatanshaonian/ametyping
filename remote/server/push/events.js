@@ -3,7 +3,8 @@
 //                                         here); done: a session that worked at least DONE_MIN stopped
 //   ctx(machine, id, ctx, label)          a session's context fell to CTX_LOW% (once, until it is above CTX_RESET% again)
 //   mail(alert)                           a mail alert (something to do / papers)
-// Each notification opens Windose on that session or message (the url).
+// Each notification opens Windose on that session or message (the url). The page's 通知中心 keeps them too; an approval
+// that was answered (or went away) and a context that has room again leave it by themselves (push.resolve).
 'use strict';
 
 const DONE_MIN = 2;                        // minutes of work before "finished" is worth telling
@@ -29,7 +30,9 @@ function createPushEvents({ push, permGraceMs = PERM_GRACE_MS, isMeshSubNode = (
   const pendingPerms = new Map();          // "machine|perm id" -> { timer, machine } (grace window for auto-approved prompts)
   const work = new Map();                  // "machine|session" -> { since, working }
   const lowCtx = new Set();                // "machine|session" told about its context
-  const prune = () => { const old = Date.now() - 86400e3; for (const [k, t] of seenPerms) if (t < old) seenPerms.delete(k); };
+  const toldPerms = new Map();             // "machine|perm id" -> its tag, told and not yet answered
+  const resolve = (tag) => { try { if (typeof push.resolve === 'function') push.resolve(tag); } catch {} };
+  const prune = () => { const old = Date.now() - 86400e3; for (const [k, t] of seenPerms) if (t < old) { seenPerms.delete(k); toldPerms.delete(k); } };
   const clearPendingFor = (machine, activeSet = null) => {
     const prefix = machine + '|';
     for (const [k, p] of pendingPerms) {
@@ -54,12 +57,14 @@ function createPushEvents({ push, permGraceMs = PERM_GRACE_MS, isMeshSubNode = (
         const payload = { title: `需要确认 · ${p.tool}`, body: clip(`${s.label}（${machine}）${what ? '：' + what : ''}`, 160), tag: 'perm-' + p.id, url: at(machine, s.id) };
         if (permGraceMs <= 0) {
           seenPerms.set(k, Date.now());
+          toldPerms.set(k, payload.tag);
           push.notify('approval', payload);
         } else {
           const timer = setTimeout(() => {
             pendingPerms.delete(k);
             if (seenPerms.has(k)) return;
             seenPerms.set(k, Date.now());
+            toldPerms.set(k, payload.tag);
             push.notify('approval', payload);
           }, permGraceMs);
           if (timer.unref) timer.unref();
@@ -79,13 +84,15 @@ function createPushEvents({ push, permGraceMs = PERM_GRACE_MS, isMeshSubNode = (
       } else if (!w) work.set(key, { working });
     }
     clearPendingFor(machine, activePerms);
+    // told approvals no longer in a report that can show them: answered here, on the machine, or gone
+    if (control) for (const [k, tag] of toldPerms) if (k.startsWith(machine + '|') && !activePerms.has(k)) { toldPerms.delete(k); resolve(tag); }
     prune();
   }
 
   function ctx(machine, id, c, label) {
     const left = ctxLeft(id, c), key = machine + '|' + id;
     if (left == null) return;
-    if (left > CTX_RESET) { lowCtx.delete(key); return; }
+    if (left > CTX_RESET) { if (lowCtx.delete(key)) resolve('ctx-' + key); return; }
     if (left > CTX_LOW || lowCtx.has(key)) return;
     lowCtx.add(key);
     push.notify('ctx', { title: `上下文快满了 · ${label || '会话'}`, body: `${machine}：剩约 ${left}%，快要自动压缩了`, tag: 'ctx-' + key, url: at(machine, id) });

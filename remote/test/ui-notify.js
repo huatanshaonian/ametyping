@@ -122,7 +122,7 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     chk('a notification\'s link opens that session', opened === 'demo 会话' && (await evalJs('location.hash')) === '', [opened, await evalJs('location.hash')]);
     // the device list API with its key
     const info = await evalJs("fetch('/api/push').then(r => r.json())");
-    chk('/api/push: the key for subscribing, the kinds, the device', info.key && info.key.length > 80 && info.kinds.join() === 'approval,done,ctx,mail' && info.devices.length === 1, info);
+    chk('/api/push: the key for subscribing, the kinds, the device', info.key && info.key.length > 80 && info.kinds.join() === 'approval,done,ctx,mail,mesh,infra' && info.devices.length === 1, info);
   } catch (e) { errors.push('script: ' + e.stack); }
   finally {
     console.log(res.join('\n'));

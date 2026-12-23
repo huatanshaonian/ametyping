@@ -12,6 +12,12 @@ function createSwarmDecisions(ctx, { postBoard }) {
     ensureMasterSessionBind,
     resolveCaller,
   } = ctx;
+  // its phone notification's tag; once decided or set aside it leaves the page's 通知中心 (push/notices.js)
+  const decisionTag = (proj, dec) => `decision-${proj.id}-${dec.id}`;
+  const quietNotice = (proj, dec) => {
+    if (typeof notify !== 'function') return;
+    try { Promise.resolve(notify({ tag: decisionTag(proj, dec), resolve: true, quiet: true })).catch(() => {}); } catch {}
+  };
 
   // ---------- Human-in-the-loop Decision Queue (Non-blocking bypass + Context Deep Links) ----------
   function parseFileRefSpec(raw, defaultMachine = '') {
@@ -368,7 +374,7 @@ function createSwarmDecisions(ctx, { postBoard }) {
           notify({
             title: `待我决策 · ${proj.name}`,
             body: `${title}${suspendedTaskIds.length ? `（已挂起 ${suspendedTaskIds.join('/')}，其他独立支路继续推进）` : ''}`,
-            tag: `decision-${proj.id}-${dec.id}`,
+            tag: decisionTag(proj, dec),
             url: `/#proj=${encodeURIComponent(proj.id)}&tab=board&decision=${encodeURIComponent(dec.id)}`,
           });
         } catch {}
@@ -460,6 +466,7 @@ function createSwarmDecisions(ctx, { postBoard }) {
 
       dec.status = 'resolved';
       dec.updatedAt = now;
+      quietNotice(proj, dec);
       dec.resolution = {
         optionId: pickedOpt ? pickedOpt.id : optionId,
         optionLabel: choiceText || '',
@@ -507,6 +514,7 @@ function createSwarmDecisions(ctx, { postBoard }) {
       }
       dec.status = 'dismissed';
       dec.updatedAt = now;
+      quietNotice(proj, dec);
       dec.resolution = {
         optionId: '',
         optionLabel: '',

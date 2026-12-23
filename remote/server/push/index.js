@@ -6,18 +6,24 @@
 //   GET  /api/push            { key, devices: [...] }
 //   POST /api/push/subscribe  { sub, name } -> { ok, id }      POST /api/push/update { id, name?, kinds? }
 //   POST /api/push/remove     { id }                            POST /api/push/test   { id? }
+// Every notification (test ones aside) is also kept for the page's 通知中心 (notices.js), phones or not:
+//   GET  /api/push/notices[?all=1]  { items, active }            POST /api/push/clear  { id } | { all: true }
+// A message may say its trouble is over: { tag, resolve: true } (a notice of its own, e.g. 显卡已恢复) or
+// { tag, resolve: true, quiet: true } (nothing sent, the notices with that tag just leave the 通知中心).
 'use strict';
 const path = require('path');
 const crypto = require('crypto');
 const wp = require('./webpush');
+const { createNotices } = require('./notices');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 
 const KINDS = ['approval', 'done', 'ctx', 'mail', 'mesh', 'infra'];
 const MAX_SUBS = 20;
 const VISIBLE_MS = 45e3;                  // a page that said "I am on screen" counts as such this long (it repeats every 20 s)
 
-function createPush({ dataDir, request, subject = 'mailto:windose@localhost', log = () => {}, audit = () => {} }) {
+function createPush({ dataDir, request, subject = 'mailto:windose@localhost', log = () => {}, audit = () => {}, onNotices = () => {} }) {
   const file = path.join(dataDir, 'push.json');
+  const notices = createNotices({ file: path.join(dataDir, 'notices.json'), onChange: onNotices });
   let data = { keys: null, subs: [] };
   const d = readJsonSafe(file);
   if (d && Array.isArray(d.subs)) data = d;
@@ -55,10 +61,15 @@ function createPush({ dataDir, request, subject = 'mailto:windose@localhost', lo
 
   // one notification to every device that wants this kind: { title, body, tag, url }
   async function notify(kind, msg, { only = null, force = false } = {}) {
-    const to = data.subs.filter((s) => (only ? s.id === only : s.kinds[kind] !== false) && (force || !((visible.get(s.id) || 0) > Date.now())));
+    msg = msg && typeof msg === 'object' ? msg : {};
+    if (msg.resolve && msg.quiet) { notices.resolve(msg.tag); return { sent: 0, of: 0 }; }
+    const { resolve, quiet, ...payload } = msg;
+    const notice = kind === 'test' ? null : notices.add(kind, msg);
+    const wanted = data.subs.filter((s) => (only ? s.id === only : s.kinds[kind] !== false));
+    const to = wanted.filter((s) => force || !((visible.get(s.id) || 0) > Date.now()));
     const results = await Promise.all(to.map(async (s) => {
       let r;
-      try { r = await wp.send(s, { kind, ...msg }, { keys: data.keys, subject, request, urgency: (kind === 'approval' || kind === 'mesh') ? 'high' : 'normal' }); }
+      try { r = await wp.send(s, { kind, ...payload }, { keys: data.keys, subject, request, urgency: (kind === 'approval' || kind === 'mesh') ? 'high' : 'normal' }); }
       catch (e) { r = { ok: false, status: 0, detail: e.message }; }
       s.last = { at: Date.now(), ok: r.ok, status: r.status, err: r.ok ? '' : String(r.detail || '').slice(0, 120) };
       if (r.gone) { log(`推送：${s.name} 的订阅已失效，删除`); data.subs = data.subs.filter((x) => x !== s); }
@@ -66,13 +77,19 @@ function createPush({ dataDir, request, subject = 'mailto:windose@localhost', lo
       return r;
     }));
     if (to.length) save();
-    return { sent: results.filter((r) => r.ok).length, of: to.length };
+    const sent = results.filter((r) => r.ok).length;
+    if (notice) notices.delivered(notice.id, { sent, of: to.length, skipped: wanted.length - to.length });
+    return { sent, of: to.length };
   }
 
   // the web API (same-origin POSTs are checked by server.js); true when handled
   async function handle(req, res, p, ip, json, readBody) {
     if (req.method === 'GET' && p === '/api/push') { json(res, 200, { key: data.keys.publicKey, kinds: KINDS, devices: data.subs.map(view) }); return true; }
-    if (req.method !== 'POST' || !/^\/api\/push\/(subscribe|update|remove|test)$/.test(p)) return false;
+    if (req.method === 'GET' && p === '/api/push/notices') {
+      const all = new URL(req.url, 'http://x').searchParams.get('all') === '1';
+      json(res, 200, { items: notices.list({ all }), active: notices.active() }); return true;
+    }
+    if (req.method !== 'POST' || !/^\/api\/push\/(subscribe|update|remove|test|clear)$/.test(p)) return false;
     let d = {}; try { d = JSON.parse(await readBody(req, 8192)); } catch {}
     if (!d || typeof d !== 'object') d = {};
     const what = p.split('/').pop();
@@ -80,16 +97,17 @@ function createPush({ dataDir, request, subject = 'mailto:windose@localhost', lo
     if (what === 'subscribe') r = subscribe(d);
     else if (what === 'update') r = update(d);
     else if (what === 'remove') r = remove(String(d.id || ''));
+    else if (what === 'clear') r = { ok: true, cleared: notices.clear(d.all === true ? { all: true } : { id: String(d.id || '') }) };
     else {
       const out = await notify('test', { title: 'Windose 测试通知', body: '能看到这条，说明这台设备的通知是通的。', tag: 'test', url: '/' }, { only: typeof d.id === 'string' ? d.id : null, force: true });
       r = out.of ? (out.sent ? { ok: true, msg: `已发出（${out.sent}/${out.of}）` } : { ok: false, msg: '没发出去：' + ((data.subs.find((s) => s.id === d.id) || {}).last || {}).err }) : { ok: false, msg: '还没有开启通知的设备' };
     }
-    if (r.ok && what !== 'test') audit('push-' + what, ip);
+    if (r.ok && what !== 'test' && what !== 'clear') audit('push-' + what, ip);
     json(res, 200, r);
     return true;
   }
 
-  return { handle, notify, here, publicKey: () => data.keys.publicKey, devices: () => data.subs.map(view), KINDS };
+  return { handle, notify, here, resolve: (tag) => notices.resolve(tag), notices, publicKey: () => data.keys.publicKey, devices: () => data.subs.map(view), KINDS };
 }
 
 module.exports = { createPush, KINDS };

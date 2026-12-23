@@ -83,15 +83,16 @@ export function route(handlersIn) {
   openHash(location.hash);
 }
 function openHash(hash) {
-  if (!hash) return;
-  if (handlers.any && handlers.any(hash)) return;
+  if (!hash) return false;
+  if (handlers.any && handlers.any(hash)) return true;
   const m = /^#(s|mail|proj)=(.+)$/.exec(hash || '');
-  if (!m) return;
+  if (!m) return false;
   const v = decodeURIComponent(m[2]);
   history.replaceState(null, '', location.pathname + location.search); // (a reload does not open it again)
   if (m[1] === 's' && handlers.s) { const i = v.indexOf('|'); if (i > 0) handlers.s(v.slice(0, i), v.slice(i + 1)); }
   if (m[1] === 'mail' && handlers.mail) handlers.mail(v);
   if (m[1] === 'proj' && handlers.proj) handlers.proj(v);
+  return true;
 }
 
 export async function start() {
@@ -99,7 +100,11 @@ export async function start() {
   addEventListener('appinstalled', () => { installOffer = null; changed(); });
   addEventListener('hashchange', () => openHash(location.hash));
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
-  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.t === 'open') openHash(new URL(e.data.url).hash); });
+  // a tapped notification: its link, or (none / not one this page knows) the 通知中心 with it in (js/notices.js)
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (!e.data || e.data.t !== 'open') return;
+    if (!openHash(new URL(e.data.url).hash)) dispatchEvent(new CustomEvent('ame-notices-open'));
+  });
   reg = await navigator.serviceWorker.register('/sw.js').catch(() => null);
   if (reg && 'PushManager' in window) { try { sub = await reg.pushManager.getSubscription(); } catch {} }
   changed();

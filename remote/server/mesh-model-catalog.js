@@ -235,7 +235,7 @@ function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, g
         if (typeof notify === 'function') {
           try {
             notify({ title: '模型池已自动换上新版本', body: done.map((u) => `${u.pool}：${u.from} → ${u.to}`).join('\n').slice(0, 600),
-              tag: 'model-upgrade', url: '/#app=ai' });
+              tag: 'model-upgrade', url: '/#ai?tab=models&sec=pools' });
           } catch {}
         }
       }
@@ -298,7 +298,7 @@ function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, g
     if ((done.length || kept.length) && typeof notify === 'function') {
       const lines = [...done.map((u) => `${u.pool}：${u.from} 已下线 → ${u.to || '移出池'}`),
         ...kept.map((k) => `${k.pool}：${k.harness}:${k.model} 已下线，但它是这个池最后一个模型，先留着，请到 AI 与额度 › 模型路由 补一个`)];
-      try { notify({ title: '模型池跟随实际可用模型做了调整', body: lines.join('\n').slice(0, 600), tag: 'model-retired', url: '/#app=ai' }); } catch {}
+      try { notify({ title: '模型池跟随实际可用模型做了调整', body: lines.join('\n').slice(0, 600), tag: 'model-retired', url: '/#ai?tab=models&sec=pools' }); } catch {}
     }
     return done;
   }
@@ -314,7 +314,7 @@ function createModelCatalog({ dataDir, getModelRouter, getMagpie = () => null, g
     try {
       notify({ title: '发现新模型，放哪个模型池？',
         body: `${list.map(line).join('\n')}\n没有自动加入任何池，请在 AI 与额度 › 模型路由 里确认或忽略。`.slice(0, 600),
-        tag: 'model-new-series', url: '/#app=ai' });
+        tag: 'model-new-series', url: '/#ai?tab=models&sec=pools' });
     } catch {}
   }
 
