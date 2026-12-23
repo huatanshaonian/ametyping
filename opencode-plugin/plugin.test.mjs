@@ -14,7 +14,7 @@ const PROJ = path.join(T, 'proj');
 fs.mkdirSync(PROJ, { recursive: true });
 process.env.OPENCODE_AME_HOME = ROOT;
 
-const received = [], asked = [], prompted = [], replies = [], interrupted = [];
+const received = [], asked = [], prompted = [], replies = [], interrupted = [], formReplies = [];
 let answer = { choice: 'allow' };
 const ame = http.createServer((req, res) => {
   let body = ''; req.on('data', (c) => body += c);
@@ -74,6 +74,7 @@ test('a stand-in OpenCode server drives the real plugin', { timeout: 30000 }, as
       update: async () => {},
     },
     permission: { reply: async (input) => { replies.push(input); } },
+    form: { reply: async (input) => { formReplies.push(input); }, cancel: async () => {} },
   };
   const plugin = (await import(new URL('./index.js', import.meta.url).href)).default;
   assert.equal(plugin.id, 'ametyping');
@@ -136,6 +137,12 @@ test('a stand-in OpenCode server drives the real plugin', { timeout: 30000 }, as
   ev('permission.asked', { id: 'p3', action: 'shell', resources: ['rm x'] });
   assert.ok(await until(() => replies.length === 3, 5000));
   assert.equal(replies[2].decision, 'reject');
+
+  // an OpenCode form arrives as an AskUserQuestion card and replies via ctx.form.reply
+  answer = { choice: 'answer', answers: { '选择环境': '生产' } };
+  ev('form.created', { form: { id: 'frm_9', sessionID, title: '部署确认', fields: { env: { type: 'string', label: '选择环境', options: [{ label: '生产', value: 'prod' }] } } } });
+  assert.ok(await until(() => formReplies.length === 1, 5000));
+  assert.deepEqual(formReplies[0], { sessionID, formID: 'frm_9', answer: { env: 'prod' } });
 
   // a prompt answered in the terminal closes Ame's card (the long poll ends) instead of waiting an hour
   } finally {

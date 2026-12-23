@@ -203,11 +203,42 @@ function createSessionControl({
     return out.sort((a, b) => a.machine.localeCompare(b.machine));
   }
 
-  function finishAction(rid, machineName, ok, msg, mode, screen) {
+  function cleanPicker(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const kind = typeof raw.kind === 'string' && /^(model|mode|agent|permissions)$/.test(raw.kind) ? raw.kind : '';
+    if (!kind || !Array.isArray(raw.items)) return undefined;
+    const items = raw.items.slice(0, 80).map((it) => {
+      if (!it || typeof it !== 'object') return null;
+      const id = str(it.id, 140);
+      if (!id) return null;
+      const efforts = Array.isArray(it.efforts) ? it.efforts.filter((e) => typeof e === 'string').slice(0, 10).map((e) => str(e, 24)) : undefined;
+      return {
+        id,
+        name: str(it.name || id, 140),
+        ...(it.desc ? { desc: str(it.desc, 160) } : {}),
+        ...(efforts && efforts.length ? { efforts } : {}),
+        ...(it.defaultEffort ? { defaultEffort: str(it.defaultEffort, 24) } : {}),
+        ...(it.isDefault ? { isDefault: true } : {}),
+        ...(it.providerID ? { providerID: str(it.providerID, 60) } : {}),
+      };
+    }).filter(Boolean);
+    return {
+      kind,
+      title: str(raw.title || '', 80),
+      current: str(raw.current || '', 140),
+      ...(raw.effort ? { effort: str(raw.effort, 24) } : {}),
+      cmdPrefix: str(raw.cmdPrefix || '', 40),
+      items,
+    };
+  }
+
+  function finishAction(rid, machineName, ok, msg, mode, screen, extra = null) {
     const p = pending.get(rid);
     if (!p || p.machine !== machineName) return;
     pending.delete(rid);
     clearTimeout(p.timer);
+    const output = extra && typeof extra.output === 'string' && extra.output ? str(extra.output, 12000) : undefined;
+    const picker = extra && extra.picker ? cleanPicker(extra.picker) : undefined;
     try {
       p.c.ws.send(JSON.stringify({
         t: 'result',
@@ -216,6 +247,8 @@ function createSessionControl({
         msg,
         mode: MODES.has(mode) ? mode : undefined,
         screen,
+        ...(output ? { output } : {}),
+        ...(picker ? { picker } : {}),
       }));
     } catch {}
   }

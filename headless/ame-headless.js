@@ -21,6 +21,7 @@ const { tidyScreen, plainScreen } = require('../app/screen-text');
 const { listRunning, transcriptOf, projectOf } = require('../app/running-sessions');
 const codexSessions = require('../app/codex-sessions');
 const codexRecords = require('../app/codex-records');
+const codexDaemon = require('../app/codex-daemon');
 const agySessions = require('../app/agy-sessions');
 const agyRecords = require('../app/agy-records');
 const kiroSessions = require('../app/kiro-sessions');
@@ -54,7 +55,8 @@ function locate(s, pid) {
   s.claudePid = c.pid; s.claudeComm = c.comm;
   s.processIdentity = proc.identity(c.pid);
   s.headless = c.parent === process.pid;                             // a `claude -p --resume` / `codex exec resume` we started ourselves
-  s.target = s.headless ? null : proc.tmuxPaneOf(c.pid);
+  s.codexDaemon = s.provider === 'codex' && !s.headless && codexDaemon.isDaemon(c.pid);
+  s.target = (s.headless || s.codexDaemon) ? null : proc.tmuxPaneOf(c.pid);
   // the environment the session was started with (proxy, API settings...): a background resume reuses it
   if (!s.headless) {
     const env = proc.environ(c.pid);
@@ -87,11 +89,21 @@ async function chatSend(id, text) {
       return { ok: true, msg: '这个会话已经关了，在后台用 opencode run 续上（按 OpenCode 的权限规则自动允许未被明确拒绝的操作）' };
     }
     if (oc && asking(oc)) return { ok: false, msg: '它在等你确认，先处理确认（卡片或终端里）' };
-    return opencode.prompt(id, text);
+    return opencode.control(id, text, { env: (oc && oc.env) || process.env });
   }
   const s = sessions.map.get(id);
   if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
   if (s.headless) return { ok: false, msg: '后台续聊还在跑，等它这一轮完成再发' };
+  if (s.codexDaemon && s.state !== 'ended') {
+    if (asking(s)) return { ok: false, busy: true, msg: '请先处理当前确认' };
+    if (id !== 'codex:' + s.rawSession) return { ok: false, msg: 'Codex 会话 ID 不匹配' };
+    const result = await codexDaemon.control(s.rawSession, text);
+    if (result.menu) {
+      return { ok: false, msg: `此命令需要原生 TUI 界面；请在终端运行 codex --remote unix:// resume ${s.rawSession}` };
+    }
+    if (result.ok) s.last = Date.now();
+    return result;
+  }
   if (s.claudePid && proc.alive(s.claudePid, s.claudeComm)) {
     if (!s.target) return { ok: false, msg: `这个会话不在 tmux 里，没法从这里回复（用 tmux 启动 ${s.provider === 'codex' ? 'codex' : s.provider === 'agy' ? 'agy' : s.provider === 'kiro' ? 'kiro-cli' : 'claude'} 就可以）` };
     if (asking(s)) return { ok: false, msg: '它在等你确认，先处理确认（卡片或终端里）' };
@@ -128,7 +140,9 @@ async function chatSend(id, text) {
 // one navigation key into the session's tmux pane (menus and prompts are what it is for)
 async function chatKey(id, key, wantScreen = false, hl = false) {
   if (String(id).startsWith('opencode:')) {
-    if (key !== 'esc') return { ok: false, msg: 'OpenCode 没有终端按键；直接发消息即可，Esc 用来中断' };
+    const oc = sessions.map.get(id);
+    if (key === 'ctrlb') return opencode.background(id, { env: (oc && oc.env) || process.env });
+    if (key !== 'esc') return { ok: false, msg: 'OpenCode 没有终端按键；直接发消息即可，Esc 用来中断，Ctrl+B 可转后台' };
     const r = await opencode.interrupt(id);
     if (!r.ok) return r;
     if (!wantScreen) return { ok: true };
@@ -138,6 +152,10 @@ async function chatKey(id, key, wantScreen = false, hl = false) {
   if (!tmux.KEYS[key] && !tmux.CHAR.test(key) && key !== 'btwfork') return { ok: false, msg: '不支持的按键' };
   const s = sessions.map.get(id);
   if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
+  if (s.codexDaemon && s.state !== 'ended') {
+    if (key === 'esc') return codexDaemon.control(s.rawSession, '/interrupt');
+    return { ok: false, msg: 'Codex 后台会话不需要终端按键；Esc 可中断当前任务' };
+  }
   if (!s.claudePid || !proc.alive(s.claudePid, s.claudeComm)) return { ok: false, msg: '这个会话已经不在终端里运行，按键没有对象' };
   if (!s.target) return { ok: false, msg: '这个会话不在 tmux 里，没法从这里操作' };
   if (key === 'btwfork') return btw.fork(s, paneIo(s));            // "f" in the /btw overlay, only while it is open

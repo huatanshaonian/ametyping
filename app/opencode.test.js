@@ -209,3 +209,75 @@ test('createSession asks the service for a session with the model and the folder
     assert.equal(none.ok, false); assert.match(none.msg, /找不到/); assert.equal(ran2, false);
   } finally { process.env.PATH = oldPath; if (oldApp === undefined) delete process.env.APPDATA; else process.env.APPDATA = oldApp; }
 });
+
+test('opencode.control routes native commands, pickers, TUI guards, and normal text', async () => {
+  const apiCalls = [];
+  const prompts = [];
+  let interrupted = 0;
+  const fakeApi = async (method, apiPath, body) => {
+    apiCalls.push([method, apiPath, body]);
+    if (apiPath === '/api/model') return { ok: true, data: [{ providerID: 'magpie', modelID: 'opus-main', name: 'Opus Main', variants: [{ id: 'high' }] }] };
+    if (apiPath === '/api/agent') return { ok: true, data: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }] };
+    if (apiPath === `/api/session/${SID}`) return { ok: true, data: { id: SID, title: '演示', model: { providerID: 'magpie', id: 'opus-main' }, agentID: 'build', location: { directory: '/work' } } };
+    if (apiPath === `/api/experimental/session/${SID}/context/usage`) return { ok: true, data: { used: 1000, limit: 200000 } };
+    if (apiPath === `/api/session/${SID}/context`) return { ok: true, data: [{ id: 'm1', type: 'user', text: 'hi' }] };
+    if (apiPath === `/api/session/${SID}/fork`) return { ok: true, data: { id: 'ses_forked001' } };
+    if (apiPath === `/api/session/${SID}/diff`) return { ok: true, data: [{ status: 'M', path: 'a.js' }] };
+    if (apiPath === `/api/session/${SID}/inbox`) return { ok: true, data: [{ id: 'inb_1', text: 'queued msg' }] };
+    if (apiPath === '/api/mcp') return { ok: true, data: [{ name: 'windose-memory', status: 'connected' }] };
+    if (apiPath === '/api/experimental/usage/limits') return { ok: true, data: { remaining: '80%' } };
+    if (apiPath === `/api/session/${SID}/shell`) return { ok: true, data: { stdout: 'ok' } };
+    return { ok: true, data: {} };
+  };
+  const opts = {
+    apiCall: fakeApi,
+    promptFn: async (id, text) => { prompts.push([id, text]); return { ok: true }; },
+    interruptFn: async () => { interrupted++; return { ok: true }; },
+    titleFn: async () => ({ ok: true }),
+  };
+
+  assert.ok((await opencode.control('opencode:' + SID, '普通回复', opts)).ok);
+  assert.ok((await opencode.control('opencode:' + SID, '/tmp/file.txt\n看这个', opts)).ok);
+  assert.equal(prompts.length, 2);
+
+  assert.ok((await opencode.control('opencode:' + SID, '/interrupt', opts)).ok);
+  assert.equal(interrupted, 1);
+
+  const mPick = await opencode.control('opencode:' + SID, '/model', opts);
+  assert.equal(mPick.ok, true);
+  assert.equal(mPick.picker.kind, 'model');
+  assert.equal(mPick.picker.items[0].id, 'magpie/opus-main');
+
+  assert.ok((await opencode.control('opencode:' + SID, '/model magpie/opus-main#high', opts)).ok);
+  assert.deepEqual(apiCalls.at(-1), ['POST', `/api/session/${SID}/model`, { model: { providerID: 'magpie', id: 'opus-main', variant: 'high' } }]);
+
+  const aPick = await opencode.control('opencode:' + SID, '/agent', opts);
+  assert.equal(aPick.picker.kind, 'agent');
+  assert.equal(aPick.picker.items.length, 2);
+  assert.ok((await opencode.control('opencode:' + SID, '/agent plan', opts)).ok);
+  assert.deepEqual(apiCalls.at(-1), ['POST', `/api/session/${SID}/agent`, { agent: 'plan' }]);
+
+  assert.ok((await opencode.control('opencode:' + SID, '/compact', opts)).ok);
+  assert.ok((await opencode.control('opencode:' + SID, '/rename 新标题', opts)).ok);
+  const fk = await opencode.control('opencode:' + SID, '/fork', opts);
+  assert.match(fk.output, /ses_forked001/);
+  assert.ok((await opencode.control('opencode:' + SID, '/undo', opts)).ok);
+  assert.ok((await opencode.control('opencode:' + SID, '/redo', opts)).ok);
+  const df = await opencode.control('opencode:' + SID, '/diff', opts);
+  assert.match(df.output, /a\.js/);
+  assert.ok((await opencode.control('opencode:' + SID, '/status', opts)).output.includes('magpie/opus-main'));
+  assert.ok((await opencode.control('opencode:' + SID, '/mcp', opts)).output.includes('windose-memory'));
+  assert.ok((await opencode.control('opencode:' + SID, '/usage', opts)).output.includes('80%'));
+  assert.ok((await opencode.control('opencode:' + SID, '/reload', opts)).ok);
+  assert.ok((await opencode.control('opencode:' + SID, '/inbox', opts)).output.includes('queued msg'));
+  assert.ok((await opencode.control('opencode:' + SID, '/inbox clear', opts)).ok);
+  assert.ok((await opencode.control('opencode:' + SID, '/! echo hi', opts)).ok);
+  // Custom / built-in server command forwards to /command
+  assert.ok((await opencode.control('opencode:' + SID, '/review HEAD~1', opts)).ok);
+  assert.deepEqual(apiCalls.at(-1), ['POST', `/api/session/${SID}/command`, { name: 'review', text: 'HEAD~1' }]);
+  // Local TUI-only commands are blocked instead of becoming prompts
+  const blocked = await opencode.control('opencode:' + SID, '/themes', opts);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.msg, /TUI/);
+  assert.equal(prompts.length, 2);
+});

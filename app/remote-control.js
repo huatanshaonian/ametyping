@@ -135,7 +135,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       const s = sessions.get(id);
       if (s && s.state === 'ended') return resumeHeadless(s, text);
       if (s && asking(s)) return { ok: false, msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
-      const r = await opencode.prompt(id, text);
+      const r = await opencode.control(id, text);
       if (r.ok && s) { s.last = Date.now(); }
       return r;
     }
@@ -200,7 +200,8 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
   async function chatKey(id, key, wantScreen = false, hl = false) {
     // OpenCode's menus live in its terminal, not in the session API; only "interrupt" maps onto a key here
     if (String(id).startsWith('opencode:')) {
-      if (key !== 'esc' && key !== 'btwfork') return { ok: false, msg: 'OpenCode 没有终端按键；直接发消息即可，Esc 用来中断' };
+      if (key === 'ctrlb') return opencode.background(id);
+      if (key !== 'esc' && key !== 'btwfork') return { ok: false, msg: 'OpenCode 没有终端按键；直接发消息即可，Esc 用来中断，Ctrl+B 可转后台' };
       if (key === 'btwfork') return { ok: false, msg: '不支持' };
       const r = await opencode.interrupt(id);
       if (!r.ok) return r;

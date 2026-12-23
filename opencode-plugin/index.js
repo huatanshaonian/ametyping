@@ -16,7 +16,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { recordsForMessages, mapEvent, screenText, toolLine, projectOf, cut } from './protocol.js';
+import { recordsForMessages, mapEvent, screenText, toolLine, projectOf, cut, formToAskInput, answersToFormReply } from './protocol.js';
 
 const AME_PORT = +process.env.AME_PORT || 3940;
 const HOME = os.homedir();
@@ -32,6 +32,7 @@ const WATCH = new Set([
   'session.retry.scheduled', 'session.status', 'session.text.ended', 'session.tool.called', 'session.tool.success',
   'session.tool.failed', 'session.renamed', 'session.deleted', 'session.idle', 'session.model.selected',
   'session.usage.updated', 'permission.asked', 'permission.replied',
+  'form.created', 'form.replied', 'form.cancelled',
 ]);
 const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
@@ -83,7 +84,7 @@ export default {
     const sessionState = (id) => {
       let s = state.get(id);
       if (s) return s;
-      s = { id, seen: new Set(), timer: null, msgs: null, lastText: '', doneAt: 0, title: '', cwd: directory, tokens: null, pending: new Map(), lastSent: '', metaAt: 0, model: null };
+      s = { id, seen: new Set(), timer: null, msgs: null, lastText: '', doneAt: 0, title: '', cwd: directory, tokens: null, pending: new Map(), pendingForms: new Map(), lastSent: '', metaAt: 0, model: null };
       const file = mirrorOf(id);
       try {
         for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -254,6 +255,30 @@ export default {
       })().catch(() => s.pending.delete(d.id));
     }
 
+    function askForm(s, form) {
+      if (!form || !form.id) return;
+      const input = formToAskInput(form);
+      if (!input) return;
+      const controller = new AbortController();
+      s.pendingForms.set(form.id, controller);
+      const body = {
+        provider: 'opencode', session: s.id, tool: 'AskUserQuestion', ask: true, input,
+        suggestions: [], project: projectOf(s.cwd || directory), cwd: s.cwd || directory,
+        transcript: mirrorOf(s.id), pid: process.pid, agentId: '', subagent: '',
+      };
+      (async () => {
+        const answer = await ame('POST', '/permission', body, PERMISSION_WAIT, controller.signal);
+        s.pendingForms.delete(form.id);
+        const choice = answer && answer.choice;
+        const formApi = ctx.form || (ctx.session && ctx.session.form);
+        if (choice === 'answer' && answer.answers && formApi && typeof formApi.reply === 'function') {
+          try { await formApi.reply({ sessionID: s.id, formID: form.id, answer: answersToFormReply(form, answer.answers) }); } catch {}
+        } else if ((choice === 'deny' || choice === 'chat') && formApi && typeof formApi.cancel === 'function') {
+          try { await formApi.cancel({ sessionID: s.id, formID: form.id }); } catch {}
+        }
+      })().catch(() => s.pendingForms.delete(form.id));
+    }
+
     // ---------- the event stream ----------
     async function onEvent(ev) {
       if (!ev || typeof ev.type !== 'string') return;
@@ -264,7 +289,7 @@ export default {
         if (eventOrder.length > 2000) eventsSeen.delete(eventOrder.shift());
       }
       const d = ev.data || {};
-      const sid = d.sessionID;
+      const sid = d.sessionID || (d.form && d.form.sessionID);
       if (!sid) return;
       // Most events carry their location; a few do not, and every plugin instance of this server would then handle
       // them. Ask the server which location the session belongs to, and leave it to that instance.
@@ -318,6 +343,13 @@ export default {
         const p = s.pending.get(d.requestID);
         if (p) { s.pending.delete(d.requestID); p.abort(); }
         scheduleSync(s);
+      }
+      if (ev.type === 'form.created' && d.form) { askForm(s, d.form); scheduleSync(s); return; }
+      if ((ev.type === 'form.replied' || ev.type === 'form.cancelled') && d.id) {
+        const p = s.pendingForms.get(d.id);
+        if (p) { s.pendingForms.delete(d.id); p.abort(); }
+        scheduleSync(s);
+        return;
       }
 
       if (ev.type === 'session.created') {
@@ -416,6 +448,23 @@ export default {
             scheduleSync(s); writeSessionFile(s);
             return out(200, { ok: true });
           }
+          if (req.method === 'POST' && req.url === '/background') {
+            if (typeof ctx.session.background !== 'function') return out(200, { ok: false, unsupported: true });
+            await ctx.session.background({ sessionID: d.sessionID });
+            return out(200, { ok: true });
+          }
+          if (req.method === 'POST' && req.url === '/compact') {
+            if (typeof ctx.session.compact !== 'function') return out(200, { ok: false, unsupported: true });
+            await ctx.session.compact({ sessionID: d.sessionID });
+            return out(200, { ok: true });
+          }
+          if (req.method === 'POST' && req.url === '/command') {
+            if (typeof ctx.session.command !== 'function') return out(200, { ok: false, unsupported: true });
+            if (typeof d.name !== 'string' || !d.name.trim()) return out(400, { ok: false, msg: '缺少命令名' });
+            await ctx.session.command({ sessionID: d.sessionID, name: d.name.trim(), text: typeof d.text === 'string' ? d.text : '' });
+            scheduleSync(s);
+            return out(200, { ok: true });
+          }
         } catch (e) {
           return out(200, { ok: false, msg: String((e && e.message) || e).slice(0, 200) });
         }
@@ -477,6 +526,7 @@ export default {
       for (const s of state.values()) {
         clearTimeout(s.timer);
         for (const c of s.pending.values()) c.abort();
+        for (const c of s.pendingForms.values()) c.abort();
         try { const meta = JSON.parse(fs.readFileSync(metaOf(s.id), 'utf8')); if (meta.bridge === bridgeId) fs.unlinkSync(metaOf(s.id)); } catch {}
       }
       try { control.close(); } catch {}

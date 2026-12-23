@@ -182,4 +182,73 @@ export function mapEvent(ev, st = {}) {
   }
 }
 
+// Convert an OpenCode Form.Info into the AskUserQuestion card format understood by AmeTyping's dashboard (dash-ask.js).
+export function formToAskInput(form) {
+  if (!form || typeof form !== 'object') return null;
+  const rawFields = form.fields;
+  const entries = Array.isArray(rawFields)
+    ? rawFields.map((f, i) => [String((f && (f.key || f.name || f.id)) || `field_${i}`), f])
+    : (rawFields && typeof rawFields === 'object' ? Object.entries(rawFields) : []);
+  const questions = [];
+  for (const [key, field] of entries) {
+    if (!field || typeof field !== 'object') continue;
+    const type = String(field.type || 'string');
+    const question = String(field.label || field.title || field.description || key).trim() || key;
+    const header = String(form.title || key).slice(0, 40);
+    let options = [];
+    if (Array.isArray(field.options) && field.options.length) {
+      options = field.options.map((o) => {
+        if (typeof o === 'string' || typeof o === 'number') return { label: String(o), description: '' };
+        return { label: String(o.label || o.name || o.value || ''), description: String(o.description || '') };
+      }).filter((o) => o.label);
+    } else if (type === 'boolean') {
+      options = [{ label: '是', description: 'true' }, { label: '否', description: 'false' }];
+    }
+    questions.push({
+      header,
+      question,
+      multiSelect: type === 'multiselect',
+      options,
+    });
+  }
+  return questions.length ? { formID: form.id, title: form.title || '', questions } : null;
+}
+
+// Map AmeTyping's dashboard answer map ({ [questionText]: string }) back to OpenCode Form.Reply.answer ({ [fieldKey]: value }).
+export function answersToFormReply(form, answers) {
+  const out = {};
+  if (!form || typeof form !== 'object' || !answers || typeof answers !== 'object') return out;
+  const rawFields = form.fields;
+  const entries = Array.isArray(rawFields)
+    ? rawFields.map((f, i) => [String((f && (f.key || f.name || f.id)) || `field_${i}`), f])
+    : (rawFields && typeof rawFields === 'object' ? Object.entries(rawFields) : []);
+  for (const [key, field] of entries) {
+    if (!field || typeof field !== 'object') continue;
+    const type = String(field.type || 'string');
+    const question = String(field.label || field.title || field.description || key).trim() || key;
+    const raw = answers[question] !== undefined ? answers[question] : answers[key];
+    if (raw === undefined) continue;
+    const strVal = String(raw).trim();
+    const resolveOpt = (lbl) => {
+      if (!Array.isArray(field.options)) return lbl;
+      const hit = field.options.find((o) => o && typeof o === 'object' && (String(o.label || o.name || '') === lbl || String(o.value || '') === lbl));
+      return hit && hit.value !== undefined ? hit.value : lbl;
+    };
+    if (type === 'boolean') {
+      out[key] = /^(true|1|yes|y|是)$/i.test(strVal);
+    } else if (type === 'integer') {
+      const n = parseInt(strVal, 10);
+      out[key] = Number.isFinite(n) ? n : strVal;
+    } else if (type === 'number') {
+      const n = Number(strVal);
+      out[key] = Number.isFinite(n) ? n : strVal;
+    } else if (type === 'multiselect') {
+      out[key] = strVal ? strVal.split(/\s*,\s*/).filter(Boolean).map(resolveOpt) : [];
+    } else {
+      out[key] = resolveOpt(strVal);
+    }
+  }
+  return out;
+}
+
 export { base as projectOf, cut };

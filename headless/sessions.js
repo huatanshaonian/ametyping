@@ -111,6 +111,7 @@ function createSessions() {
     if (s.state === 'ended') return 'resume';
     if (s.headless) return 'busy';
     if (s.provider === 'opencode') return s.claudePid ? 'terminal' : 'unknown';   // a live plugin can take a reply
+    if (s.claudePid && s.codexDaemon) return 'codex-api';
     if (s.claudePid && s.target) return 'terminal';
     return s.claudePid ? 'none' : 'unknown';
   }

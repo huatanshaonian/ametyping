@@ -1,7 +1,7 @@
 // The OpenCode plugin's pure parts: event mapping, the conversation mirror's records, and the screen text.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recordsForMessages, mapEvent, screenText, toolLine, toolExtra } from './protocol.js';
+import { recordsForMessages, mapEvent, screenText, toolLine, toolExtra, formToAskInput, answersToFormReply } from './protocol.js';
 
 const user = { id: 'm1', type: 'user', time: { created: 1700000000000 }, text: '把字体改一下' };
 const assistant = {
@@ -81,4 +81,30 @@ test('records: single-step assistant tokens emit ctx record; cumulative overflow
 test('screen: a readable rendering of the conversation', () => {
   const text = screenText([user, assistant]);
   assert.ok(/> 把字体改一下/.test(text) && /改好了。/.test(text) && /\[ 运行 npm test \]/.test(text));
+});
+
+test('formToAskInput and answersToFormReply round-trip OpenCode forms through AskUserQuestion', () => {
+  const form = {
+    id: 'frm_1',
+    sessionID: 'ses_1',
+    title: '选择方案',
+    fields: {
+      mode: { type: 'string', label: '构建方式', options: [{ label: '快速', value: 'fast', description: '跳过检查' }, { label: '完整', value: 'full' }] },
+      confirm: { type: 'boolean', label: '是否覆盖？' },
+      tags: { type: 'multiselect', label: '目标平台', options: [{ label: 'Win', value: 'win32' }, { label: 'Linux', value: 'linux' }] },
+      retries: { type: 'integer', label: '重试次数' },
+    },
+  };
+  const ask = formToAskInput(form);
+  assert.equal(ask.questions.length, 4);
+  assert.equal(ask.questions[0].options[0].label, '快速');
+  assert.equal(ask.questions[1].options.length, 2);
+  assert.equal(ask.questions[2].multiSelect, true);
+  const reply = answersToFormReply(form, {
+    '构建方式': '快速',
+    '是否覆盖？': '是',
+    '目标平台': 'Win, Linux',
+    '重试次数': '3',
+  });
+  assert.deepEqual(reply, { mode: 'fast', confirm: true, tags: ['win32', 'linux'], retries: 3 });
 });

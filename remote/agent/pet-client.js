@@ -218,6 +218,8 @@ function createPetClient({
       msg: typeof r.msg === 'string' ? r.msg.slice(0, 200) : '',
       mode: typeof r.mode === 'string' ? r.mode : undefined,
       screen: typeof r.screen === 'string' ? r.screen.slice(0, 9000) : undefined,
+      ...(typeof r.output === 'string' && r.output ? { output: r.output.slice(0, 12000) } : {}),
+      ...(r.picker && typeof r.picker === 'object' ? { picker: r.picker } : {}),
       ...(r.ok && wtMeta ? wtMeta : {}),
       ...(r.ok && d.t === 'launch' && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
       ...(r.ok && gitBaseline && gitBaseline.isGit ? { gitBaseline } : {}),

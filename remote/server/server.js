@@ -515,7 +515,20 @@ function onAgentMessage(m, raw, ws) {
     return;
   }
   if (d.t === 'result' && typeof d.rid === 'string' && mesh.fromAgentResult(m.name, d)) return;
-  if (d.t === 'result' && typeof d.rid === 'string') return finishAction(d.rid, m.name, !!d.ok, str(d.msg, 200), d.mode, typeof d.screen === 'string' ? str(d.screen, 9000) : undefined);
+  if (d.t === 'result' && typeof d.rid === 'string') {
+    return finishAction(
+      d.rid,
+      m.name,
+      !!d.ok,
+      str(d.msg, 200),
+      d.mode,
+      typeof d.screen === 'string' ? str(d.screen, 9000) : undefined,
+      {
+        output: typeof d.output === 'string' ? d.output : undefined,
+        picker: d.picker && typeof d.picker === 'object' ? d.picker : undefined,
+      }
+    );
+  }
   // Only the socket that received the request can complete it.
   if (d.t === 'claude-profiles-result' && typeof d.rid === 'string') {
     if (profileRequests.finish(ws, d) && d.ok === true) {
