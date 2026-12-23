@@ -455,6 +455,7 @@ function showNote(msg, ms = 5000) {
   if (msg) noteTimer = setTimeout(() => note.classList.remove('show'), ms);
 }
 const PLACEHOLDER = {
+  'codex-api': '回复或输入 / 指令，执行中发送会追加到当前轮次',
   terminal: '回复（Enter 发送，Shift+Enter 换行）',
   resume: '会话已关闭：发送会在后台续上',
   busy: '后台续聊进行中…',

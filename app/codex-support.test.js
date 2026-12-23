@@ -130,7 +130,7 @@ test('reply suggestions switch provider and insert Codex skills with $, not Clau
   await input('/init');
   assert.match(slash.el.children[0].children[1].text, /AGENTS.md/);
   await input('/btw');
-  assert.equal(slash.el.hidden, true);
+  assert.match(slash.el.children[0].children[1].text, /旁支/);
   await input('$che');
   assert.equal(slash.el.children[0].children[0].text, '$check');
   say.events.keydown({ key: 'Tab', preventDefault() {}, stopImmediatePropagation() {} });

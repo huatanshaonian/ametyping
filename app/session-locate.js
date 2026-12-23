@@ -31,7 +31,8 @@ function createLocator({ bridge, onChange = () => {} }) {
       s.fromPid = pid;
       s.claudePid = c.pid;
       s.headless = c.own;
-      s.terminal = !c.own && !!c.parent && TERM_HOSTS.test(c.parent.name);
+      s.codexDaemon = s.provider === 'codex' && !c.own && require('./codex-daemon').isDaemon(c.pid);
+      s.terminal = !s.codexDaemon && !c.own && !!c.parent && TERM_HOSTS.test(c.parent.name);
       s.processIdentity = bridge.identity ? await bridge.identity(c.pid) : null;
       spec.registry.remember(s);
       return onChange();

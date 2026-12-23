@@ -12,6 +12,8 @@ const { modeFromScreen } = require('./permission-mode');
 const { tidyScreen, plainScreen } = require('./screen-text');
 const { sleep, cleanMeshEnv } = require('./cli-common');
 const codexCli = require('./codex-cli');
+const daemon = require('./codex-daemon');
+const menu = require('./codex-menu');
 const { prepareCodexTrust } = require('./codex-trust');
 const { ensureClaudeTrust } = require('./claude-trust');
 const codexSessions = require('./codex-sessions');
@@ -42,7 +44,7 @@ function meshPsPrefix(mEnv) {
 }
 
 // deps: { sessions, permissions, bridge, procAlive, pushBubble, home, onBtw }
-function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBubble, home, onBtw = () => {}, onCliUpdate = null }) {
+function createRemoteControl({ sessions, codexControl = daemon.control, permissions, bridge, procAlive, pushBubble, home, onBtw = () => {}, onCliUpdate = null }) {
   // /btw answers read off the console (btw-panel.js): kept on the session for the agent (/control/state), and
   // onBtw(s, item) for the panel's own conversation
   const btw = btwPanel.createBtw({ onChange: onBtw });
@@ -117,6 +119,10 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
   async function terminalOf(s) {
     if (!s) return { msg: '这个会话已经不在列表里了' };
     if (s.headless) return { msg: '后台续聊还在跑，等它这一轮完成再发' };
+    if (s.codexDaemon && s.state !== 'ended') {
+      const pid = await menu.target(bridge, s);
+      return pid ? { pid } : { msg: '请先发送 / 指令打开 Codex 菜单' };
+    }
     if (!s.claudePid || !(await procAlive(s.claudePid))) return { gone: true };
     if (!s.terminal) return { msg: '这个会话不在终端里（IDE 插件 / 桌面 App），没法从这里操作' };
     return { pid: s.claudePid };
@@ -155,6 +161,18 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
         sessions.set(id, s);
       }
     }
+    if (s?.codexDaemon && s.state !== 'ended') {
+      if (s.headless || asking(s)) return { ok: false, busy: true, msg: '请先处理当前确认' };
+      if (id !== 'codex:' + s.rawSession) return { ok: false, msg: 'Codex 会话 ID 不匹配' };
+      const result = await codexControl(s.rawSession, text);
+      if (result.menu) {
+        const shown = await menu.open(bridge, s, text.trim());
+        if (shown.ok) shown.screen = tidyScreen(shown.screen);
+        return shown;
+      }
+      if (result.ok) s.last = Date.now();
+      return result;
+    }
     const t = await terminalOf(s);
     if (t.msg) return { ok: false, msg: t.msg };
     if (t.pid) {
@@ -189,6 +207,10 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
       if (!wantScreen) return { ok: true };
       const sc = await opencode.screen(id);
       return { ok: true, screen: sc.ok ? sc.screen : undefined };
+    }
+    const s = sessions.get(id);
+    if (s?.codexDaemon && s.state !== 'ended' && key === 'esc' && !(await menu.target(bridge, s))) {
+      return codexControl(s.rawSession, '/interrupt');
     }
     const ch = /^c:([^\x00-\x1f\x7f]{1,200})$/.exec(key);
     if (!KEYS.has(key) && !CTRL.test(key) && !ch && key !== 'btwfork') return { ok: false, msg: '不支持的按键' };
@@ -252,7 +274,7 @@ function createRemoteControl({ sessions, permissions, bridge, procAlive, pushBub
       s = { id, provider, rawSession, project: path.basename(cwd), cwd, lines: [], steps: 0, t0: t, born: t };
       sessions.set(id, s);
     }
-    Object.assign(s, { state: 'idle', last: t, dormant: false, claudePid: cpid, fromPid: null, headless: false, terminal: true });
+    Object.assign(s, { codexDaemon: false, state: 'idle', last: t, dormant: false, claudePid: cpid, fromPid: null, headless: false, terminal: true });
     s.processIdentity = bridge.identity ? await bridge.identity(cpid) : null;
     regMod.remember(s, home());
     pushBubble(null);
