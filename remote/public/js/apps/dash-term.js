@@ -9,13 +9,14 @@ import { h } from '../util.js';
 import { parseScreen, cursorOf, plainScreen } from './term-parse.js';
 import { artEl } from './term-art.js';
 
-// Claude Code's commands that open a menu or a screen of their own in the terminal (the panel opens by itself for
-// these only; others -- /compact, /clear, /context, a skill -- just run and print into the conversation). The first
-// group only when sent bare: with an argument ("/model opus") they act at once.
+// Commands that open an interactive menu in the terminal (the panel opens by itself for these only; others --
+// /compact, /clear, /context, a skill -- run directly). The first group only when sent bare: with an argument
+// ("/model opus") they act at once. OpenCode has no TUI menu over its plugin API.
 const MENU_BARE = new Set(['model', 'effort', 'resume', 'theme', 'export', 'add-dir', 'fast']);
 const MENU = new Set(['config', 'settings', 'permissions', 'mcp', 'hooks', 'plugin', 'plugins', 'memory', 'status', 'usage', 'credits', 'stats', 'help', 'rewind', 'login', 'logout',
   'ide', 'tasks', 'bashes', 'statusline', 'terminal-setup', 'privacy-settings', 'tui', 'agents', 'skills', 'artifact', 'diff']);
-export function opensMenu(text) {
+export function opensMenu(text, provider = 'claude') {
+  if (provider === 'opencode') return false;
   const m = /^\s*\/([\w-]+)(\s+\S)?/.exec(String(text || ''));
   return !!m && (MENU.has(m[1]) || (MENU_BARE.has(m[1]) && !m[2]));
 }

@@ -308,15 +308,24 @@ function onFleetMessage(d) {
 
 // ---- Slash commands & skills inventory ----
 let cmdsSig = '';
+function activeProjectDirs() {
+  const dirs = [];
+  for (const s of petClient.pet.values()) {
+    if (s && typeof s.cwd === 'string' && s.cwd.trim()) dirs.push(s.cwd.trim());
+  }
+  return dirs;
+}
+
 function sendCommands(force) {
   let list = [], codexList = [], agyList = [], kiroList = [], opencodeList = [];
   try {
     const home = os.homedir();
-    list = commands.scan(home);
-    codexList = commands.scanCodex(home);
-    agyList = commands.scanAgy(home);
-    kiroList = commands.scanKiro(home);
-    opencodeList = commands.scanOpenCode(home);
+    const projDirs = activeProjectDirs();
+    list = commands.scan(home, projDirs);
+    codexList = commands.scanCodex(home, projDirs);
+    agyList = commands.scanAgy(home, projDirs);
+    kiroList = commands.scanKiro(home, projDirs);
+    opencodeList = commands.scanOpenCode(home, projDirs);
   } catch {}
   const sig = JSON.stringify([list, codexList, agyList, kiroList, opencodeList]);
   if (!force && sig === cmdsSig) return;

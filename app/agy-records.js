@@ -502,6 +502,18 @@ function toolExtra(name, args = {}) {
   return undefined;
 }
 
+function contextWindowOf(model, reportedWin = 0) {
+  const win = Number(reportedWin) || 0;
+  if (win >= 16000) return win;
+  const id = String((model && (model.id || model.name)) || model || '').toLowerCase();
+  if (!id) return 1000000;
+  if (/1m|1000k|gemini|neon|carbon|helium|hydrogen|orchestrator/.test(id)) return 1000000;
+  if (/gpt-[56]|codex/.test(id)) return 272000;
+  if (/deepseek/.test(id)) return 128000;
+  if (/claude|opus|sonnet|haiku/.test(id)) return 200000;
+  return 1000000;
+}
+
 function recordsOf(o, st) {
   const out = [];
   if (!o || typeof o !== 'object') return out;
@@ -553,7 +565,8 @@ function recordsOf(o, st) {
                  (Number(o.output_tokens || tu.output_tokens || tu.outputTokens || tu.completion_tokens) || 0) +
                  (Number(o.cache_read_tokens || tu.cache_read_tokens || tu.cacheReadTokens) || 0);
     if (used > 0) {
-      out.push({ role: 'ctx', text: `${used}/1000000`, t });
+      const win = contextWindowOf(o.model || (st && st.model), o.context_window || tu.context_window || tu.contextWindow);
+      out.push({ role: 'ctx', text: `${used}/${win}`, t });
     }
     return out;
   }
@@ -572,6 +585,7 @@ module.exports = {
   agyDisplayToSlug,
   titleOf,
   recordsOf,
+  contextWindowOf,
   fileUriToPath,
   idOfFile,
   rootOfFile,

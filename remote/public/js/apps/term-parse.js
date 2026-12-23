@@ -55,7 +55,12 @@ function keyOf(tok) {
   return { cap: tok, key: 'c:' + tok };
 }
 
+const CURS = '❯›';
+const BARE_KEYTOK = /^([Ee]nter|[Ee]sc|Tab|tab|[Ss]pace|[Cc]trl\+[A-Za-z]|Shift\+Tab|[↑↓←→])$/;
+const BARE_ACT = /^(confirm|select|cancel|back|go back|close|navigate|move|toggle|search|apply|switch|cycle|submit|next|prev|open|delete|remove|edit|retry|continue|save|filter|sort|preview|expand)$/i;
+
 // "Enter to confirm · s for this session only · Esc to cancel" -> hints; null when the line is not such a line
+// Also accepts Codex/agy terse hints like "enter confirm · esc back · ↑/↓ select".
 export function hintLine(s) {
   s = String(s || '').trim();
   if (!s) return null;
@@ -65,12 +70,25 @@ export function hintLine(s) {
   for (const seg of segs) {
     if (/\s{2,}/.test(seg)) return null;                              // (columns: a table of shortcuts, not a key line)
     // ("Press Enter to continue…": the same thing said in a sentence)
-    const m = /^(\S+) (to|for) (.+)$/.exec(seg.replace(/^Press (?=\S+ to )/, '').replace(/[.…]+$/, ''));
-    const toks = m ? (m[1] === '/' ? ['/'] : m[1].split('/')) : [];
-    // a part that names no key known here ("Tab/Arrow keys to navigate"): kept as the words it is
-    if (!m || !toks.every((t) => KEYTOK.test(t))) { out.push({ keys: [], words: true, label: seg }); continue; }
+    const cleaned = seg.replace(/^Press (?=\S+ to )/, '').replace(/[.…]+$/, '');
+    const m = /^(\S+) (to|for) (.+)$/.exec(cleaned);
+    let toks = m ? (m[1] === '/' ? ['/'] : m[1].split('/')) : [];
+    let label = '';
+    if (m && toks.every((t) => KEYTOK.test(t))) {
+      label = m[2] === 'for' ? 'for ' + m[3] : m[3];
+    } else {
+      const mb = /^(\S+) (.+)$/.exec(cleaned);
+      const bToks = mb ? mb[1].split('/') : [];
+      if (mb && bToks.every((t) => BARE_KEYTOK.test(t)) && BARE_ACT.test(mb[2].trim())) {
+        toks = bToks;
+        label = mb[2].trim();
+      } else {
+        out.push({ keys: [], words: true, label: seg });
+        continue;
+      }
+    }
     known++;
-    const label = m[2] === 'for' ? 'for ' + m[3] : m[3], say = SAY[label.toLowerCase()] || label;
+    const say = SAY[label.toLowerCase()] || label;
     if (toks[0] === 'Type') out.push({ keys: [], type: true, label: say });
     else out.push({ keys: toks.map(keyOf), label: say });
   }
@@ -91,10 +109,10 @@ export function parseScreen(text) {
   if (!lines.length) return { kind: 'empty' };
   const rules = [];
   lines.forEach((l, i) => { if (RULE.test(l.trim())) rules.push(i); });
-  // the input box: a rule, "❯ what is typed", a rule, and the status lines under it
+  // the input box: a rule, "❯/› what is typed", a rule, and the status lines under it
   if (rules.length >= 2) {
     const r2 = rules[rules.length - 1], r1 = rules[rules.length - 2];
-    if (r1 + 1 < r2 && lines[r1 + 1].startsWith('❯') && r2 - r1 <= 14 && lines.length - r2 <= 8) return idle(lines, r1, r2);
+    if (r1 + 1 < r2 && /^[❯›]/.test(lines[r1 + 1]) && r2 - r1 <= 14 && lines.length - r2 <= 8) return idle(lines, r1, r2);
   }
   const framed = unframe(lines);
   if (framed) return dialog(framed, hot);
@@ -110,7 +128,7 @@ export function parseScreen(text) {
   if (above.length >= 2) {
     const r0 = above[above.length - 2], r1 = above[above.length - 1];
     const before = lines.slice(r0 + 1, r1).filter(Boolean).pop() || '', after = body.find(Boolean) || '';
-    if (/^\s*(❯ )?\d+\.\s/.test(after) && /^\s*(❯ )?\d+\.\s|^\s{4,}\S/.test(before)) body = lines.slice(r0 + 1, r1).concat(body);
+    if (/^\s*([❯›] )?\d+\.\s/.test(after) && /^\s*([❯›] )?\d+\.\s|^\s{4,}\S/.test(before)) body = lines.slice(r0 + 1, r1).concat(body);
   }
   if (!body.some(Boolean)) return { kind: 'raw', text: lines.join('\n') };
   if (!rules.length && !body.some((l) => hintLine(l))) return { kind: 'raw', text: lines.join('\n') };
@@ -132,12 +150,12 @@ function unframe(lines) {
   while (k >= 0 && side(lines[k])) k--;
   if (k >= 0 && !new RegExp('^\\s{' + col + '}╭─+╮$').test(lines[k])) return null;
   const inner = lines.slice(k + 1, e).map((l) => l.slice(col + 1, -1).replace(/^ /, '').replace(/\s+$/, ''));
-  if (inner.length < 3 || !inner.some((l) => !l || /^\s*❯ /.test(l))) return null;
+  if (inner.length < 3 || !inner.some((l) => !l || /^\s*[❯›] /.test(l))) return null;
   return inner.concat(tail);
 }
 
 function idle(lines, r1, r2) {
-  const input = lines.slice(r1 + 1, r2).map((l, i) => (i ? l.replace(/^ {2}/, '') : l.replace(/^❯ ?/, ''))).join('\n').trim();
+  const input = lines.slice(r1 + 1, r2).map((l, i) => (i ? l.replace(/^ {2}/, '') : l.replace(/^[❯›] ?/, ''))).join('\n').trim();
   const status = lines.slice(r2 + 1).map((l) => l.trim()).filter(Boolean);
   let top = r1;
   while (top > 0 && !lines[top - 1]) top--;
@@ -153,8 +171,8 @@ function row(l, mc) {
   // (how long the line is on the screen and where it starts: whether a line under it goes on with it -- withDetails)
   Object.defineProperties(r, { w: { value: l.length }, ind: { value: indentOf(l) } });
   let rest = l;
-  if (mc >= 0 && indentOf(l) === mc && '❯↓↑'.includes(l[mc]) && (l[mc + 1] === ' ' || l[mc + 1] === undefined)) {
-    if (l[mc] === '❯') r.cur = true;
+  if (mc >= 0 && indentOf(l) === mc && (CURS.includes(l[mc]) || '↓↑'.includes(l[mc])) && (l[mc + 1] === ' ' || l[mc + 1] === undefined)) {
+    if (CURS.includes(l[mc])) r.cur = true;
     else if (MORE.test(l.slice(mc))) { r.more = true; r.label = r.text = l.trim(); return r; }
     else r.scroll = l[mc];
     rest = ' '.repeat(mc + 2) + l.slice(mc + 2);
@@ -259,7 +277,7 @@ function dialog(src, hot = new Map(), cols0 = 0) {
   let i = 0;
   while (i < ls.length && !ls[i]) i++;
   let title = '', tabs = null, tab = -1;
-  const special = (l) => isLink(l) || ASK.test(l) || /^\s*([╭│╰❯]|╌{8,})/.test(l) || /[─▲]{8,}/.test(l) || /^\s*\d+\.\s/.test(l) || KV.test(l) || BAR.test(l);
+  const special = (l) => isLink(l) || ASK.test(l) || /^\s*([╭│╰❯›]|╌{8,})/.test(l) || /[─▲]{8,}/.test(l) || /^\s*\d+\.\s/.test(l) || KV.test(l) || BAR.test(l);
   if (i < ls.length && indentOf(ls[i]) === 0 && !special(ls[i])) {
     let parts = ls[i].trim().split(/\s{2,}/);
     const on = hot.get(ls[i].trim()) || [];
@@ -280,7 +298,7 @@ function dialog(src, hot = new Map(), cols0 = 0) {
   const rest = ls.slice(i);
   // the column the cursor is drawn in; a list the cursor is not in (it is in the search box) still shows there what
   // lies above and below its window (↑ ↓)
-  let curs = rest.map((l) => /^(\s*)❯(\s|$)/.exec(l)).filter(Boolean).map((m) => m[1].length);
+  let curs = rest.map((l) => /^(\s*)[❯›](\s|$)/.exec(l)).filter(Boolean).map((m) => m[1].length);
   if (!curs.length) curs = rest.filter((l) => !MORE.test(l.trim())).map((l) => /^(\s*)[↑↓] \S/.exec(l)).filter(Boolean).map((m) => m[1].length);
   const mc = curs.length ? Math.min(...curs) : -1;
   const isRow = (l) => {
@@ -288,7 +306,7 @@ function dialog(src, hot = new Map(), cols0 = 0) {
     if (mc < 0) return /^\s*\d+\.\s+\S/.test(l);
     return marked(l) || n >= mc + 2;
   };
-  const marked = (l) => mc >= 0 && indentOf(l) === mc && '❯↓↑'.includes(l[mc]) && (l[mc + 1] === ' ' || l[mc + 1] === undefined);
+  const marked = (l) => mc >= 0 && indentOf(l) === mc && (CURS.includes(l[mc]) || '↓↑'.includes(l[mc])) && (l[mc + 1] === ' ' || l[mc + 1] === undefined);
   // the list the cursor is in: the rows next to it, blank lines between them allowed. A line indented as deep
   // elsewhere on such a screen says more about what is asked ("Delete allowed tool?" and the rule under it; the folder
   // to be taken off the workspace): text, not a row to choose -- unless it is numbered
