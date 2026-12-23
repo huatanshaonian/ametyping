@@ -39,6 +39,27 @@ function agentRows(a) {
   }));
 }
 
+function capsOf(id, via, ctl, online) {
+  const isOc = String(id || '').startsWith('opencode:');
+  const isCdx = String(id || '').startsWith('codex:');
+  const isAgy = String(id || '').startsWith('agy:');
+  const isKiro = String(id || '').startsWith('kiro:');
+  const isClaude = !isOc && !isCdx && !isAgy && !isKiro;
+  const active = !!(ctl && online);
+  const proto = active && (via === 'codex-api' || (via === 'terminal' && isOc));
+  const term = active && via === 'terminal' && !isOc;
+  return {
+    reply: active && ['terminal', 'codex-api', 'resume'].includes(via),
+    interrupt: active && (via === 'terminal' || via === 'codex-api'),
+    terminal: term,
+    protocol: proto,
+    menuLaunch: active && via === 'codex-api',
+    modelSwitch: proto,
+    modeSwitch: active && (via === 'terminal' || via === 'codex-api'),
+    bgTool: active && via === 'terminal' && (isClaude || isOc),
+  };
+}
+
 function createSessionControl({
   control = true,
   machines,
@@ -150,6 +171,7 @@ function createSessionControl({
           lines: s.lines.slice(-8),
           bg: s.bg || undefined,
           via: ctl ? s.via : 'off',
+          caps: capsOf(s.id, ctl ? s.via : 'off', ctl, m.online),
           perms: ctl ? s.perms : [],
           resume: resumeCmd(e && e.cwd, s.id, s.api || (e && e.api)),
           api: s.api || (e && e.api) || '',
@@ -179,6 +201,7 @@ function createSessionControl({
           last: e.last,
           lines: [],
           via: 'off',
+          caps: capsOf(e.id, 'off', false, false),
           perms: [],
           resume: resumeCmd(e.cwd, e.id, e.api),
           api: e.api || '',
@@ -303,10 +326,11 @@ function createSessionControl({
       const cwd = typeof d.cwd === 'string' ? d.cwd : '', prompt = typeof d.prompt === 'string' ? d.prompt : '';
       if (!cwd || cwd.length > 1000 || prompt.length > 8000) return reply(false, '无效请求');
       const tool = ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude';
+      const model = typeof d.model === 'string' && /^[A-Za-z0-9._:/#-]{1,120}$/.test(d.model.trim()) ? d.model.trim() : '';
       const requested = typeof d.api === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(d.api) ? d.api : '';
       const api = tool === 'claude' ? resolveApi(requested) : null;
       if (requested && tool === 'claude' && !api) return reply(false, '这台电脑没有这个本地启动入口，请刷新或配置后再试');
-      out = { t: 'launch', cwd, prompt, tool, api: api || undefined };
+      out = { t: 'launch', cwd, prompt, tool, ...(model ? { model } : {}), api: api || undefined };
       audit('control-launch', c.ip, m.name, JSON.stringify(cwd).slice(0, 300), `prompt=${prompt.length}`, tool, api ? api.id : '');
     } else if (d.t === 'send') {
       const text = typeof d.text === 'string' ? d.text : '';

@@ -152,9 +152,10 @@ function create(machine, startPath, startPick) {
     tool.value = has(keep) ? keep : (def || (aliases[0] ? 'claude:' + aliases[0].id : 'claude'));
   }
   refreshTools();
+  const modelIn = h('input', { class: 'field xmodel', type: 'text', placeholder: '模型（可选）', title: '可选指定模型，如 opus / gpt-6-codex-high / provider/model / gemini-4-neon-high', spellcheck: 'false' });
   const first = h('input', { class: 'field', type: 'text', placeholder: '第一句话（可不填）' });
   const go = h('button', { class: 'btn go', type: 'submit', text: '启动' });
-  const launchBar = h('form', { class: 'xlaunch', hidden: true, autocomplete: 'off' }, h('span', { class: 'xlh' }), tool, first, go,
+  const launchBar = h('form', { class: 'xlaunch', hidden: true, autocomplete: 'off' }, h('span', { class: 'xlh' }), tool, modelIn, first, go,
     h('button', { class: 'btn', type: 'button', text: '取消', onclick: () => { launchBar.hidden = true; } }));
   const curBanner = h('div', { class: 'xnote-banner', hidden: true });
   const body = h('div', { class: 'xbody', tabindex: 0 });
@@ -301,10 +302,11 @@ function create(machine, startPath, startPick) {
     go.disabled = true; status.textContent = '启动中…';
     const pick = tool.value;
     const api = pick.startsWith('claude:') ? pick.slice(7) : '';
-    const r = await net.act({ t: 'launch', machine, cwd: cur, prompt: first.value, tool: ['codex', 'opencode', 'agy'].includes(pick) ? pick : 'claude', api });
+    const model = modelIn.value.trim();
+    const r = await net.act({ t: 'launch', machine, cwd: cur, prompt: first.value, tool: ['codex', 'opencode', 'agy'].includes(pick) ? pick : 'claude', api, ...(model ? { model } : {}) });
     go.disabled = false;
     status.textContent = r.ok ? (r.msg || '已启动') + ' —— 会话出现后可在糖糖看板里查看和回复' : r.msg || '启动失败';
-    if (r.ok) { launchBar.hidden = true; first.value = ''; }
+    if (r.ok) { launchBar.hidden = true; first.value = ''; modelIn.value = ''; }
   });
   // (one download at a time; while it runs the button stops it)
   dlBtn.addEventListener('click', () => {

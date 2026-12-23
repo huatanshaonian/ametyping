@@ -335,3 +335,53 @@
 .dmb-goal { flex: 1; min-width: 120px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dmb-acts { margin-left: auto; display: flex; gap: 4px; flex: none; }
 .dmb-acts .btn { padding: 1px 7px; font-size: var(--fs-meta); min-height: 20px; }
+
+/* Phase 3: Harness/status filter row, pending-approval jump bar, channel tags, protocol picker, and command output */
+.lroles.lprovs { gap: 3px; border-top: 1px dotted var(--edge); margin-top: 1px; padding: 4px 6px 5px; }
+.lroles.lprovs .rchip { padding: 1px 5px; }
+.lroles .lsep { width: 1px; height: 13px; background: var(--edge); margin: 0 1px; }
+.rchip.schip.on { background: var(--warn); color: var(--on-fill); border-color: var(--warn); }
+.perm-jump { display: block; width: calc(100% - 12px); margin: 0 6px 5px; padding: 3px 8px; text-align: left; font-size: var(--fs-xs);
+  border: 1px solid var(--bad); background: var(--note-bg); color: var(--bad); cursor: pointer; font-weight: bold;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perm-jump:hover { background: var(--hover); }
+.vtag { display: inline-block; margin-left: 4px; padding: 0 4px; font-size: var(--fs-xs); border: 1px solid var(--edge); color: var(--muted); vertical-align: middle; line-height: 1.3; }
+.vtag.proto { border-color: var(--ok-line); color: var(--ok-fg); background: var(--ok-bg); }
+.vchip { padding: 0 5px; font-size: var(--fs-xs); border: 1px solid var(--edge); color: var(--muted); }
+.vchip.proto { border-color: var(--ok-line); color: var(--ok-fg); background: var(--ok-bg); }
+.dash .compose .pbtn, .dash .compose .stopbtn { padding: 3px 8px; font-size: var(--fs-ui); white-space: nowrap; }
+.dash .compose .pbtn.on { background: var(--fill); color: var(--on-fill); }
+.dash.narrow .compose { gap: 4px; }
+.dash.narrow .compose .pbtn, .dash.narrow .compose .stopbtn, .dash.narrow .compose .mode { padding: 4px 6px; font-size: var(--fs-meta); min-width: 0; }
+.dash.narrow .compose .btn.go { min-width: 60px; padding: 4px 10px; font-size: var(--fs-meta); }
+.dash .slash .sl i.proto { color: var(--ok-fg); font-weight: bold; }
+.dash .slash .sl.on i.proto { color: var(--on-fill); }
+
+.dash .proto-picker { flex: 0 1 auto; max-height: 46%; margin: 4px 12px 6px; display: flex; flex-direction: column;
+  background: var(--body); border: 2px solid var(--border); box-shadow: var(--shadow-pop-sm); }
+.dash .proto-picker .pp-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 8px; background: var(--head-bg); border-bottom: 1px solid var(--edge); }
+.dash .proto-picker .pp-t { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.dash .proto-picker .pp-cur { font-size: var(--fs-meta); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash .proto-picker .pp-search { flex: none; margin: 5px 8px 3px; padding: 3px 6px; font-size: var(--fs-ui); }
+.dash .proto-picker .pp-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px 6px; }
+.dash .proto-picker .pp-row { display: flex; align-items: center; gap: 6px; border-bottom: 1px dotted var(--edge); padding: 3px 4px; }
+.dash .proto-picker .pp-row:last-child { border-bottom: 0; }
+.dash .proto-picker .pp-row.cur { background: var(--tint-soft); }
+.dash .proto-picker .pp-main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; text-align: left;
+  background: transparent; border: 0; color: var(--ink); cursor: pointer; padding: 2px 4px; font-size: var(--fs-ui); }
+.dash .proto-picker .pp-main:hover { background: var(--hover); }
+.dash .proto-picker .pp-mark { width: 10px; flex: none; color: var(--ok-fg); }
+.dash .proto-picker .pp-main code { font-size: var(--fs-xs); color: var(--muted); }
+.dash .proto-picker .pp-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--faint); }
+.dash .proto-picker .pp-efforts { display: flex; gap: 3px; flex: none; flex-wrap: wrap; }
+.dash .proto-picker .pp-empty { padding: 10px; text-align: center; color: var(--muted); font-size: var(--fs-ui); }
+
+.dash .cmdout { flex: 0 1 auto; max-height: 42%; margin: 4px 12px 6px; display: flex; flex-direction: column;
+  background: var(--body); border: 2px solid var(--border); box-shadow: var(--shadow-pop-sm); }
+.dash .cmdout .co-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 8px; background: var(--head-bg); border-bottom: 1px solid var(--edge); font-size: var(--fs-ui); }
+.dash .cmdout .co-acts { display: flex; gap: 4px; }
+.dash .cmdout .co-body { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 6px 10px;
+  white-space: pre-wrap; word-break: break-word; font: var(--fs-ui)/17px var(--font-mono); background: var(--tint-soft); }
+.xlaunch .xmodel { width: 150px; flex: 0 1 150px; }

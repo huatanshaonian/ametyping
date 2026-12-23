@@ -16,26 +16,36 @@ const BUILTIN = [
   ['statusline', '设置状态栏'], ['terminal-setup', '终端按键设置'], ['theme', '切换配色'], ['todos', '当前待办'],
   ['usage', '用量和限额'], ['vim', 'Vim 编辑模式'],
 ].map(([name, desc]) => ({ name, desc, src: 'builtin' }));
+
 const MAX = 8, CACHE_MS = 5 * 60e3;
+
+const CODEX_PROTO = new Set([
+  'model', 'permissions', 'status', 'pwd', 'goal', 'rename', 'queue', 'compact', 'usage',
+  'mcp', 'hooks', 'skills', 'plugins', 'fork', 'archive', 'unarchive', 'delete', 'revert', 'rewind', 'review', '!', 'interrupt',
+]);
 const CODEX = [
-  ['model', '切换模型和推理强度'], ['permissions', '设置权限'], ['plan', '切换计划模式'], ['status', '查询模型与会话状态'],
-  ['resume', '恢复已有会话'], ['new', '开始新会话'], ['clear', '清屏并开始新会话'], ['rename', '重命名当前会话'],
-  ['fork', '从当前会话分支'], ['compact', '压缩上下文'], ['review', '审查代码改动'], ['diff', '查看代码改动'],
-  ['init', '生成 AGENTS.md'], ['skills', '选择技能'], ['mcp', '查看 MCP 服务器'], ['hooks', '管理 hooks'],
-  ['goal', '查看或设置目标，支持 pause、resume 和 clear'], ['queue', '查看队列或追加消息'],
-  ['pwd', '查看工作目录'], ['cd', '切换工作目录'], ['usage', '查看账户用量'], ['config', '配置 Codex'],
-  ['apps', '管理应用'], ['plugins', '浏览插件'], ['memories', '管理记忆'], ['experimental', '实验功能'],
+  ['model', '切换模型和推理强度（无参打开选择器）'], ['permissions', '查看或切换权限档位（--menu 开终端菜单）'],
+  ['status', '查询模型、目录与会话状态'], ['usage', '查看账户额度与会话用量'], ['review', '代码审查（支持 branch / commit / 指令）'],
+  ['compact', '压缩上下文'], ['rename', '重命名当前会话'], ['fork', '从当前会话分支'],
+  ['revert', '列出轮次或回退对话（/revert <turnId>）'], ['rewind', '同 /revert，回退对话记录'],
+  ['archive', '归档会话'], ['unarchive', '取消归档会话'], ['delete', '删除会话（需带 --confirm）'],
+  ['goal', '查看或设置目标，支持 pause、resume 和 clear'], ['queue', '追加消息到队列'],
+  ['pwd', '查看工作目录'], ['!', '在会话上下文执行 Shell 命令'], ['interrupt', '中断当前执行轮次'],
+  ['mcp', '查看 MCP 服务器状态'], ['hooks', '查看已加载 hooks'], ['skills', '查看可用技能'], ['plugins', '浏览插件清单'],
+  ['plan', '切换计划模式'], ['resume', '恢复已有会话'], ['new', '开始新会话'], ['clear', '清屏并开始新会话'],
+  ['diff', '查看代码改动'], ['init', '生成 AGENTS.md'], ['cd', '切换工作目录'], ['config', '配置 Codex'],
+  ['apps', '管理应用'], ['memories', '管理记忆'], ['experimental', '实验功能'],
   ['agents', '查看代理'], ['subagents', '切换子代理'], ['btw', '开启旁支对话'], ['side', '旁支会话'],
-  ['archive', '归档会话'], ['delete', '删除会话'], ['worktree', '在新工作树中继续'], ['app', '在桌面应用继续'],
-  ['copy', '复制回复'], ['export', '导出对话'], ['mention', '引用文件'], ['recap', '总结当前会话'],
-  ['presets', '管理预设'], ['ide', '连接编辑器'], ['import', '导入配置和会话'], ['voice', '语音设置'],
-  ['keymap', '快捷键设置'], ['vim', '切换 Vim 输入'], ['theme', '选择主题'], ['pets', '终端宠物'],
-  ['title', '设置终端标题'], ['statusline', '设置状态行'], ['raw', '切换原始输出'], ['tui', '选择终端模式'],
-  ['warnings', '查看警告'], ['daemon', '管理后台服务'], ['rc', '管理远程控制'], ['logout', '退出登录'],
-  ['setup-default-sandbox', '配置沙箱'], ['auto-review', '重新审查操作'], ['persistent', '持续模式'],
-  ['debug-config', '查看配置来源'], ['rollout', '查看记录路径'], ['exit', '退出当前终端界面'],
-  ['ps', '查看后台终端'], ['stop', '停止后台终端'], ['quit', '退出 Codex'], ['feedback', '提交反馈'],
-].map(([name, desc]) => ({ name, desc, src: 'builtin' }));
+  ['worktree', '在新工作树中继续'], ['app', '在桌面应用继续'], ['copy', '复制回复'], ['export', '导出对话'],
+  ['mention', '引用文件'], ['recap', '总结当前会话'], ['presets', '管理预设'], ['ide', '连接编辑器'],
+  ['import', '导入配置和会话'], ['voice', '语音设置'], ['keymap', '快捷键设置'], ['vim', '切换 Vim 输入'],
+  ['theme', '选择主题'], ['pets', '终端宠物'], ['title', '设置终端标题'], ['statusline', '设置状态行'],
+  ['raw', '切换原始输出'], ['tui', '选择终端模式'], ['warnings', '查看警告'], ['daemon', '管理后台服务'],
+  ['rc', '管理远程控制'], ['logout', '退出登录'], ['setup-default-sandbox', '配置沙箱'], ['auto-review', '重新审查操作'],
+  ['persistent', '持续模式'], ['debug-config', '查看配置来源'], ['rollout', '查看记录路径'],
+  ['ps', '查看后台终端'], ['stop', '停止后台终端'], ['exit', '退出当前终端界面'], ['quit', '退出 Codex'], ['feedback', '提交反馈'],
+].map(([name, desc]) => ({ name, desc, src: 'builtin', mode: CODEX_PROTO.has(name) ? 'proto' : 'menu' }));
+
 const AGY = [
   ['model', '切换模型'], ['effort', '设置推理强度（Effort Level）'], ['permissions', '查看和设置权限模式'],
   ['plan', '切换计划模式（Plan Mode）'], ['config', '打开 Antigravity 设置'], ['settings', '打开 Antigravity 设置'],
@@ -47,14 +57,18 @@ const AGY = [
   ['boost', '深度思考与多视角验证'], ['btw', '顺带一问'], ['help', '帮助和命令列表'], ['exit', '退出 Antigravity'], ['quit', '退出 Antigravity'],
 ].map(([name, desc]) => ({ name, desc, src: 'builtin' }));
 
+// OpenCode runs through its server API (no remote TUI menus): list only server-backed commands here.
 const OPENCODE = [
-  ['new', '开始新会话'], ['sessions', '切换或查看会话'], ['models', '切换模型'], ['compact', '压缩上下文'],
-  ['undo', '撤销上一轮改动'], ['redo', '重做已撤销的改动'], ['share', '分享当前会话'], ['unshare', '取消分享'],
-  ['init', '初始化项目 AGENTS.md'], ['reload', '重载配置和插件'], ['status', '查看当前状态'], ['export', '导出对话'],
-  ['editor', '外部编辑器输入'], ['themes', '切换主题'], ['connect', '配置模型供应商'], ['help', '帮助和命令列表'],
-].map(([name, desc]) => ({ name, desc, src: 'builtin' }));
+  ['model', '切换模型（无参打开选择器，或 provider/id）'], ['agent', '切换 Agent / 模式（无参打开选择器）'],
+  ['compact', '压缩上下文'], ['rename', '重命名当前会话'], ['fork', '从当前会话分支'],
+  ['undo', '撤销上一轮对话与改动'], ['redo', '清除回退 / 重做'], ['diff', '查看会话代码改动'],
+  ['bg', '将当前阻塞工具转入后台'], ['status', '查看当前模型、Agent 与上下文占用'],
+  ['mcp', '查看 MCP 服务器状态'], ['usage', '查看用量限额'], ['inbox', '查看排队消息（clear 清空）'],
+  ['!', '在会话上下文执行 Shell 命令'], ['reload', '重载配置和插件'], ['interrupt', '中断当前执行'],
+  ['init', '初始化项目 AGENTS.md'], ['review', '审查代码改动'], ['goal', '设置或管理长期目标'],
+].map(([name, desc]) => ({ name, desc, src: 'builtin', mode: 'proto' }));
 
-export function createSlash({ say, machine, provider = () => 'claude', onFill }) {
+export function createSlash({ say, machine, provider = () => 'claude', via = () => 'terminal', onFill }) {
   const el = h('div', { class: 'slash', hidden: true });
   const cache = new Map();                           // machine -> { at, list }
   let items = [], idx = 0, prefix = null;
@@ -90,9 +104,19 @@ export function createSlash({ say, machine, provider = () => 'claude', onFill })
     prefix = t;
     render();
   }
+  function badgeOf(c) {
+    if (c.src !== 'builtin') return c.src === 'skill' ? '技能' : '自定义';
+    const p = provider(), v = via();
+    if (p === 'codex' && v === 'codex-api') return c.mode === 'proto' ? '直连' : '菜单';
+    if (p === 'opencode') return '直连';
+    return '';
+  }
   function render() {
-    el.replaceChildren(...items.map((c, i) => h('div', { class: 'sl' + (i === idx ? ' on' : ''), dataset: { i } },
-      h('b', { text: trigger(c) + c.name }), h('span', { text: c.desc || '' }), c.src !== 'builtin' ? h('i', { text: c.src === 'skill' ? '技能' : '自定义' }) : null)));
+    el.replaceChildren(...items.map((c, i) => {
+      const tag = badgeOf(c);
+      return h('div', { class: 'sl' + (i === idx ? ' on' : ''), dataset: { i } },
+        h('b', { text: trigger(c) + c.name }), h('span', { text: c.desc || '' }), tag ? h('i', { class: tag === '直连' ? 'proto' : '', text: tag }) : null);
+    }));
     el.hidden = false;
   }
   function close() { el.hidden = true; items = []; prefix = null; }

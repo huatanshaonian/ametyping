@@ -15,8 +15,11 @@ import { createAgents } from './dash-agents.js';
 import { createBtw } from './dash-btw.js';
 import { createSlash } from './dash-slash.js';
 import { createTerm, opensMenu } from './dash-term.js';
+import { createPicker, createCmdOut } from './dash-proto.js';
 import * as backnav from '../backnav.js';
 import { askCard, questionsOf } from './dash-ask.js';
+
+const WORKING_STATES = new Set(['message', 'thinking', 'reading', 'error']);
 
 // the reply box's hint, by how the session can be reached
 const PLACEHOLDER = {
@@ -161,7 +164,7 @@ function mount(current) {
   // 终端画面 (dash-term.js): the terminal's screen as a card -- Claude Code's own menus are only there
   const scrBtn = h('button', { class: 'btn kc', type: 'button', text: '画面', title: '显示 / 收起终端现在的画面（/model、/resume 这类菜单只画在终端里），排成卡片' });
   const term = createTerm({ press: (k) => pressKey(k), read: () => { const s = find(sel); return s ? net.act({ t: 'screen', machine: s.machine, id: s.id, hl: true }) : { ok: false, msg: '先选一个会话' }; },
-    onToggle: (on) => scrBtn.classList.toggle('on', on) });
+    onToggle: (on) => { scrBtn.classList.toggle('on', on); viewBtn.classList.toggle('on', on); renderControls(); } });
   scrBtn.addEventListener('click', () => term.show(!term.open));
   const keys = h('div', { class: 'keys', hidden: true },
     ...KEYS.map(([k, l]) => h('button', { class: 'btn', type: 'button', dataset: { key: k }, text: l })),
@@ -171,15 +174,27 @@ function mount(current) {
     h('span', { class: 'kh', text: '操作终端里的菜单（如 /model、/resume）；「画面」看终端现在显示什么' }));
   const say = h('textarea', { class: 'say', rows: 1, placeholder: '先选一个会话', disabled: true });
   const sendBtn = h('button', { class: 'btn go', type: 'submit', text: '发送', disabled: true });
+  const stopBtn = h('button', { class: 'btn no stopbtn', type: 'button', text: '停止', title: '中断当前正在执行的轮次', hidden: true });
+  const modelBtn = h('button', { class: 'btn pbtn', type: 'button', text: '模型', title: '协议直连切换模型 / 推理强度', hidden: true });
+  const bgBtn = h('button', { class: 'btn pbtn', type: 'button', text: '转后台', title: '将当前阻塞工具转入后台继续运行', hidden: true });
+  const viewBtn = h('button', { class: 'btn pbtn', type: 'button', text: '视图', title: '显示 / 收起 OpenCode 实时会话文本视图', hidden: true });
   // the key buttons are for touch screens; with a keyboard the keys themselves are enough (⌨ shows the buttons anyway)
   const kbdBtn = h('button', { class: 'btn kbd', type: 'button', text: '⌨', title: '显示 / 隐藏按键（操作终端里的菜单）', hidden: true });
   let showKeys = prefs.get('dash.keys', coarse);
   kbdBtn.addEventListener('click', () => { showKeys = !showKeys; prefs.set('dash.keys', showKeys); renderControls(); });
-  // the session's permission mode; a click cycles it like Shift+Tab in the terminal
+  // the session's permission mode; a click cycles it like Shift+Tab in the terminal (or opens protocol picker)
   const modeBtn = h('button', { class: 'btn mode', type: 'button', hidden: true, text: '模式？' });
   // "/" in the reply box: suggestions of the session's machine's commands (dash-slash.js)
-  const slash = createSlash({ say, machine: () => (sel ? sel.split('|')[0] : null), provider: () => (sel ? provOf(sel.split('|')[1]) : 'claude'), onFill: () => say.dispatchEvent(new Event('input')) });
-  const compose = h('form', { class: 'compose', autocomplete: 'off' }, kbdBtn, modeBtn, say, sendBtn, slash.el);
+  const slash = createSlash({
+    say,
+    machine: () => (sel ? sel.split('|')[0] : null),
+    provider: () => (sel ? provOf(sel.split('|')[1]) : 'claude'),
+    via: () => { const s = find(sel); return s ? s.via || 'terminal' : 'terminal'; },
+    onFill: () => say.dispatchEvent(new Event('input')),
+  });
+  const protoPicker = createPicker({ onPick: (cmd) => runQuickSend(cmd) });
+  const cmdOut = createCmdOut({ onNote: (m, bad) => showNote(m, bad) });
+  const compose = h('form', { class: 'compose', autocomplete: 'off' }, kbdBtn, modeBtn, modelBtn, viewBtn, bgBtn, say, stopBtn, sendBtn, slash.el);
   // /btw answers pop up over the conversation (dash-btw.js); a click on one in the conversation opens it again
   // (转成后台任务 there: "f" in the terminal's /btw overlay, which the pet presses only while it is open)
   const btw = createBtw({ md: (t) => md(t), fork: async () => {
@@ -222,7 +237,7 @@ function mount(current) {
     ].filter(Boolean));
   }
   const right = h('div', { class: 'right' }, h('div', { class: 'head' }, h('span', { style: 'min-width:0;display:flex;align-items:center' }, back, hname), h('span', { class: 'hr' }, hmeta, notesBtn)),
-    meshBar, resume, agents.el, notes.el, convEl, btw.el, permsEl, note, term.el, keys, compose);
+    meshBar, resume, agents.el, notes.el, convEl, btw.el, cmdOut.el, protoPicker.el, permsEl, note, term.el, keys, compose);
   const side = h('div', { class: 'side' }, list);              // (the list's 活动 / 全部 and search bar go on top)
   const root = h('div', { class: 'dash' }, side, right);
   // file paths in what was said (dash-paths.js): a click opens the file on that session's computer; the menu also
@@ -281,6 +296,8 @@ function mount(current) {
   function select(key, locate = null) {
     if (key !== sel) keepDraft();                   // the one we leave keeps its unsent text
     slash.close();
+    protoPicker.close();
+    cmdOut.close();
     sel = key;
     pendingLocate = locate && typeof locate === 'object'
       ? {
@@ -316,6 +333,14 @@ function mount(current) {
       hname.prepend(mark);
     }
     hmeta.textContent = s ? `${machine}${s.project ? ' · ' + s.project : ''}${s.online ? '' : ' · 离线'}` : '';
+    if (s && s.online && s.state !== 'history') {
+      const p = provOf(s.id);
+      const viaTxt = (s.via === 'codex-api' || (p === 'opencode' && s.via === 'terminal')) ? '协议直连'
+        : s.via === 'terminal' ? '终端可控'
+        : s.via === 'resume' ? '后台续聊'
+        : s.via === 'off' ? '只读' : '';
+      if (viaTxt) hmeta.append(' · ', h('span', { class: 'vchip' + (viaTxt === '协议直连' ? ' proto' : ''), text: viaTxt }));
+    }
     // context left (from the last reply's token count); warned about when it runs low
     const left = s ? ctxLeft(s) : null;
     if (left != null) {
@@ -340,37 +365,56 @@ function mount(current) {
   }
 
   // ---- reply box + keys ----
-  let termOk = false;                              // the session runs in a terminal we can type / press keys into
+  let termOk = false;                              // the session has an active terminal / menu screen we can send keys into
   function renderControls() {
     const s = find(sel);
     const via = s ? (s.online ? s.via || 'off' : 'off') : null;
-    say.disabled = !s || sending || !['terminal', 'codex-api', 'resume'].includes(via);
-    say.placeholder = !s ? '先选一个会话' : s.state === 'history' ? '历史会话：用上面的命令继续' : s.online ? PLACEHOLDER[provOf(s.id) === 'opencode' && via !== 'off' ? 'opencode' : via] || PLACEHOLDER.off : '机器离线';
+    const p = s ? provOf(s.id) : 'claude';
+    const isOc = p === 'opencode';
+    const isCdxApi = !!(s && s.online && via === 'codex-api');
+    const ocLive = !!(s && s.online && via === 'terminal' && isOc);
+    const realTerm = !!(s && s.online && via === 'terminal' && !isOc);
+    const caps = (s && s.caps) || {};
+    const canReply = s && s.online && (caps.reply ?? ['terminal', 'codex-api', 'resume'].includes(via));
+    const canInterrupt = !!(s && s.online && (caps.interrupt ?? (realTerm || isCdxApi || ocLive)));
+    const working = !!(s && WORKING_STATES.has(s.state));
+
+    say.disabled = !s || sending || !canReply;
+    say.placeholder = !s ? '先选一个会话' : s.state === 'history' ? '历史会话：用上面的命令继续' : s.online ? PLACEHOLDER[isOc && via !== 'off' ? 'opencode' : via] || PLACEHOLDER.off : '机器离线';
     const asking = !!(s && s.online && (s.perms || []).length);
     if (asking) { say.disabled = true; say.placeholder = '先处理确认卡片'; }
     // a card open: the (disabled) reply box folds to one line so the card has the room; afterwards it grows back
     if (root.classList.contains('asking') !== asking) { root.classList.toggle('asking', asking); if (!asking) fitSay(); }
     sendBtn.disabled = say.disabled || !say.value.trim();
-    const isOc = provOf(s && s.id) === 'opencode';
-    const ocLive = !!(s && s.online && via === 'terminal' && isOc);
-    termOk = !!(s && s.online && ['terminal', 'codex-api'].includes(via) && !isOc);
-    keys.hidden = !((termOk || ocLive) && showKeys);
+
+    stopBtn.hidden = !(canInterrupt && working);
+    stopBtn.disabled = sending;
+    modelBtn.hidden = !(isCdxApi || ocLive);
+    modelBtn.disabled = sending || asking;
+    viewBtn.hidden = !ocLive;
+    viewBtn.disabled = sending;
+    bgBtn.hidden = !(ocLive && working);
+    bgBtn.disabled = sending;
+
+    // codex-api does not route keyboard navigation unless a native menu window is open
+    const cdxMenuOpen = isCdxApi && term.open;
+    termOk = realTerm || cdxMenuOpen;
+    keys.hidden = !(termOk && showKeys);
     for (const b of keys.querySelectorAll('button[data-key]')) {
       const k = b.dataset.key;
-      if (ocLive) b.hidden = k !== 'esc';
-      else if (COMBOS.some(([ck]) => ck === k)) b.hidden = provOf(s && s.id) !== 'claude';
+      if (COMBOS.some(([ck]) => ck === k)) b.hidden = p !== 'claude';
       else b.hidden = false;
     }
-    for (const sep of keys.querySelectorAll('.ksep')) sep.hidden = ocLive;
+    for (const sep of keys.querySelectorAll('.ksep')) sep.hidden = false;
     const kh = $('.kh', keys);
-    if (kh) kh.textContent = ocLive ? 'OpenCode 控制：Esc 中断当前执行，「画面」查看实时会话文本' : '操作终端里的菜单（如 /model、/resume）；「画面」看终端现在显示什么';
-    term.target(termOk || ocLive ? sel : null);
-    kbdBtn.hidden = !(termOk || ocLive);
+    if (kh) kh.textContent = cdxMenuOpen ? 'Codex 菜单导航：操作完可按 Esc 或关闭画面' : '操作终端里的菜单（如 /model、/resume）；「画面」看终端现在显示什么';
+    term.target(realTerm || isCdxApi || ocLive ? sel : null);
+    kbdBtn.hidden = !termOk;
     renderMode(s);
     renderPerms(s);
   }
 
-  // ---- permission mode ----
+  // ---- permission mode / agent ----
   // What the transcript last recorded (s.mode, updated with every message); right after a Shift+Tab from here, the
   // mode the terminal switched to -- until the next record replaces it.
   const pressed = new Map();                        // "machine|id" -> { mode, base: s.mode when it was pressed }
@@ -379,21 +423,61 @@ function mount(current) {
     if (p && s && s.mode !== p.base) pressed.delete(sel);
     const m = pressed.has(sel) ? p.mode : s && s.mode;
     const oc = !!(s && provOf(s.id) === 'opencode');
-    modeBtn.hidden = oc || !(s && (m || termOk));
-    modeBtn.disabled = oc || !termOk || sending;
-    modeBtn.textContent = m ? MODE[m] || m : '模式？';
+    const via = s && s.online ? s.via || 'off' : 'off';
+    const protoCdx = !!(s && s.online && via === 'codex-api');
+    const ocLive = !!(oc && s.online && via === 'terminal');
+    const canSwitch = termOk || protoCdx || ocLive;
+    modeBtn.hidden = !(s && (m || canSwitch));
+    modeBtn.disabled = !canSwitch || sending;
+    modeBtn.textContent = ocLive ? (m ? MODE[m] || m : 'Agent') : protoCdx ? (m ? MODE[m] || m : '权限') : (m ? MODE[m] || m : '模式？');
     modeBtn.dataset.mode = m || '';
     modeBtn.title = (m ? `权限模式：${MODE[m] || m}（发消息时记录）` : '权限模式：发一条消息后才知道') + (termOk ? '；点击或 Shift+Tab 轮转' : '');
-    if (s && s.id.startsWith('codex:')) modeBtn.title = '点击打开 Codex 的 /permissions 权限菜单；Shift+Tab 切换计划模式';
+    if (s && s.id.startsWith('codex:')) modeBtn.title = protoCdx ? '点击查看或切换 Codex 权限档位（协议直连）' : '点击打开 Codex 的 /permissions 权限菜单；Shift+Tab 切换计划模式';
     if (s && s.id.startsWith('agy:')) modeBtn.title = '点击或 Shift+Tab 切换 Antigravity 权限模式（Manual / Auto / Accept Edits / Plan）';
+    if (ocLive) modeBtn.title = '点击查看或切换 OpenCode Agent（协议直连）';
+  }
+  async function runQuickSend(text) {
+    const s = find(sel), key = sel;
+    if (!s || !text || sending) return;
+    sending = true; renderControls(); showNote('执行中…', false, 30000);
+    const r = await net.act({ t: 'send', machine: s.machine, id: s.id, text });
+    sending = false;
+    if (r.ok) {
+      showNote(r.msg || '已完成');
+      if (r.picker && sel === key) protoPicker.show(r.picker, provOf(s.id));
+      else if (r.output && sel === key) cmdOut.show(text, r.output);
+      else if (s.via === 'codex-api' && typeof r.screen === 'string' && sel === key) {
+        if (!showKeys) showKeys = true;
+        term.show(true); term.set(r.screen);
+      }
+      if (r.mode) {
+        pressed.set(key, { mode: r.mode, base: s.mode });
+      }
+    } else showNote(r.msg || '执行失败', true);
+    renderControls();
   }
   modeBtn.addEventListener('click', async () => {
     const s = find(sel);
-    if (!s || !s.id.startsWith('codex:')) return pressKey('btab', modeBtn);
-    const at = sel;
-    const r = await net.act({ t: 'send', machine: s.machine, id: s.id, text: '/permissions' });
-    if (!r.ok) return showNote(r.msg || '打开权限菜单失败', true);
-    if (sel === at) { term.show(true); term.load(900); }
+    if (!s) return;
+    if (provOf(s.id) === 'opencode') return runQuickSend('/agent');
+    if (s.id.startsWith('codex:')) {
+      if (s.via === 'codex-api') return runQuickSend('/permissions');
+      const at = sel;
+      const r = await net.act({ t: 'send', machine: s.machine, id: s.id, text: '/permissions' });
+      if (!r.ok) return showNote(r.msg || '打开权限菜单失败', true);
+      if (sel === at) { term.show(true); term.load(900); }
+      return;
+    }
+    return pressKey('btab', modeBtn);
+  });
+  modelBtn.addEventListener('click', () => runQuickSend('/model'));
+  viewBtn.addEventListener('click', () => term.show(!term.open));
+  bgBtn.addEventListener('click', () => pressKey('ctrlb', bgBtn));
+  stopBtn.addEventListener('click', async () => {
+    const s = find(sel);
+    if (!s || sending) return;
+    if (s.via === 'codex-api') return runQuickSend('/interrupt');
+    await pressKey('esc', stopBtn);
   });
   const fitSay = () => { say.style.height = 'auto'; say.style.height = Math.min(140, say.scrollHeight + 2) + 'px'; };
   say.addEventListener('input', () => { fitSay(); sendBtn.disabled = say.disabled || !say.value.trim(); keepDraft(); });
@@ -432,9 +516,21 @@ function mount(current) {
       if (sel === key && say.value === text) { say.value = ''; fitSay(); keepDraft(); }
       else if (drafts.get(key) === text) { drafts.delete(key); prefs.set('dash.drafts', Object.fromEntries(drafts)); }
       showNote(r.msg || '已发送');
-      // a command that opens a menu in the terminal (/model, /resume...): the screen is shown so it can be answered
-      const menuRequested = s.via === 'codex-api' ? typeof r.screen === 'string' : opensMenu(text);
-      if (menuRequested && sel === key && termOk) { if (!showKeys) { showKeys = true; renderControls(); } if (term.open) term.load(900); else { term.show(true); term.load(900); } }
+      if (r.picker && sel === key) {
+        protoPicker.show(r.picker, provOf(s.id));
+      } else if (r.output && sel === key) {
+        cmdOut.show(text.trim(), r.output);
+      } else {
+        // a command that opens a menu in the terminal (/model, /resume...): the screen is shown so it can be answered
+        const menuRequested = s.via === 'codex-api' ? typeof r.screen === 'string' : opensMenu(text, provOf(s.id));
+        if (menuRequested && sel === key && (termOk || s.via === 'codex-api')) {
+          if (!showKeys) showKeys = true;
+          if (typeof r.screen === 'string' && s.via === 'codex-api') { term.show(true); term.set(r.screen); }
+          else if (term.open) term.load(900);
+          else { term.show(true); term.load(900); }
+        }
+      }
+      if (r.mode) pressed.set(key, { mode: r.mode, base: s.mode });
     } else showNote(r.msg || '发送失败', true);
     renderControls();
   });
@@ -453,12 +549,12 @@ function mount(current) {
       let i = {}; try { i = JSON.parse(p.input); } catch {}
       const choices = [['allow', '允许', 'btn go'], ['deny', '拒绝', 'btn no']];
       if (p.always) choices.splice(1, 0, ['always', '总是允许', 'btn']);   // Claude Code's "Yes, and don't ask again for ..."
-      if (p.provider === 'codex') choices.push(['defer', '在 Codex 中处理', 'btn']);
-      if (p.provider === 'agy') choices.push(['defer', '在 Antigravity 中处理', 'btn']);
+      if (p.provider === 'codex') choices.push(['defer', '在 Codex 中处理', 'btn', '交回 Codex 终端手动决定']);
+      if (p.provider === 'agy') choices.push(['defer', '在 Antigravity 中处理', 'btn', 'Hook 将返回放行，交由 Antigravity 自身规则/界面处理']);
       // the buttons right under the title: still in view when the card area is squeezed (it scrolls from the top)
       const card = h('div', { class: 'perm', dataset: { id: p.id } },
         h('div', { class: 'pt', text: `需要你确认 · ${p.tool}${p.subagent ? ' · ' + p.subagent : ''}` }),
-        h('div', { class: 'pa' }, ...choices.map(([c, l, cls]) => h('button', { class: cls, type: 'button', dataset: { choice: c }, text: l })),
+        h('div', { class: 'pa' }, ...choices.map(([c, l, cls, tip]) => h('button', { class: cls, type: 'button', dataset: { choice: c }, text: l, ...(tip ? { title: tip } : {}) })),
           h('span', { class: 'ps', text: '回车 = 允许 · 也可在那台机器上回答' })),
         // what 总是允许 adds, and where (this session / the project's settings)
         p.always ? h('div', { class: 'pal', text: '总是允许 = 允许，并且以后不再问：' + p.always }) : null,

@@ -11,11 +11,28 @@ const DEBOUNCE = 300;
 
 const ROLE_KEYS = ['master', 'worker', 'verifier', 'solo'];
 const ROLE_LABELS = { master: 'Master', worker: 'Worker', verifier: 'Verifier', solo: '独立' };
+const PROV_KEYS = ['claude', 'codex', 'opencode', 'agy'];
+const PROV_LABELS = { claude: 'Claude', codex: 'Codex', opencode: 'OC', agy: 'agy' };
+const PROV_TITLES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity (agy)' };
+const WORKING_STATES = new Set(['message', 'thinking', 'reading', 'error']);
+
+function provOfId(id) {
+  const s = String(id || '');
+  if (s.startsWith('codex:')) return 'codex';
+  if (s.startsWith('opencode:')) return 'opencode';
+  if (s.startsWith('agy:')) return 'agy';
+  if (s.startsWith('kiro:')) return 'kiro';
+  return 'claude';
+}
 
 export function createFilter({ onChange }) {
   let view = prefs.get('dash.view', 'active') === 'all' ? 'all' : 'active';
   const savedRoles = prefs.get('dash.roles', []);
   const activeRoles = new Set(Array.isArray(savedRoles) ? savedRoles.filter((r) => ROLE_KEYS.includes(r)) : []);
+  const savedProvs = prefs.get('dash.provs', []);
+  const activeProvs = new Set(Array.isArray(savedProvs) ? savedProvs.filter((p) => PROV_KEYS.includes(p)) : []);
+  let onlyPerms = !!prefs.get('dash.onlyPerms', false);
+  let onlyWorking = !!prefs.get('dash.onlyWorking', false);
   let q = '', hits = new Map(), pending = false, seq = 0, timer = null;
 
   const seg = (v, text) => h('button', { class: 'seg', type: 'button', dataset: { v }, text });
@@ -26,10 +43,20 @@ export function createFilter({ onChange }) {
   const roleBtns = ROLE_KEYS.map((rk) => h('button', { class: 'rchip', type: 'button', dataset: { r: rk }, text: ROLE_LABELS[rk] }));
   const roleBar = h('div', { class: 'lroles', title: '可多选组合筛选角色（未选或全选=全部）' }, roleAllBtn, ...roleBtns);
 
+  const provBtns = PROV_KEYS.map((pk) => h('button', { class: 'rchip pchip', type: 'button', dataset: { p: pk }, text: PROV_LABELS[pk], title: PROV_TITLES[pk] }));
+  const permBtn = h('button', { class: 'rchip schip', type: 'button', dataset: { st: 'perms' }, text: '待确认', title: '只看有待确认卡片或提问的会话' });
+  const workBtn = h('button', { class: 'rchip schip', type: 'button', dataset: { st: 'working' }, text: '运行中', title: '只看正在执行的会话' });
+  const provBar = h('div', { class: 'lroles lprovs', title: '按工具或状态筛选（可多选组合）' }, ...provBtns, h('span', { class: 'lsep' }), permBtn, workBtn);
+
   const syncRoleBtns = () => {
     const isAll = activeRoles.size === 0 || activeRoles.size === ROLE_KEYS.length;
     roleAllBtn.classList.toggle('on', isAll);
     for (const b of roleBtns) b.classList.toggle('on', activeRoles.has(b.dataset.r));
+  };
+  const syncProvBtns = () => {
+    for (const b of provBtns) b.classList.toggle('on', activeProvs.has(b.dataset.p));
+    permBtn.classList.toggle('on', onlyPerms);
+    workBtn.classList.toggle('on', onlyWorking);
   };
   roleBar.addEventListener('click', (e) => {
     const b = e.target.closest('.rchip'); if (!b) return;
@@ -46,9 +73,30 @@ export function createFilter({ onChange }) {
     syncRoleBtns();
     onChange();
   });
+  provBar.addEventListener('click', (e) => {
+    const b = e.target.closest('.rchip'); if (!b) return;
+    if (b.dataset.p) {
+      const p = b.dataset.p;
+      if (activeProvs.has(p)) activeProvs.delete(p);
+      else {
+        activeProvs.add(p);
+        if (activeProvs.size === PROV_KEYS.length) activeProvs.clear();
+      }
+      prefs.set('dash.provs', [...activeProvs]);
+    } else if (b.dataset.st === 'perms') {
+      onlyPerms = !onlyPerms;
+      prefs.set('dash.onlyPerms', onlyPerms);
+    } else if (b.dataset.st === 'working') {
+      onlyWorking = !onlyWorking;
+      prefs.set('dash.onlyWorking', onlyWorking);
+    }
+    syncProvBtns();
+    onChange();
+  });
   syncRoleBtns();
+  syncProvBtns();
 
-  const el = h('div', { class: 'ltool-wrap' }, h('div', { class: 'ltool' }, segs, input), roleBar);
+  const el = h('div', { class: 'ltool-wrap' }, h('div', { class: 'ltool' }, segs, input), roleBar, provBar);
 
   const mark = () => { for (const b of segs.children) b.classList.toggle('on', b.dataset.v === view && !q); };
   segs.addEventListener('click', (e) => {
@@ -90,6 +138,11 @@ export function createFilter({ onChange }) {
         const cat = !nr ? 'solo' : nr === 'master' ? 'master' : nr === 'verifier' ? 'verifier' : 'worker';
         if (!activeRoles.has(cat)) return false;
       }
+      if (activeProvs.size > 0 && activeProvs.size < PROV_KEYS.length) {
+        if (!activeProvs.has(provOfId(s.id))) return false;
+      }
+      if (onlyPerms && !(m.online && (s.perms || []).length > 0)) return false;
+      if (onlyWorking && !WORKING_STATES.has(s.state)) return false;
       if (q) {
         const all = `${s.label} ${s.project || ''} ${m.machine} ${s.model || ''} ${text}`.toLowerCase();
         return terms().every((t) => all.includes(t)) || hits.has(key);

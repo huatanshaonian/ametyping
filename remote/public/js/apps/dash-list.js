@@ -23,9 +23,31 @@ export function createList({ el, current, selected, onSelect, onNote }) {
   const lastLine = (s) => { for (let i = (s.lines || []).length - 1; i >= 0; i--) if (s.lines[i].text) return plain(s.lines[i].text); return s.state === 'history' ? '（历史会话）' : '…'; };
   const head = (k) => { let x = heads.get(k); if (!x) { x = h('div'); heads.set(k, x); } return x; };
   const filter = createFilter({ onChange: () => { render(); el.scrollTop = 0; } });
+  const permBanner = h('button', { class: 'perm-jump', type: 'button', hidden: true });
+  let firstPermKey = '';
+  permBanner.addEventListener('click', () => { if (firstPermKey) onSelect(firstPermKey); });
+  filter.el.append(permBanner);
 
   function render() {
     const machines = [...net.state.sessions].sort((a, b) => (b.machine === current) - (a.machine === current));
+    // Aggregate pending approvals / questions across all online sessions for one-click jump
+    let totalPerms = 0, firstPerm = null;
+    for (const m of machines) {
+      if (!m.online) continue;
+      for (const s of m.sessions) {
+        const pn = (s.perms || []).length;
+        if (pn > 0) {
+          totalPerms += pn;
+          if (!firstPerm) firstPerm = { key: m.machine + '|' + s.id, label: s.label, machine: m.machine };
+        }
+      }
+    }
+    firstPermKey = firstPerm ? firstPerm.key : '';
+    permBanner.hidden = totalPerms === 0;
+    if (totalPerms > 0) {
+      permBanner.textContent = `⚠ 待确认 ${totalPerms} 项 · 点击直达「${firstPerm.label}」`;
+      permBanner.title = `${firstPerm.machine} · ${firstPerm.label}`;
+    }
     const groups = marks.groups(), gids = new Set(groups.map((g) => g.id));
     if (!groups.length && !machines.some((m) => m.sessions.length)) {
       el.replaceChildren(h('div', { class: 'empty', text: '还没有会话。开着 agent 的电脑一有 Claude 活动就会出现在这里。' })); cards.clear(); heads.clear(); return;
@@ -169,7 +191,11 @@ export function createList({ el, current, selected, onSelect, onNote }) {
         (!mn.node.archived && mn.node.reviewStatus === 'waiting_review' ? '<span class="mrole rev" title="已达成阶段目标，等待检视">待检视</span>' : '') +
         wdBadge
       : modelBadge;
-    const nmHtml = (mk.starred ? '<span class="star">★</span>' : '') + badge + esc(s.label) + meshBadge + (s.bg ? '<span class="bgb" title="Claude Code 的后台会话：不依赖终端窗口，关掉窗口也继续运行">后台</span>' : '') + (mk.pinned ? '<span class="pin">置顶</span>' : '') + agentHtml(s) +
+    const viaTag = !m.online || s.state === 'history' ? ''
+      : (s.via === 'codex-api' || (isOc && s.via === 'terminal')) ? '<span class="vtag proto" title="原生协议直连：支持发消息、中断与协议命令">直连</span>'
+      : s.via === 'resume' ? '<span class="vtag res" title="会话已关闭，发送将在后台续聊">续聊</span>'
+      : '';
+    const nmHtml = (mk.starred ? '<span class="star">★</span>' : '') + badge + esc(s.label) + viaTag + meshBadge + (s.bg ? '<span class="bgb" title="Claude Code 的后台会话：不依赖终端窗口，关掉窗口也继续运行">后台</span>' : '') + (mk.pinned ? '<span class="pin">置顶</span>' : '') + agentHtml(s) +
       (left != null && left <= CTX_LOW ? `<span class="cxb">上下文 ${left}%</span>` : '') + (n ? `<span class="pb">待确认 ${n}</span>` : '');
     if ($('.nm', c).innerHTML !== nmHtml) $('.nm', c).innerHTML = nmHtml;
     // while searching, the passage found in its conversation
