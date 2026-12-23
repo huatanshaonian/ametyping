@@ -30,7 +30,9 @@ function createBgmWindow({ screen, ipcMain, getPetWin, settings, save, onPetMute
     if (!bgmWin || bgmWin.isDestroyed()) return;
     if (settings.alwaysOnTop !== false) {
       bgmWin.setAlwaysOnTop(true, 'screen-saver', 1);
-      bgmWin.moveTop();
+      // moveTop() on Windows re-shows a hidden window (SetWindowPos), so a closed panel popped back on
+      // display-metrics-changed / resume via applyAlwaysOnTop(). Only lift it while it is actually shown.
+      if (bgmWin.isVisible()) bgmWin.moveTop();
     } else {
       bgmWin.setAlwaysOnTop(false);
     }
