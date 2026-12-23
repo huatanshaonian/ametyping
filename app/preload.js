@@ -41,3 +41,8 @@ contextBridge.exposeInMainWorld('pet', {
   onReminder: (fn) => ipcRenderer.on('pet-reminder', (_e, r) => fn(r)),
   onMediaArt: (fn) => ipcRenderer.on('pet-media-art', (_e, m) => fn(m)),
 });
+
+ipcRenderer.on('touch-input', (_event, type, data) => {
+  const EventClass = type === 'dblclick' ? MouseEvent : PointerEvent;
+  document.getElementById('c')?.dispatchEvent(new EventClass(type, data));
+});

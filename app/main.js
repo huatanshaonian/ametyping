@@ -207,19 +207,35 @@ bgmWindow = createBgmWindow({
 });
 
 const touchOn = () => !!settings.touchMode && !settings.clickThrough;
+let touchLayer = null;
+let mouseHit = false;
 function applyClickThrough() {
   if (!win || win.isDestroyed()) return;
-  if (touchOn()) win.setIgnoreMouseEvents(false);
-  else { win.setShape([]); win.setIgnoreMouseEvents(true, { forward: true }); }
+  if (!touchOn() && touchLayer) {
+    touchLayer.destroy();
+    touchLayer = null;
+    win.webContents.send('touch-input', 'pointercancel', {});
+  }
+  win.setIgnoreMouseEvents(touchOn() || !!settings.clickThrough || !mouseHit, { forward: true });
 }
 
-ipcMain.on('hit', (_e, v) => {
-  if (win && !win.isDestroyed() && !settings.clickThrough && !touchOn()) win.setIgnoreMouseEvents(!v, { forward: true });
+ipcMain.on('hit', (e, v) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  mouseHit = !!v;
+  if (!settings.clickThrough && !touchOn()) applyClickThrough();
+});
+ipcMain.on('touch-input', (e, type, data) => {
+  if (touchOn() && touchLayer?.owns(e.sender)) win.webContents.send('touch-input', type, data);
 });
 ipcMain.on('shape', (e, rects) => {
   if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
   const ok = touchOn() && Array.isArray(rects) && rects.length <= 800 && rects.every((r) => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite));
-  win.setShape(ok ? rects.map(([x, y, width, height]) => ({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) })) : []);
+  if (!ok || !rects.length) {
+    touchLayer?.hide();
+    return;
+  }
+  if (!touchLayer) touchLayer = require('./touch-layer')(win, BrowserWindow);
+  touchLayer.update(rects);
 });
 
 ipcMain.handle('pet-pack-info', (_e, requestedPackId) => {
@@ -547,6 +563,8 @@ ipcMain.on('bubble-open-web', (e, hash) => {
 });
 
 function createWindow() {
+  mouseHit = false;
+  touchLayer = null;
   const { width, height } = winSize();
   const wa = screen.getPrimaryDisplay().workArea;
   const c0 = ui.clampToScreen(settings.x ?? wa.x + wa.width - width - 24, settings.y ?? wa.y + wa.height - height, width, height);
