@@ -76,10 +76,9 @@ export function panel() {
       } })))
       : [h('p', { class: 'nt-empty', text: '还没有注册通行密钥。' })]));
 
-    const days = data.trustDays || 30;
     const devs = data.trustedDevices || [];
     const curDev = devs.find((d) => d.current);
-    trOnBtn.textContent = `信任当前浏览器（${days} 天免验证码）`;
+    trOnBtn.textContent = '信任当前浏览器';
     trStatus.textContent = curDev
       ? `当前浏览器已受信任（${curDev.name}），到期日：${fmtDate(curDev.expiresAt)}。`
       : `当前浏览器未信任：下次登录及 1 小时操作复验需要验证码或通行密钥。`;
@@ -127,7 +126,7 @@ export function panel() {
     trOnBtn.disabled = true; sayTr('');
     const r = await net.post('/api/auth/trust/current', { name: data && data.suggestedName || '' });
     trOnBtn.disabled = false;
-    sayTr(r.ok ? `已信任当前浏览器（${(data && data.trustDays) || 30} 天内免验证码）` : (r.msg || '设置失败'), !r.ok);
+    sayTr(r.ok ? '已信任当前浏览器' : (r.msg || '设置失败'), !r.ok);
     if (r.ok) load();
   });
 

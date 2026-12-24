@@ -5,7 +5,7 @@
 //   3. Passkey (Windows Hello / TouchID / FaceID) when registered on the server
 const $ = (id) => document.getElementById(id);
 const msg = $('msg'), st = $('st'), promptEl = $('prompt'), thBtn = $('thToggle');
-const codeRow = $('codeRow'), codeInput = $('code'), trustRow = $('trustRow'), trustInput = $('trust'), trustDaysEl = $('trustDays');
+const codeRow = $('codeRow'), codeInput = $('code'), trustRow = $('trustRow'), trustInput = $('trust');
 const pkBox = $('pkBox'), pkBtn = $('pkBtn');
 
 // Follow Windose's saved theme & shade (ame.theme / ame.shade.applied) so the login dialog matches the desktop
@@ -60,7 +60,6 @@ async function initMode() {
     const r = await fetch('/api/login/options');
     if (!r.ok) return;
     const d = await r.json();
-    if (d.trustDays) trustDaysEl.textContent = String(d.trustDays);
     if (d.trusted) {
       isTrusted = true;
       codeRow.hidden = true;

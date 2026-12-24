@@ -4,7 +4,7 @@ import * as webauthn from './webauthn-client.js';
 
 const gate = $('#gate'), form = $('form', gate), input = $('input[inputmode=numeric]', gate), msg = $('.gm', gate), okBtn = $('button[type=submit]', gate);
 const pkWrap = $('.gpk', gate), pkBtn = $('[data-act=passkey]', gate);
-const trustBox = $('[data-act=trust]', gate), daysEl = $('[data-act=days]', gate);
+const trustBox = $('[data-act=trust]', gate);
 let waiting = null;
 
 async function refreshGateOptions() {
@@ -13,7 +13,6 @@ async function refreshGateOptions() {
     const r = await fetch('/api/auth/status');
     if (!r.ok) return;
     const d = await r.json();
-    if (daysEl && d.trustDays) daysEl.textContent = String(d.trustDays);
     if (pkWrap && d.hasPasskeys && webauthn.supported()) pkWrap.hidden = false;
   } catch {}
 }
