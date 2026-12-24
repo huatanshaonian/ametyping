@@ -4,9 +4,40 @@
 //   2. Username + password alone when this browser already holds a valid trusted-browser cookie
 //   3. Passkey (Windows Hello / TouchID / FaceID) when registered on the server
 const $ = (id) => document.getElementById(id);
-const msg = $('msg'), st = $('st'), promptEl = $('prompt');
+const msg = $('msg'), st = $('st'), promptEl = $('prompt'), thBtn = $('thToggle');
 const codeRow = $('codeRow'), codeInput = $('code'), trustRow = $('trustRow'), trustInput = $('trust'), trustDaysEl = $('trustDays');
 const pkBox = $('pkBox'), pkBtn = $('pkBtn');
+
+// Follow Windose's saved theme & shade (ame.theme / ame.shade.applied) so the login dialog matches the desktop
+function applyTheme(theme, shade) {
+  const root = document.documentElement;
+  if (theme === 'gothic') {
+    root.dataset.theme = 'gothic';
+    if (shade && /^(berry|velvet|rose)$/.test(shade)) root.dataset.shade = shade;
+    else delete root.dataset.shade;
+  } else {
+    delete root.dataset.theme;
+    delete root.dataset.shade;
+  }
+  if (thBtn) thBtn.textContent = theme === 'gothic' ? '经典风格' : '✦ 哥特风格';
+}
+(function initTheme() {
+  let theme = 'windose', shade = '';
+  try {
+    const t = JSON.parse(localStorage.getItem('ame.theme'));
+    if (t === 'gothic') theme = 'gothic';
+    const a = JSON.parse(localStorage.getItem('ame.shade.applied'));
+    if (a && typeof a.shade === 'string') shade = a.shade;
+  } catch {}
+  applyTheme(theme, shade);
+  if (thBtn) {
+    thBtn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'gothic' ? 'windose' : 'gothic';
+      try { localStorage.setItem('ame.theme', JSON.stringify(next)); } catch {}
+      applyTheme(next, shade);
+    });
+  }
+})();
 
 let isTrusted = false;
 
