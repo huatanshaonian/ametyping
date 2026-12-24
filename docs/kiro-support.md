@@ -1,6 +1,12 @@
-# Kiro CLI 支持说明
+# Kiro CLI 支持说明（Archived / 已归档）
 
-Kiro CLI（命令 `kiro-cli`）是 AmeTyping 接入的第五个 AI 编码助手，与 Claude Code、Codex、OpenCode、Antigravity 并列。本文档说明 Kiro 在生命周期 Hook、桌宠、无头服务、Windose 远程看板与完整字节存档中的集成，并**诚实记录它与其它 provider 在协议上的差异**。
+> **状态：已归档（Archived，2026-12-24）**
+>
+> Kiro CLI（`kiro-cli`）harness 已标记为归档状态：后续不再作为活跃编排/交互 harness 投入新特性开发或协议迁移，仅保留现有历史会话解析、完整字节存档与基础兼容代码。
+>
+> **注意区分**：仅归档 `kiro-cli` 客户端 harness 本身；通过 Magpie 反向代理路由的 Kiro 模型通道（如 `kiro/claude-opus-5.5`）仍按现有配置正常使用，不受此标记影响。
+
+Kiro CLI（命令 `kiro-cli`）是 AmeTyping 早期接入的第五个 AI 编码助手。本文档保留其生命周期 Hook、桌宠、无头服务、Windose 远程看板与完整字节存档的既有集成说明，供历史追溯参考。
 
 ---
 

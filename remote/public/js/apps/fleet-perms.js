@@ -652,7 +652,7 @@ export function createPermissionsCard({ post, getJson, onSaved, say }) {
         fieldRow('工作区外访问（统一层启用时自动接管）', agNonWs),
         fieldRow('额外 permissions.allow', agAllow)),
       h('fieldset', { class: 'fleet-perm-fs' },
-        h('legend', { text: 'Kiro (~/.kiro/settings/permissions.yaml)' }),
+        h('legend', { text: 'Kiro（已归档 · ~/.kiro/settings/permissions.yaml）' }),
         fieldRow('额外 shell allow', krShell)),
       h('fieldset', { class: 'fleet-perm-fs fleet-perm-wide' },
         h('legend', { text: 'OpenCode (~/.config/opencode/opencode.json)' }),

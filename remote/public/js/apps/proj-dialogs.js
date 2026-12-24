@@ -209,7 +209,7 @@ export function openSpawnDialog(proj, { say }) {
     h('option', { value: 'agy', text: '限定 Antigravity (agy)' }),
     h('option', { value: 'codex', text: '限定 Codex' }),
     h('option', { value: 'opencode', text: '限定 OpenCode' }),
-    h('option', { value: 'kiro', text: '限定 Kiro CLI' })
+    h('option', { value: 'kiro', text: '限定 Kiro CLI（已归档）' })
   );
   const wsModeSel = h('select', { class: 'field', style: 'flex:1' },
     h('option', { value: 'inherit', text: 'inherit (共用目录)' }),

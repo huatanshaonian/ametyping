@@ -51,7 +51,7 @@ agent 只执行代码里写死的命令（`remote/agent/harness.js`），不接�
 - 判断装没装看的是程序本身（PATH、npm 全局目录、各安装器的默认目录），不看配置目录：配置目录可能先于程序存在，比如 MCP 登记或记忆同步会先建它。
 - 更新时带上服务器知道的最新版本：已经是它就不动；命令跑完版本没到最新，就报「版本还是 X（最新是 Y）」，不说「已是最新」。（11-24 panasonic 上 OpenCode 1.19.6 被误报成最新，其实它在旧的 1.x 线上：npm 的 `opencode-ai` 停在 1.19.6，2.x 是 `@opencode/cli`。）
 - 装完第一次使用时，Codex 要 `codex login --device-auth` 并在 `/hooks` 里信任 AmeTyping 的 hooks；Claude Code 和 Antigravity 可能要登录或确认一次。
-- Kiro 不装，只经反向代理使用。
+- Kiro CLI harness **已归档（Archived，2026-12-24）**：不安装、不纳入新特性适配，仅保留历史兼容；模型侧仍经 Magpie 反向代理按需使用。
 - 盘点在 agent 启动 20 秒后才做：Windows 上，agent 刚连上、第一次请求桌宠时同时启动子进程，那次请求会挂住（e2e 测试里复现过）。
 
 ## 每天检查 harness 更新（写日报之前）

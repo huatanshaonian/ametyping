@@ -25,6 +25,7 @@ flowchart TD
 | OpenCode | [现有插件](../opencode-plugin/index.js) 通过会话 API 回复、中断和审批，[桌宠](../app/opencode.js) 调用本机插件 | 本机真实会话联调、插件断线恢复 |
 | agy | [Agent View](https://antigravity.google/docs/cli/agent-view/) 支持共享后台，[ACP](https://antigravity.google/docs/cli/acp/) 支持编辑器接入 | **2026-12-23 本机实测（`agy v1.6.3`）**：`agy server` 仅支持交互式本地会话（默认 `agy` 为独立进程，`--server -p` 报错拒绝）；`agy acp` 与共享 server 隔离且多进程不互通，单进程内可并发多会话与中断，但无法附着已有终端会话 |
 | Claude Code | [Agent View](https://code.claude.com/docs/en/agent-view) 支持后台会话和重新连接 | **2026-12-23 本机实测（`v2.1.357`）**：`claude agents --all --json` 可只读列举交互/后台会话；但 `claude --bg` 仍为每会话独立 `--bg-pty-host` + `claude.exe`，无按 ID 发送/中断/审批接口（运行中 `--bg --resume` 会克隆副本，`-p --resume` 直接报错）。`stream-json` Host 模式仅适用于自托管会话 |
+| Kiro CLI | **已归档（Archived，2026-12-24）**，见 [kiro-support.md](kiro-support.md) | 后续几乎不再使用 `kiro-cli` harness，不纳入协议迁移与新特性适配，仅保留历史会话读取与存档兼容（Magpie 反代中的 `kiro/*` 模型通道不受影响） |
 
 ## 阶段性决策：Claude Code 与 agy 暂不迁移（随 harness 演进动态重评）
 
