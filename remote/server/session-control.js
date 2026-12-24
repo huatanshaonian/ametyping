@@ -65,6 +65,7 @@ function createSessionControl({
   machines,
   store,
   auth,
+  isFresh = (sess) => auth.isFresh(sess),
   audit = () => {},
   machineProfiles = () => ({ aliases: [] }),
 }) {
@@ -290,7 +291,7 @@ function createSessionControl({
     if (!s && d.t !== 'launch' && d.t !== 'resume') return reply(false, '这个会话已经不在了');
     if (d.t === 'launch' && !m.files) return reply(false, '这台电脑没开放文件浏览，没法选文件夹启动');
     const sess = auth.checkSession(c.sid);
-    if (!auth.isFresh(sess)) { c.acts.pop(); return reply(false, '操作前请再输一次验证码', 'totp'); }
+    if (!isFresh(sess, c)) { c.acts.pop(); return reply(false, '操作前请先验证身份', 'totp'); }
     let out;
     const resolveApi = (id) => (id && machineProfiles(m).aliases.some((p) => p.id === id) ? { id, local: true } : null);
 

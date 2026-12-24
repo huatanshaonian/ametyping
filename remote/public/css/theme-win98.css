@@ -101,7 +101,7 @@ html[data-theme="win98"] #gate { background: rgba(0, 0, 0, .25); }
 html[data-theme="win98"] #gate form { background: #c0c0c0; border: 0; padding: 3px; box-shadow: var(--raised-outer); }
 html[data-theme="win98"] #gate .gt { color: #fff; background: linear-gradient(90deg, #000080, #1084d0); border-bottom: 0; padding: 2px 4px; }
 html[data-theme="win98"] #gate p { color: #000; }
-html[data-theme="win98"] #gate input { border: 0; box-shadow: var(--sunken); color: #000; }
+html[data-theme="win98"] #gate input:not([type=checkbox]) { border: 0; box-shadow: var(--sunken); color: #000; }
 
 /* ---------- apps ---------- */
 html[data-theme="win98"] .dash .side { background: var(--surface); border-right: 0; box-shadow: inset -1px 0 #808080; }

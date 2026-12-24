@@ -60,7 +60,7 @@ const buildCoreApps = () => [
   { id: 'calendar', label: '日历', icon: icon('calendar'), open: () => calendar.open(), hint: '每天的日报、到期的重要计划、Google 日历' },
   { id: 'mail', label: '邮件', icon: icon('outlook_express'), open: () => mail.open(), hint: '邮箱的信收在群晖上：列表、全文、附件名' },
   { id: 'mycomputer', label: '我的电脑', icon: icon('computer_explorer'), open: () => openMyComputer(), hint: '浏览这台电脑的文件' },
-  { id: 'control', label: '控制面板', icon: icon('directory_control_panel'), open: () => control.open(), hint: '显示属性、声音、通知、Google 账户、邮箱与文献推送设置' },
+  { id: 'control', label: '控制面板', icon: icon('directory_control_panel'), open: () => control.open(), hint: '显示属性、声音、通知、安全与登录、Google 账户、邮箱与文献推送设置' },
 ];
 
 const buildExtraAppDefs = () => ({

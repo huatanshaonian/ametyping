@@ -1,9 +1,10 @@
-// 控制面板（纯净 6 项系统与个人偏好）：显示属性、声音、通知、Google 账户、邮箱、文献推送设置。
+// 控制面板（系统与个人偏好）：显示属性、声音、通知、安全与登录、Google 账户、邮箱、文献推送设置。
 // 已迁移模块 100% 兼容旧 ID 精准转发至「设备与算力」(infra.js)、「AI 与额度」(ai-hub.js) 与「研究档案与记忆」(knowledge.js)。
 import { h, icon } from '../util.js';
 import * as wm from '../wm.js';
 import { settingsPanel as displayPanel } from '../wallpaper.js';
 import { panel as soundsPanel } from './sounds.js';
+import { panel as securityPanel } from './security.js';
 import { panel as googlePanel } from './google.js';
 import { panel as mailPanel } from './mail-accounts.js';
 import { panel as notifyPanel } from './notify.js';
@@ -17,6 +18,7 @@ const ITEMS = [
   { id: 'display', label: '显示属性', icon: 'display_properties', note: '壁纸、配色、界面大小、桌面额外图标', panel: displayPanel },
   { id: 'sounds', label: '声音', icon: 'mixer_sound', note: '系统音效、静音、手机振动', panel: soundsPanel },
   { id: 'notify', label: '通知', icon: 'msg_information', note: '手机通知、安装为应用', panel: notifyPanel },
+  { id: 'security', label: '安全与登录', icon: 'key_win', note: '通行密钥（Windows Hello / 面容）、受信任浏览器与二次验证', panel: securityPanel },
   { id: 'google', label: 'Google 账户', icon: 'key_world', note: '日历、任务、云端硬盘、提醒到手机', panel: googlePanel },
   { id: 'mail', label: '邮箱', icon: 'outlook_express', note: '收信的邮箱、签名、推荐文献按什么判断', panel: mailPanel },
   { id: 'literature', label: '文献推送设置', icon: 'catalog', note: '文献来源的 key、联系邮箱、每日推送', panel: litPanel },

@@ -18,6 +18,8 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 const auth = require('./auth');
+const { createAuthDevices } = require('./auth-devices');
+const { createAuthRoutes } = require('./auth-routes');
 const { readBody: readUtf8Body } = require('./lib/http-util');
 const { VIA, str, resumeCmd, agentRows, createSessionControl } = require('./session-control');
 const { createStore, cleanModel, cleanAi } = require('./store');
@@ -91,6 +93,7 @@ const SEC_HEADERS = {
 if (cfg.secureCookies) SEC_HEADERS['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
 // with https the cookie gets the __Host- prefix: the browser then only accepts it Secure, Path=/, no Domain
 const SID = cfg.secureCookies ? '__Host-sid' : 'sid';
+const TRUST_COOKIE = cfg.secureCookies ? '__Host-trust' : 'trust';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.ttf': 'font/ttf', '.json': 'application/json', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -134,6 +137,13 @@ const readBody = (req, cap = 4096) => readUtf8Body(req, cap);
 // a session: { id, machine, label, project, state, steps, t0, last, lines[], msgs[], via, perms[] }
 const machines = new Map();
 const store = createStore(path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'));
+const authDevices = createAuthDevices({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), trustDays: cfg.trustDays });
+const authRoutes = createAuthRoutes({
+  cfg, auth, authDevices, sidCookieName: SID, trustCookieName: TRUST_COOKIE, cookies, setCookie, audit,
+  onTrustIssued: (sid, token) => { for (const c of clients) if (c.sid === sid) c.trustToken = token; },
+});
+const isClientTrusted = (c) => !!(c && c.trustToken && authDevices.matchTrustedDevice(c.trustToken));
+const isFreshSession = (s, c) => auth.isFresh(s) || !!(s && s._reqTrusted) || isClientTrusted(c);
 const {
   machine,
   updateMachineCapabilities,
@@ -147,6 +157,7 @@ const {
   machines,
   store,
   auth,
+  isFresh: isFreshSession,
   audit: (...a) => audit(...a),
   machineProfiles: (m) => machineProfiles(m),
 });
@@ -169,7 +180,7 @@ const knowledge = createVaultService({dir:path.resolve(path.dirname(CONFIG),cfg.
   linked:id=>mesh.getProject(id)?.workspaces||[],
   getEmbed:()=>embed,
   getModelRouter:()=>mesh&&mesh.modelRouter,
-  fresh:auth.isFresh,audit,log:console.error,
+  fresh:isFreshSession,audit,log:console.error,
   ask:(...args)=>{if(!summary)throw Error('AI 功能未启用');return summary.ai.ask(...args);},model:()=>summary?summary.ai.pick('memory'):null,
   onAutoReview:r=>{broadcast({t:'knowledge-review',...r});if(r.pendingManual>0&&push)push.notify('infra',{title:r.kind==='monthly'?`月度记忆体检待确认 (${r.month||''})`:'记忆自动审阅待裁决',body:r.kind==='monthly'?`月度记忆整理已生成 ${r.pendingManual} 组修订建议（过度防御/表达润色/过时更新），未自动修改，请手动审阅确认。`:`已自动入库 ${r.autoApplied||0} 条无争议记忆；另有 ${r.pendingManual} 组存在矛盾或需确认归属，请在「记忆与存档」中审阅。`,tag:'knowledge-review',url:'/#knowledge?tab=review'});}});
 // Opt-in for the server host so disposable/test servers never inspect the invoking user's home.
@@ -190,7 +201,7 @@ function knownMachines() {
     profilesReady: name === 'nas' || !!profileSocket(machines.get(name)),
   }));
 }
-const fsRelay = createFsRelay({ machines, audit: (...a) => audit(...a), fresh: (c) => auth.isFresh(auth.checkSessionQuiet(c.sid)) });
+const fsRelay = createFsRelay({ machines, audit: (...a) => audit(...a), fresh: (c) => isFreshSession(auth.checkSessionQuiet(c.sid), c) });
 const fsCatalog = createFsCatalog({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), machines, onChange: () => broadcast({ t: 'fs-catalog' }), audit: (...a) => audit(...a) });
 let push;
 const infra = createInfra({
@@ -241,7 +252,7 @@ const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,c
   getTodos:()=>todos,
   onMemoryChange:()=>broadcast({t:'knowledge'}),
   onReminderFire:reminderAlert,
-  control:CONTROL,fresh:auth.isFresh,audit,log:console.error});
+  control:CONTROL,fresh:isFreshSession,audit,log:console.error});
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
 push = createPush({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), subject: /^https:\/\//.test(cfg.origin || '') ? cfg.origin : 'mailto:windose@localhost',
@@ -624,6 +635,7 @@ const server = http.createServer(async (req, res) => {
 
   // --- state-changing API: same-origin only ---
   if (req.method === 'POST' && p.startsWith('/api/') && !sameOrigin(req)) return json(res, 403, { error: 'forbidden' });
+  if (await authRoutes.handlePublic(req, res, p, ip, json, readBody)) return;
   if (req.method === 'POST' && p === '/api/login') return apiLogin(req, res, ip);
   if (req.method === 'POST' && p === '/api/logout') {
     const t = cookies(req)[SID];
@@ -638,6 +650,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && !p.startsWith('/api/')) { res.writeHead(302, { ...SEC_HEADERS, Location: '/login' }); return res.end(); }
     return json(res, 401, { error: 'unauthorized' });
   }
+  const trustedDev = authRoutes.currentTrust(req);
+  if (trustedDev) authDevices.touchTrustedDevice(trustedDev.id, ip);
+  const reqFresh = () => auth.isFresh(sess) || !!trustedDev;
+  const sessForFresh = trustedDev ? { ...sess, _reqTrusted: true } : sess;
 
   if (req.method === 'GET' && (p === '/' || p === '/index.html')) return serveFile(req, res, 'index.html');
   // 深读 › 拆分: a paper's PDF in a browser window of its own (js/apps/lit-pdf-page.js)
@@ -651,14 +667,15 @@ const server = http.createServer(async (req, res) => {
   if (serveVendor(req, res, p, send)) return;                                   // pdf.js (its modules, character maps, fonts)
   if (req.method === 'GET' && p.startsWith('/asset/')) return serveAsset(res, p.slice('/asset/'.length));
   if (req.method === 'GET' && p === '/api/sessions') return json(res, 200, { data: snapshot() });
-  if(await knowledge.handle(req,res,url,sess,json,send,readBody))return;
-  if(await research.handle(req,res,url,sess,json,readBody))return;
+  if(await knowledge.handle(req,res,url,sessForFresh,json,send,readBody))return;
+  if(await research.handle(req,res,url,sessForFresh,json,readBody))return;
   if (mcpHub.handle(req, res, url, json)) return;                       // 控制面板 › MCP
+  if (await authRoutes.handleAuthed(req, res, p, ip, sess, reqFresh, json, readBody)) return;
   if (req.method === 'POST' && p === '/api/stepup') return apiStepUp(req, res, ip, sess);
   // the machines allowed to connect (添加电脑): listing is free, changing needs a code entered within the hour
   if (req.method === 'GET' && p === '/api/agents') return json(res, 200, { items: agentsAdmin.list() });
   if (req.method === 'POST' && (p === '/api/agents/add' || p === '/api/agents/remove')) {
-    if (!auth.isFresh(sess)) return json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' });
+    if (!reqFresh()) return json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' });
     let d = {}; try { d = JSON.parse(await readBody(req)); } catch {}
     const r = p.endsWith('/add') ? agentsAdmin.add(d.name, ip) : agentsAdmin.remove(String(d.name || ''), ip);
     if (r.ok) broadcast({ t: 'sessions', data: snapshot() });
@@ -675,7 +692,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && (p === '/api/claude-apis/refresh' || p === '/api/claude-apis/save')) {
     const save = p.endsWith('/save');
     if (save && !CONTROL) return json(res, 200, { ok: false, msg: '服务器处于只读模式' });
-    if (save && !auth.isFresh(sess)) return json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' });
+    if (save && !reqFresh()) return json(res, 200, { ok: false, need: 'totp', msg: '需要再输一次验证码' });
     let d; try { d = JSON.parse(await readBody(req, 20000)); } catch { return json(res, 200, { ok: false, msg: '请求格式不正确' }); }
     const name = typeof d.machine === 'string' ? d.machine : '', m = machines.get(name);
     let r;
@@ -713,9 +730,9 @@ const server = http.createServer(async (req, res) => {
   if (p.startsWith('/api/todos') && await todos.handle(req, res, p, ip, json, readBody)) return;
   if (p.startsWith('/api/marks') && await marks.handle(req, res, p, ip, json, readBody)) return;
   if (p.startsWith('/api/fs-catalog') && await fsCatalog.handle(req, res, url, ip, json, readBody)) return;
-  if (p.startsWith('/api/mesh/') && await mesh.handle(req, res, url, ip, json, readBody, () => auth.isFresh(sess))) return;
-  if (p.startsWith('/api/fleet') && await fleet.handle(req, res, url, ip, json, readBody, () => auth.isFresh(sess))) return;
-  if (p.startsWith('/api/infra/') && await infra.handleBrowser(req, res, url, ip, json, readBody, () => auth.isFresh(sess))) return;
+  if (p.startsWith('/api/mesh/') && await mesh.handle(req, res, url, ip, json, readBody, reqFresh)) return;
+  if (p.startsWith('/api/fleet') && await fleet.handle(req, res, url, ip, json, readBody, reqFresh)) return;
+  if (p.startsWith('/api/infra/') && await infra.handleBrowser(req, res, url, ip, json, readBody, reqFresh)) return;
   if (/^\/api\/push(\/|$)/.test(p) && await push.handle(req, res, p, ip, json, readBody)) return;
   if (req.method === 'GET' && p === '/api/commands') {             // a machine's own slash commands (agent/commands.js)
     const m = machines.get(String(url.searchParams.get('machine') || ''));
@@ -732,15 +749,15 @@ const server = http.createServer(async (req, res) => {
   }
   if (/^\/api\/notes?(\/|$)/.test(p) && await notes.handle(req, res, url, ip, json, readBody)) return;
   if (/^\/api\/boards?(\/|$)/.test(p) && await boards.handle(req, res, url, ip, json, readBody, (r, buf) => send(r, 200, buf, 'image/png', { 'Cache-Control': 'no-store' }))) return;
-  if (/^\/api\/google(\/|$)/.test(p) && await google.handle(req, res, p, ip, json, readBody, () => auth.isFresh(sess))) return;
+  if (/^\/api\/google(\/|$)/.test(p) && await google.handle(req, res, p, ip, json, readBody, reqFresh)) return;
   if (await calendarView.handle(req, res, url, json)) return;
-  if (/^\/api\/mail(\/|$)/.test(p) && await mail.handle(req, res, url, ip, json, readBody, () => auth.isFresh(sess))) return;
+  if (/^\/api\/mail(\/|$)/.test(p) && await mail.handle(req, res, url, ip, json, readBody, reqFresh)) return;
   if (lit && /^\/api\/lit(\/|$)/.test(p) && await lit.handle(req, res, url, ip, json, readBody)) return;
   if (req.method === 'GET' && p === '/api/magpie/status') return json(res, 200, magpie.status(url.searchParams.get('period')));
   // OpenCode 配置指南's generator: every model and routing group the gateway offers, with what a config entry needs
   if (req.method === 'GET' && p === '/api/magpie/opencode-models') return json(res, 200, magpie.opencodeModels());
   // AI 模型: each job's model / effort, Codex's version and updates (server/ai)
-  if (summary && /^\/api\/ai(\/|$)/.test(p) && await summary.ai.handle(req, res, url, ip, json, readBody, () => auth.isFresh(sess))) return;
+  if (summary && /^\/api\/ai(\/|$)/.test(p) && await summary.ai.handle(req, res, url, ip, json, readBody, reqFresh)) return;
   // a copy of an artifact kept on the NAS (artifacts.js): pictures and text shown, anything else downloaded
   if (req.method === 'GET' && p === '/api/artifact') {
     const f = artifacts.fileOf(String(url.searchParams.get('sha') || ''));
@@ -788,7 +805,9 @@ async function apiLogin(req, res, ip) {
   let d = {}; try { d = JSON.parse(await readBody(req)); } catch {}
   const okUser = typeof d.user === 'string' && auth.sameText(d.user, cfg.user);
   const okPass = typeof d.password === 'string' && d.password.length <= 1024 && auth.verifyPassword(d.password, cfg.password);
-  const ok = okUser && okPass && auth.verifyTotp(cfg.totpSecret, d.code);
+  const trustedDev = authRoutes.currentTrust(req);
+  const okCode = trustedDev ? true : auth.verifyTotp(cfg.totpSecret, d.code);
+  const ok = okUser && okPass && okCode;
   if (!ok) {
     auth.recordFail(ip);
     audit('login-fail', ip, okUser && okPass ? '(code)' : '');
@@ -797,7 +816,15 @@ async function apiLogin(req, res, ip) {
   auth.clearFails(ip);
   const sid = auth.newSession(ip, String(req.headers['user-agent'] || '').slice(0, 200));
   setCookie(res, SID, sid, 24 * 3600);
-  audit('login-ok', ip);
+  if (trustedDev) {
+    authDevices.touchTrustedDevice(trustedDev.id, ip, Date.now(), true);
+    audit('login-ok', ip, `(trusted:${trustedDev.name})`);
+  } else if (d.trustDevice === true) {
+    const issued = authRoutes.issueTrustCookie(res, ip, req, d.deviceName);
+    audit('login-ok', ip, `(trust-issued:${issued.item.name})`);
+  } else {
+    audit('login-ok', ip);
+  }
   return json(res, 200, { ok: true });
 }
 let wallBusy = 0;
@@ -824,7 +851,14 @@ async function apiStepUp(req, res, ip, sess) {
     return json(res, 401, FAIL);
   }
   auth.markFresh(sess);
-  audit('stepup-ok', ip);
+  if (d.trustDevice === true) {
+    const prev = authRoutes.currentTrust(req);
+    if (prev) authDevices.revokeTrustedDevice(prev.id);
+    const issued = authRoutes.issueTrustCookie(res, ip, req, d.deviceName);
+    audit('stepup-ok', ip, `(trust-issued:${issued.item.name})`);
+  } else {
+    audit('stepup-ok', ip);
+  }
   return json(res, 200, { ok: true });
 }
 
@@ -876,7 +910,7 @@ function agentUpgrade(req, socket, head, opts = {}) {
 }
 
 wssBrowser.on('connection', (ws, req, sid) => {
-  const c = { ws, sub: null, sid, ip: clientIp(req), binFs: false };
+  const c = { ws, sub: null, sid, ip: clientIp(req), trustToken: cookies(req)[TRUST_COOKIE] || '', binFs: false };
   clients.add(c);
   try { ws.send(JSON.stringify({ t: 'sessions', data: snapshot() })); } catch {}
   ws.on('message', (raw, isBinary) => {

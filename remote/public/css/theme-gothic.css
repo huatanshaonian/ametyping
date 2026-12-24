@@ -445,7 +445,7 @@ html[data-theme="gothic"] #gate .gt {
   background-image: var(--g-filigree), linear-gradient(90deg, var(--title), var(--title-2));
   border-bottom: 1px solid var(--g-orn);
 }
-html[data-theme="gothic"] #gate input { background: var(--g-field-bg); border: 1px solid var(--g-field-border); color: var(--ink); }
+html[data-theme="gothic"] #gate input:not([type=checkbox]) { background: var(--g-field-bg); border: 1px solid var(--g-field-border); color: var(--ink); }
 
 /* Desktop sticky widgets */
 html[data-theme="gothic"] #desktopwidgets > * {

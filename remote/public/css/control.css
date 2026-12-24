@@ -51,6 +51,8 @@
 .nt .nt-dev .btn { padding: 1px 10px; }
 .nt .nt-empty, .nt .nt-foot { color: var(--muted); font-size: var(--fs-ui); }
 .nt .nt-foot { margin-top: 12px; line-height: 1.6; }
+.sec-panel .sec-add-row { align-items: center; }
+.sec-panel .sec-add-row .field { flex: 1 1 180px; min-width: 0; max-width: 280px; }
 .aim-key { flex: 1 1 180px; min-width: 0; max-width: 340px; }
 /* 记忆与存档 (apps/knowledge.js & apps/knowledge-review.js) */
 .knowledge { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 14px; background: var(--body); }

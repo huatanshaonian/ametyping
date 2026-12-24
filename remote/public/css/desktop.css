@@ -213,7 +213,13 @@ html[data-theme="win98"] #tray .tray-urgent { border: 0; box-shadow: var(--raise
 #gate .gt { padding: 5px 10px; font-weight: bold; color: var(--border); background: linear-gradient(90deg, var(--title), var(--title-2)); border-bottom: 2px solid var(--border); }
 #gate .gb { padding: 12px 14px 14px; }
 #gate p { margin: 0 0 10px; font-size: var(--fs-ui); color: var(--muted); }
-#gate input { width: 100%; padding: 7px; font: inherit; font-size: var(--fs-display); letter-spacing: 6px; text-align: center; border: 1px solid var(--border); color: var(--ink); }
+#gate input:not([type=checkbox]) { width: 100%; padding: 7px; font: inherit; font-size: var(--fs-display); letter-spacing: 6px; text-align: center; border: 1px solid var(--border); color: var(--ink); }
+#gate .gpk { margin-bottom: 10px; }
+#gate .gpk[hidden] { display: none; }
+#gate .gpk .btn { width: 100%; padding: 6px 10px; }
+#gate .gsep { margin: 8px 0 4px; text-align: center; font-size: var(--fs-meta); color: var(--muted); }
+#gate .gtrust { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: var(--fs-ui); color: var(--ink); cursor: pointer; user-select: none; }
+#gate .gtrust input { margin: 0; }
 #gate .ga { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 #gate .gm { min-height: 16px; margin-top: 6px; font-size: var(--fs-ui); color: var(--bad); }
 
