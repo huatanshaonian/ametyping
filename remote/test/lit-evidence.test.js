@@ -271,3 +271,9 @@ test('with the real kb-struct.js and evidence-schemas.js', { skip: haveReal ? fa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('literature/index.js only calls exported evidence methods (no stale extractPaper)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'literature', 'index.js'), 'utf8');
+  assert.doesNotMatch(src, /\bevidence\.extractPaper\b/);
+  assert.match(src, /\bevidence\.extractOne\s*\(\s*k\s*,\s*\{\s*schemaId\s*,\s*force:\s*false\s*\}\s*\)/);
+});

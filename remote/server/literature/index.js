@@ -128,7 +128,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
           let added = 0;
           for (const k of todo.slice(0, 10)) {
             try {
-              const r = await evidence.extractPaper(k, schemaId, { force: false });
+              const r = await evidence.extractOne(k, { schemaId, force: false });
               if (r && r.ok && !r.skipped) { added++; changed('evidence'); }
             } catch (e) { log(`文献自动证据抽取失败 ${k}：${e.message}`); }
           }
