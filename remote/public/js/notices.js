@@ -11,6 +11,7 @@ import * as router from './router.js';
 
 const KIND = { approval: '待确认', done: '完成', ctx: '上下文', mail: '邮件', mesh: '蜂群', infra: '设备与算力' };
 const ALARM = new Set(['approval', 'mesh', 'infra']);
+const isAlarm = (n) => ALARM.has(n.kind) && n.tag !== 'infra-recovered';
 const CLEARED = { user: '已清除', auto: '已自动解除', replaced: '已被新通知替换' };
 const BALLOON_MS = 7000;
 
@@ -60,7 +61,7 @@ function delivery(n) {
 
 function row(n) {
   const kind = KIND[n.kind] || n.kind || '通知';
-  const meta = [h('span', { class: 'nc-kind' + (ALARM.has(n.kind) ? ' alarm' : ''), text: kind }),
+  const meta = [h('span', { class: 'nc-kind' + (isAlarm(n) ? ' alarm' : ''), text: kind }),
     h('span', { class: 'nc-time', text: ago(n.at), title: mdhm(n.at) }),
     h('span', { class: 'nc-dev', text: delivery(n) })];
   if (n.cleared) meta.push(h('span', { class: 'nc-cleared', text: `${CLEARED[n.cleared.by] || '已清除'} · ${ago(n.cleared.at)}`, title: mdhm(n.cleared.at) }));
@@ -92,7 +93,7 @@ async function load() {
 // a new one: a balloon over the tray, as Windows does
 function showBalloon(n) {
   balloon.replaceChildren(
-    h('div', { class: 'nb-top' }, h('img', { src: icon(ALARM.has(n.kind) ? 'msg_warning' : 'msg_information', true), alt: '' }),
+    h('div', { class: 'nb-top' }, h('img', { src: icon(isAlarm(n) ? 'msg_warning' : 'msg_information', true), alt: '' }),
       h('b', { text: n.title || KIND[n.kind] || '通知' }),
       h('button', { class: 'nc-x', type: 'button', text: '×', title: '关闭', onclick: (e) => { e.stopPropagation(); balloon.hidden = true; } })),
     n.body ? h('div', { class: 'nc-body', text: n.body }) : null);

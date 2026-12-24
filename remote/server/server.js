@@ -201,6 +201,8 @@ const infra = createInfra({
   onChange: () => broadcast({ t: 'infra' }),
   audit: (...a) => audit(...a),
   notify: (msg) => push && push.notify('infra', msg),
+  resolveNotice: (tag) => (push ? push.resolve(tag) : 0),
+  hasActiveNotice: (tag) => (push && push.notices ? push.notices.hasActive(tag) : false),
 });
 const agentsAdmin = createAgentsAdmin({ configFile: CONFIG, machines, isOnline: (name) => infra.isNodeOnline(name), audit: (...a) => audit(...a) });
 const walls = createWalls(path.resolve(path.dirname(CONFIG), cfg.wallDir || path.join(cfg.dataDir || 'data', 'wall')));

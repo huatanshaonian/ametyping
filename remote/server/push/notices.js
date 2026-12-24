@@ -60,6 +60,11 @@ function createNotices({ file, onChange = () => {} }) {
     if (n) changed();
     return n;
   }
+  function hasActive(tag) {
+    if (!tag) return false;
+    const t = String(tag);
+    return items.some((x) => !x.cleared && x.tag === t);
+  }
   // by hand: one (id) or all of them
   function clear({ id = null, all = false } = {}) {
     const n = clearWhere((x) => all || x.id === id, 'user');
@@ -73,7 +78,7 @@ function createNotices({ file, onChange = () => {} }) {
     return out;
   }
 
-  return { add, delivered, resolve, clear, list, active, flush };
+  return { add, delivered, resolve, hasActive, clear, list, active, flush };
 }
 
 module.exports = { createNotices, MAX, KEEP_MS };

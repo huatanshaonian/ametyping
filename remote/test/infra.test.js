@@ -437,4 +437,80 @@ describe('infra monitor & topology', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('auto-clears node status alerts on recovery and keeps one aggregated recovery notice (even across restarts)', () => {
+    const { createNotices } = require('../server/push/notices');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-infra-recover-'));
+    try {
+      const notices = createNotices({ file: path.join(tmp, 'notices.json') });
+      const mkInfra = () => createInfra({
+        dataDir: tmp,
+        localNas: false,
+        offlineMs: 60000,
+        notify: (msg) => notices.add('infra', msg),
+        resolveNotice: (tag) => notices.resolve(tag),
+        hasActiveNotice: (tag) => notices.hasActive(tag),
+      });
+      const infra = mkInfra();
+      const healthyAws = {
+        uptimeSec: 100,
+        services: ['danted', 'frps', 'rustdesk-hbbs', 'rustdesk-hbbr', 'nginx', 'tailscaled', 'vnstat'].map((name) => ({ name, state: 'running' })),
+      };
+      const healthyGcp = {
+        uptimeSec: 100,
+        services: ['claude-gcp-proxy', 'danted', 'magpie', 'tailscaled'].map((name) => ({ name, state: 'running' })),
+      };
+      infra.ingestReport('aws1', healthyAws);
+      infra.ingestReport('gcp1', healthyGcp);
+
+      // Both nodes go offline -> two active status alerts
+      let cur = Date.now();
+      for (let i = 0; i < 6; i++) { cur += 15000; infra.sweepOffline(cur); }
+      assert.deepEqual(notices.list().map((n) => n.tag).sort(), ['infra-aws1', 'infra-gcp1']);
+
+      // aws1 comes back online with one watched service still stopped -> alert must stay active
+      infra.ingestReport('aws1', {
+        uptimeSec: 110,
+        services: healthyAws.services.map((s) => (s.name === 'frps' ? { ...s, state: 'stopped' } : s)),
+      });
+      assert.equal(notices.hasActive('infra-aws1'), true);
+      assert.equal(notices.hasActive('infra-recovered'), false);
+
+      // aws1 becomes fully healthy -> infra-aws1 auto-cleared, one recovery summary added
+      infra.ingestReport('aws1', healthyAws);
+      assert.equal(notices.hasActive('infra-aws1'), false);
+      assert.equal(notices.hasActive('infra-gcp1'), true);
+      assert.equal(notices.hasActive('infra-recovered'), true);
+      assert.match(notices.list().find((n) => n.tag === 'infra-recovered').body, /aws1.*节点报警已经恢复/);
+
+      // gcp1 also recovers -> infra-gcp1 auto-cleared, still only ONE aggregated recovery notice mentioning both
+      infra.ingestReport('gcp1', healthyGcp);
+      const activeAfterBoth = notices.list();
+      assert.equal(activeAfterBoth.length, 1);
+      assert.equal(activeAfterBoth[0].tag, 'infra-recovered');
+      assert.match(activeAfterBoth[0].title, /2 个节点/);
+      assert.match(activeAfterBoth[0].body, /aws1/);
+      assert.match(activeAfterBoth[0].body, /gcp1/);
+      assert.match(activeAfterBoth[0].body, /节点报警已经恢复/);
+      infra.close();
+
+      // User clears the recovery notice, then simulate a persisted pre-restart alert for aws1
+      notices.clear({ all: true });
+      notices.add('infra', { title: '⚠️ 网络与设备告警 (aws1)', body: '节点 AWS 东京 (aws1) 心跳超时离线', tag: 'infra-aws1', url: '/#infra' });
+      assert.equal(notices.list().length, 1);
+
+      // Fresh infra instance (simulating NAS restart with empty runtime) receives healthy report from aws1
+      const restarted = mkInfra();
+      restarted.ingestReport('aws1', healthyAws);
+      const afterRestart = notices.list();
+      assert.equal(afterRestart.length, 1);
+      assert.equal(afterRestart[0].tag, 'infra-recovered');
+      assert.match(afterRestart[0].body, /aws1/);
+      assert.doesNotMatch(afterRestart[0].body, /gcp1/);
+      restarted.close();
+      notices.flush();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

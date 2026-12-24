@@ -20,11 +20,14 @@ test('notices: kept, replaced by tag, resolved, cleared, listed newest first, pe
   const b = n.add('done', { title: 'B', tag: 'done-x' });
   n.add('mesh', { title: 'C' });                                   // no tag: never replaced or auto-cleared
   assert.equal(n.active(), 3);
+  assert.equal(n.hasActive('gpu-health-pc1'), true);
+  assert.equal(n.hasActive('no-such-tag'), false);
   assert.deepEqual(n.list().map((x) => x.title), ['C', 'B', 'A']);
   const b2 = n.add('done', { title: 'B2', tag: 'done-x' });         // same tag: the old one gives way
   assert.equal(n.list({ all: true }).find((x) => x.id === b.id).cleared.by, 'replaced');
   assert.equal(n.active(), 3);
   n.add('infra', { title: '恢复', tag: 'gpu-health-pc1', resolve: true });   // the trouble is over: both go to the history
+  assert.equal(n.hasActive('gpu-health-pc1'), false);
   assert.equal(n.list({ all: true }).find((x) => x.id === a.id).cleared.by, 'auto');
   assert.equal(n.list({ all: true })[0].cleared.by, 'auto');
   assert.equal(n.active(), 2);

@@ -30,6 +30,8 @@ function createInfra({
   onChange = () => {},
   audit = () => {},
   notify = null,
+  resolveNotice = null,
+  hasActiveNotice = null,
   localNas = process.platform === 'linux',
   nasRoot = '/volume2/docker/ame-remote',
   offlineMs = OFFLINE_MS,
@@ -76,10 +78,85 @@ function createInfra({
   // Runtime state per node id
   const runtime = new Map();       // nodeId -> { lastSeen, report, sig, online }
   const alertCooldown = new Map(); // key -> timestamp
+  const activeAlerts = new Set();  // nodeIds currently having an active status alert
+  const recoveredAlerts = new Map(); // nodeId -> { label, at } aggregated into one recovery notice
   const longPolls = new Map();     // nodeId -> Set<{ send, timer }>
   const pendingCtl = new Map();    // rid -> { resolve, timer, nodeId }
   const queuedActions = new Map(); // nodeId -> Array<action>
   let fastUntil = 0;               // timestamp until which fast 10s interval is active
+
+  const STATUS_ALERT_KINDS = new Set(['node-offline', 'service-down', 'docker-down']);
+  const RECOVERED_TAG = 'infra-recovered';
+
+  function fmtRecoveryTime(ts) {
+    const d = new Date(ts);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  }
+
+  function isNodeHealthy(nodeCfg, rep) {
+    const watched = (nodeCfg && Array.isArray(nodeCfg.watched)) ? nodeCfg.watched : [];
+    if (!watched.length) return true;
+    if (!rep) return false;
+    const muted = new Set((nodeCfg && Array.isArray(nodeCfg.muted)) ? nodeCfg.muted : []);
+    const svcMap = new Map((rep.services || []).map((s) => [s.name, s.state]));
+    const cntMap = new Map((rep.containers || []).map((c) => [c.name, c.state]));
+    for (const w of watched) {
+      if (!w || muted.has(w)) continue;
+      if (w.startsWith('docker:')) {
+        if (cntMap.get(w.slice(7)) !== 'running') return false;
+      } else {
+        if (svcMap.get(w) !== 'running') return false;
+      }
+    }
+    return true;
+  }
+
+  function emitRecoveredSummary() {
+    if (!notify || !recoveredAlerts.size) return;
+    const entries = [...recoveredAlerts.values()].sort((a, b) => a.at - b.at);
+    const groups = [];
+    for (const e of entries) {
+      const t = fmtRecoveryTime(e.at);
+      const last = groups[groups.length - 1];
+      if (last && last.t === t) last.labels.push(e.label);
+      else groups.push({ t, labels: [e.label] });
+    }
+    const summary = groups.map((g) => `${g.t} ${g.labels.join('、')}`).join('；');
+    const title = entries.length > 1
+      ? `✅ 节点报警已恢复（${entries.length} 个节点）`
+      : '✅ 节点报警已恢复';
+    try {
+      notify({
+        title,
+        body: `${summary} 节点报警已经恢复`,
+        tag: RECOVERED_TAG,
+        url: '/#infra?tab=topo',
+      });
+    } catch {}
+  }
+
+  function maybeResolveNodeAlert(nodeCfg, rep) {
+    if (!nodeCfg || !isNodeHealthy(nodeCfg, rep)) return false;
+    const nodeId = nodeCfg.id;
+    const tag = `infra-${nodeId}`;
+    const hadLocal = activeAlerts.delete(nodeId);
+    let cleared = 0;
+    if (typeof resolveNotice === 'function') {
+      try { cleared = Number(resolveNotice(tag)) || 0; } catch {}
+    } else if (hadLocal && notify) {
+      try { notify({ tag, resolve: true, quiet: true }); } catch {}
+    }
+    if (!hadLocal && cleared <= 0) return false;
+    if (typeof hasActiveNotice === 'function') {
+      let stillShown = false;
+      try { stillShown = Boolean(hasActiveNotice(RECOVERED_TAG)); } catch {}
+      if (!stillShown) recoveredAlerts.clear();
+    }
+    recoveredAlerts.set(nodeId, { label: nodeCfg.label || nodeId, at: Date.now() });
+    emitRecoveredSummary();
+    return true;
+  }
 
   const isFast = () => Date.now() < fastUntil;
   const currentIntervalSec = () => (isFast() ? 10 : 60);
@@ -118,6 +195,11 @@ function createInfra({
     save();
 
     if (level === 'err' && notify) {
+      const isStatus = STATUS_ALERT_KINDS.has(kind);
+      if (isStatus) {
+        activeAlerts.add(nodeId);
+        recoveredAlerts.delete(nodeId);
+      }
       const key = `${nodeId}:${kind}:${summary}`;
       const last = alertCooldown.get(key) || 0;
       if (Date.now() - last > ALERT_COOLDOWN_MS) {
@@ -126,7 +208,7 @@ function createInfra({
           notify({
             title: `⚠️ 网络与设备告警 (${nodeId})`,
             body: ev.summary,
-            tag: `infra-${nodeId}`,
+            tag: isStatus ? `infra-${nodeId}` : `infra-${kind}-${nodeId}`,
             url: `/#infra?tab=topo&node=${encodeURIComponent(nodeId)}`,
           });
         } catch {}
@@ -218,6 +300,7 @@ function createInfra({
       sig,
       online: true,
     });
+    maybeResolveNodeAlert(nodeCfg, rep);
     onChange();
   }
 
@@ -227,11 +310,12 @@ function createInfra({
     const wasOnline = rt.online;
     rt.lastSeen = Date.now();
     rt.online = true;
+    const nodeCfg = ensureNode(nodeId);
     if (!wasOnline && rt.lastSeen > 0) {
-      const nodeCfg = ensureNode(nodeId);
       recordEvent(nodeId, 'node-online', `节点 ${nodeCfg.label || nodeId} 已恢复在线`, 'ok');
       onChange();
     }
+    maybeResolveNodeAlert(nodeCfg, rt.report);
   }
 
   function isNodeOnline(nodeId) {
@@ -652,6 +736,8 @@ function createInfra({
         }
       }
       save();
+      const rt = runtime.get(nodeId);
+      if (rt && rt.online) maybeResolveNodeAlert(node, rt.report);
       onChange();
       json(res, 200, { ok: true, watched: node.watched, muted: node.muted });
       return true;
@@ -679,6 +765,8 @@ function createInfra({
       if (Number.isFinite(+d.tier)) node.tier = Math.max(0, Math.min(3, +d.tier));
       if (Array.isArray(d.watched)) node.watched = d.watched.map((x) => str(x, 80)).filter(Boolean);
       save();
+      const rt = runtime.get(id);
+      if (rt && rt.online) maybeResolveNodeAlert(node, rt.report);
       onChange();
       json(res, 200, { ok: true, node });
       return true;
