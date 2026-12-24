@@ -55,7 +55,7 @@ export function set(theme, onWall) {
   prefs.set('theme', theme);
   if (theme === 'windose') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  shade.apply();                               // each look has its own shades (js/shade.js)
+  shade.apply(true);                           // each look has its own shades (js/shade.js) & syncs login theme
   notifyIcons();
   const wall = prefs.get('wall', 'pc');
   if (wall === WALL[prev] || (theme === 'win98' && wall === 'plain') || (theme === 'gothic' && (wall === 'plain' || wall === 'teal'))) {

@@ -617,8 +617,8 @@ const server = http.createServer(async (req, res) => {
   const ip = clientIp(req);
 
   // --- public: the login page (it gives nothing away) ---
-  if (req.method === 'GET' && (p === '/login' || p === '/login.html')) return serveFile(req, res, 'login.html');
-  if (req.method === 'GET' && p === '/login.js') return serveFile(req, res, 'login.js');
+  if (req.method === 'GET' && (p === '/login' || p === '/login.html')) return serveFile(req, res, 'login.html', 'no-cache');
+  if (req.method === 'GET' && p === '/login.js') return serveFile(req, res, 'login.js', 'no-cache');
   if (req.method === 'GET' && p === '/robots.txt') return send(res, 200, 'User-agent: *\nDisallow: /\n');
   // the installable web app and its notifications: the service worker (at the root: its scope is the whole site) and
   // the app icons -- fetched by the browser without the login cookie, and nothing in them says what this is (the
@@ -655,7 +655,7 @@ const server = http.createServer(async (req, res) => {
   const reqFresh = () => auth.isFresh(sess) || !!trustedDev;
   const sessForFresh = trustedDev ? { ...sess, _reqTrusted: true } : sess;
 
-  if (req.method === 'GET' && (p === '/' || p === '/index.html')) return serveFile(req, res, 'index.html');
+  if (req.method === 'GET' && (p === '/' || p === '/index.html')) return serveFile(req, res, 'index.html', 'no-cache');
   // 深读 › 拆分: a paper's PDF in a browser window of its own (js/apps/lit-pdf-page.js)
   if (req.method === 'GET' && p === '/lit-pdf') return serveFile(req, res, 'lit-pdf.html', 'no-cache');
   // the document editor's own pages and files (office/proxy.js): its headers, not this site's

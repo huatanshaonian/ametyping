@@ -9,19 +9,46 @@
 <style>
   :root {
     --desk: #f3c6d8; --face: #f6dde8; --light: #fff; --shade: #c48aa5; --dark: #6b2a4a;
-    --title1: #b0245e; --title2: #f08cb4; --ink: #2b1020; --field: #fff;
+    --title1: #b0245e; --title2: #f08cb4; --title-fg: #fff;
+    --ink: #2b1020; --muted: #5a3048; --bad: #a0103c; --field: #fff; --hi: #fbeef4;
   }
+  /* Windose（粉）: 深夜 */
+  html:not([data-theme])[data-shade="night"] {
+    --desk: #150d2b; --face: #261a47; --light: #6a4be0; --shade: #180f30; --dark: #0e081f;
+    --title1: #46296f; --title2: #63307a; --title-fg: #f1e6ff;
+    --ink: #f1e6ff; --muted: rgba(241, 230, 255, .72); --bad: #ff8fd0; --field: #2f2156; --hi: #3b2a6b;
+    color-scheme: dark;
+  }
+  /* Windose（粉）: 梅子 */
+  html:not([data-theme])[data-shade="plum"] {
+    --desk: #1c0f26; --face: #2f1c3d; --light: #9a48b4; --shade: #1f102a; --dark: #120819;
+    --title1: #5a2c63; --title2: #7a2f66; --title-fg: #fbeaf8;
+    --ink: #fbeaf8; --muted: rgba(251, 234, 248, .72); --bad: #ff9ad2; --field: #392348; --hi: #4a2c5c;
+    color-scheme: dark;
+  }
+  /* Windows 标准（经典 Win98 灰蓝） */
+  html[data-theme="win98"] {
+    --desk: #008080; --face: #c0c0c0; --light: #fff; --shade: #808080; --dark: #0a0a0a;
+    --title1: #000080; --title2: #1084d0; --title-fg: #fff;
+    --ink: #000; --muted: #404040; --bad: #a00000; --field: #fff; --hi: #dfdfdf;
+    color-scheme: light;
+  }
+  html[data-theme="win98"][data-shade="desert"] { --field: #f0e5cb; }
+  html[data-theme="win98"][data-shade="green"] { --field: #d7ebd7; }
+  /* 夜灯 */
+  html[data-nl] { filter: sepia(calc(var(--nl, .5) * .55)) brightness(calc(1 - var(--nl, .5) * .13)) saturate(calc(1 - var(--nl, .5) * .14)); }
+
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body { display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--desk);
     font: 12px/1.4 "MS Sans Serif", "Microsoft Sans Serif", Tahoma, "SimSun", "宋体", sans-serif; color: var(--ink); }
   /* classic 3D bevels */
   .raised { background: var(--face); border: 1px solid; border-color: var(--light) var(--dark) var(--dark) var(--light);
-    box-shadow: inset -1px -1px 0 var(--shade), inset 1px 1px 0 #fbeef4; }
+    box-shadow: inset -1px -1px 0 var(--shade), inset 1px 1px 0 var(--hi); }
   .sunken { border: 1px solid; border-color: var(--shade) var(--light) var(--light) var(--shade);
     box-shadow: inset 1px 1px 0 var(--dark); }
   .win { position: relative; width: 404px; max-width: 100%; padding: 2px; }
-  .title { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 3px 0 5px; color: #fff; font-weight: bold;
+  .title { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 3px 0 5px; color: var(--title-fg); font-weight: bold;
     background: linear-gradient(90deg, var(--title1), var(--title2)); user-select: none; }
   .title span { flex: 1; letter-spacing: .5px; }
   .x { width: 16px; height: 14px; padding: 0; font: bold 11px/10px Tahoma, sans-serif; color: var(--ink); cursor: default; }
@@ -47,10 +74,8 @@
   button.b:disabled { color: var(--shade); cursor: default; }
   .pk-box { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--shade); box-shadow: inset 0 1px 0 var(--light); }
   .pk-btn { width: 100%; height: 26px; font-weight: bold; }
-  .msg { min-height: 17px; margin: 0 14px 8px; padding-left: 62px; color: #a0103c; }
-  .status { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 0; padding: 2px 6px; font-size: 11px; color: #5a3048; }
-  .th-btn { border: 0; background: transparent; color: inherit; font: inherit; padding: 0 2px; cursor: pointer; opacity: .78; }
-  .th-btn:hover { opacity: 1; text-decoration: underline; }
+  .msg { min-height: 17px; margin: 0 14px 8px; padding-left: 62px; color: var(--bad); }
+  .status { margin: 0 2px 0; padding: 2px 6px; font-size: 11px; color: var(--muted); }
 
   /* ---------- 万魔殿（哥特）: 默认「酒馆彩窗」 ---------- */
   html[data-theme="gothic"] {
@@ -309,7 +334,7 @@
     </form>
   </div>
   <div class="msg" id="msg" role="status"></div>
-  <div class="status sunken"><span id="st">就绪</span><button class="th-btn" id="thToggle" type="button" title="切换登录界面风格">✦ 哥特</button></div>
+  <div class="status sunken" id="st">就绪</div>
 </div>
 <script src="/login.js"></script>
 </body>

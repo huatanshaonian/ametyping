@@ -58,8 +58,22 @@ export function sunText(s = get()) {
 const listeners = new Set();
 export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
+let lastSyncedKey = '';
+function syncUiTheme(theme, shade) {
+  const key = `${theme}:${shade || ''}`;
+  if (key === lastSyncedKey) return;
+  lastSyncedKey = key;
+  try {
+    fetch('/api/auth/ui-theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme, shade: shade || '' }),
+    }).catch(() => {});
+  } catch {}
+}
+
 // put what is in force on the page; -> { shade, nl (0 = off), night }
-export function apply() {
+export function apply(forceSync = false) {
   const s = get(), night = isNight(s), el = document.documentElement;
   const shade = night ? s.night : s.day;
   const nl = s.light === 'on' || (s.light === 'night' && night) ? s.level : 0;
@@ -67,11 +81,13 @@ export function apply() {
   if (nl) { el.dataset.nl = '1'; el.style.setProperty('--nl', String(nl)); } else { delete el.dataset.nl; el.style.removeProperty('--nl'); }
   const now = { shade, nl, night };
   const was = prefs.get('shade.applied', null);
-  if (!was || was.shade !== shade || was.nl !== nl) {
+  const changed = !was || was.shade !== shade || was.nl !== nl;
+  if (changed) {
     prefs.set('shade.applied', { shade, nl });
     try { net.send({ t: 'shade', shade: shade || '' }); } catch {}
     for (const fn of listeners) fn(now);
   }
+  if (changed || forceSync) syncUiTheme(s.look, shade);
   return now;
 }
 
@@ -90,7 +106,7 @@ export function set(o) {
 
 // main.js: once at the start, then every minute and when the page is back on screen (dusk comes while it is open)
 export function start() {
-  apply();
+  apply(true);
   setInterval(apply, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) apply(); });
 }

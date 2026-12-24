@@ -18,7 +18,7 @@ const ITEMS = [
   { id: 'display', label: '显示属性', icon: 'display_properties', note: '壁纸、配色、界面大小、桌面额外图标', panel: displayPanel },
   { id: 'sounds', label: '声音', icon: 'mixer_sound', note: '系统音效、静音、手机振动', panel: soundsPanel },
   { id: 'notify', label: '通知', icon: 'msg_information', note: '手机通知、安装为应用', panel: notifyPanel },
-  { id: 'security', label: '安全与登录', icon: 'key_win', note: '通行密钥（Windows Hello / 面容）、受信任浏览器与二次验证', panel: securityPanel },
+  { id: 'security', label: '安全与登录', icon: 'key_win', note: 'Passkey 通行密钥（Windows Hello / 面容）、受信任浏览器与验证码', panel: securityPanel },
   { id: 'google', label: 'Google 账户', icon: 'key_world', note: '日历、任务、云端硬盘、提醒到手机', panel: googlePanel },
   { id: 'mail', label: '邮箱', icon: 'outlook_express', note: '收信的邮箱、签名、推荐文献按什么判断', panel: mailPanel },
   { id: 'literature', label: '文献推送设置', icon: 'catalog', note: '文献来源的 key、联系邮箱、每日推送', panel: litPanel },

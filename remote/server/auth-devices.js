@@ -39,6 +39,20 @@ function deviceLabelFromUa(ua) {
   return br ? `${os} · ${br}` : os;
 }
 
+const ALLOWED_THEMES = new Set(['windose', 'win98', 'gothic']);
+const ALLOWED_SHADES = {
+  windose: new Set(['', 'night', 'plum']),
+  win98: new Set(['', 'desert', 'green']),
+  gothic: new Set(['', 'berry', 'rose', 'velvet']),
+};
+
+function normalizeUiTheme(input) {
+  const theme = input && ALLOWED_THEMES.has(input.theme) ? input.theme : 'windose';
+  const rawShade = input && typeof input.shade === 'string' ? input.shade : '';
+  const shade = ALLOWED_SHADES[theme].has(rawShade) ? rawShade : '';
+  return { theme, shade };
+}
+
 function createAuthDevices({ dataDir, trustDays } = {}) {
   const days = Math.max(1, Math.min(90, Math.trunc(Number(trustDays) || DEFAULT_TRUST_DAYS)));
   const trustMs = days * 24 * 3600 * 1000;
@@ -55,12 +69,14 @@ function createAuthDevices({ dataDir, trustDays } = {}) {
         userHandle: typeof raw.userHandle === 'string' && raw.userHandle ? raw.userHandle : crypto.randomBytes(32).toString('base64url'),
         passkeys: Array.isArray(raw.passkeys) ? raw.passkeys : [],
         trustedDevices: Array.isArray(raw.trustedDevices) ? raw.trustedDevices : [],
+        uiTheme: normalizeUiTheme(raw.uiTheme),
       };
     } catch {
       return {
         userHandle: crypto.randomBytes(32).toString('base64url'),
         passkeys: [],
         trustedDevices: [],
+        uiTheme: { theme: 'windose', shade: '' },
       };
     }
   }
@@ -269,9 +285,25 @@ function createAuthDevices({ dataDir, trustDays } = {}) {
     return n;
   }
 
+  function getUiTheme() {
+    return normalizeUiTheme(state.uiTheme);
+  }
+
+  function setUiTheme(input) {
+    const next = normalizeUiTheme(input);
+    const cur = normalizeUiTheme(state.uiTheme);
+    if (cur.theme !== next.theme || cur.shade !== next.shade) {
+      state.uiTheme = next;
+      save();
+    }
+    return next;
+  }
+
   return {
     trustDays: days,
     deviceLabelFromUa,
+    getUiTheme,
+    setUiTheme,
     createChallenge,
     consumeChallenge,
     hasPasskeys,

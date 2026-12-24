@@ -1,45 +1,51 @@
 'use strict';
 // Login supports:
-//   1. Username + password + TOTP (+ optional "trust this browser for N days")
+//   1. Username + password + TOTP (+ optional "trust this browser")
 //   2. Username + password alone when this browser already holds a valid trusted-browser cookie
 //   3. Passkey (Windows Hello / TouchID / FaceID) when registered on the server
+// Appearance follows Windose's actual system theme & shade (this browser's localStorage first,
+// falling back to the server's last synced Windose theme for brand-new browsers/devices).
 const $ = (id) => document.getElementById(id);
-const msg = $('msg'), st = $('st'), promptEl = $('prompt'), thBtn = $('thToggle');
+const msg = $('msg'), st = $('st'), promptEl = $('prompt');
 const codeRow = $('codeRow'), codeInput = $('code'), trustRow = $('trustRow'), trustInput = $('trust');
 const pkBox = $('pkBox'), pkBtn = $('pkBtn');
 
-// Follow Windose's saved theme & shade (ame.theme / ame.shade.applied) so the login dialog matches the desktop
-function applyTheme(theme, shade) {
-  const root = document.documentElement;
-  if (theme === 'gothic') {
-    root.dataset.theme = 'gothic';
-    if (shade && /^(berry|velvet|rose)$/.test(shade)) root.dataset.shade = shade;
-    else delete root.dataset.shade;
-  } else {
-    delete root.dataset.theme;
-    delete root.dataset.shade;
-  }
-  if (thBtn) thBtn.textContent = theme === 'gothic' ? '经典风格' : '✦ 哥特风格';
-}
-(function initTheme() {
-  let theme = 'windose', shade = '';
-  try {
-    const t = JSON.parse(localStorage.getItem('ame.theme'));
-    if (t === 'gothic') theme = 'gothic';
-    const a = JSON.parse(localStorage.getItem('ame.shade.applied'));
-    if (a && typeof a.shade === 'string') shade = a.shade;
-  } catch {}
-  applyTheme(theme, shade);
-  if (thBtn) {
-    thBtn.addEventListener('click', () => {
-      const next = document.documentElement.dataset.theme === 'gothic' ? 'windose' : 'gothic';
-      try { localStorage.setItem('ame.theme', JSON.stringify(next)); } catch {}
-      applyTheme(next, shade);
-    });
-  }
-})();
-
 let isTrusted = false;
+let hasLocalTheme = false;
+
+const VALID_SHADES = {
+  windose: /^(night|plum)$/,
+  win98: /^(desert|green)$/,
+  gothic: /^(berry|rose|velvet)$/,
+};
+
+function applyTheme(theme, shade, nl) {
+  const root = document.documentElement;
+  const t = theme === 'gothic' || theme === 'win98' ? theme : 'windose';
+  if (t === 'windose') delete root.dataset.theme;
+  else root.dataset.theme = t;
+  if (shade && VALID_SHADES[t].test(shade)) root.dataset.shade = shade;
+  else delete root.dataset.shade;
+  if (nl > 0 && nl <= 1) {
+    root.dataset.nl = '1';
+    root.style.setProperty('--nl', String(+nl));
+  } else {
+    delete root.dataset.nl;
+    root.style.removeProperty('--nl');
+  }
+}
+
+(function initLocalTheme() {
+  try {
+    const raw = localStorage.getItem('ame.theme');
+    if (raw != null) {
+      hasLocalTheme = true;
+      const t = JSON.parse(raw);
+      const a = JSON.parse(localStorage.getItem('ame.shade.applied') || 'null');
+      applyTheme(t, a && typeof a.shade === 'string' ? a.shade : '', a && a.nl ? +a.nl : 0);
+    }
+  } catch {}
+})();
 
 function b64uToBytes(str) {
   const pad = '='.repeat((4 - (str.length % 4)) % 4);
@@ -60,6 +66,9 @@ async function initMode() {
     const r = await fetch('/api/login/options');
     if (!r.ok) return;
     const d = await r.json();
+    if (!hasLocalTheme && d.theme) {
+      applyTheme(d.theme, d.shade || '', 0);
+    }
     if (d.trusted) {
       isTrusted = true;
       codeRow.hidden = true;

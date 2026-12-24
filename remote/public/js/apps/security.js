@@ -17,7 +17,7 @@ const fmtDate = (t) => {
 export function panel() {
   const pkNote = h('p', { class: 'nt-note' });
   const pkName = h('input', { class: 'field', type: 'text', maxLength: 60, placeholder: '设备名称（如：台式机 Edge / iPhone）' });
-  const pkAddBtn = h('button', { class: 'btn go', type: 'button', text: '＋ 注册本机通行密钥' });
+  const pkAddBtn = h('button', { class: 'btn go', type: 'button', text: '＋ 添加本机 Passkey' });
   const pkHint = h('p', { class: 'nt-st' });
   const pkList = h('div', { class: 'nt-devs' });
 
@@ -29,7 +29,7 @@ export function panel() {
   const trList = h('div', { class: 'nt-devs' });
 
   const root = h('div', { class: 'nt sec-panel' },
-    h('h3', { text: '通行密钥（Windows Hello / 手机面容）' }),
+    h('h3', { text: 'Passkey 通行密钥（Windows Hello / 手机面容）' }),
     pkHint,
     h('div', { class: 'nt-btns sec-add-row' }, pkName, pkAddBtn),
     pkNote,

@@ -483,6 +483,18 @@ describe('server e2e: trusted browser + passkey login and step-up', () => {
 
       const optEnd = await httpReq(srv.port, 'GET', '/api/login/options');
       assert.equal(optEnd.json.passkey, false);
+
+      // Sync active UI theme to server and verify /api/login/options mirrors it
+      const setTheme = await httpReq(srv.port, 'POST', '/api/auth/ui-theme', {
+        body: { theme: 'gothic', shade: 'velvet' },
+        cookies: { sid: pkSid },
+      });
+      assert.equal(setTheme.status, 200);
+      assert.equal(setTheme.json.theme, 'gothic');
+      assert.equal(setTheme.json.shade, 'velvet');
+      const optTheme = await httpReq(srv.port, 'GET', '/api/login/options');
+      assert.equal(optTheme.json.theme, 'gothic');
+      assert.equal(optTheme.json.shade, 'velvet');
     } finally {
       await srv.stop();
     }

@@ -29,11 +29,14 @@ function createAuthRoutes({
   async function handlePublic(req, res, p, ip, json, readBody) {
     if (req.method === 'GET' && p === '/api/login/options') {
       const trusted = !!currentTrust(req);
+      const ui = authDevices.getUiTheme();
       return json(res, 200, {
         ok: true,
         trusted,
         passkey: authDevices.hasPasskeys(),
         trustDays: authDevices.trustDays,
+        theme: ui.theme,
+        shade: ui.shade,
       }), true;
     }
 
@@ -91,6 +94,12 @@ function createAuthRoutes({
 
   // Authenticated routes (called AFTER session check)
   async function handleAuthed(req, res, p, ip, sess, isFresh, json, readBody) {
+    if (req.method === 'POST' && p === '/api/auth/ui-theme') {
+      let d = {}; try { d = JSON.parse(await readBody(req, 1024)); } catch {}
+      const ui = authDevices.setUiTheme(d);
+      return json(res, 200, { ok: true, ...ui }), true;
+    }
+
     if (req.method === 'GET' && p === '/api/auth/status') {
       const rawTrust = cookies(req)[trustCookieName] || '';
       const cur = authDevices.matchTrustedDevice(rawTrust);
