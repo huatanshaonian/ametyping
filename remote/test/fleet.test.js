@@ -960,3 +960,45 @@ test('Kiro hookStatus, winCmdQuote trailing-backslash safety, and Fleet bundle s
     assert.ok(visited.has(mustHave), `Fleet dependency walk must include ${mustHave}`);
   }
 });
+
+test('git fleet apply restores drifted package-lock.json before ff-only merge instead of aborting', async () => {
+  const { execFileSync } = require('child_process');
+  const bare = tmp('bare-lock');
+  const seed = tmp('seed-lock');
+  const clone = tmp('clone-lock');
+  const home = tmp('home-lock');
+  const g = (cwd, args) => execFileSync('git', args, { cwd, windowsHide: true }).toString().trim();
+  g(bare, ['init', '--bare']);
+  g(seed, ['init', '-b', 'main']);
+  g(seed, ['config', 'user.email', 't@t.local']);
+  g(seed, ['config', 'user.name', 't']);
+  write(path.join(seed, 'app', 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"version":"1.0.0"}}}\n');
+  write(path.join(seed, 'remote', 'agent', 'ping.js'), 'module.exports = 1;\n');
+  g(seed, ['add', '.']);
+  g(seed, ['commit', '-m', 'init']);
+  g(seed, ['remote', 'add', 'origin', bare]);
+  g(seed, ['push', '-u', 'origin', 'main']);
+
+  execFileSync('git', ['clone', '-b', 'main', bare, clone], { windowsHide: true });
+
+  // Advance origin/main with an upstream package-lock.json change (like dc9b4cb adding ws)
+  write(path.join(seed, 'app', 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"version":"1.1.0"}}}\n');
+  write(path.join(seed, 'remote', 'agent', 'ping.js'), 'module.exports = 2;\n');
+  g(seed, ['add', '.']);
+  g(seed, ['commit', '-m', 'bump lockfile']);
+  g(seed, ['push', 'origin', 'main']);
+  const targetCommit = g(seed, ['rev-parse', 'HEAD']);
+
+  // Simulate npm install drifting app/package-lock.json locally on the agent machine
+  write(path.join(clone, 'app', 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"version":"1.0.0-local-drift"}}}\n');
+  let guarded = 0;
+  const agent = createAgentFleet({ root: clone, home, spawnGuard: () => { guarded++; } });
+  const v = await agent.version();
+  assert.equal(v.auto, true, 'package-lock.json drift does not mark machine as dev');
+
+  const res = await agent.apply({ rid: 'r-lock', mode: 'git', commit: targetCommit });
+  assert.equal(res.ok, true, res.msg);
+  assert.equal(guarded, 1);
+  assert.equal(g(clone, ['rev-parse', 'HEAD']), targetCommit);
+  assert.equal(g(clone, ['status', '--porcelain', '--untracked-files=no']), '');
+});

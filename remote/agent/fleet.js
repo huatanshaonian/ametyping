@@ -208,17 +208,30 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
       }
       const hasCommit = await git(['cat-file', '-e', `${d.commit}^{commit}`], 15e3, false);
       if (!hasCommit.ok) return { ok: false, msg: `找不到目标版本 ${d.commit.slice(0, 7)}（GitHub 上的 main 可能还没同步？）`, notes };
+      const restoreLockfiles = async () => {
+        const st = await git(['status', '--porcelain', '--untracked-files=no'], 15e3, false);
+        if (!st.ok || !st.out) return;
+        const locks = st.out.split('\n')
+          .map((l) => l.replace(/^\s*[MADRCU?!]{1,2}\s+/, '').trim().replace(/^"|"$/g, ''))
+          .filter((p) => /(?:^|\/)package-lock\.json$/.test(p));
+        if (locks.length) await git(['checkout', '--', ...locks], 15e3, false);
+      };
+      // version() intentionally ignores local package-lock.json drift from npm install; restore it before ff-only merge.
+      await restoreLockfiles();
       const merge = await git(['merge', '--ff-only', d.commit], 60e3, false);
       if (!merge.ok) return { ok: false, msg: '无法快进到目标版本（请手动处理本地改动或分叉）：' + (merge.err || merge.out).slice(-300), notes };
       const after = (await git(['rev-parse', 'HEAD'])).out;
       if (after === before) return { ok: true, msg: '已经是这个版本', restart: false, notes };
       const changed = (await git(['diff', '--name-only', before, after])).out.split('\n').filter(Boolean);
+      let ranNpm = false;
       for (const [sub, args] of [['app', ['install', '--no-audit', '--no-fund']], ['remote', ['install', '--omit=dev', '--no-audit', '--no-fund']]]) {
         if (!changed.some((f) => f === `${sub}/package.json` || f === `${sub}/package-lock.json`)) continue;
+        ranNpm = true;
         const r = platform === 'win32' ? await run(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'npm', ...args], path.join(root, sub), 600e3, netEnv(home, env))
           : await run('npm', args, path.join(root, sub), 600e3, netEnv(home, env));
         if (!r.ok) notes.push(`${sub}/ 的依赖没装成：${r.err.slice(-160)}`);
       }
+      if (ranNpm) await restoreLockfiles();
       await hooks(changed, notes);
       pending = { rid: sid, mode: 'git', from: before, to: after, at: Date.now(), notes, ...launchersChanged(changed) };
     } else {
