@@ -15,56 +15,235 @@
   ];
   const TAROT_CARDS = SPELL_CARDS.map((c) => [c.item, c.desc]);
 
+  // Cached dark-plum silhouette & bottom contact footprint for shape-accurate soft wood shadows
+  const silCache = new WeakMap();
+  const candleLayerCache = new Map();
+  const rimLayerCache = new Map();
+
+  function getSilhouette(im) {
+    if (!im) return null;
+    if (silCache.has(im)) return silCache.get(im);
+    const w = im.naturalWidth || im.width;
+    const h = im.naturalHeight || im.height;
+    if (!w || !h) return null;
+
+    const full = document.createElement('canvas');
+    full.width = w; full.height = h;
+    const fctx = full.getContext('2d');
+    fctx.drawImage(im, 0, 0);
+    fctx.globalCompositeOperation = 'source-in';
+    fctx.fillStyle = '#060209';
+    fctx.fillRect(0, 0, w, h);
+
+    const raw = document.createElement('canvas');
+    raw.width = w; raw.height = h;
+    const rctx = raw.getContext('2d', { willReadFrequently: true });
+    rctx.drawImage(im, 0, 0);
+    const data = rctx.getImageData(0, 0, w, h).data;
+    let yMax = h - 1;
+    for (let y = h - 1; y >= 0; y--) {
+      let found = false;
+      for (let x = 0; x < w; x += 2) {
+        if (data[(y * w + x) * 4 + 3] > 40) { found = true; break; }
+      }
+      if (found) { yMax = y; break; }
+    }
+    const yStart = Math.max(0, yMax - Math.max(4, Math.round(h * 0.08)));
+    let bx0 = w, bx1 = 0;
+    for (let y = yStart; y <= yMax; y++) {
+      for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] > 60) {
+          if (x < bx0) bx0 = x;
+          if (x > bx1) bx1 = x;
+        }
+      }
+    }
+    if (bx1 <= bx0) { bx0 = Math.round(w * 0.2); bx1 = Math.round(w * 0.8); }
+
+    const gradSil = document.createElement('canvas');
+    gradSil.width = w; gradSil.height = h;
+    const gctx = gradSil.getContext('2d');
+    gctx.drawImage(im, 0, 0);
+    gctx.globalCompositeOperation = 'source-in';
+    const lg = gctx.createLinearGradient(0, h, 0, 0);
+    lg.addColorStop(0, 'rgba(5, 1, 8, 1.0)');
+    lg.addColorStop(0.45, 'rgba(5, 1, 8, 0.55)');
+    lg.addColorStop(1, 'rgba(5, 1, 8, 0.08)');
+    gctx.fillStyle = lg;
+    gctx.fillRect(0, 0, w, h);
+
+    const res = { full, gradSil, baseL: bx0 / w, baseR: bx1 / w, baseY: (yMax + 1) / h };
+    silCache.set(im, res);
+    return res;
+  }
+
+  function drawSilhouetteStandShadow(ctx, im, left, floorY, wPx, hPx, {
+    shearX = 0.45,
+    squashY = 0.22,
+    castAlpha = 0.42,
+    castBlur = 3.2,
+    contactAlpha = 0.62,
+    translucent = false,
+  } = {}) {
+    const s = getSilhouette(im);
+    if (!s) return;
+    const footCenter = left + ((s.baseL + s.baseR) * 0.5) * wPx;
+    const footW = Math.max(4, (s.baseR - s.baseL) * wPx);
+
+    ctx.save();
+    ctx.translate(footCenter, floorY);
+    ctx.transform(1, 0, shearX, -squashY, 0, 0);
+    ctx.globalAlpha = castAlpha;
+    ctx.filter = `blur(${castBlur}px)`;
+    ctx.drawImage(translucent ? s.gradSil : s.full, -((s.baseL + s.baseR) * 0.5) * wPx, -s.baseY * hPx, wPx, hPx);
+    ctx.restore();
+
+    ctx.save();
+    ctx.filter = 'blur(1.8px)';
+    const g = ctx.createLinearGradient(left + s.baseL * wPx, floorY, left + s.baseR * wPx, floorY);
+    g.addColorStop(0, 'rgba(3, 1, 6, 0)');
+    g.addColorStop(0.14, `rgba(3, 1, 6, ${contactAlpha})`);
+    g.addColorStop(0.86, `rgba(3, 1, 6, ${contactAlpha})`);
+    g.addColorStop(1, 'rgba(3, 1, 6, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(left + s.baseL * wPx - 1, floorY - 1.5, footW + 2, 3.2);
+    ctx.restore();
+  }
+
+  function drawSilhouetteFlatShadow(ctx, im, x, y, wPx, hPx, {
+    dx = -4.0,
+    dy = 4.0,
+    blur = 3.6,
+    alpha = 0.56,
+    tightAlpha = 0.72,
+  } = {}) {
+    const s = getSilhouette(im);
+    if (!s) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.filter = `blur(${blur}px)`;
+    ctx.drawImage(s.full, x + dx, y + dy, wPx, hPx);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = tightAlpha;
+    ctx.filter = 'blur(1.2px)';
+    ctx.drawImage(s.full, x + dx * 0.25, y + 1.6, wPx, hPx);
+    ctx.restore();
+  }
+
+  // Strictly silhouette-masked directional candle rim light (uses source-in, never double-screens the prop!)
+  function drawPropRim(ctx, im, left, top, wPx, hPx, rimGlow) {
+    if (!rimGlow || !im) return;
+    const cw = Math.max(2, Math.ceil(wPx));
+    const ch = Math.max(2, Math.ceil(hPx));
+    const key = `${im.src || 'c'}:${cw}x${ch}:${rimGlow.from}:${rimGlow.rgb}:${rimGlow.alpha}:${rimGlow.yFrac || 0.55}:${rimGlow.radius || 0.85}`;
+    let oc = rimLayerCache.get(key);
+    if (!oc) {
+      oc = document.createElement('canvas');
+      oc.width = cw; oc.height = ch;
+      const octx = oc.getContext('2d');
+      octx.drawImage(im, 0, 0, cw, ch);
+      octx.globalCompositeOperation = 'source-in';
+      const gx = rimGlow.from === 'left' ? 0 : cw;
+      const gy = ch * (rimGlow.yFrac ?? 0.55);
+      const rg = octx.createRadialGradient(gx, gy, 1, gx, gy, Math.max(cw, ch) * (rimGlow.radius ?? 0.85));
+      rg.addColorStop(0, `rgba(${rimGlow.rgb}, ${rimGlow.alpha})`);
+      rg.addColorStop(0.55, `rgba(${rimGlow.rgb}, ${(rimGlow.alpha * 0.32).toFixed(3)})`);
+      rg.addColorStop(1, `rgba(${rimGlow.rgb}, 0)`);
+      octx.fillStyle = rg;
+      octx.fillRect(0, 0, cw, ch);
+      if (rimLayerCache.size > 48) rimLayerCache.delete(rimLayerCache.keys().next().value);
+      rimLayerCache.set(key, oc);
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.drawImage(oc, left, top, wPx, hPx);
+    ctx.restore();
+  }
+
+  function getCandleLayers(candleImg, cw, ch, isRed, lit) {
+    const key = `${candleImg.src || 'c'}:${cw}x${ch}:${isRed ? 'r' : 'b'}:${lit ? 1 : 0}`;
+    if (candleLayerCache.has(key)) return candleLayerCache.get(key);
+    const glowRgb = isRed ? '238, 72, 128' : '86, 178, 255';
+    const warmRgb = isRed ? '255, 134, 176' : '152, 222, 255';
+
+    const bodyC = document.createElement('canvas');
+    bodyC.width = cw; bodyC.height = ch;
+    const bctx = bodyC.getContext('2d');
+    bctx.filter = lit ? 'brightness(0.84) saturate(0.88)' : 'saturate(0.45) brightness(0.62)';
+    bctx.drawImage(candleImg, 0, 0, cw, ch);
+    bctx.filter = 'none';
+    bctx.globalCompositeOperation = 'source-atop';
+    const baseShade = bctx.createLinearGradient(0, 0, 0, ch);
+    baseShade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    baseShade.addColorStop(0.58, 'rgba(10, 4, 12, 0.14)');
+    baseShade.addColorStop(1, 'rgba(6, 2, 10, 0.48)');
+    bctx.fillStyle = baseShade;
+    bctx.fillRect(0, 0, cw, ch);
+
+    let sssC = null;
+    if (lit) {
+      sssC = document.createElement('canvas');
+      sssC.width = cw; sssC.height = ch;
+      const sctx = sssC.getContext('2d');
+      sctx.drawImage(candleImg, 0, 0, cw, ch);
+      sctx.globalCompositeOperation = 'source-in';
+      const sss = sctx.createRadialGradient(cw * 0.5, ch * 0.14, 1, cw * 0.5, ch * 0.16, ch * 0.48);
+      sss.addColorStop(0, `rgba(${warmRgb}, 0.72)`);
+      sss.addColorStop(0.45, `rgba(${glowRgb}, 0.28)`);
+      sss.addColorStop(1, `rgba(${glowRgb}, 0)`);
+      sctx.fillStyle = sss;
+      sctx.fillRect(0, 0, cw, ch);
+    }
+
+    const res = { bodyC, sssC };
+    if (candleLayerCache.size > 24) candleLayerCache.delete(candleLayerCache.keys().next().value);
+    candleLayerCache.set(key, res);
+    return res;
+  }
+
   function drawCandle(ctx, candleImg, cx, floorY, hPx, tSec, seed = 0, { lit = true, hover = false, fireImg = null, fireSpec = null, fireTint = 'blue', outImg = null } = {}) {
     const wPx = candleImg ? (hPx * candleImg.naturalWidth) / candleImg.naturalHeight : hPx * 0.62;
+    const left = cx - wPx / 2;
+    const top = floorY - hPx;
     const flicker = Math.sin(tSec * 7.3 + seed) * 0.5 + Math.sin(tSec * 13.7 + seed * 2) * 0.5;
     const isRed = fireTint === 'red';
-    const glowRgb = isRed ? '236, 68, 134' : '96, 188, 255';
-    const coreRgb = isRed ? '255, 165, 206' : '204, 240, 255';
+    const glowRgb = isRed ? '238, 72, 128' : '86, 178, 255';
+    const coreRgb = isRed ? '255, 134, 176' : '152, 222, 255';
     const wickY = floorY - hPx * 0.94;
 
     ctx.save();
-    if (lit) {
-      // Soft colored light pool on the dark bar wood matching the original blue/crimson game flame
-      const pool = ctx.createRadialGradient(cx, floorY, 2, cx, floorY, hPx * 1.9);
-      pool.addColorStop(0, `rgba(${glowRgb}, ${(0.24 + flicker * 0.04 + (hover ? 0.08 : 0)).toFixed(3)})`);
-      pool.addColorStop(0.55, `rgba(${glowRgb}, 0.07)`);
-      pool.addColorStop(1, `rgba(${glowRgb}, 0)`);
-      ctx.fillStyle = pool;
-      ctx.beginPath();
-      ctx.ellipse(cx, floorY, hPx * 1.9, hPx * 0.42, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = 'rgba(4, 1, 6, 0.52)';
-      ctx.beginPath();
-      ctx.ellipse(cx, floorY + 1, wPx * 0.52, Math.max(2, hPx * 0.11), 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Subtle reflection of the cel-shaded candle on wet dark wood
+    // Tight footprint-matched base contact seam only (NO mirror reflection, NO giant dark oval!)
     if (candleImg) {
-      ctx.save();
-      ctx.translate(cx, floorY + 1);
-      ctx.scale(1, -0.25);
-      ctx.globalAlpha = lit ? 0.16 : 0.09;
-      ctx.drawImage(candleImg, -wPx / 2, -hPx, wPx, hPx);
-      ctx.restore();
+      drawSilhouetteStandShadow(ctx, candleImg, left, floorY + 0.5, wPx, hPx, {
+        shearX: 0.0, squashY: 0.07, castAlpha: 0.34, castBlur: 2.4, contactAlpha: 0.62, translucent: true,
+      });
     }
 
-    // Original cel-shaded SM_Candle01 body
+    // Original cel-shaded SM_Candle01 body with bottom AO & strictly alpha-masked top wax SSS
     ctx.save();
-    const filt = [!lit ? 'saturate(0.45) brightness(0.66)' : '', hover ? 'brightness(1.16)' : ''].filter(Boolean).join(' ');
-    if (filt) ctx.filter = filt;
     if (hover) {
+      ctx.filter = 'brightness(1.16)';
       ctx.shadowColor = lit ? `rgba(${glowRgb}, 0.82)` : 'rgba(186, 176, 198, 0.65)';
       ctx.shadowBlur = 9;
     }
     if (candleImg) {
-      ctx.drawImage(candleImg, cx - wPx / 2, floorY - hPx, wPx, hPx);
+      const cw = Math.max(2, Math.ceil(wPx));
+      const ch = Math.max(2, Math.ceil(hPx));
+      const { bodyC, sssC } = getCandleLayers(candleImg, cw, ch, isRed, lit);
+      ctx.drawImage(bodyC, left, top, wPx, hPx);
+      if (sssC) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = 0.92 + flicker * 0.08;
+        ctx.drawImage(sssC, left, top, wPx, hPx);
+        ctx.restore();
+      }
     } else {
       ctx.fillStyle = '#C8BDC2';
       ctx.beginPath();
-      ctx.roundRect(cx - wPx / 2, floorY - hPx, wPx, hPx, 2);
+      ctx.roundRect(left, top, wPx, hPx, 2);
       ctx.fill();
     }
     ctx.restore();
@@ -72,15 +251,19 @@
     // Draw original 2D fire flipbook (T_FIRE_A_TYPEA_LOOP / TYPEB_LOOP) or extinguish smoke (TYPEB_OUT)
     const activeFire = lit ? fireImg : outImg;
     if (lit) {
-      const haloR = hPx * (0.92 + flicker * 0.08 + (hover ? 0.14 : 0));
-      const halo = ctx.createRadialGradient(cx, wickY - hPx * 0.25, 1, cx, wickY - hPx * 0.25, haloR);
-      halo.addColorStop(0, `rgba(${coreRgb}, 0.45)`);
-      halo.addColorStop(0.4, `rgba(${glowRgb}, 0.22)`);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const haloR = hPx * (2.05 + flicker * 0.12 + (hover ? 0.18 : 0));
+      const halo = ctx.createRadialGradient(cx, wickY - hPx * 0.28, 1, cx, wickY - hPx * 0.28, haloR);
+      halo.addColorStop(0, `rgba(${coreRgb}, 0.36)`);
+      halo.addColorStop(0.28, `rgba(${glowRgb}, 0.18)`);
+      halo.addColorStop(0.65, `rgba(${glowRgb}, 0.05)`);
       halo.addColorStop(1, `rgba(${glowRgb}, 0)`);
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(cx, wickY - hPx * 0.25, haloR, 0, Math.PI * 2);
+      ctx.arc(cx, wickY - hPx * 0.28, haloR, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
 
     if (activeFire && fireSpec) {
@@ -91,8 +274,8 @@
       const dy = wickY - drawH * (fireSpec.baseY || 0.95) + 2;
       ctx.save();
       if (lit) {
-        ctx.shadowColor = `rgba(${glowRgb}, 0.75)`;
-        ctx.shadowBlur = 7;
+        ctx.shadowColor = `rgba(${glowRgb}, 0.82)`;
+        ctx.shadowBlur = 9;
       }
       ctx.drawImage(activeFire, cx - drawW / 2, dy, drawW, drawH);
       ctx.restore();
@@ -111,7 +294,8 @@
     const cw = Math.max(28, cardW * 1.04);
     const ch = cw * 1.4;
     const spanX = Math.max(cw * 4.5, 136);
-    const baseX = cx + spanX * 0.36;
+    // Deck sits on the right-front wing -> fan opens inward toward the left so all 5 cards stay inside the stage
+    const baseX = cx - spanX * 0.36;
     const baseY = cy - ch * 0.82 - 16;
     SPELL_CARDS.forEach((sc, idx) => {
       const u = idx - 2;
@@ -145,34 +329,43 @@
     const cardH = cardBackImg ? (cardW * cardBackImg.naturalHeight) / cardBackImg.naturalWidth : cardW * 1.38;
     const focusRemainSec = Number(opts.focusRemainSec) || 0;
     const fanOpen = !!opts.fanOpen;
+    // Right-front inward-facing perspective, rotated +15 deg clockwise (-1.04 + pi/12 = -0.778 rad)
+    const deckShear = 0.28;
+    const deckRot = -1.04 + (15 * Math.PI) / 180;
 
-    // 1. Grounded contact shadow on the dark bar wood
+    // 1. Exact sheared-rectangle soft cast shadow pushed right-front away from right candle (ZERO oval!)
     ctx.save();
-    ctx.translate(cx + 2, cy + 4);
-    ctx.transform(1, 0, -0.28, 0.44, 0, 0);
-    ctx.rotate(1.04); // ~+60 deg clockwise on tabletop aligned with left-wing perspective
-    ctx.fillStyle = 'rgba(4, 1, 6, 0.62)';
-    ctx.beginPath();
-    ctx.roundRect(-cardW * 0.56, -cardH * 0.54, cardW * 1.12, cardH * 1.08, 4);
-    ctx.fill();
+    ctx.translate(cx + 3.4, cy + 2.8);
+    ctx.transform(1, 0, deckShear, 0.44, 0, 0);
+    ctx.rotate(deckRot);
+    ctx.filter = 'blur(3.2px)';
+    ctx.fillStyle = 'rgba(3, 1, 6, 0.58)';
+    ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
     ctx.restore();
 
-    // 2. Stacked 5-card tarot deck: stack rises straight UP in screen Y while each card lies flat
-    //    on the foreshortened tabletop plane (~+60° clockwise, left-vanishing shear)
+    ctx.save();
+    ctx.translate(cx + 0.8, cy + 1.4);
+    ctx.transform(1, 0, deckShear, 0.44, 0, 0);
+    ctx.rotate(deckRot);
+    ctx.filter = 'blur(1.0px)';
+    ctx.fillStyle = 'rgba(2, 0, 5, 0.72)';
+    ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
+    ctx.restore();
+
+    // 2. Stacked 5-card tarot deck lying flat on the foreshortened right-wing tabletop plane
     for (let i = 4; i >= 0; i--) {
       const lift = (i === 0 && (hover || fanOpen)) ? 3.5 : 0;
       const sy = cy - (4 - i) * 1.45 - lift;
       ctx.save();
       ctx.translate(cx, sy);
-      ctx.transform(1, 0, -0.28, 0.44, 0, 0);
-      ctx.rotate(1.04);
+      ctx.transform(1, 0, deckShear, 0.44, 0, 0);
+      ctx.rotate(deckRot);
       if (i === 0 && (hover || fanOpen)) {
         ctx.shadowColor = 'rgba(232, 166, 206, 0.78)';
         ctx.shadowBlur = 10;
         ctx.filter = 'brightness(1.14)';
       }
       if (i > 0) {
-        // Subtle antique-gold gilt edge along stacked card layers
         ctx.fillStyle = i % 2 === 0 ? '#5D4334' : '#9B7C52';
         ctx.fillRect(-cardW / 2 - 0.5, -cardH / 2 - 0.5, cardW + 1, cardH + 1);
       }
@@ -580,5 +773,9 @@
     return { x, y: fy, w, h };
   }
 
-  root.PetBarDecor = { SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl, drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState, drawVoiceSpirit, drawAlbumFrame };
+  root.PetBarDecor = {
+    SPELL_CARDS, TAROT_CARDS, executeSpell, computeHeadCrawl,
+    drawSilhouetteStandShadow, drawSilhouetteFlatShadow, drawPropRim,
+    drawCandle, drawCardDeck, drawSpellFan, drawConfuseWave, drawGramophoneState, drawVoiceSpirit, drawAlbumFrame,
+  };
 })(window);

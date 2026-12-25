@@ -518,6 +518,164 @@ def _extract_game_candle(reader: Any, out_props: Path) -> dict[str, Any] | None:
     return {"file": "stage/props/candle.png", "width": tw, "height": th}
 
 
+def _extract_plan_book(reader: Any, out_props: Path) -> dict[str, Any] | None:
+    """Render the original dark embossed gothic ledger book (Book_wldobay mesh + Book_wldodgk 2K cover)
+    angled inward for the left-front bar counter, light-matched to Pandemonium ambient darkness."""
+    from PIL import ImageDraw, ImageFilter
+
+    mesh_key = ART_ROOT + "Enviroment/Fab_Asset/Mesh/Book_wldobay_Mid.uasset"
+    tex_rel = "Enviroment/Fab_Asset/Texture/Book_wldodgk_Mid_2K_BaseColor.uasset"
+    if mesh_key not in reader.files:
+        return None
+    pts, tris = _parse_ue5_static_mesh(reader.read_chunk(reader.files[mesh_key]))
+    tex_im = decode_texture(reader, tex_rel)
+    if pts is None or tris is None or tex_im is None:
+        return None
+
+    tex_rgb = tex_im.convert("RGB")
+    tw0, th0 = tex_rgb.size
+    cover_tex = np.array(
+        tex_rgb.crop((round(tw0 * 0.04), round(th0 * 0.04), round(tw0 * 0.42), round(th0 * 0.67)))
+        .resize((256, 256), Image.Resampling.LANCZOS),
+        dtype=np.float32,
+    )
+
+    ext = pts.max(axis=0) - pts.min(axis=0)
+    order = np.argsort(ext)
+    p = pts[:, [order[1], order[2], order[0]]].copy().astype(np.float32)
+    p -= (p.min(axis=0) + p.max(axis=0)) / 2.0
+
+    # Angled inward toward center mat for left-front counter placement (yaw +50 deg, pitch -32 deg)
+    cy, sy = np.cos(np.radians(50.0)), np.sin(np.radians(50.0))
+    cp, sp = np.cos(np.radians(-32.0)), np.sin(np.radians(-32.0))
+    Rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=np.float32)
+    Rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]], dtype=np.float32)
+    p2 = p @ (Rx @ Rz).T
+
+    W, H = 400, 310
+    span_x = max(float(p2[:, 0].max() - p2[:, 0].min()), 1e-3)
+    span_z = max(float(p2[:, 2].max() - p2[:, 2].min()), 1e-3)
+    sc = min((W - 64) / span_x, (H - 64) / span_z)
+    proj_x = W / 2.0 + (p2[:, 0] - (p2[:, 0].min() + p2[:, 0].max()) / 2.0) * sc
+    proj_y = H / 2.0 - (p2[:, 2] - (p2[:, 2].min() + p2[:, 2].max()) / 2.0) * sc
+    depth = p2[:, 1]
+
+    zbuf = np.full((H, W), -1e9, dtype=np.float32)
+    nbuf = np.zeros((H, W, 3), dtype=np.float32)
+    loc_buf = np.zeros((H, W, 3), dtype=np.float32)
+    pmin = p.min(axis=0)
+    pnorm = (p - pmin) / np.maximum(p.max(axis=0) - pmin, 1e-3)
+
+    for tri in tris:
+        v0, v1, v2 = p2[tri[0]], p2[tri[1]], p2[tri[2]]
+        n = np.cross(v1 - v0, v2 - v0)
+        nl = np.linalg.norm(n)
+        if nl < 1e-8:
+            continue
+        n /= nl
+        if n[1] < 0:
+            n = -n
+        x0, y0, z0 = proj_x[tri[0]], proj_y[tri[0]], depth[tri[0]]
+        x1, y1, z1 = proj_x[tri[1]], proj_y[tri[1]], depth[tri[1]]
+        x2, y2_, z2_ = proj_x[tri[2]], proj_y[tri[2]], depth[tri[2]]
+        minx, maxx = max(0, int(np.floor(min(x0, x1, x2)))), min(W - 1, int(np.ceil(max(x0, x1, x2))))
+        miny, maxy = max(0, int(np.floor(min(y0, y1, y2_)))), min(H - 1, int(np.ceil(max(y0, y1, y2_))))
+        if minx > maxx or miny > maxy:
+            continue
+        denom = (y1 - y2_) * (x0 - x2) + (x2 - x1) * (y0 - y2_)
+        if abs(denom) < 1e-6:
+            continue
+        xs = np.arange(minx, maxx + 1, dtype=np.float32)[None, :] + 0.5
+        ys = np.arange(miny, maxy + 1, dtype=np.float32)[:, None] + 0.5
+        w0 = ((y1 - y2_) * (xs - x2) + (x2 - x1) * (ys - y2_)) / denom
+        w1 = ((y2_ - y0) * (xs - x2) + (x0 - x2) * (ys - y2_)) / denom
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not np.any(inside):
+            continue
+        zz = w0 * z0 + w1 * z1 + w2 * z2_
+        sub_z = zbuf[miny : maxy + 1, minx : maxx + 1]
+        upd = inside & (zz > sub_z)
+        if not np.any(upd):
+            continue
+        sub_z[upd] = zz[upd]
+        nbuf[miny : maxy + 1, minx : maxx + 1][upd] = n
+        loc = w0[:, :, None] * pnorm[tri[0]] + w1[:, :, None] * pnorm[tri[1]] + w2[:, :, None] * pnorm[tri[2]]
+        loc_buf[miny : maxy + 1, minx : maxx + 1][upd] = loc[upd]
+
+    fg = zbuf > -1e8
+    rgba = np.zeros((H, W, 4), dtype=np.uint8)
+    u = np.clip((loc_buf[:, :, 0] * 255).astype(np.int32), 0, 255)
+    v = np.clip((loc_buf[:, :, 1] * 255).astype(np.int32), 0, 255)
+    base = np.power(np.clip(cover_tex[v, u] / 255.0, 0.0, 1.0), 1.05) * 255.0
+    base *= np.array([1.32, 1.16, 1.38], dtype=np.float32)[None, None, :]
+
+    is_pages = fg & (np.abs(nbuf[:, :, 2]) < 0.42) & (loc_buf[:, :, 2] > 0.14) & (loc_buf[:, :, 2] < 0.86) & (loc_buf[:, :, 0] > 0.18)
+    page_lines = 0.86 + 0.14 * np.sin(loc_buf[:, :, 2] * 78.0)
+    pcol = np.array([124, 106, 92], dtype=np.float32)[None, None, :] * page_lines[:, :, None]
+    albedo = np.where(is_pages[:, :, None], pcol, base)
+
+    L_back = np.array([0.52, -0.58, 0.62], dtype=np.float32)
+    L_back /= np.linalg.norm(L_back)
+    ndotl_back = np.clip(np.sum(nbuf * L_back[None, None, :], axis=2), 0.0, 1.0)
+    top_fac = np.clip(nbuf[:, :, 2] * 0.5 + 0.5, 0.0, 1.0)
+    yy_norm = np.linspace(0.0, 1.0, H, dtype=np.float32)[:, None]
+    xx_norm = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]
+    fg_shadow = 1.0 - 0.34 * np.clip((yy_norm - 0.32) / 0.68, 0.0, 1.0)
+
+    ambient = np.array([0.44, 0.39, 0.50], dtype=np.float32)[None, None, :] * (0.48 + 0.52 * top_fac[:, :, None])
+    key_light = np.array([0.46, 0.42, 0.60], dtype=np.float32)[None, None, :] * ndotl_back[:, :, None]
+    lit = albedo * (ambient + key_light) * fg_shadow[:, :, None]
+
+    candle_prox = np.clip(1.0 - np.hypot((xx_norm - 0.78) * 1.4, (yy_norm - 0.25) * 1.6), 0.0, 1.0) ** 2.0
+    rim = np.clip(1.0 - np.abs(nbuf[:, :, 1]), 0.0, 1.0) * 0.45 + np.clip(nbuf[:, :, 2], 0.0, 1.0) * 0.35
+    lit = lit + np.array([38.0, 74.0, 118.0], dtype=np.float32)[None, None, :] * (candle_prox * rim)[:, :, None] * 0.50
+    lit *= (0.68 + 0.32 * np.clip(loc_buf[:, :, 2] / 0.45, 0.0, 1.0))[:, :, None]
+
+    rgba[fg, :3] = np.clip(lit[fg], 0, 255).astype(np.uint8)
+    rgba[fg, 3] = 255
+
+    dz_x = np.abs(np.diff(zbuf, axis=1, prepend=zbuf[:, :1]))
+    dz_y = np.abs(np.diff(zbuf, axis=0, prepend=zbuf[:1, :]))
+    z_step = max(float(p2[:, 1].max() - p2[:, 1].min()), 1e-3) * 0.06
+    dn_x = np.linalg.norm(np.diff(nbuf, axis=1, prepend=nbuf[:, :1, :]), axis=2)
+    dn_y = np.linalg.norm(np.diff(nbuf, axis=0, prepend=nbuf[:1, :, :]), axis=2)
+    crease = fg & ((dz_x > z_step) | (dz_y > z_step) | (dn_x > 0.72) | (dn_y > 0.72))
+    rgba[crease, :3] = (rgba[crease, :3].astype(np.float32) * 0.42).astype(np.uint8)
+
+    fg_img = Image.fromarray((fg.astype(np.uint8) * 255), "L")
+    dil = np.array(fg_img.filter(ImageFilter.MaxFilter(5))) > 128
+    rgba[dil & (~fg)] = [14, 8, 15, 235]
+
+    im = Image.fromarray(rgba, "RGBA")
+    box = im.getbbox()
+    if box:
+        im = im.crop(box)
+    th_out = 156
+    tw_out = max(16, round(im.width * th_out / im.height))
+    im = im.resize((tw_out, th_out), Image.Resampling.LANCZOS)
+
+    bw, bh = im.size
+    canvas = Image.new("RGBA", (bw + 20, bh + 14), (0, 0, 0, 0))
+    canvas.paste(im, (12, 0))
+    od = ImageDraw.Draw(canvas)
+    od.polygon(
+        [
+            (12 + int(bw * 0.24), int(bh * 0.68)),
+            (12 + int(bw * 0.17), int(bh * 0.63)),
+            (12 + int(bw * 0.05), int(bh * 0.87)),
+            (12 + int(bw * 0.11), int(bh * 0.85)),
+            (12 + int(bw * 0.14), int(bh * 0.94)),
+        ],
+        fill=(142, 108, 66, 240),
+        outline=(16, 10, 16, 230),
+    )
+    out_im = canvas.crop(canvas.getbbox())
+    out_props.mkdir(parents=True, exist_ok=True)
+    out_im.save(out_props / "plan_book.png")
+    return {"file": "stage/props/plan_book.png", "width": out_im.width, "height": out_im.height}
+
+
 def _extract_fire(reader: Any, out_stage: Path) -> dict[str, Any] | None:
     """Extract the original game's 2D candle fire flipbooks (crimson loop, blue soul loop, extinguish smoke)."""
     seqs = {
@@ -673,6 +831,9 @@ def extract_stage(artbook_dir: Path, out_stage: Path, reader: Any | None, force:
         game_candle = _extract_game_candle(reader, out_stage / "props")
         if game_candle:
             stage.setdefault("props", {})["candle"] = game_candle
+        plan_book = _extract_plan_book(reader, out_stage / "props")
+        if plan_book:
+            stage.setdefault("props", {})["plan_book"] = plan_book
 
     if not stage:
         return None

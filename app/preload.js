@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('pet', {
   setStagePreset: (aspect, barMode) => ipcRenderer.send('pet-set-stage', aspect, barMode),
   setPersonaMode: (mode) => ipcRenderer.send('pet-persona', mode),
   toggleBgmPanel: () => ipcRenderer.send('bgm-toggle-panel'),
+  toggleTodoPanel: () => ipcRenderer.send('todo-toggle-panel'),
   reportBgmState: (st) => ipcRenderer.send('bgm-state-report', st),
   onBgmCmd: (fn) => ipcRenderer.on('bgm-cmd', (_e, msg) => fn(msg)),
   onIdleSec: (fn) => ipcRenderer.on('idle-sec', (_e, sec, act) => fn(sec, act)),

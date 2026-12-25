@@ -535,6 +535,25 @@ function onAgentMessage(m, raw, ws) {
       });
     return;
   }
+  if (d.t === 'pet-todos-req' && typeof d.rid === 'string') {
+    try {
+      const op = typeof d.op === 'string' ? d.op : 'list';
+      const data = d.data && typeof d.data === 'object' ? d.data : {};
+      let resObj = { ok: true };
+      if (op === 'list') resObj = { ok: true };
+      else if (op === 'add') resObj = todos.add(data);
+      else if (op === 'update') resObj = todos.update(data);
+      else if (op === 'delete') resObj = todos.remove(String(data.id || ''));
+      else if (op === 'step') resObj = todos.step(data);
+      else if (op === 'list-change') resObj = todos.changeList(data);
+      else resObj = { ok: false, msg: '不支持的操作' };
+      if (op !== 'list' && resObj && resObj.ok) audit('pet-todo-' + op, m.name);
+      ws.send(JSON.stringify({ t: 'pet-todos-res', rid: d.rid, ...resObj, items: todos.list(), lists: todos.lists() }));
+    } catch (err) {
+      try { ws.send(JSON.stringify({ t: 'pet-todos-res', rid: d.rid, ok: false, msg: (err && err.message) || '重要计划请求失败' })); } catch {}
+    }
+    return;
+  }
   if (d.t === 'result' && typeof d.rid === 'string' && mesh.fromAgentResult(m.name, d)) return;
   if (d.t === 'result' && typeof d.rid === 'string') {
     return finishAction(

@@ -26,6 +26,7 @@ const { createPanelAndGestures } = require('./main-gestures');
 const { createSessionRuntime } = require('./main-sessions');
 const { createDemoRunner } = require('./main-demo');
 const { createBgmWindow } = require('./bgm-window');
+const { createTodoWindow } = require('./todo-window');
 const { createSystemContext } = require('./system-context');
 const { createNcmBridge } = require('./ncm-bridge');
 const { createNcmPanelApi } = require('./ncm-panel-api');
@@ -127,7 +128,7 @@ const cfg = () => ({
 });
 
 let runtime = null;
-let morning = null, mailNotice = null, quotaNotice = null, bgmWindow = null;
+let morning = null, mailNotice = null, quotaNotice = null, bgmWindow = null, todoWindow = null;
 
 const ui = createPanelAndGestures({
   app,
@@ -203,6 +204,17 @@ bgmWindow = createBgmWindow({
     settings.albumFrame = settings.albumFrame === false;
     save();
     if (win && !win.isDestroyed()) win.webContents.send('config', cfg());
+  },
+});
+todoWindow = createTodoWindow({
+  screen,
+  ipcMain,
+  getPetWin: () => win,
+  settings,
+  onOpenWeb: (hash) => openWebHash(hash || '#todo'),
+  onPlanCompleted: (text) => {
+    const label = text ? `「${text.slice(0, 18)}${text.length > 18 ? '…' : ''}」` : '一条重要计划';
+    pushPetBubble(`✦ 刚勾掉${label}呢，今晚的酒更甜了♪`, 4600);
   },
 });
 
@@ -403,6 +415,7 @@ const ncmPanelApi = createNcmPanelApi({
 });
 
 ipcMain.handle('pet-voice-send', (_e, payload) => callLocalBridge('/clippy/voice', payload));
+ipcMain.handle('pet-todos-call', (_e, payload) => callLocalBridge('/pet/todos', payload, 25000));
 ipcMain.handle('pet-tts-unload', () => postLocalTtsControl('/unload'));
 ipcMain.handle('pet-ncm-action', async (_e, action) => {
   if (isWin && action && typeof action === 'object') {
@@ -445,6 +458,7 @@ function applyAlwaysOnTop(bringFront = false) {
     if (bw.isVisible()) bw.moveTop();
   }
   if (bgmWindow) bgmWindow.applyZOrder();
+  if (todoWindow) todoWindow.applyZOrder();
   raiseNotices();
 }
 
@@ -467,6 +481,7 @@ function bringPetToFront() {
     bw.moveTop();
   }
   if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
+  if (todoWindow && todoWindow.isVisible()) todoWindow.applyZOrder();
   raiseNotices();
 }
 
@@ -714,6 +729,7 @@ function buildMenuTemplate() {
       })),
     },
     { label: '🎵 留声机 · 酒吧原声音乐', click: () => { if (bgmWindow) bgmWindow.toggle(); } },
+    { label: '📖 重要计划 · 桌面浮窗', click: () => { if (todoWindow) todoWindow.toggle(); } },
     {
       label: '🎙️ 梵梵语音联动（× Clippy）',
       submenu: [
@@ -1018,6 +1034,7 @@ app.whenReady().then(() => {
         bw.moveTop();
       }
       if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
+      if (todoWindow && todoWindow.isVisible()) todoWindow.applyZOrder();
     }
     raiseNotices();
   }, 6000);

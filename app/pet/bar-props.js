@@ -153,44 +153,40 @@
       if (KEYS.some((k) => k.id === id)) activeKey = id;
     }
 
-    // Draw an upright prop (bottle / gramophone) standing on the counter with subtle wet-wood reflection.
-    function stand(ctx, im, x, floorY, hPx, { alignRight = false, hover = false, filter = '', reflect = true } = {}) {
+    // Draw an upright prop (bottle / gramophone / rose dome) standing on the matte walnut counter
+    // with shape-accurate silhouette cast shadow + optional directional candle rim light (ZERO mirror reflections!).
+    function stand(ctx, im, x, floorY, hPx, {
+      alignRight = false,
+      hover = false,
+      filter = '',
+      shadow = null,
+      rimGlow = null,
+    } = {}) {
       const t = trimmed(im);
       const wPx = (hPx * t.width) / t.height;
       const left = alignRight ? x - wPx : x;
       const lift = hover ? 2 : 0;
+      const top = floorY - hPx - lift;
+      const dMod = decor();
 
-      // Ground contact shadow
-      ctx.save();
-      ctx.fillStyle = 'rgba(4, 1, 6, 0.55)';
-      ctx.beginPath();
-      ctx.ellipse(left + wPx / 2, floorY + 1, wPx * 0.44, Math.max(2.5, hPx * 0.055), 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Subtle reflection on dark wood
-      if (reflect) {
-        ctx.save();
-        ctx.translate(left + wPx / 2, floorY + 1);
-        ctx.scale(1, -0.26);
-        ctx.globalAlpha = 0.14;
-        if (filter) ctx.filter = filter;
-        ctx.drawImage(t, -wPx / 2, -hPx, wPx, hPx);
-        ctx.restore();
+      if (dMod && dMod.drawSilhouetteStandShadow) {
+        dMod.drawSilhouetteStandShadow(ctx, t, left, floorY + 0.5, wPx, hPx, shadow || {});
       }
 
+      ctx.save();
       if (hover) {
         ctx.shadowColor = 'rgba(226, 168, 200, 0.55)';
         ctx.shadowBlur = 10;
-      } else {
-        ctx.shadowColor = 'rgba(6, 2, 8, 0.72)';
-        ctx.shadowBlur = 5;
-        ctx.shadowOffsetY = 2;
       }
       const f = [filter, hover ? 'brightness(1.12)' : ''].filter(Boolean).join(' ');
       if (f) ctx.filter = f;
-      ctx.drawImage(t, left, floorY - hPx - lift, wPx, hPx);
+      ctx.drawImage(t, left, top, wPx, hPx);
       ctx.restore();
-      return { x: left, y: floorY - hPx - lift, w: wPx, h: hPx };
+
+      if (rimGlow && dMod && dMod.drawPropRim) {
+        dMod.drawPropRim(ctx, t, left, top, wPx, hPx, rimGlow);
+      }
+      return { x: left, y: top, w: wPx, h: hPx };
     }
 
     // Draw a single key resting flat/diagonally on the counter top (physically grounded, never upright).
@@ -314,7 +310,7 @@
 
     // Gothic silver handbell resting on the counter (16:9 Full Bar <-> 1:1 Transparent Counter switch).
     // Rocks briskly with shimmering sound-wave arcs when rung.
-    function drawBell(ctx, cx, floorY, hPx, tNow, hover, isFullWide) {
+    function drawBell(ctx, cx, floorY, hPx, tNow, hover, isFullWide, candlesLit = true) {
       const prop = stage().props && stage().props.bell;
       const bim = prop && img(prop.file);
       const wPx = bim ? (hPx * bim.naturalWidth) / bim.naturalHeight : hPx * 0.56;
@@ -322,20 +318,13 @@
       const ringing = ringAge >= 0 && ringAge < 0.85;
       const sway = ringing ? Math.sin(ringAge * 28) * Math.exp(-ringAge * 3.2) * 0.36 : 0;
       const lift = (hover ? 2 : 0) + (ringing ? Math.sin(Math.min(1, ringAge / 0.85) * Math.PI) * 5 : 0);
+      const dMod = decor();
 
       ctx.save();
-      ctx.fillStyle = 'rgba(4, 1, 6, 0.52)';
-      ctx.beginPath();
-      ctx.ellipse(cx, floorY + 1, wPx * 0.48, Math.max(2, hPx * 0.08), 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (bim && !ringing) {
-        ctx.save();
-        ctx.translate(cx, floorY + 1);
-        ctx.scale(1, -0.25);
-        ctx.globalAlpha = 0.14;
-        ctx.drawImage(bim, -wPx / 2, -hPx, wPx, hPx);
-        ctx.restore();
+      if (bim && dMod && dMod.drawSilhouetteStandShadow) {
+        dMod.drawSilhouetteStandShadow(ctx, bim, cx - wPx / 2, floorY + 0.5, wPx, hPx, {
+          shearX: -0.58, squashY: 0.22, castAlpha: ringing ? 0.22 : 0.46, castBlur: 2.4, contactAlpha: ringing ? 0.25 : 0.68,
+        });
       }
 
       const pivotY = floorY - hPx * 0.84 - lift;
@@ -346,12 +335,17 @@
         ctx.shadowColor = ringing ? 'rgba(238, 118, 188, 0.88)' : 'rgba(220, 212, 232, 0.72)';
         ctx.shadowBlur = ringing ? 13 : 8;
         ctx.filter = 'brightness(1.14)';
-      } else if (!isFullWide) {
-        ctx.filter = 'brightness(0.96)';
+      } else {
+        ctx.filter = isFullWide ? 'brightness(0.92)' : 'brightness(0.94)';
       }
 
       if (bim) {
         ctx.drawImage(bim, -wPx / 2, -hPx * 0.16, wPx, hPx);
+        if (candlesLit && !ringing && dMod && dMod.drawPropRim) {
+          dMod.drawPropRim(ctx, bim, -wPx / 2, -hPx * 0.16, wPx, hPx, {
+            from: 'right', rgb: '245, 116, 168', alpha: 0.34, yFrac: 0.45, radius: 0.85,
+          });
+        }
       } else {
         ctx.fillStyle = '#B8C0CE';
         ctx.beginPath();
@@ -448,11 +442,20 @@
       const cy = floorY - drawH * 0.5 - liftPx - (hover && !coin ? 2 : 0);
 
       ctx.save();
-      const shScale = Math.max(0.35, 1 - lift * 0.65);
-      ctx.fillStyle = `rgba(4, 1, 6, ${(0.52 * shScale).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.ellipse(cx, floorY, baseSize * 0.52 * shScale, baseSize * 0.18 * shScale, 0, 0, Math.PI * 2);
-      ctx.fill();
+      const dMod = decor();
+      if (im && lift < 0.05 && dMod && dMod.drawSilhouetteFlatShadow) {
+        dMod.drawSilhouetteFlatShadow(ctx, im, cx - drawW / 2, cy - drawH / 2, drawW, drawH, {
+          dx: -1.2, dy: 1.6, blur: 1.4, alpha: 0.52, tightAlpha: 0.62,
+        });
+      } else {
+        const shScale = Math.max(0.35, 1 - lift * 0.65);
+        ctx.fillStyle = `rgba(4, 1, 6, ${(0.42 * shScale).toFixed(3)})`;
+        ctx.filter = 'blur(2px)';
+        ctx.beginPath();
+        ctx.ellipse(cx, floorY, baseSize * 0.44 * shScale, baseSize * 0.14 * shScale, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.filter = 'none';
+      }
 
       if (glow > 0.05) {
         const col = (coin ? coin.yes : lastCoinYes) ? '245, 224, 185' : '232, 72, 108';
@@ -636,10 +639,46 @@
             rects.gramophone = stand(ctx, gim, cx - h * 0.48, m.backY + h * 0.04, gH, {
               alignRight: true,
               hover: hover === 'gramophone',
-              filter: bgmPlaying ? 'brightness(1.06) saturate(1.08)' : (muted ? 'saturate(0.32) brightness(0.72)' : ''),
-              reflect: false,
+              filter: bgmPlaying ? 'brightness(1.04) saturate(1.06)' : (muted ? 'saturate(0.32) brightness(0.70)' : 'brightness(0.92)'),
+              shadow: { shearX: -0.42, squashY: 0.17, castAlpha: 0.44, castBlur: 3.6, contactAlpha: 0.68 },
+              rimGlow: alwaysOnTop ? { from: 'right', rgb: yami ? '238, 86, 142' : '122, 186, 255', alpha: 0.26, yFrac: 0.65, radius: 0.75 } : null,
             });
             if (dMod && dMod.drawGramophoneState) dMod.drawGramophoneState(ctx, rects.gramophone, muted, tSec, bgmPlaying);
+          }
+
+          // Left-front: Dark embossed gothic ledger book (opens 重要计划 panel; angled inward toward center, zero badges)
+          const planBookProp = stage().props && stage().props.plan_book;
+          const pbIm = planBookProp && img(planBookProp.file);
+          if (pbIm) {
+            const pbX = cx - h * 0.615;
+            const pbY = m.surfaceY + m.counterH * 0.25;
+            const pbH = h * 0.142;
+            const pbW = (pbH * pbIm.naturalWidth) / pbIm.naturalHeight;
+            const pbHover = hover === 'plan_book';
+            const pbLift = pbHover ? 2.5 : 0;
+            const pbLeft = pbX - pbW / 2;
+            const pbTop = pbY - pbH * 0.72 - pbLift;
+            if (dMod && dMod.drawSilhouetteFlatShadow) {
+              dMod.drawSilhouetteFlatShadow(ctx, pbIm, pbLeft, pbTop + pbLift, pbW, pbH, {
+                dx: -4.2, dy: 4.0, blur: 3.8, alpha: 0.58, tightAlpha: 0.74,
+              });
+            }
+            ctx.save();
+            if (pbHover) {
+              ctx.shadowColor = 'rgba(226, 182, 110, 0.75)';
+              ctx.shadowBlur = 11;
+              ctx.filter = 'brightness(1.16)';
+            } else if (yami) {
+              ctx.filter = 'brightness(0.88)';
+            }
+            ctx.drawImage(pbIm, pbLeft, pbTop, pbW, pbH);
+            ctx.restore();
+            if (alwaysOnTop && dMod && dMod.drawPropRim) {
+              dMod.drawPropRim(ctx, pbIm, pbLeft, pbTop, pbW, pbH, {
+                from: 'right', rgb: yami ? '238, 86, 142' : '108, 190, 255', alpha: 0.26, yFrac: 0.24, radius: 0.65,
+              });
+            }
+            rects.plan_book = { x: pbLeft - 4, y: pbTop - 4, w: pbW + 8, h: pbH + 8 };
           }
 
           const rose = stage().props && stage().props.rose_dome;
@@ -648,8 +687,9 @@
             const rH = h * 0.255;
             stand(ctx, rim, cx + h * 0.68, m.backY + h * 0.045, rH, {
               alignRight: true,
-              filter: visual && visual.yamiMode ? 'brightness(0.78) saturate(1.08)' : 'brightness(0.92)',
-              reflect: true,
+              filter: yami ? 'brightness(0.76) saturate(1.06)' : 'brightness(0.88)',
+              shadow: { shearX: 0.48, squashY: 0.21, castAlpha: 0.34, castBlur: 4.5, contactAlpha: 0.64, translucent: true },
+              rimGlow: alwaysOnTop ? { from: 'left', rgb: '246, 98, 154', alpha: 0.38, yFrac: 0.58, radius: 0.72 } : null,
             });
           }
 
@@ -664,8 +704,9 @@
             });
             const cbRel = stage().ui && stage().ui.cardBack;
             const cbImg = cbRel && img(cbRel);
-            const deckX = cx - h * 0.61;
-            const deckY = m.surfaceY + m.counterH * 0.16;
+            // Right-front (swapped with plan book): tarot deck facing inward + 15 deg clockwise
+            const deckX = cx + h * 0.595;
+            const deckY = m.surfaceY + m.counterH * 0.18;
             const resDeck = dMod.drawCardDeck(ctx, cbImg, drawnCard, item, deckX, deckY, h * 0.082, hover === 'deck', tNow, {
               focusRemainSec: opts.focusRemainSec || 0,
               fanOpen: spellFanOpen,
@@ -695,7 +736,12 @@
         if (bim) {
           const bH = h * 0.165;
           const bLeft = cx - h * 0.455;
-          rects.bottle = stand(ctx, bim, bLeft, floorY, bH, { hover: hover === 'bottle' });
+          rects.bottle = stand(ctx, bim, bLeft, floorY, bH, {
+            hover: hover === 'bottle',
+            filter: 'brightness(0.88)',
+            shadow: { shearX: -0.78, squashY: 0.22, castAlpha: 0.48, castBlur: 2.6, contactAlpha: 0.70 },
+            rimGlow: alwaysOnTop ? { from: 'right', rgb: yami ? '245, 116, 168' : '126, 204, 255', alpha: 0.42, yFrac: 0.35, radius: 0.80 } : null,
+          });
         }
 
         const keyMeta = KEYS.find((k) => k.id === activeKey) || KEYS[0];
@@ -707,7 +753,7 @@
         }
 
         // Silver gothic handbell (16:9 <-> 1:1 hypnosis reveal switch): fixed right mid-back of mat
-        rects.bell = drawBell(ctx, cx + h * 0.318, m.backY + m.counterH * 0.46, h * 0.106, tNow, hover === 'bell', isFullWide);
+        rects.bell = drawBell(ctx, cx + h * 0.318, m.backY + m.counterH * 0.46, h * 0.106, tNow, hover === 'bell', isFullWide, alwaysOnTop);
 
         // Flat tabletop coin (50/50 physical toss): fixed right-front, zero overlap with mat, bell, or 1:1 rabbit
         const coinSize = h * 0.056;
@@ -728,7 +774,7 @@
           drawMenu(ctx, w, h, m, hover);
         }
         if (spellFanOpen && isFullWide && dMod && dMod.drawSpellFan) {
-          spellFanRects = dMod.drawSpellFan(ctx, item, cx - h * 0.61, m.surfaceY + m.counterH * 0.16, h * 0.082, spellFanOpenedAt, hover, tNow);
+          spellFanRects = dMod.drawSpellFan(ctx, item, cx + h * 0.595, m.surfaceY + m.counterH * 0.18, h * 0.082, spellFanOpenedAt, hover, tNow);
         } else {
           spellFanRects = [];
         }
@@ -754,7 +800,7 @@
         const i = spellFanRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         return i >= 0 ? `spell:${spellFanRects[i].id}` : 'spell-outside';
       }
-      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'deck', 'gramophone', 'album_frame'];
+      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'plan_book', 'deck', 'gramophone', 'album_frame'];
       for (const k of order) {
         const r = rects[k];
         if (r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return k;

@@ -95,14 +95,14 @@
       const dh = bg.naturalHeight * s;
       const dx = (c.width - dw) / 2;
       const dy = pad + Math.round((visH - dh) * 0.42);
-      cx.filter = 'blur(2.0px) brightness(0.75) saturate(0.95)';
+      cx.filter = 'blur(2.0px) brightness(0.70) saturate(0.92)';
       cx.drawImage(bg, dx, dy, dw, dh);
       cx.filter = 'none';
 
       // Soft magenta rim-glow behind Femme's silhouette (inspired by Still_CounterFam)
-      const glow = cx.createRadialGradient(c.width * 0.5, pad + visH * 0.56, visH * 0.06, c.width * 0.5, pad + visH * 0.56, visH * 0.62);
-      glow.addColorStop(0, 'rgba(222, 92, 172, 0.24)');
-      glow.addColorStop(0.55, 'rgba(130, 38, 96, 0.08)');
+      const glow = cx.createRadialGradient(c.width * 0.5, pad + visH * 0.54, visH * 0.05, c.width * 0.5, pad + visH * 0.54, visH * 0.64);
+      glow.addColorStop(0, 'rgba(218, 86, 162, 0.26)');
+      glow.addColorStop(0.55, 'rgba(128, 36, 94, 0.10)');
       glow.addColorStop(1, 'rgba(10, 5, 12, 0)');
       cx.fillStyle = glow;
       cx.fillRect(0, 0, c.width, c.height);
@@ -110,8 +110,8 @@
       // Theater vignette: darken outer corners so the center stage pops
       const vig = cx.createRadialGradient(c.width * 0.5, pad + visH * 0.54, visH * 0.26, c.width * 0.5, pad + visH * 0.54, Math.max(c.width, c.height) * 0.66);
       vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      vig.addColorStop(0.7, 'rgba(10, 4, 12, 0.32)');
-      vig.addColorStop(1, 'rgba(6, 2, 8, 0.72)');
+      vig.addColorStop(0.7, 'rgba(10, 4, 12, 0.34)');
+      vig.addColorStop(1, 'rgba(5, 2, 7, 0.78)');
       cx.fillStyle = vig;
       cx.fillRect(0, 0, c.width, c.height);
 
@@ -188,46 +188,47 @@
         cx.fillRect(0, 0, w, m.counterH);
       }
 
-      // Polished dark wood sheen: subtle magenta cabinet reflection in the middle back + front depth shadow
-      if (full) {
-        const refl = cx.createRadialGradient(w * 0.5, 2, w * 0.04, w * 0.5, m.counterH * 0.25, w * 0.42);
-        refl.addColorStop(0, 'rgba(215, 92, 164, 0.16)');
-        refl.addColorStop(0.55, 'rgba(120, 44, 92, 0.06)');
-        refl.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        cx.fillStyle = refl;
-        cx.fillRect(0, 0, w, m.counterH);
-      }
-
-      // Depth lighting across counter: beveled highlight strip at back edge, rich darkening toward viewer
+      // Matte oiled walnut wood depth shading (rich foreground falloff, zero glossy mirror glare)
       const shade = cx.createLinearGradient(0, 0, 0, m.counterH);
-      shade.addColorStop(0, 'rgba(255, 224, 236, 0.10)');
-      shade.addColorStop(0.06, 'rgba(0, 0, 0, 0.08)');
-      shade.addColorStop(0.55, 'rgba(10, 4, 8, 0.28)');
-      shade.addColorStop(1, 'rgba(6, 2, 6, 0.68)');
+      shade.addColorStop(0, 'rgba(24, 12, 18, 0.22)');
+      shade.addColorStop(0.18, 'rgba(12, 5, 10, 0.14)');
+      shade.addColorStop(0.62, 'rgba(8, 3, 7, 0.36)');
+      shade.addColorStop(1, 'rgba(4, 1, 5, 0.76)');
       cx.fillStyle = shade;
       cx.fillRect(0, 0, w, m.counterH);
 
       // Subtle side darkening so counter blends with stage vignette
       const side = cx.createLinearGradient(0, 0, w, 0);
-      side.addColorStop(0, 'rgba(6, 2, 8, 0.42)');
-      side.addColorStop(0.18, 'rgba(6, 2, 8, 0)');
-      side.addColorStop(0.82, 'rgba(6, 2, 8, 0)');
-      side.addColorStop(1, 'rgba(6, 2, 8, 0.42)');
+      side.addColorStop(0, 'rgba(5, 2, 7, 0.48)');
+      side.addColorStop(0.18, 'rgba(5, 2, 7, 0)');
+      side.addColorStop(0.82, 'rgba(5, 2, 7, 0)');
+      side.addColorStop(1, 'rgba(5, 2, 7, 0.48)');
       cx.fillStyle = side;
       cx.fillRect(0, 0, w, m.counterH);
 
       cx.restore();
 
-      // Subtle beveled top rim (replaces harsh solid gold stroke)
+      // Subtle matte wood bevel rim along counter back edge catching dim warm-plum cabinet backlight
       cx.save();
-      cx.strokeStyle = full ? 'rgba(198, 152, 128, 0.28)' : 'rgba(201, 162, 91, 0.36)';
-      cx.lineWidth = 1;
-      cx.beginPath();
-      const rimL = full ? 0 : xOff + inset + effW * 0.025 + 5;
-      const rimR = full ? w : xOff + effW - inset - effW * 0.025 - 5;
-      cx.moveTo(rimL, 0.75);
-      cx.lineTo(rimR, 0.75);
-      cx.stroke();
+      if (full) {
+        const rim = cx.createLinearGradient(0, 0, w, 0);
+        rim.addColorStop(0, 'rgba(140, 92, 118, 0.04)');
+        rim.addColorStop(0.28, 'rgba(176, 126, 152, 0.18)');
+        rim.addColorStop(0.50, 'rgba(218, 152, 188, 0.26)');
+        rim.addColorStop(0.72, 'rgba(176, 126, 152, 0.18)');
+        rim.addColorStop(1, 'rgba(140, 92, 118, 0.04)');
+        cx.fillStyle = rim;
+        cx.fillRect(0, 0, w, 2);
+      } else {
+        cx.strokeStyle = 'rgba(201, 162, 91, 0.36)';
+        cx.lineWidth = 1;
+        cx.beginPath();
+        const rimL = xOff + inset + effW * 0.025 + 5;
+        const rimR = xOff + effW - inset - effW * 0.025 - 5;
+        cx.moveTo(rimL, 0.75);
+        cx.lineTo(rimR, 0.75);
+        cx.stroke();
+      }
       cx.restore();
 
       perspWood = c;
@@ -338,10 +339,29 @@
       ctx.restore();
     }
 
-    function drawBack(ctx, w, h, barMode, visual, tSec, px = 0, reveal = null) {
+    function drawWoodLightPool(ctx, cx, cy, rx, ry, rgb, alpha) {
+      if (alpha <= 0.004) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, rx);
+      g.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+      g.addColorStop(0.38, `rgba(${rgb}, ${(alpha * 0.42).toFixed(3)})`);
+      g.addColorStop(0.75, `rgba(${rgb}, ${(alpha * 0.11).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = g;
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / Math.max(1, rx));
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawBack(ctx, w, h, barMode, visual, tSec, px = 0, reveal = null, opts = {}) {
       if (barMode !== 'full') return;
       if (reveal && reveal.radius <= 1) return;
       const m = counterMetrics(w, h, barMode);
+      const candlesLit = opts.alwaysOnTop !== false;
       ctx.save();
       // Subtle rounded frame for full-bar mode
       ctx.beginPath();
@@ -363,6 +383,34 @@
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
       }
+
+      // Soft atmospheric air glow behind voice spirit and lit candles (screen-blended, zero sharp boxes)
+      const cx = w * 0.5;
+      const yamiBg = Boolean(visual && visual.yamiMode);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const spX = cx - h * 0.365;
+      const spY = m.backY - h * 0.24;
+      const spGlow = ctx.createRadialGradient(spX, spY, 2, spX, spY, h * 0.19);
+      spGlow.addColorStop(0, 'rgba(92, 162, 245, 0.22)');
+      spGlow.addColorStop(0.55, 'rgba(72, 118, 210, 0.06)');
+      spGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = spGlow;
+      ctx.fillRect(0, 0, w, m.backY);
+      if (candlesLit) {
+        const flk = 0.92 + 0.08 * Math.sin(tSec * 6.8);
+        const leftRgb = yamiBg ? '238, 72, 128' : '86, 178, 255';
+        const lights = [[cx - h * 0.325, leftRgb], [cx + h * 0.475, '238, 72, 128']];
+        for (const [lx, rgb] of lights) {
+          const cg = ctx.createRadialGradient(lx, m.backY - 6, 2, lx, m.backY - 6, h * 0.26);
+          cg.addColorStop(0, `rgba(${rgb}, ${(0.16 * flk).toFixed(3)})`);
+          cg.addColorStop(0.55, `rgba(${rgb}, ${(0.05 * flk).toFixed(3)})`);
+          cg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = cg;
+          ctx.fillRect(0, 0, w, m.backY);
+        }
+      }
+      ctx.restore();
 
       // Main story Level 4 (Yami) atmosphere: crimson-darkened backdrop tint + deeper vignette pulse
       if (visual && visual.yamiMode) {
@@ -422,11 +470,13 @@
       ctx.restore();
     }
 
-    function drawFront(ctx, w, h, barMode, _visual, _tSec, reveal = null) {
+    function drawFront(ctx, w, h, barMode, visual, tSec, reveal = null, opts = {}) {
       if (barMode === 'none') return;
       const m = counterMetrics(w, h, barMode);
       const full = barMode === 'full';
       const inReveal = full && reveal && Number.isFinite(reveal.radius);
+      const candlesLit = opts.alwaysOnTop !== false;
+      const yami = Boolean(visual && visual.yamiMode);
 
       // During radial bell transition, always keep the centered 1:1 floating bar solid underneath
       if (inReveal) {
@@ -455,12 +505,46 @@
         ctx.drawImage(surf, 0, m.backY);
       }
 
+      // Unified matte-wood diffuse light pools (clipped strictly to counter surface, synchronized with candles)
+      const cx = w / 2;
+      ctx.save();
+      if (full) {
+        ctx.beginPath();
+        ctx.rect(0, m.backY, w, m.counterH);
+        ctx.clip();
+        if (inReveal) {
+          ctx.beginPath();
+          ctx.arc(reveal.cx, reveal.cy, Math.max(0, reveal.radius), 0, Math.PI * 2);
+          ctx.clip();
+        }
+        drawWoodLightPool(ctx, cx, m.backY + m.counterH * 0.22, w * 0.34, m.counterH * 0.55, yami ? '196, 56, 108' : '196, 82, 148', 0.16);
+      } else {
+        const coreW = Math.min(w, h);
+        ctx.beginPath();
+        ctx.rect(Math.round((w - coreW) / 2), m.backY, coreW, m.counterH);
+        ctx.clip();
+      }
+      if (candlesLit) {
+        const flkL = 0.92 + 0.08 * Math.sin(tSec * 7.3 + 0.4);
+        const lOuterRgb = yami ? '236, 72, 128' : '88, 184, 255';
+        const lCoreRgb = yami ? '255, 148, 186' : '168, 228, 255';
+        drawWoodLightPool(ctx, cx - h * 0.325, m.backY + m.counterH * 0.36, h * 0.272, m.counterH * 0.36, lOuterRgb, 0.30 * flkL);
+        drawWoodLightPool(ctx, cx - h * 0.325, m.backY + m.counterH * 0.34, h * 0.116, m.counterH * 0.18, lCoreRgb, 0.22 * flkL);
+        if (full && m.wide) {
+          const flkR = 0.92 + 0.08 * Math.sin(tSec * 7.1 + 2.7);
+          drawWoodLightPool(ctx, cx + h * 0.475, m.backY + m.counterH * 0.34, h * 0.30, m.counterH * 0.38, '236, 72, 128', 0.32 * flkR);
+          drawWoodLightPool(ctx, cx + h * 0.475, m.backY + m.counterH * 0.32, h * 0.122, m.counterH * 0.18, '255, 148, 186', 0.20 * flkR);
+          // Subtle diffused light transmitted through the rose glass dome onto walnut wood (no mirror!)
+          drawWoodLightPool(ctx, cx + h * 0.59, m.backY + h * 0.048, h * 0.133, m.counterH * 0.17, '196, 72, 142', 0.14);
+        }
+      }
+      ctx.restore();
+
       // Soft character contact AO falling onto the back edge of the counter
       drawCharacterContactShadow(ctx, w, h, barMode);
 
       // Original gothic table mat mapped onto a perspective trapezoid (always unclipped in the core area)
       const mat = loadImg(stage().mat);
-      const cx = w / 2;
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(cx - m.matHalfTop, m.matTop);

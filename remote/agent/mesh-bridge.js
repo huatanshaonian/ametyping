@@ -64,6 +64,7 @@ function createMeshBridge({
   const meshPending = new Map();
   const mcpPending = new Map();
   const voicePending = new Map();
+  const todoPending = new Map();
   const MESH_TOKEN = crypto.randomBytes(24).toString('hex');
 
   let meshFolderTriggers = [];
@@ -191,6 +192,41 @@ function createMeshBridge({
     }
   }
 
+  function onPetTodosRes(d) {
+    const f = todoPending.get(d.rid);
+    if (f) {
+      todoPending.delete(d.rid);
+      f(d);
+    }
+  }
+
+  function petTodosCall(req, res, out) {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => { body += c; if (body.length > 262144) req.destroy(); });
+    req.on('end', () => {
+      let d = {};
+      try { d = JSON.parse(body || '{}'); } catch { return out(400, { ok: false, msg: 'invalid json' }); }
+      if (!isOnline()) return out(200, { ok: false, msg: '本机 agent 尚未连接上群晖服务器' });
+      const rid = 'td-' + crypto.randomBytes(8).toString('hex');
+      const timer = setTimeout(() => {
+        if (todoPending.delete(rid)) out(200, { ok: false, msg: '重要计划同步超时' });
+      }, 25000);
+      if (timer.unref) timer.unref();
+      todoPending.set(rid, (reply) => {
+        clearTimeout(timer);
+        const { t, rid: _r, ...rest } = reply;
+        out(200, rest);
+      });
+      sendJSON({
+        t: 'pet-todos-req',
+        rid,
+        op: typeof d.op === 'string' ? d.op : 'list',
+        data: d.data && typeof d.data === 'object' ? d.data : {},
+      });
+    });
+  }
+
   function clippyVoiceCall(req, res, out) {
     let body = '';
     req.setEncoding('utf8');
@@ -235,6 +271,10 @@ function createMeshBridge({
       voicePending.delete(rid);
       f({ ok: false, msg: '和看板服务器的连接断了' });
     }
+    for (const [rid, f] of [...todoPending.entries()]) {
+      todoPending.delete(rid);
+      f({ ok: false, msg: '和看板服务器的连接断了' });
+    }
   }
 
   function sendMcpStatus() {
@@ -266,6 +306,7 @@ function createMeshBridge({
       }
       if (req.method === 'POST' && req.url === '/mcp/call') return mcpCall(req, res, out);
       if (req.method === 'POST' && req.url === '/clippy/voice') return clippyVoiceCall(req, res, out);
+      if (req.method === 'POST' && req.url === '/pet/todos') return petTodosCall(req, res, out);
       if (req.method !== 'POST' || req.url !== '/mesh/rpc') return out(404, { ok: false });
       let body = '';
       req.setEncoding('utf8');
@@ -322,8 +363,9 @@ function createMeshBridge({
     srv.on('error', () => {});
     srv.listen(meshPort, '127.0.0.1', () => {
       try {
+        const boundPort = (srv.address() && srv.address().port) || meshPort;
         fs.mkdirSync(path.dirname(meshTokenFile), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(meshTokenFile, JSON.stringify({ port: meshPort, token: MESH_TOKEN, machine: name }), { mode: 0o600 });
+        fs.writeFileSync(meshTokenFile, JSON.stringify({ port: boundPort, token: MESH_TOKEN, machine: name }), { mode: 0o600 });
       } catch {}
       if (controlEnabled && !process.env.AME_NO_MCP_INSTALL && meshPort === 3941) {
         try { require('../../install-mesh-mcp').installAll({ quiet: true }); } catch {}
@@ -335,6 +377,7 @@ function createMeshBridge({
     const folderPollMs = +process.env.AME_FOLDER_POLL_MS || 15000;
     const folderTimer = setInterval(pollFolderTriggers, folderPollMs);
     if (folderTimer.unref) folderTimer.unref();
+    return srv;
   }
 
   function pollFolderTriggers() {
@@ -405,6 +448,7 @@ function createMeshBridge({
     startMeshBridge,
     onMeshRes,
     onClippyVoiceRes,
+    onPetTodosRes,
     mcpFromServer,
     sendMcpStatus,
     updateMeshFolderTriggers,

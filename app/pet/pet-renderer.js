@@ -317,6 +317,7 @@
       applyAudio('click'); return true;
     }
     if (ph === 'gramophone') { if (window.pet && window.pet.toggleBgmPanel) window.pet.toggleBgmPanel(); applyAudio('click'); return true; }
+    if (ph === 'plan_book') { if (window.pet && window.pet.toggleTodoPanel) window.pet.toggleTodoPanel(); applyAudio('click'); return true; }
     if (ph === 'candle' || ph === 'candle_r') {
       const nextTop = cfg.alwaysOnTop === false;
       cfg.alwaysOnTop = nextTop;
@@ -580,7 +581,7 @@
     const bm = bar ? bar.counterMetrics(w, h, barMode) : { enabled: false, surfaceY: h, charFloorY: h };
 
     // 1. Back wall, vignette, scoreboard (clipped radially during bell reveal)
-    if (bar) bar.drawBack(ctx, w, h, barMode, visual, tSec, -spring.px, revealSpec);
+    if (bar) bar.drawBack(ctx, w, h, barMode, visual, tSec, -spring.px, revealSpec, { alwaysOnTop: cfg.alwaysOnTop !== false });
     // 1b. Original 35-frame T_TRICKEFFECT_CONFUSE hypnosis spiral blooming behind Femme
     if (confuseProg >= 0 && confuseProg < 1 && window.PetBarDecor && props) {
       const cf = props.confuseFrameAt(confuseProg, confuseDir);
@@ -618,7 +619,7 @@
       });
     }
     // 4. Counter wood, contact shadow, mat, shot glasses, bar props
-    if (bar) bar.drawFront(ctx, w, h, barMode, visual, tSec, revealSpec);
+    if (bar) bar.drawFront(ctx, w, h, barMode, visual, tSec, revealSpec, { alwaysOnTop: cfg.alwaysOnTop !== false });
     if (isTableDoze) stage.drawCharacter(ctx, w, h, visual, tSec, { parallaxX: spring.px * 0.25, parallaxY: spring.py * 0.15, tiltRad: 0, floorY: bm.enabled ? bm.backY + Math.round(bm.counterH * 0.22) : h, charScale });
     if (glasses) glasses.draw(ctx, w, h, bm, visual, tSec, hoverGlass);
     if (props) {
@@ -646,6 +647,19 @@
     }
     // 5. Front orbiting spirits, state card, collectible souls, rabbit mascot, gothic dialogue ribbon
     fx.drawFront(ctx, w, h, visual, tSec, bm.enabled ? bm.surfaceY : h, barMode);
+    if (barMode === 'full' && !revealSpec) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(0.5, 0.5, w - 1, h - 1, 7);
+      ctx.clip();
+      const ov = ctx.createRadialGradient(w * 0.5, h * 0.48, h * 0.36, w * 0.5, h * 0.50, w * 0.62);
+      ov.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      ov.addColorStop(0.75, 'rgba(6, 2, 10, 0.14)');
+      ov.addColorStop(1, 'rgba(4, 1, 8, 0.42)');
+      ctx.fillStyle = ov;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
     drawDebugOverlay(w, h, visual);
 
     // Pixel-alpha click-through hit testing

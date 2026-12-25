@@ -429,6 +429,7 @@ function handleServerMessage(socket, raw, isBinary) {
   }
   if (d.t === 'mesh-res' && typeof d.rid === 'string') return meshBridge.onMeshRes(d);
   if (d.t === 'clippy-voice-res' && typeof d.rid === 'string') return meshBridge.onClippyVoiceRes(d);
+  if (d.t === 'pet-todos-res' && typeof d.rid === 'string') return meshBridge.onPetTodosRes(d);
   if ((d.t === 'mcp-res' || d.t === 'mcp-chunk') && typeof d.rid === 'string') return meshBridge.mcpFromServer(d);
   if (d.t === 'mesh-triggers' && Array.isArray(d.triggers)) return meshBridge.updateMeshFolderTriggers(d.triggers);
   if (d.t === 'mesh-master-guard' && Array.isArray(d.rules)) return writeMasterGuardRules(d.rules);

@@ -204,17 +204,15 @@
         const im = spec ? img(frameFor(i, tNow)) : null;
         const lift = isHover ? 2 : 0;
 
-        // 3. Subtle wet-wood vertical reflection beneath the glass base
+        // 3. Soft translucent base contact shadow on the velvet mat (no mirror reflection on cloth/wood!)
         if (im) {
           const fh = bodyPx / spec.bodyHeight;
           const fw = (fh * spec.width) / spec.height;
-          ctx.save();
-          ctx.translate(x, baseY + 1);
-          ctx.scale(1, -0.34);
-          ctx.globalAlpha = kind === 'empty' ? 0.08 : 0.14;
-          if (st.glassFilter) ctx.filter = st.glassFilter;
-          ctx.drawImage(im, -fw / 2, -(spec.baseY * fh), fw, fh);
-          ctx.restore();
+          if (root.PetBarDecor && root.PetBarDecor.drawSilhouetteStandShadow) {
+            root.PetBarDecor.drawSilhouetteStandShadow(ctx, im, x - fw / 2, baseY + 1, fw, fh, {
+              shearX: (i - 1) * 0.12, squashY: 0.14, castAlpha: 0.24, castBlur: 2.2, contactAlpha: 0.42, translucent: true,
+            });
+          }
 
           // 4. Crisp shot glass sprite
           ctx.save();
