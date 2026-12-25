@@ -258,7 +258,7 @@ const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: cons
 let mail = null;
 push = createPush({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), subject: /^https:\/\//.test(cfg.origin || '') ? cfg.origin : 'mailto:windose@localhost',
   request: (url, opts) => googleHttp.request(url, opts, pushEgress), log: console.log, audit: (...a) => audit(...a),
-  onNotices: ({ active }) => broadcast({ t: 'notices', active }),
+  onNotices: ({ active, badge }) => broadcast({ t: 'notices', active, badge }),
   onClear: (removed) => {
     if (!mail || !mail.triage) return;
     for (const item of removed) {

@@ -87,7 +87,7 @@ function createPush({ dataDir, request, subject = 'mailto:windose@localhost', lo
     if (req.method === 'GET' && p === '/api/push') { json(res, 200, { key: data.keys.publicKey, kinds: KINDS, devices: data.subs.map(view) }); return true; }
     if (req.method === 'GET' && p === '/api/push/notices') {
       const all = new URL(req.url, 'http://x').searchParams.get('all') === '1';
-      json(res, 200, { items: notices.list({ all }), active: notices.active() }); return true;
+      json(res, 200, { items: notices.list({ all }), active: notices.active(), badge: notices.badge() }); return true;
     }
     if (req.method !== 'POST' || !/^\/api\/push\/(subscribe|update|remove|test|clear)$/.test(p)) return false;
     let d = {}; try { d = JSON.parse(await readBody(req, 8192)); } catch {}

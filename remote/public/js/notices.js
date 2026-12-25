@@ -56,7 +56,7 @@ function setBadge(n) {
   active = Math.max(0, n | 0);
   badge.hidden = !active;
   badge.textContent = active > 99 ? '99+' : String(active);
-  btn.title = active ? `通知中心：${active} 条未清除` : '通知中心';
+  btn.title = active ? `通知中心：${active} 条待处理` : '通知中心';
 }
 
 function open(n) {
@@ -181,7 +181,7 @@ async function load() {
   let d = null;
   try { const r = await fetch('/api/push/notices' + (showAll ? '?all=1' : '')); d = r.ok ? await r.json() : null; } catch {}
   if (!d || seq !== loading) return null;
-  setBadge(d.active);
+  setBadge(d.badge != null ? d.badge : d.active);
   if (!pop.hidden) render(d.items || []);
   return d;
 }
@@ -204,7 +204,7 @@ async function refresh(fresh) {
   let d = null;
   try { const r = await fetch('/api/push/notices'); d = r.ok ? await r.json() : null; } catch {}
   if (d) {
-    setBadge(d.active);
+    setBadge(d.badge != null ? d.badge : d.active);
     const top = d.items && d.items[0];
     if (fresh && top && top.id !== newest && Date.now() - top.at < 30e3 && pop.hidden) showBalloon(top);
     newest = top ? top.id : null;

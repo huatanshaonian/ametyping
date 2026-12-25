@@ -114,7 +114,7 @@ fs.writeFileSync(path.join(DATA, 'notices.json'), JSON.stringify({ items: [
     await sleep(3500);
     await evalJs("document.querySelectorAll('.win .close, .win [data-act=close]').forEach(b => b.click())"); await sleep(300);
 
-    chk('tray bell: the count of still-showing notices (4)', (await badge()) === '4', await badge());
+    chk('tray bell: excludes done from badge count (3)', (await badge()) === '3', await badge());
     await click('#noticebtn'); await sleep(800);
     const now1 = await items();
     chk('当前: the 4 still showing, newest first', now1.length === 4 && now1[0].startsWith('待我决策') && now1[3].startsWith('曙光超算'), now1);
@@ -136,19 +136,19 @@ fs.writeFileSync(path.join(DATA, 'notices.json'), JSON.stringify({ items: [
     // × clears one, it stays in 历史
     await click('#noticebtn'); await sleep(800);
     await evalJs("[...document.querySelectorAll('#noticepop .nc-item')].find(e => e.textContent.includes('模型池')).querySelector('.nc-x').click()"); await sleep(900);
-    chk('× clears one (count 3), not listed in 当前', (await badge()) === '3' && !(await items()).some((t) => t.includes('模型池')), [await badge(), await items()]);
+    chk('× clears one (count 2), not listed in 当前', (await badge()) === '2' && !(await items()).some((t) => t.includes('模型池')), [await badge(), await items()]);
 
     // a live approval: a balloon over the tray; answered on the machine, it leaves by itself
     await evalJs("document.querySelector('#noticepop').hidden = true");
     perms = [{ id: 'pp1', provider: 'claude', tool: 'Bash', input: JSON.stringify({ command: 'npm run build' }) }];
     let bal = '';
     for (let i = 0; i < 20 && !bal; i++) { await sleep(400); bal = await evalJs("(() => { const b = document.querySelector('#noticeballoon'); return b && !b.hidden ? b.textContent : ''; })()"); }
-    chk('a new approval pops a balloon and counts (4)', /需要确认/.test(bal) && /npm run build/.test(bal) && (await badge()) === '4', [bal, await badge()]);
+    chk('a new approval pops a balloon and counts (3)', /需要确认/.test(bal) && /npm run build/.test(bal) && (await badge()) === '3', [bal, await badge()]);
     await shot('n3-balloon.png');
     perms = [];
     let b2 = '';
-    for (let i = 0; i < 20; i++) { await sleep(400); b2 = await badge(); if (b2 === '3') break; }
-    chk('answered on the machine: it leaves the 通知中心 by itself (count 3)', b2 === '3', b2);
+    for (let i = 0; i < 20; i++) { await sleep(400); b2 = await badge(); if (b2 === '2') break; }
+    chk('answered on the machine: it leaves the 通知中心 by itself (count 2)', b2 === '2', b2);
     const auto = await evalJs("fetch('/api/push/notices?all=1').then(r => r.json()).then(d => (d.items.find(x => x.tag === 'perm-pp1') || {}).cleared)");
     chk('… recorded as 已自动解除 in 历史', auto && auto.by === 'auto', auto);
 

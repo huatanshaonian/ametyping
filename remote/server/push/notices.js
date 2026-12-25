@@ -44,10 +44,11 @@ function createNotices({ file, onChange = () => {}, onClear = null }) {
   const flush = () => { if (timer) { clearTimeout(timer); timer = null; } try { writeJsonAtomic(file, { items }, { mode: 0o600 }); } catch {} };
   const changed = () => {
     if (!timer) { timer = setTimeout(flush, SAVE_MS); if (timer.unref) timer.unref(); }
-    try { onChange({ active: active() }); } catch {}
+    try { onChange({ active: active(), badge: badge() }); } catch {}
   };
   const prune = () => { const old = Date.now() - KEEP_MS; items = items.filter((x) => x.at >= old).slice(-MAX); };
   const active = () => items.reduce((n, x) => n + (x.cleared ? 0 : 1), 0);
+  const badge = () => items.reduce((n, x) => n + (!x.cleared && x.kind !== 'done' ? 1 : 0), 0);
   const clearWhere = (pred, by) => {
     const at = Date.now(); const removed = [];
     for (const x of items) if (!x.cleared && pred(x)) { x.cleared = { at, by }; removed.push(x); }
@@ -122,7 +123,7 @@ function createNotices({ file, onChange = () => {}, onClear = null }) {
     return out;
   }
 
-  return { add, syncMail, delivered, resolve, hasActive, clear, list, active, flush };
+  return { add, syncMail, delivered, resolve, hasActive, clear, list, active, badge, flush };
 }
 
 module.exports = { createNotices, MAX, KEEP_MS };

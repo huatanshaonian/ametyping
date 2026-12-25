@@ -143,6 +143,7 @@ test('unified notices + mail: clear all keeps mail alerts, individual clear fire
   ev.mail({ id: 'al-act', key: 'a1:1:1', kind: 'action', subject: '交进展报告', summary: '周五前交报告', todo: '核对表格并提交', deadline: '2026-12-28', from: '科研处' });
   ev.mail({ id: 'al-ntc', key: 'a1:1:2', kind: 'notice', subject: '放假安排', summary: '元旦放假通知', from: '办公室' });
   assert.equal(push.notices.active(), 3);
+  assert.equal(push.notices.badge(), 2); // done notice does not increment badge count
   const items = push.notices.list();
   const act = items.find((x) => x.tag === 'mail-al-act');
   const ntc = items.find((x) => x.tag === 'mail-al-ntc');
