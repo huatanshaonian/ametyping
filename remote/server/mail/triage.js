@@ -16,7 +16,7 @@ const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 
 const WAIT_MS = 60e3, BATCH = 8, RETRY_MS = 30 * 60e3, BACK_DAYS = 30, KEEP_ALERTS = 300;
 
-function createTriage({ dataDir, store, accounts, ask, reports = () => null, onAlert = () => {}, onChange = () => {}, log = () => {}, waitMs = WAIT_MS }) {
+function createTriage({ dataDir, store, accounts, ask, reports = () => null, onAlert = () => {}, onDone = () => {}, onChange = () => {}, log = () => {}, waitMs = WAIT_MS }) {
   const file = path.join(dataDir, 'mail-triage.json');
   let st = { interests: '', results: {}, alerts: [] };
   const loaded = readJsonSafe(file);
@@ -96,14 +96,19 @@ function createTriage({ dataDir, store, accounts, ask, reports = () => null, onA
   function done(id, patch = {}) {
     const a = st.alerts.find((x) => x.id === id);
     if (!a) return null;
+    const wasDone = !!a.done;
     Object.assign(a, { done: true, doneAt: Date.now() }, patch); save(); onChange();
+    if (!wasDone) { try { onDone(a); } catch {} }
     return a;
   }
   // a message marked read: its alert has been seen to (a reading one stays until dismissed: the papers are the point)
   function seen(dups) {
-    let n = 0;
-    for (const a of st.alerts) if (!a.done && a.kind !== 'reading' && dups.has(a.dup)) { a.done = true; a.doneAt = Date.now(); a.doneBy = 'read'; n++; }
-    if (n) { save(); onChange(); }
+    const finished = [];
+    for (const a of st.alerts) if (!a.done && a.kind !== 'reading' && dups.has(a.dup)) { a.done = true; a.doneAt = Date.now(); a.doneBy = 'read'; finished.push(a); }
+    if (finished.length) {
+      save(); onChange();
+      for (const a of finished) { try { onDone(a); } catch {} }
+    }
   }
   function setInterests(text) { st.interests = String(text || '').slice(0, 1000); save(); return { ok: true }; }
   const interests = () => ({ ...interestsOf(reports(), ''), extra: st.interests });

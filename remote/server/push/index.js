@@ -21,9 +21,9 @@ const KINDS = ['approval', 'done', 'ctx', 'mail', 'mesh', 'infra'];
 const MAX_SUBS = 20;
 const VISIBLE_MS = 45e3;                  // a page that said "I am on screen" counts as such this long (it repeats every 20 s)
 
-function createPush({ dataDir, request, subject = 'mailto:windose@localhost', log = () => {}, audit = () => {}, onNotices = () => {} }) {
+function createPush({ dataDir, request, subject = 'mailto:windose@localhost', log = () => {}, audit = () => {}, onNotices = () => {}, onClear = null }) {
   const file = path.join(dataDir, 'push.json');
-  const notices = createNotices({ file: path.join(dataDir, 'notices.json'), onChange: onNotices });
+  const notices = createNotices({ file: path.join(dataDir, 'notices.json'), onChange: onNotices, onClear });
   let data = { keys: null, subs: [] };
   const d = readJsonSafe(file);
   if (d && Array.isArray(d.subs)) data = d;
@@ -63,7 +63,7 @@ function createPush({ dataDir, request, subject = 'mailto:windose@localhost', lo
   async function notify(kind, msg, { only = null, force = false } = {}) {
     msg = msg && typeof msg === 'object' ? msg : {};
     if (msg.resolve && msg.quiet) { notices.resolve(msg.tag); return { sent: 0, of: 0 }; }
-    const { resolve, quiet, ...payload } = msg;
+    const { resolve, quiet, meta, at, ...payload } = msg;
     const notice = kind === 'test' ? null : notices.add(kind, msg);
     const wanted = data.subs.filter((s) => (only ? s.id === only : s.kinds[kind] !== false));
     const to = wanted.filter((s) => force || !((visible.get(s.id) || 0) > Date.now()));
@@ -97,7 +97,11 @@ function createPush({ dataDir, request, subject = 'mailto:windose@localhost', lo
     if (what === 'subscribe') r = subscribe(d);
     else if (what === 'update') r = update(d);
     else if (what === 'remove') r = remove(String(d.id || ''));
-    else if (what === 'clear') r = { ok: true, cleared: notices.clear(d.all === true ? { all: true } : { id: String(d.id || '') }) };
+    else if (what === 'clear') {
+      const cleared = notices.clear(d.all === true ? { all: true } : { id: String(d.id || '') });
+      const keptMail = d.all === true ? notices.list().filter((x) => x.kind === 'mail').length : 0;
+      r = { ok: true, cleared, ...(keptMail ? { keptMail } : {}) };
+    }
     else {
       const out = await notify('test', { title: 'Windose 测试通知', body: '能看到这条，说明这台设备的通知是通的。', tag: 'test', url: '/' }, { only: typeof d.id === 'string' ? d.id : null, force: true });
       r = out.of ? (out.sent ? { ok: true, msg: `已发出（${out.sent}/${out.of}）` } : { ok: false, msg: '没发出去：' + ((data.subs.find((s) => s.id === d.id) || {}).last || {}).err }) : { ok: false, msg: '还没有开启通知的设备' };

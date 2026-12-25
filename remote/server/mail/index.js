@@ -27,11 +27,12 @@ const { createCompose } = require('./compose');
 const INLINE = /^(application\/pdf|image\/(png|jpeg|gif|webp|bmp)|text\/plain)$/i;
 const ATT_MAX = 100 * 1024 * 1024;
 
-function createMail({ dataDir, onChange = () => {}, log = console.log, audit = () => {}, client, transport, ask = null, reports = () => null, todos = null, onAlert = () => {}, triageWaitMs }) {
+function createMail({ dataDir, onChange = () => {}, log = console.log, audit = () => {}, client, transport, ask = null, reports = () => null, todos = null, onAlert = () => {}, onAlertDone = () => {}, triageWaitMs }) {
   const accounts = createAccounts({ dataDir });
   const store = createMailStore({ dataDir });
   const triage = createTriage({ dataDir, store, accounts, ask, reports, log, waitMs: triageWaitMs, onChange: () => onChange('alerts'),
-    onAlert: (a) => { try { onAlert(a); } catch (e) { log('邮件提醒：' + e.message); } } });
+    onAlert: (a) => { try { onAlert(a); } catch (e) { log('邮件提醒：' + e.message); } },
+    onDone: (a) => { try { onAlertDone(a); } catch (e) { log('邮件提醒消警：' + e.message); } } });
   const compose = createCompose({ dataDir, accounts, store, ask, log, audit, client, transport });
   const syncers = new Map();                          // account id -> syncer
   const listeners = new Set();                        // (heads) => {}: other modules told about new mail

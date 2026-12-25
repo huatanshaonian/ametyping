@@ -104,13 +104,13 @@ function login() {
     await call('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
     await sleep(3500);
 
-    for (let i = 0; i < 40 && !(await evalJs("!!document.getElementById('mbell')")); i++) await sleep(500);
-    chk('the tray rings: one alert (mail from the first sync: only a deadline still ahead)', (await evalJs("(document.getElementById('mbell')||{}).textContent||''")) === '1', await evalJs("document.getElementById('tray').textContent"));
-    await evalJs("document.getElementById('mbell').click()"); await sleep(1200);
-    const alTxt = await evalJs("(document.querySelector('.mal')||{}).textContent||''");
-    chk('邮件提醒: the thesis notice (to do, deadline in days, the sentence, 加入重要计划)', /要办/.test(alTxt) && /截止/.test(alTxt) && /还有 9 天/.test(alTxt) && /原文|请于/.test(alTxt) && /加入重要计划/.test(alTxt), alTxt.slice(0, 400));
+    for (let i = 0; i < 40 && !(await evalJs("(() => { const b = document.querySelector('#noticebtn .nb-count'); return b && !b.hidden && b.textContent === '1'; })()")); i++) await sleep(500);
+    chk('the unified tray bell shows 1 alert without a duplicate #mbell', await evalJs("(() => { const b = document.querySelector('#noticebtn .nb-count'); return (!document.getElementById('mbell')) && b && !b.hidden && b.textContent === '1'; })()"), await evalJs("document.getElementById('tray').innerHTML"));
+    await evalJs("document.getElementById('noticebtn').click()"); await sleep(1200);
+    const alTxt = await evalJs("(document.querySelector('#noticepop')||{}).textContent||''");
+    chk('通知中心融合邮件富卡片: the thesis notice (to do, deadline in days, the sentence, 加入重要计划)', /要办/.test(alTxt) && /截止/.test(alTxt) && /还有 9 天/.test(alTxt) && /原文|请于/.test(alTxt) && /加入重要计划/.test(alTxt), alTxt.slice(0, 400));
     await shot('75-mail-alerts.png');
-    await evalJs("[...document.querySelectorAll('.win')].forEach(w => { const t = w.querySelector('.title'); if (t && t.textContent === '邮件提醒') w.querySelector('.tbtn.close').click(); })"); await sleep(300);
+    await evalJs("document.getElementById('noticepop').hidden = true"); await sleep(300);
     chk('the tray warns about the mailbox whose password is refused', await evalJs("!!document.getElementById('mwarn') && document.getElementById('mwarn').title.includes('zhangsan@ucas.ac.cn')"), await evalJs("document.getElementById('tray').innerHTML"));
     await evalJs("[...document.querySelectorAll('.dicon')].find(b => b.textContent.includes('邮件')).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))"); await sleep(1500);
     const listTxt = await evalJs("(document.querySelector('.ml-list')||{}).textContent||''");

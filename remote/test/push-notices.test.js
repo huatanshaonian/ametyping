@@ -129,3 +129,45 @@ test('events: an answered approval and a context with room again resolve their n
   ev2.sessions('pc1', [{ id: 's1', label: 'S', state: 'idle', perms: [], lines: [] }], true);
   await sleep(1);
 });
+
+test('unified notices + mail: clear all keeps mail alerts, individual clear fires onClear, syncMail enriches meta', async () => {
+  const dir = tmp();
+  const clearedIds = [];
+  const push = createPush({
+    dataDir: dir,
+    request: async () => { throw new Error('no network'); },
+    onClear: (removed) => { for (const x of removed) clearedIds.push(x.meta && x.meta.alertId ? x.meta.alertId : x.id); },
+  });
+  const ev = createPushEvents({ push });
+  await push.notify('done', { title: '任务完成', tag: 'done-1' });
+  ev.mail({ id: 'al-act', key: 'a1:1:1', kind: 'action', subject: '交进展报告', summary: '周五前交报告', todo: '核对表格并提交', deadline: '2026-12-28', from: '科研处' });
+  ev.mail({ id: 'al-ntc', key: 'a1:1:2', kind: 'notice', subject: '放假安排', summary: '元旦放假通知', from: '办公室' });
+  assert.equal(push.notices.active(), 3);
+  const items = push.notices.list();
+  const act = items.find((x) => x.tag === 'mail-al-act');
+  const ntc = items.find((x) => x.tag === 'mail-al-ntc');
+  assert.match(act.title, /^邮件待办/);
+  assert.equal(act.meta.alertId, 'al-act');
+  assert.equal(act.meta.deadline, '2026-12-28');
+  assert.match(ntc.title, /^重要邮件/);
+  assert.equal(ntc.meta.mailKind, 'notice');
+
+  // 全部清除 only clears general notices, keeping mail alerts intact
+  const nCleared = push.notices.clear({ all: true });
+  assert.equal(nCleared, 1);
+  assert.equal(push.notices.active(), 2);
+  assert.equal(push.notices.list().every((x) => x.kind === 'mail'), true);
+
+  // Individual clear removes the mail alert and invokes onClear so triage can mark it done
+  assert.equal(push.notices.clear({ id: act.id }), 1);
+  assert.ok(clearedIds.includes('al-act'));
+  assert.equal(push.notices.active(), 1);
+
+  // Startup syncMail backfills an active mail alert without duplicating an already-present one
+  push.notices.syncMail(ev.mailNoticePayload({ id: 'al-rd', key: 'a1:1:3', kind: 'reading', subject: 'IEEE TAP', summary: '两篇论文', picks: [{ title: 'MLFMM', url: 'https://example.com/p1', why: '相关' }] }));
+  assert.equal(push.notices.active(), 2);
+  const rd = push.notices.list().find((x) => x.tag === 'mail-al-rd');
+  assert.equal(rd.meta.picks[0].title, 'MLFMM');
+  push.notices.flush();
+  fs.rmSync(dir, { recursive: true, force: true });
+});

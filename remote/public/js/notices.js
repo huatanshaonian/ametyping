@@ -1,19 +1,28 @@
-// 通知中心: the tray bell, like a phone's / Windows' notification shade. Everything Windose notifies about (the same
-// messages the phones get, server/push/notices.js) is listed here, whether a phone got it or not.
-//   - the bell's badge: how many are still showing; a new one also pops a balloon over the tray for a few seconds
-//   - 当前: still showing -- × clears one, 全部清除 all; what is over by itself (an approval answered, a GPU back,
-//     a decision made, a context with room again) leaves on its own
-//   - 历史: the last 30 days (at most 500), cleared ones too, with how each was cleared and which phones got it
-//   - a tap on one opens what it is about (the same #link as the phone notification: router.js)
+// 通知中心: the single tray entry for all Windose notifications and AI mail triage alerts (server/push/notices.js).
+//   - the tray bell's badge counts all still-showing items (general notices + mail alerts)
+//   - 当前 / 历史 tabs + lightweight category filter pills (全部 / 邮件 / 蜂群·设备 / 完成)
+//   - 全部清除 clears general notices only; mail alerts stay until dismissed individually (知道了 / × / 加入重要计划 / 邮件已读)
+//   - mail items render rich triage cards (要办 / 通知 / 推荐, deadline countdown, picks, quick actions)
 import { $, h, icon, ago, mdhm } from './util.js';
 import * as net from './net.js';
 import * as router from './router.js';
+import { alertBox } from './dialog.js';
+import { kindOf as mailKindOf, due as mailDue } from './apps/mail-alerts.js';
 
 const KIND = { approval: '待确认', done: '完成', ctx: '上下文', mail: '邮件', mesh: '蜂群', infra: '设备与算力' };
 const ALARM = new Set(['approval', 'mesh', 'infra']);
 const isAlarm = (n) => ALARM.has(n.kind) && n.tag !== 'infra-recovered';
 const CLEARED = { user: '已清除', auto: '已自动解除', replaced: '已被新通知替换' };
+const FILTERS = [
+  ['all', '全部'],
+  ['mail', '邮件'],
+  ['alert', '蜂群/设备'],
+  ['done', '完成'],
+];
 const BALLOON_MS = 7000;
+
+const pad = (n) => String(n).padStart(2, '0');
+const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
 const tray = $('#tray');
 const badge = h('span', { class: 'nb-count', hidden: true });
@@ -22,15 +31,26 @@ tray.prepend(btn);
 
 const tabNow = h('button', { class: 'nc-tab on', type: 'button', text: '当前' });
 const tabAll = h('button', { class: 'nc-tab', type: 'button', text: '历史' });
-const clearAll = h('button', { class: 'btn', type: 'button', text: '全部清除' });
+const clearAll = h('button', { class: 'btn', type: 'button', text: '全部清除', title: '仅清除普通通知，邮件提醒需单独清除' });
+const filterBar = h('div', { class: 'nc-filters' });
 const list = h('div', { class: 'nc-list' });
 const pop = h('div', { id: 'noticepop', hidden: true },
   h('div', { class: 'nc-head' }, h('b', { text: '通知中心' }), h('span', { class: 'nc-tabs' }, tabNow, tabAll), clearAll),
+  filterBar,
   list);
 const balloon = h('div', { id: 'noticeballoon', hidden: true });
 document.body.append(pop, balloon);
 
-let showAll = false, active = 0, newest = null, balloonTimer = null, loading = 0;
+let showAll = false, filter = 'all', active = 0, newest = null, balloonTimer = null, loading = 0;
+let lastItems = [];
+
+function matchFilter(n, f = filter) {
+  if (f === 'all') return true;
+  if (f === 'mail') return n.kind === 'mail';
+  if (f === 'alert') return n.kind === 'approval' || n.kind === 'mesh' || n.kind === 'infra';
+  if (f === 'done') return n.kind === 'done' || n.kind === 'ctx';
+  return true;
+}
 
 function setBadge(n) {
   active = Math.max(0, n | 0);
@@ -52,6 +72,17 @@ async function clear(body) {
   load();
 }
 
+async function addMailTodo(alertId, btnEl) {
+  if (!alertId) return;
+  if (btnEl) btnEl.disabled = true;
+  const r = await net.post('/api/mail/alerts/todo', { id: alertId });
+  if (!r.ok) {
+    if (btnEl) btnEl.disabled = false;
+    if (r.msg) alertBox(r.msg, { title: '邮件提醒', bad: true });
+  }
+  load();
+}
+
 // how it went to the phones
 function delivery(n) {
   if (n.of) return n.sent === n.of ? `已推送到 ${n.sent} 台设备` : `推送 ${n.sent}/${n.of} 台成功`;
@@ -59,7 +90,54 @@ function delivery(n) {
   return '没有开启通知的设备';
 }
 
+function mailRow(n) {
+  const m = n.meta || {};
+  const mk = mailKindOf(m.mailKind) || ['邮件', ''];
+  const late = m.deadline && m.deadline < todayYmd();
+  const x = n.cleared ? null : h('button', {
+    class: 'nc-x', type: 'button', title: '单独清除这条邮件提醒', text: '×',
+    onclick: (e) => { e.stopPropagation(); clear({ id: n.id }); },
+  });
+  const metaNodes = [
+    h('span', { class: 'nc-kind', text: KIND.mail }),
+    h('span', { class: 'nc-time', text: ago(n.at), title: mdhm(n.at) }),
+    h('span', { class: 'nc-dev', text: delivery(n) }),
+  ];
+  if (n.cleared) {
+    metaNodes.push(h('span', { class: 'nc-cleared', text: `${CLEARED[n.cleared.by] || '已清除'} · ${ago(n.cleared.at)}`, title: mdhm(n.cleared.at) }));
+  } else {
+    metaNodes.push(h('span', { class: 'nc-mail-lock', text: '需单独清除' }));
+  }
+  const acts = n.cleared ? null : h('div', { class: 'nc-mail-acts' },
+    m.mailKey ? h('button', { class: 'btn', type: 'button', text: '打开邮件', onclick: (e) => { e.stopPropagation(); open({ url: '/#mail=' + encodeURIComponent(m.mailKey) }); } }) : null,
+    m.alertId && m.mailKind !== 'reading' ? h('button', {
+      class: 'btn go', type: 'button',
+      text: m.deadline ? `加入重要计划（${m.deadline.slice(5)} 截止）` : '加入重要计划',
+      onclick: (e) => { e.stopPropagation(); addMailTodo(m.alertId, e.currentTarget); },
+    }) : null,
+    h('button', { class: 'btn', type: 'button', text: '知道了', onclick: (e) => { e.stopPropagation(); clear({ id: n.id }); } }),
+  );
+  const picks = Array.isArray(m.picks) && m.picks.length ? h('ul', { class: 'nc-mail-picks' }, ...m.picks.map((p) => h('li', {},
+    p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', text: p.title, onclick: (e) => e.stopPropagation() }) : h('span', { text: p.title }),
+    p.fun ? h('i', { class: 'tag fun', text: '有趣' }) : null,
+    p.why ? h('small', { text: ' ' + p.why }) : null,
+  ))) : null;
+  const heading = m.summary || m.subject || n.title || '邮件提醒';
+  return h('div', { class: `nc-item is-mail ${mk[1]}${n.cleared ? ' done' : ''}`, dataset: { kind: 'mail', id: n.id } },
+    h('div', { class: 'nc-top' },
+      h('i', { class: 'tag ' + mk[1], text: mk[0] }),
+      h('b', { class: 'nc-title', text: heading }),
+      x),
+    (m.from || m.subject) ? h('div', { class: 'nc-mail-sub', text: [m.from, m.subject].filter(Boolean).join(' · ') }) : null,
+    m.todo ? h('div', { class: 'nc-mail-todo' }, h('b', { text: '要做：' }), m.todo) : null,
+    m.deadline ? h('div', { class: 'nc-mail-due' + (late ? ' late' : '') }, h('span', { text: '截止：' }), mailDue(m.deadline), m.deadlineText ? h('q', { text: m.deadlineText }) : null) : null,
+    picks,
+    acts,
+    h('div', { class: 'nc-meta' }, ...metaNodes));
+}
+
 function row(n) {
+  if (n.kind === 'mail' && n.meta) return mailRow(n);
   const kind = KIND[n.kind] || n.kind || '通知';
   const meta = [h('span', { class: 'nc-kind' + (isAlarm(n) ? ' alarm' : ''), text: kind }),
     h('span', { class: 'nc-time', text: ago(n.at), title: mdhm(n.at) }),
@@ -67,16 +145,34 @@ function row(n) {
   if (n.cleared) meta.push(h('span', { class: 'nc-cleared', text: `${CLEARED[n.cleared.by] || '已清除'} · ${ago(n.cleared.at)}`, title: mdhm(n.cleared.at) }));
   const x = n.cleared ? null : h('button', { class: 'nc-x', type: 'button', title: '清除这一条', text: '×',
     onclick: (e) => { e.stopPropagation(); clear({ id: n.id }); } });
-  return h('div', { class: 'nc-item' + (n.cleared ? ' done' : ''), title: n.url && n.url !== '/' ? '点击打开' : '', onclick: () => open(n) },
+  return h('div', { class: 'nc-item' + (n.cleared ? ' done' : ''), dataset: { kind: n.kind || '', id: n.id }, title: n.url && n.url !== '/' ? '点击打开' : '', onclick: () => open(n) },
     h('div', { class: 'nc-top' }, h('b', { class: 'nc-title', text: n.title || kind }), x),
     n.body ? h('div', { class: 'nc-body', text: n.body }) : null,
     h('div', { class: 'nc-meta' }, ...meta));
 }
 
+function renderFilters(items) {
+  filterBar.replaceChildren(...FILTERS.map(([id, label]) => {
+    const cnt = items.filter((n) => matchFilter(n, id)).length;
+    return h('button', {
+      class: 'nc-f' + (filter === id ? ' on' : ''),
+      type: 'button',
+      dataset: { f: id },
+      onclick: () => { filter = id; render(lastItems); },
+    }, label, cnt ? h('span', { class: 'cnt', text: String(cnt) }) : null);
+  }));
+}
+
 function render(items) {
-  list.replaceChildren(...(items.length ? items.map(row)
-    : [h('div', { class: 'nc-empty', text: showAll ? '最近 30 天没有通知。' : '没有未清除的通知。' })]));
-  clearAll.hidden = showAll || !items.some((n) => !n.cleared);
+  lastItems = items || [];
+  renderFilters(lastItems);
+  const shown = lastItems.filter((n) => matchFilter(n));
+  const emptyText = showAll
+    ? (filter === 'all' ? '最近 30 天没有通知。' : '该分类下最近 30 天没有记录。')
+    : (filter === 'mail' ? '没有待处理的邮件提醒。' : filter === 'all' ? '没有未清除的通知。' : '当前分类下没有未清除项。');
+  list.replaceChildren(...(shown.length ? shown.map(row) : [h('div', { class: 'nc-empty', text: emptyText })]));
+  const hasClearable = lastItems.some((n) => !n.cleared && n.kind !== 'mail');
+  clearAll.hidden = showAll || !hasClearable;
   tabNow.textContent = active ? `当前 (${active})` : '当前';
 }
 
@@ -126,9 +222,14 @@ tabNow.addEventListener('click', () => setTab(false));
 tabAll.addEventListener('click', () => setTab(true));
 clearAll.addEventListener('click', () => clear({ all: true }));
 
-function show() { pop.hidden = false; balloon.hidden = true; setTab(false); }
+function show(opts = {}) {
+  const f = opts && typeof opts.filter === 'string' && FILTERS.some(([id]) => id === opts.filter) ? opts.filter : 'all';
+  filter = f;
+  pop.hidden = false; balloon.hidden = true;
+  setTab(false);
+}
 btn.addEventListener('click', (e) => { e.stopPropagation(); if (pop.hidden) show(); else pop.hidden = true; });
-addEventListener('ame-notices-open', show);             // a tapped phone notification with no page of its own (js/push.js)
+addEventListener('ame-notices-open', (e) => show((e && e.detail) || {}));
 document.addEventListener('pointerdown', (e) => { if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target)) pop.hidden = true; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { pop.hidden = true; balloon.hidden = true; } });
 

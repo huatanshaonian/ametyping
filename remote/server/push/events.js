@@ -98,17 +98,41 @@ function createPushEvents({ push, permGraceMs = PERM_GRACE_MS, isMeshSubNode = (
     push.notify('ctx', { title: `上下文快满了 · ${label || '会话'}`, body: `${machine}：剩约 ${left}%，快要自动压缩了`, tag: 'ctx-' + key, url: at(machine, id) });
   }
 
+  function mailNoticePayload(alert) {
+    const kind = alert.kind === 'action' ? 'action' : alert.kind === 'reading' ? 'reading' : 'notice';
+    const prefix = kind === 'action' ? '邮件待办' : kind === 'reading' ? '推荐文献' : '重要邮件';
+    const body = kind === 'reading'
+      ? (alert.picks || []).map((p) => p.title).join('；') || alert.summary || ''
+      : [alert.todo || alert.summary, alert.deadline && `截止 ${alert.deadline}`].filter(Boolean).join('，');
+    return {
+      title: `${prefix} · ${clip(alert.summary || alert.subject, 48)}`,
+      body: clip(body, 180),
+      tag: 'mail-' + (alert.id || alert.key),
+      url: '/#mail=' + encodeURIComponent(alert.key || ''),
+      ...(Number.isFinite(+alert.at) && +alert.at > 0 ? { at: +alert.at } : {}),
+      meta: {
+        alertId: String(alert.id || ''),
+        mailKey: String(alert.key || ''),
+        mailKind: kind,
+        from: String(alert.from || ''),
+        subject: String(alert.subject || ''),
+        summary: String(alert.summary || ''),
+        todo: String(alert.todo || ''),
+        deadline: String(alert.deadline || ''),
+        deadlineText: String(alert.deadlineText || ''),
+        picks: Array.isArray(alert.picks) ? alert.picks.slice(0, 5) : [],
+      },
+    };
+  }
+
   function mail(alert) {
     if (!alert) return;
-    const todo = alert.kind === 'action';
-    push.notify('mail', { title: todo ? `邮件待办 · ${clip(alert.subject, 40)}` : `推荐文献 · ${clip(alert.subject, 40)}`,
-      body: clip(todo ? [alert.todo || alert.summary, alert.deadline && `截止 ${alert.deadline}`].filter(Boolean).join('，') : (alert.picks || []).map((p) => p.title).join('；') || alert.summary, 180),
-      tag: 'mail-' + (alert.id || alert.key), url: '/#mail=' + encodeURIComponent(alert.key || '') });
+    push.notify('mail', mailNoticePayload(alert));
   }
 
   // Start work-duration tracking afresh, but retain approval IDs to avoid duplicate notifications.
   const reset = (machine) => { clearPendingFor(machine); for (const k of work.keys()) if (k.startsWith(machine + '|')) work.delete(k); };
-  return { sessions, ctx, mail, reset, ctxLeft };
+  return { sessions, ctx, mail, mailNoticePayload, reset, ctxLeft };
 }
 
 module.exports = { createPushEvents, ctxLeft, DONE_MIN, PERM_GRACE_MS };

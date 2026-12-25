@@ -255,9 +255,18 @@ const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,c
   control:CONTROL,fresh:isFreshSession,audit,log:console.error});
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
+let mail = null;
 push = createPush({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), subject: /^https:\/\//.test(cfg.origin || '') ? cfg.origin : 'mailto:windose@localhost',
   request: (url, opts) => googleHttp.request(url, opts, pushEgress), log: console.log, audit: (...a) => audit(...a),
-  onNotices: ({ active }) => broadcast({ t: 'notices', active }) });   // the page's 通知中心 (push/notices.js)
+  onNotices: ({ active }) => broadcast({ t: 'notices', active }),
+  onClear: (removed) => {
+    if (!mail || !mail.triage) return;
+    for (const item of removed) {
+      if (item.kind !== 'mail') continue;
+      const aid = (item.meta && item.meta.alertId) || (String(item.tag || '').startsWith('mail-') ? String(item.tag).slice(5) : '');
+      if (aid) mail.triage.done(aid, { doneBy: 'notice' });
+    }
+  } });   // the page's 通知中心 (push/notices.js)
 const pushEvents = createPushEvents({
   push,
   isMeshSubNode: (machineName, sid) => {
@@ -336,9 +345,14 @@ const summary = createSummary({ magpie, store, dir: path.resolve(path.dirname(CO
 const calendarView = createCalendarView({ reports: summary && summary.reports, todos, google });
 // 邮件: the mailboxes kept in step on the NAS (mail/index.js); open pages are told about new mail / account changes
 // new mail is read by the model (the daily report's, mail/triage.js); an alert goes to open pages (sound, the phone buzzes)
-const mail = createMail({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: (what) => broadcast({ t: 'mail', what }),
+mail = createMail({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: (what) => broadcast({ t: 'mail', what }),
   audit: (...a) => audit(...a), ask: summary ? (p, sch, task) => summary.ask(p, sch, task) : null, reports: () => summary && summary.reports, todos,
-  onAlert: mailAlert, triageWaitMs: +process.env.AME_MAIL_TRIAGE_MS || undefined });
+  onAlert: mailAlert, onAlertDone: (a) => { if (push && a && a.id) push.resolve('mail-' + a.id); }, triageWaitMs: +process.env.AME_MAIL_TRIAGE_MS || undefined });
+if (push && push.notices && pushEvents && typeof pushEvents.mailNoticePayload === 'function') {
+  for (const a of mail.triage.alerts()) {
+    if (!a.done) push.notices.syncMail(pushEvents.mailNoticePayload(a));
+  }
+}
 // 在线编辑 Word / Excel / PPT (office/): OnlyOffice on the NAS behind /office, when configured (config "office")
 const office = createOffice({ conf: cfg.office, dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), origin: cfg.origin, user: cfg.user,
   audit: (...a) => audit(...a), broadcast: (o) => broadcast(o) });
