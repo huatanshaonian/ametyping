@@ -27,6 +27,87 @@
   let addingList = false;
   let busy = false;
   const openIds = new Set();
+  // Per-plan note state cache: planId -> { loaded, loading, noteId, updated, body, dirty, status, err, timer }
+  const noteState = new Map();
+
+  function getNS(planId) {
+    let ns = noteState.get(planId);
+    if (!ns) {
+      ns = { loaded: false, loading: false, noteId: '', updated: 0, body: '', dirty: false, status: '', err: false, timer: null };
+      noteState.set(planId, ns);
+    }
+    return ns;
+  }
+
+  async function ensureNoteLoaded(t) {
+    const ns = getNS(t.id);
+    if (ns.loading) return;
+    if (!t.noteId) {
+      ns.loaded = true;
+      return;
+    }
+    if (ns.loaded && ns.noteId === t.noteId && ns.dirty) return;
+    ns.loading = true;
+    const r = await api('note-get', { id: t.id }, { quiet: true, skipRender: true });
+    ns.loading = false;
+    if (r && r.ok) {
+      ns.loaded = true;
+      if (r.note) {
+        if (!ns.dirty) {
+          ns.body = r.note.body || '';
+          ns.updated = r.note.updated || 0;
+          ns.noteId = r.note.id || '';
+        }
+      } else if (!ns.dirty) {
+        ns.body = '';
+        ns.noteId = '';
+        ns.updated = 0;
+      }
+      render();
+    }
+  }
+
+  async function flushPlanNote(planId, { rerender = true } = {}) {
+    const ns = noteState.get(planId);
+    if (!ns) return null;
+    if (ns.timer) { clearTimeout(ns.timer); ns.timer = null; }
+    if (!ns.dirty) return { ok: true, note: ns.noteId ? { id: ns.noteId, updated: ns.updated, body: ns.body } : null };
+    const bodySnap = ns.body;
+    ns.dirty = false;
+    ns.status = '保存中…';
+    ns.err = false;
+    updateNoteStatusDom(planId, ns);
+    const r = await api('note-save', { id: planId, body: bodySnap, base: ns.updated || undefined }, { quiet: true, skipRender: true });
+    if (!r || !r.ok) {
+      ns.dirty = true;
+      ns.status = (r && r.msg) || '保存失败';
+      ns.err = true;
+      updateNoteStatusDom(planId, ns);
+      return r;
+    }
+    if (r.note) {
+      ns.noteId = r.note.id || ns.noteId;
+      ns.updated = r.note.updated || ns.updated;
+      ns.status = r.conflict ? '已另存冲突副本' : '已同步记事本';
+      ns.err = !!r.conflict;
+    } else {
+      ns.status = '';
+      ns.err = false;
+    }
+    updateNoteStatusDom(planId, ns);
+    if (rerender && !document.activeElement?.classList?.contains('note-ta')) render();
+    return r;
+  }
+
+  function updateNoteStatusDom(planId, ns) {
+    const stEl = listEl.querySelector(`.note-st[data-pid="${planId}"]`);
+    if (stEl) {
+      stEl.textContent = ns.status || '';
+      stEl.classList.toggle('err', !!ns.err);
+    }
+    const openBtn = listEl.querySelector(`.note-open[data-pid="${planId}"]`);
+    if (openBtn && ns.noteId) openBtn.hidden = false;
+  }
 
   function todayStr() {
     const d = new Date();
@@ -67,7 +148,7 @@
     }
   }
 
-  async function api(op, data = {}, { quiet = false } = {}) {
+  async function api(op, data = {}, { quiet = false, skipRender = false } = {}) {
     if (!window.todoApi || !window.todoApi.call) return { ok: false, msg: 'IPC 未就绪' };
     busy = true;
     if (!quiet) setStatus('同步中…');
@@ -83,7 +164,7 @@
       applyPayload(res);
       setBanner('');
       setStatus('');
-      render();
+      if (!skipRender) render();
       return res;
     } catch (e) {
       busy = false;
@@ -203,8 +284,8 @@
       text: t.text,
       title: '点击展开/收起步骤，双击编辑标题',
       onclick: () => {
-        if (openIds.has(t.id)) openIds.delete(t.id);
-        else openIds.add(t.id);
+        if (openIds.has(t.id)) { flushPlanNote(t.id, { rerender: false }); openIds.delete(t.id); }
+        else { openIds.add(t.id); ensureNoteLoaded(t); }
         render();
       },
       ondblclick: (e) => {
@@ -247,8 +328,21 @@
         title: '展开/收起具体步骤',
         onclick: (e) => {
           e.stopPropagation();
-          if (openIds.has(t.id)) openIds.delete(t.id);
-          else openIds.add(t.id);
+          if (openIds.has(t.id)) { flushPlanNote(t.id, { rerender: false }); openIds.delete(t.id); }
+          else { openIds.add(t.id); ensureNoteLoaded(t); }
+          render();
+        },
+      }));
+    }
+    if (t.noteId) {
+      metaBits.push(el('span', {
+        class: 'chip note-tag',
+        text: '✎ 笔记',
+        title: '展开编辑关联笔记',
+        onclick: (e) => {
+          e.stopPropagation();
+          openIds.add(t.id);
+          ensureNoteLoaded(t);
           render();
         },
       }));
@@ -330,6 +424,54 @@
       }
 
       cardChildren.push(el('div', { class: 'steps' }, ...stepNodes));
+
+      // Linked compact notepad section under steps
+      const ns = getNS(t.id);
+      if (t.noteId && !ns.loaded && !ns.loading) ensureNoteLoaded(t);
+      const stSpan = el('span', { class: 'note-st' + (ns.err ? ' err' : ''), 'data-pid': t.id, text: ns.loading ? '读取中…' : (ns.status || '') });
+      const openNoteBtn = el('button', {
+        type: 'button',
+        class: 'note-open',
+        'data-pid': t.id,
+        text: '↗ 记事本',
+        title: '在网页记事本中打开这篇笔记',
+        hidden: !(t.noteId || ns.noteId),
+        onclick: async (e) => {
+          e.stopPropagation();
+          const r = await flushPlanNote(t.id, { rerender: false });
+          const nid = (r && r.note && r.note.id) || ns.noteId || t.noteId;
+          if (nid && window.todoApi && window.todoApi.openWeb) {
+            window.todoApi.openWeb('#notepad=' + encodeURIComponent(nid));
+          }
+        },
+      });
+      const ta = el('textarea', {
+        class: 'note-ta',
+        rows: 3,
+        placeholder: '随手记几行笔记，自动同步到记事本…',
+      });
+      ta.value = ns.body || '';
+      const autoGrow = () => {
+        ta.style.height = 'auto';
+        ta.style.height = Math.max(54, Math.min(112, ta.scrollHeight + 2)) + 'px';
+      };
+      requestAnimationFrame(autoGrow);
+      ta.addEventListener('input', () => {
+        ns.body = ta.value;
+        ns.dirty = true;
+        ns.status = '未保存…';
+        ns.err = false;
+        stSpan.textContent = ns.status;
+        stSpan.classList.remove('err');
+        autoGrow();
+        if (ns.timer) clearTimeout(ns.timer);
+        ns.timer = setTimeout(() => flushPlanNote(t.id, { rerender: false }), 800);
+      });
+      ta.addEventListener('blur', () => { flushPlanNote(t.id, { rerender: false }); });
+      cardChildren.push(el('div', { class: 'note-box' },
+        el('div', { class: 'note-hdr' }, el('b', { text: '✎ 笔记' }), stSpan, openNoteBtn),
+        ta
+      ));
     }
 
     return el('div', { class: cls }, ...cardChildren);
@@ -402,10 +544,15 @@
   $('btn-refresh').addEventListener('click', () => api('list'));
   $('btn-retry').addEventListener('click', () => api('list'));
   $('btn-web').addEventListener('click', () => window.todoApi && window.todoApi.openWeb('#todo'));
-  $('btn-close').addEventListener('click', () => window.todoApi && window.todoApi.close());
+  $('btn-close').addEventListener('click', async () => {
+    for (const pid of openIds) await flushPlanNote(pid, { rerender: false });
+    if (window.todoApi && window.todoApi.close) window.todoApi.close();
+  });
 
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && document.activeElement.tagName !== 'INPUT') {
+  window.addEventListener('keydown', async (e) => {
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (e.key === 'Escape' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      for (const pid of openIds) await flushPlanNote(pid, { rerender: false });
       if (window.todoApi && window.todoApi.close) window.todoApi.close();
     }
   });
@@ -431,15 +578,27 @@
   titleEl.addEventListener('pointercancel', endDrag);
 
   if (window.todoApi && window.todoApi.onShown) {
-    window.todoApi.onShown(() => api('list', {}, { quiet: false }));
+    window.todoApi.onShown(async () => {
+      for (const ns of noteState.values()) if (!ns.dirty) ns.loaded = false;
+      await api('list', {}, { quiet: false });
+      for (const pid of openIds) {
+        const t = items.find((x) => x.id === pid);
+        if (t && t.noteId) ensureNoteLoaded(t);
+      }
+    });
   }
 
   // Initial load + QA debug hook (read-only preview helper for automated screenshots)
   window.__todoDebug = {
-    setMockData: (mockItems, mockLists, expandId) => {
+    setMockData: (mockItems, mockLists, expandId, mockNotes = {}) => {
       items = Array.isArray(mockItems) ? mockItems : [];
       lists = Array.isArray(mockLists) && mockLists.length ? mockLists : [{ id: MAIN, name: '重要计划' }];
       openIds.clear();
+      noteState.clear();
+      for (const [pid, body] of Object.entries(mockNotes || {})) {
+        const it = items.find((x) => x.id === pid);
+        noteState.set(pid, { loaded: true, loading: false, noteId: (it && it.noteId) || 'a1b2c3d4e5f6', updated: Date.now(), body, dirty: false, status: '已同步记事本', err: false, timer: null });
+      }
       if (expandId) openIds.add(expandId);
       setBanner('');
       setStatus('');

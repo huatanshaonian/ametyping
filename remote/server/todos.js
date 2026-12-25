@@ -15,9 +15,33 @@ const steps = require('./todo-steps');
 const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const NOTE_ID = /^[0-9a-f]{12}$/;
 const MAX = 500;
 
-function createTodos({ dataDir, onChange = () => {}, audit = () => {} }) {
+// Split a linked notepad file into its title first-line and plain-text body shown under the plan.
+// If the user edited the note in 记事本 down to a single body line, fall back safely without dropping text.
+function splitPlanNote(rawText, planTitle = '') {
+  const norm = String(rawText || '').replace(/\r\n/g, '\n');
+  if (!norm) return { header: String(planTitle || '').trim(), body: '' };
+  const nl = norm.indexOf('\n');
+  if (nl < 0) {
+    const t = String(planTitle || '').trim();
+    if (t && norm.trim() === t) return { header: norm, body: '' };
+    return { header: '', body: norm };
+  }
+  const header = norm.slice(0, nl);
+  let rest = norm.slice(nl + 1);
+  if (rest.startsWith('\n')) rest = rest.slice(1);
+  return { header, body: rest };
+}
+
+function joinPlanNote(header, body, planTitle = '') {
+  const h = String(header || planTitle || '无标题').replace(/\r?\n/g, ' ').trim().slice(0, 120) || '无标题';
+  const b = String(body || '').replace(/\r\n/g, '\n');
+  return b ? `${h}\n\n${b}` : `${h}\n`;
+}
+
+function createTodos({ dataDir, notes = null, onChange = () => {}, audit = () => {} }) {
   const file = path.join(dataDir, 'todos.json');
   const raw = readJsonSafe(file, []);
   let items = Array.isArray(raw) ? raw : [];
@@ -50,6 +74,7 @@ function createTodos({ dataDir, onChange = () => {}, audit = () => {} }) {
     if (typeof d.due === 'string') t.due = DAY.test(d.due) ? d.due : '';
     if (typeof d.list === 'string' && (d.list === MAIN || lists.has(d.list))) { if (d.list === MAIN) delete t.list; else t.list = d.list; }
     if (typeof d.star === 'boolean') { if (d.star) t.star = true; else delete t.star; }
+    if (typeof d.noteId === 'string') { if (NOTE_ID.test(d.noteId)) t.noteId = d.noteId; else if (d.noteId === '') delete t.noteId; }
     if (typeof d.done === 'boolean' && d.done !== t.done) Object.assign(t, d.done ? { done: true, doneAt: Date.now(), doneBy: 'user' } : { done: false, doneAt: 0, doneBy: '', evidence: '' });
     save();
     return { ok: true, item: t };
@@ -76,9 +101,69 @@ function createTodos({ dataDir, onChange = () => {}, audit = () => {} }) {
     return true;
   }
 
+  // Linked 记事本 note for a plan: lazy-created on first non-empty write, deleted plan keeps its note intact.
+  function getNote(planId) {
+    const t = items.find((x) => x.id === planId);
+    if (!t) return { ok: false, msg: '找不到这个计划' };
+    if (!notes) return { ok: false, msg: '记事本服务未就绪' };
+    if (!t.noteId) return { ok: true, note: null };
+    const n = notes.get(t.noteId);
+    if (!n) return { ok: true, note: null, missing: true };
+    const { header, body } = splitPlanNote(n.text, t.text);
+    return { ok: true, note: { id: n.id, title: n.title, updated: n.updated, header, body } };
+  }
+
+  function saveNote(d) {
+    const t = items.find((x) => x.id === d.id);
+    if (!t) return { ok: false, msg: '找不到这个计划' };
+    if (!notes) return { ok: false, msg: '记事本服务未就绪' };
+    const body = typeof d.body === 'string' ? d.body.replace(/\r\n/g, '\n') : '';
+    const existing = t.noteId ? notes.get(t.noteId) : null;
+
+    if (!existing) {
+      if (!body.trim()) return { ok: true, note: null };
+      const text = joinPlanNote(t.text, body, t.text);
+      const r = notes.save({ text });
+      if (!r || !r.ok) return r || { ok: false, msg: '保存笔记失败' };
+      t.noteId = r.id;
+      save();
+      return { ok: true, note: { id: r.id, title: t.text, updated: r.updated, header: t.text, body }, item: t };
+    }
+
+    const { header } = splitPlanNote(existing.text, t.text);
+    const keepHeader = header || t.text;
+    const text = joinPlanNote(keepHeader, body, t.text);
+    const base = Number.isFinite(+d.base) && +d.base > 0 ? +d.base : undefined;
+    const r = notes.save({ id: existing.id, text, base });
+    if (!r || !r.ok) return r || { ok: false, msg: '保存笔记失败' };
+    if (r.conflict) {
+      return {
+        ok: true,
+        conflict: true,
+        conflictId: r.id,
+        note: { id: existing.id, title: existing.title, updated: existing.updated, header: keepHeader, body },
+        item: t,
+      };
+    }
+    return { ok: true, note: { id: r.id, title: keepHeader, updated: r.updated, header: keepHeader, body }, item: t };
+  }
+
   // the web API (same-origin POSTs are checked by server.js); true when handled
-  async function handle(req, res, p, ip, json, readBody) {
+  async function handle(req, res, p, ip, json, readBody, url) {
     if (req.method === 'GET' && p === '/api/todos') { json(res, 200, { items, lists: lists.all() }); return true; }
+    if (req.method === 'GET' && p === '/api/todos/note') {
+      const id = String((url && url.searchParams && url.searchParams.get('id')) || '');
+      json(res, 200, getNote(id));
+      return true;
+    }
+    if (req.method === 'POST' && p === '/api/todos/note') {
+      let d = {}; try { d = JSON.parse(await readBody(req, 1.5e6)); } catch {}
+      if (!d || typeof d !== 'object') d = {};
+      const r = saveNote(d);
+      if (r.ok && r.note) audit('todo-note', ip, r.note.id);
+      json(res, 200, r);
+      return true;
+    }
     const m = /^\/api\/todos\/(add|update|delete|step|list)$/.exec(p);
     if (req.method !== 'POST' || !m) return false;
     let d = {}; try { d = JSON.parse(await readBody(req)); } catch {}
@@ -88,7 +173,7 @@ function createTodos({ dataDir, onChange = () => {}, audit = () => {} }) {
     json(res, 200, r);
     return true;
   }
-  return { list, open, add, update, remove, complete, step, lists: () => lists.all(), changeList, handle };
+  return { list, open, add, update, remove, complete, step, lists: () => lists.all(), changeList, getNote, saveNote, handle };
 }
 
-module.exports = { createTodos };
+module.exports = { createTodos, splitPlanNote, joinPlanNote };

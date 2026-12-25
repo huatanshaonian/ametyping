@@ -13,6 +13,10 @@
 .td-i.late small { color: var(--bad); }
 .td-i.soon small { color: var(--warn); }
 .td-i.done .td-t { text-decoration: line-through; color: var(--faint); cursor: default; }
+.td-nbtn { flex: none; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 0 3px; font-size: var(--fs-meta); visibility: hidden; }
+.td-nbtn.has { visibility: visible; color: var(--warn); }
+.td-i:hover .td-nbtn, .td-nbtn:focus { visibility: visible; }
+.td-nbtn:hover { color: var(--accent-muted); }
 .td-x { flex: none; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 0 3px; visibility: hidden; }
 .td-i:hover .td-x { visibility: visible; }
 .td-x:hover { color: var(--bad); }

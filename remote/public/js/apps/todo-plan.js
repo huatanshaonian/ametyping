@@ -5,11 +5,134 @@
 import { h } from '../util.js';
 import { confirmBox } from '../dialog.js';
 import * as todos from '../todos.js';
+import * as net from '../net.js';
 import * as mesh from '../mesh.js';
 import { openDispatchTaskDialog } from './cite-link.js';
 
 export const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 export const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}`;
+
+// In-memory cache of plan linked notes so opening/re-rendering a plan does not lose in-flight typing
+const noteCache = new Map(); // planId -> { loaded, loading, noteId, updated, body, dirty, status, err, timer }
+net.on('notes', () => { for (const ns of noteCache.values()) if (!ns.dirty) ns.loaded = false; });
+function noteStateOf(id) {
+  let s = noteCache.get(id);
+  if (!s) {
+    s = { loaded: false, loading: false, noteId: '', updated: 0, body: '', dirty: false, status: '', err: false, timer: null };
+    noteCache.set(id, s);
+  }
+  return s;
+}
+
+function noteSection(t, ctx) {
+  const ns = noteStateOf(t.id);
+  const stEl = h('span', { class: 'tda-nst' + (ns.err ? ' bad' : ''), text: ns.loading ? '读取中…' : (ns.status || '') });
+  const openBtn = h('button', {
+    type: 'button',
+    class: 'tda-nopen',
+    text: '↗ 在记事本打开',
+    title: '在 Windose 记事本中打开这篇笔记',
+    hidden: !(t.noteId || ns.noteId),
+    onclick: async () => {
+      await flush();
+      const nid = ns.noteId || t.noteId;
+      if (nid) import('./notepad.js').then((m) => m.open(nid));
+    },
+  });
+  const ta = h('textarea', {
+    class: 'field tda-nt',
+    rows: 3,
+    placeholder: '随手记几行笔记，自动同步到记事本…',
+    dataset: { noteFor: t.id },
+  });
+  ta.value = ns.body || '';
+
+  const say = (msg, bad = false) => {
+    ns.status = msg || '';
+    ns.err = !!bad;
+    stEl.textContent = ns.status;
+    stEl.classList.toggle('bad', !!bad);
+  };
+  const autoGrow = () => {
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(58, Math.min(140, ta.scrollHeight + 2)) + 'px';
+  };
+  requestAnimationFrame(autoGrow);
+
+  async function loadIfNeeded() {
+    if (ns.loading) return;
+    if (!t.noteId) { ns.loaded = true; return; }
+    if (ns.loaded && ns.noteId === t.noteId && ns.dirty) return;
+    ns.loading = true;
+    say('读取中…');
+    const r = await todos.getNote(t.id);
+    ns.loading = false;
+    if (r && r.ok) {
+      ns.loaded = true;
+      if (r.note) {
+        if (!ns.dirty) {
+          ns.body = r.note.body || '';
+          ns.updated = r.note.updated || 0;
+          ns.noteId = r.note.id || '';
+          ta.value = ns.body;
+          autoGrow();
+        }
+        openBtn.hidden = false;
+      } else if (!ns.dirty) {
+        ns.body = '';
+        ns.noteId = '';
+        ns.updated = 0;
+        ta.value = '';
+      }
+      say('');
+    } else {
+      say((r && r.msg) || '读取失败', true);
+    }
+  }
+
+  async function flush() {
+    if (ns.timer) { clearTimeout(ns.timer); ns.timer = null; }
+    if (!ns.dirty) return;
+    const snap = ns.body;
+    ns.dirty = false;
+    say('保存中…');
+    const r = await todos.saveNote(t.id, snap, ns.updated || undefined);
+    if (!r || !r.ok) {
+      ns.dirty = true;
+      say((r && r.msg) || '保存失败', true);
+      return;
+    }
+    if (r.note) {
+      ns.noteId = r.note.id || ns.noteId;
+      ns.updated = r.note.updated || ns.updated;
+      openBtn.hidden = false;
+      say(r.conflict ? '已另存冲突副本' : '已同步记事本', !!r.conflict);
+    } else {
+      say('');
+    }
+  }
+
+  ta.addEventListener('focus', () => ctx.editing(true));
+  ta.addEventListener('blur', async () => {
+    await flush();
+    ctx.editing(false);
+  });
+  ta.addEventListener('input', () => {
+    ns.body = ta.value;
+    ns.dirty = true;
+    say('未保存…');
+    autoGrow();
+    if (ns.timer) clearTimeout(ns.timer);
+    ns.timer = setTimeout(() => { flush(); }, 800);
+  });
+  ta.addEventListener('click', (e) => e.stopPropagation());
+
+  if (t.noteId && (!ns.loaded || ns.noteId !== t.noteId)) loadIfNeeded();
+
+  return h('div', { class: 'tda-note' },
+    h('div', { class: 'tda-nh' }, h('b', { text: '✎ 笔记' }), stEl, openBtn),
+    ta);
+}
 
 // text that turns into an input on click; save(text) when changed
 function editable(cls, text, save, ctx, { max = 300, title = '点击修改', fk } = {}) {
@@ -68,6 +191,7 @@ function details(t, ctx) {
   return h('div', { class: 'tda-d' },
     h('ol', { class: 'tda-steps' }, ...steps.map((s, i) => stepRow(t, s, i, steps.length, ctx))),
     t.done ? null : add,
+    noteSection(t, ctx),
     h('div', { class: 'tda-dl' },
       h('label', { text: '截止 ' }, due),
       h('label', { text: '分类 ' }, sel),
@@ -104,8 +228,9 @@ export function planRow(t, ctx) {
     h('input', { type: 'checkbox', checked: t.done, title: t.done ? '标回未完成' : '完成', onchange: (e) => todos.update(t.id, { done: e.target.checked }) }),
     h('div', { class: 'tda-pc' },
       t.done ? h('span', { class: 'tda-pt', text: t.text }) : editable('tda-pt', t.text, (v) => todos.update(t.id, { text: v }), ctx),
-      meta.length || prog || matchProj ? h('small', { class: 'tda-pm' },
+      meta.length || prog || matchProj || t.noteId ? h('small', { class: 'tda-pm' },
         prog ? h('b', { class: 'tda-prog', text: `☰ ${prog}`, title: '具体条目完成了几条' }) : null,
+        t.noteId ? h('b', { class: 'tda-ntag', text: '✎ 笔记', title: '已关联记事本笔记，点击展开编辑' }) : null,
         matchProj ? h('button', {
           class: 'rs-link',
           type: 'button',

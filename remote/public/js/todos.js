@@ -40,5 +40,31 @@ export const remove = (id) => post('delete', { id });
 export const step = (id, op, more = {}) => post('step', { id, op, ...more });
 // lists: op add { name } | rename { id, name } | delete { id } | move { id, to }
 export const changeList = (op, more = {}) => post('list', { op, ...more });
+// linked 记事本 note under a plan
+export async function getNote(id) {
+  try {
+    const r = await fetch('/api/todos/note?id=' + encodeURIComponent(id));
+    if (r.ok) return await r.json();
+  } catch {}
+  return { ok: false, msg: '读取笔记失败' };
+}
+export async function saveNote(id, body, base) {
+  try {
+    const r = await fetch('/api/todos/note', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, body, base }),
+    });
+    const d = await r.json();
+    if (d && d.ok && d.item && d.item.noteId) {
+      const cur = items.find((x) => x.id === id);
+      if (cur && cur.noteId !== d.item.noteId) {
+        cur.noteId = d.item.noteId;
+        changed();
+      }
+    }
+    return d;
+  } catch { return { ok: false, msg: '保存笔记失败' }; }
+}
 // a report's loose end already starred?
 export const starred = (date, text) => items.some((t) => t.from && t.from.date === date && t.text === text);

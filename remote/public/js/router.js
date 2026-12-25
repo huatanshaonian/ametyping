@@ -8,6 +8,7 @@ import * as infra from './apps/infra.js';
 import * as aiHub from './apps/ai-hub.js';
 import * as reports from './apps/reports.js';
 import * as todo from './apps/todo.js';
+import * as notepad from './apps/notepad.js';
 import * as calendar from './apps/calendar.js';
 import * as google from './apps/google.js';
 import * as mail from './apps/mail.js';
@@ -270,6 +271,18 @@ export function handleHash(rawHash = location.hash) {
         : '';
     clearHash();
     todo.open(plan || undefined);
+    return true;
+  }
+
+  // #notepad / #notepad=<id> / #notepad?id=<id>
+  if (body === 'notepad' || body.startsWith('notepad=') || body.startsWith('notepad?')) {
+    const id = body.startsWith('notepad=')
+      ? decodeURIComponent(body.slice(8).split('&')[0])
+      : body.startsWith('notepad?')
+        ? (new URLSearchParams(body.slice(8)).get('id') || '')
+        : '';
+    clearHash();
+    notepad.open(id || undefined);
     return true;
   }
 

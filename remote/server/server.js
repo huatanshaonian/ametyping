@@ -218,11 +218,11 @@ const infra = createInfra({
 const agentsAdmin = createAgentsAdmin({ configFile: CONFIG, machines, isOnline: (name) => infra.isNodeOnline(name), audit: (...a) => audit(...a) });
 const walls = createWalls(path.resolve(path.dirname(CONFIG), cfg.wallDir || path.join(cfg.dataDir || 'data', 'wall')));
 const artifacts = createArtifacts({ dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'artifacts'), machines, log: console.log });
-// 重要计划: every open browser refreshes its list / desktop widget on a change
-// (and Google Tasks follows: google/tasks-sync.js)
-const todos = createTodos({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: () => { broadcast({ t: 'todos' }); google.onTodos(); }, audit: (...a) => audit(...a) });
 // 记事本 (open notepads refresh their list on a change)
 const notes = createNotes({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: () => broadcast({ t: 'notes' }), audit: (...a) => audit(...a) });
+// 重要计划: every open browser refreshes its list / desktop widget on a change
+// (and Google Tasks follows: google/tasks-sync.js; linked plan notes live in 记事本)
+const todos = createTodos({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), notes, onChange: () => { broadcast({ t: 'todos' }); google.onTodos(); }, audit: (...a) => audit(...a) });
 // 糖糖看板's hidden / pinned / starred sessions and groups (every open page reloads them on a change)
 const exporter = createExport({ store, resumeCmd });     // 导出: one conversation as a .md / .txt file
 const marks = createMarks({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: () => broadcast({ t: 'marks' }), audit: (...a) => audit(...a) });
@@ -546,8 +546,10 @@ function onAgentMessage(m, raw, ws) {
       else if (op === 'delete') resObj = todos.remove(String(data.id || ''));
       else if (op === 'step') resObj = todos.step(data);
       else if (op === 'list-change') resObj = todos.changeList(data);
+      else if (op === 'note-get') resObj = todos.getNote(String(data.id || ''));
+      else if (op === 'note-save') resObj = todos.saveNote(data);
       else resObj = { ok: false, msg: '不支持的操作' };
-      if (op !== 'list' && resObj && resObj.ok) audit('pet-todo-' + op, m.name);
+      if (op !== 'list' && op !== 'note-get' && resObj && resObj.ok) audit('pet-todo-' + op, m.name);
       ws.send(JSON.stringify({ t: 'pet-todos-res', rid: d.rid, ...resObj, items: todos.list(), lists: todos.lists() }));
     } catch (err) {
       try { ws.send(JSON.stringify({ t: 'pet-todos-res', rid: d.rid, ok: false, msg: (err && err.message) || '重要计划请求失败' })); } catch {}
@@ -746,7 +748,7 @@ const server = http.createServer(async (req, res) => {
   }
   // 日报 (summary/index.js)
   if (summary && /^\/api\/(report|search|ask)/.test(p) && await summary.handle(req, res, url, ip, json)) return;
-  if (p.startsWith('/api/todos') && await todos.handle(req, res, p, ip, json, readBody)) return;
+  if (p.startsWith('/api/todos') && await todos.handle(req, res, p, ip, json, readBody, url)) return;
   if (p.startsWith('/api/marks') && await marks.handle(req, res, p, ip, json, readBody)) return;
   if (p.startsWith('/api/fs-catalog') && await fsCatalog.handle(req, res, url, ip, json, readBody)) return;
   if (p.startsWith('/api/mesh/') && await mesh.handle(req, res, url, ip, json, readBody, reqFresh)) return;

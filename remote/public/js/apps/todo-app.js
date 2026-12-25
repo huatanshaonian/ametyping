@@ -72,36 +72,49 @@ function mount() {
   });
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
   let pendingPlan = null;
+  let pendingFocus = '';
   const off = todos.subscribe(() => {
     render();
     if (pendingPlan && todos.list().some((x) => x.id === pendingPlan)) {
       const id = pendingPlan;
+      const focus = pendingFocus;
       pendingPlan = null;
-      show(id);
+      pendingFocus = '';
+      show(id, focus);
     }
   });
-  // a plan to show: its list, opened, scrolled to
-  const show = (id) => {
+  // a plan to show: its list, opened, scrolled to (optional focus: 'note' focuses its linked note box)
+  const show = (id, focus = '') => {
     const t = todos.list().find((x) => x.id === id);
-    if (!t) { pendingPlan = id; return; }
+    if (!t) { pendingPlan = id; pendingFocus = focus || ''; return; }
     pendingPlan = null;
+    pendingFocus = '';
     if (!(view() && view().has(t)) && todos.listOf(t) !== current) current = todos.listOf(t);
     open.add(id); if (t.done) showDone = true;
     render();
     const el = root.querySelector(`.tda-p[data-id="${id}"]`);
-    if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' }));
+    if (el) {
+      requestAnimationFrame(() => {
+        el.scrollIntoView({ block: 'nearest' });
+        if (focus === 'note') {
+          const ta = el.querySelector(`.tda-nt[data-note-for="${id}"]`);
+          if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+        }
+      });
+    }
   };
   return { root, show, destroy: off };
 }
 
-// open the app; plan: the id of one plan to show opened (supports string planId or { plan })
+// open the app; plan: the id of one plan to show opened (supports string planId or { plan, focus })
 export function open(arg = {}) {
   const plan = typeof arg === 'string' ? arg : (arg && arg.plan);
+  const focus = arg && typeof arg === 'object' ? (arg.focus || '') : '';
   if (!app) {
     app = mount();
     wm.open({ id: 'todo', title: '重要计划', icon: '/icons/sched_task-16.png', content: app.root, width: 760, height: 520,
       onClose: () => { app.destroy(); app = null; } });
     todos.load();
   } else wm.open({ id: 'todo' });
-  if (plan) app.show(plan);
+  if (plan) app.show(plan, focus);
 }

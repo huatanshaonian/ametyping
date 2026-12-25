@@ -9,8 +9,8 @@ import { confirmBox } from '../dialog.js';
 import * as todos from '../todos.js';
 import { today, md } from './todo-plan.js';
 
-const openApp = (plan) => import('./todo-app.js').then((m) => m.open(plan ? { plan } : {}));
-export const open = (planId) => openApp(typeof planId === 'object' && planId ? planId.plan : planId);
+const openApp = (plan, focus = '') => import('./todo-app.js').then((m) => m.open(plan ? { plan, focus } : {}));
+export const open = (planId) => openApp(typeof planId === 'object' && planId ? planId.plan : planId, typeof planId === 'object' && planId ? (planId.focus || '') : '');
 
 function mount() {
   const listEl = h('ul', { class: 'td-list' });
@@ -37,10 +37,12 @@ function mount() {
       h('div', { class: 'td-c' }, label,
         h('small', {},
           prog ? h('button', { class: 'td-prog', type: 'button', text: `☰ ${prog}`, title: '具体条目完成了几条：点开看', onclick: () => openApp(t.id) }) : null,
+          t.noteId ? h('button', { class: 'td-note-btn', type: 'button', text: '✎ 笔记', title: '点开查看或编辑这条计划的笔记', onclick: () => openApp(t.id, 'note') }) : null,
           [list, t.project, t.due ? md(t.due) + ' 截止' : '', t.done && t.doneBy && t.doneBy.startsWith('report:') ? `日报 ${md(t.doneBy.slice(7))} 判定完成` : ''].filter(Boolean).join(' · ')),
         t.done && t.evidence ? h('small', { class: 'td-ev', text: t.evidence }) : null,
         t.lit ? h('button', { class: 'td-lit', type: 'button', text: '打开文献' + (t.lit.page ? ` p.${t.lit.page}` : ''), title: '在深读里打开这篇' + (t.lit.page ? `，翻到第 ${t.lit.page} 页` : ''),
           onclick: () => import('./lit-reader.js').then((m) => m.openReader(t.lit.key, t.lit.page || undefined)) }) : null),
+      h('button', { class: 'td-nbtn' + (t.noteId ? ' has' : ''), type: 'button', title: t.noteId ? '点进去编辑笔记' : '点进去添加笔记与步骤', text: '✎', onclick: () => openApp(t.id, 'note') }),
       h('button', { class: 'td-x', type: 'button', title: '删除', text: '×', onclick: async () => {
         if (await confirmBox(`删除「${t.text}」${t.steps && t.steps.length ? `和它的 ${t.steps.length} 条具体条目` : ''}？`, { title: '删除待办', ok: '删除', danger: true })) todos.remove(t.id);
       } }));
