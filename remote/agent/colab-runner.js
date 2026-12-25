@@ -24,6 +24,8 @@ const DEFAULT_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024;
 const DEFAULT_DOWNLOAD_CHUNK_BYTES = 10 * 1024 * 1024;
 const TRANSFER_MAX_RETRIES = 3;
 const TRANSFER_RETRY_DELAY_MS = 3000;
+const STOP_MAX_RETRIES = 3;
+const STOP_RETRY_DELAY_MS = 2000;
 
 function cleanStr(v, max = 300) {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -664,6 +666,7 @@ async function runColabJob({
   minBalanceCcu = DEFAULT_MIN_BALANCE_CCU,
   onHeartbeat = null,
   heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS,
+  stopRetryDelayMs = STOP_RETRY_DELAY_MS,
   signal = null,
   execFn = null,
   sleepFn = null,
@@ -710,9 +713,59 @@ async function runColabJob({
     ? Math.round(Number(acquireTimeoutMin) * 60 * 1000)
     : 0;
   const runNonce = cleanStr(nonce, 24) || crypto.randomBytes(6).toString('hex');
+  const stopDelayMs = Number.isFinite(Number(stopRetryDelayMs)) && Number(stopRetryDelayMs) >= 0
+    ? Number(stopRetryDelayMs)
+    : STOP_RETRY_DELAY_MS;
 
+  const hbState = {
+    phase: 'probing',
+    gpu: '',
+    sessionId: '',
+    round: 0,
+    maxRetries,
+    acquireAttempts: 0,
+  };
+  const emitHeartbeat = (extra = {}) => {
+    if (typeof onHeartbeat !== 'function') return;
+    try {
+      onHeartbeat({
+        jobId,
+        sessionId: hbState.sessionId,
+        gpu: hbState.gpu,
+        phase: hbState.phase,
+        round: hbState.round,
+        maxRetries: hbState.maxRetries,
+        acquireAttempts: hbState.acquireAttempts,
+        elapsedMs: Math.max(0, now() - startMs),
+        ...extra,
+      });
+    } catch {}
+  };
+
+  // Start periodic heartbeat BEFORE quota probe and GPU provisioning so long acquire loops never trip lease timeout.
+  let hbTimer = null;
+  if (typeof onHeartbeat === 'function' && heartbeatIntervalMs > 0) {
+    hbTimer = setInterval(() => emitHeartbeat(), heartbeatIntervalMs);
+    if (hbTimer.unref) hbTimer.unref();
+  }
+
+  try {
   // 1) Pre-flight CCU balance red-line check (with transient network retry)
   const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal });
+  if (signal && signal.aborted) {
+    return {
+      ok: false,
+      exitCode: 130,
+      error: '作业在申请 Colab 运行时前已被取消',
+      cancelled: true,
+      triedGpus: [],
+      acquireAttempts: 0,
+      usage,
+      stopped: false,
+      durationMs: Math.max(0, now() - startMs),
+      tail: '',
+    };
+  }
   if (!usage.available || usage.balanceCcu === null) {
     return {
       ok: false,
@@ -751,45 +804,47 @@ async function runColabJob({
   let acquireAttempts = 0;
   let mayHaveLeakedSession = false;
 
+  const isSessionAlreadyGone = (text) =>
+    /not\s+found|no\s+such\s+session|does\s+not\s+exist|already\s+stopped|no\s+active\s+session/i.test(String(text || ''));
+
   const stopSessionBestEffort = async (sid) => {
     if (!sid) return { stopped: false, stopError: '' };
-    try {
-      const stopArgs = ['stop', ...sessionFlagArgs(sid)];
-      const stopRes = await run(colabBin, stopArgs, { timeoutMs: 30000 });
-      const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
-      if (stopCode === 0) return { stopped: true, stopError: '' };
-      return {
-        stopped: false,
-        stopError: cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180),
-      };
-    } catch (e) {
-      return { stopped: false, stopError: cleanStr((e && e.message) || 'colab stop 异常', 180) };
+    let lastStopErr = '';
+    for (let attempt = 1; attempt <= STOP_MAX_RETRIES; attempt++) {
+      try {
+        const stopArgs = ['stop', ...sessionFlagArgs(sid)];
+        const stopRes = await run(colabBin, stopArgs, { timeoutMs: 30000 });
+        const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
+        if (stopCode === 0) return { stopped: true, stopError: '' };
+        lastStopErr = cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180);
+        if (isSessionAlreadyGone(lastStopErr)) {
+          return { stopped: false, stopError: lastStopErr };
+        }
+      } catch (e) {
+        lastStopErr = cleanStr((e && e.message) || 'colab stop 异常', 180);
+      }
+      if (attempt < STOP_MAX_RETRIES && stopDelayMs > 0) {
+        // Never pass the aborted job signal into stop-loss backoff sleep.
+        await doSleep(stopDelayMs);
+      }
     }
+    return { stopped: false, stopError: lastStopErr };
   };
 
+  hbState.phase = 'acquiring';
   for (let round = 0; round <= maxRetries; round++) {
+    hbState.round = round;
     if (!activeCandidates.length) break;
+    if (signal && signal.aborted) break;
     if (acqTimeoutMs > 0 && round > 0 && (now() - startMs) >= acqTimeoutMs) break;
 
     for (let idx = 0; idx < activeCandidates.length; idx++) {
       const candidate = activeCandidates[idx];
-      if (signal && signal.aborted) {
-        if (mayHaveLeakedSession) await stopSessionBestEffort(desiredSession);
-        return {
-          ok: false,
-          exitCode: 130,
-          error: '作业在申请 Colab 运行时前已被取消',
-          cancelled: true,
-          triedGpus,
-          acquireAttempts,
-          usage,
-          stopped: false,
-          durationMs: Math.max(0, now() - startMs),
-          tail: '',
-        };
-      }
+      if (signal && signal.aborted) break;
 
       acquireAttempts++;
+      hbState.acquireAttempts = acquireAttempts;
+      hbState.gpu = candidate;
       if (!triedGpus.includes(candidate)) triedGpus.push(candidate);
 
       const newArgs = ['new', '--session', desiredSession, '--gpu', candidate];
@@ -807,11 +862,13 @@ async function runColabJob({
           selectedGpu = candidate;
           const parsedSid = parseSessionId(res && res.stdout);
           sessionId = parsedSid || desiredSession;
+          hbState.sessionId = sessionId;
           break;
         }
-        if (res && res.timedOut) {
+        if ((res && res.timedOut) || (signal && signal.aborted)) {
           mayHaveLeakedSession = true;
         }
+        if (signal && signal.aborted) break;
         const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || `exit ${code}`);
         lastNewErr = cleanStr(rawErr, 240);
         const errKind = classifyProvisionError(rawErr);
@@ -824,6 +881,10 @@ async function runColabJob({
           break;
         }
       } catch (e) {
+        if (signal && signal.aborted) {
+          mayHaveLeakedSession = true;
+          break;
+        }
         lastNewErr = cleanStr((e && e.message) || 'colab new 异常', 240);
         const errKind = classifyProvisionError(lastNewErr);
         if (errKind === 'cooldown') {
@@ -833,30 +894,56 @@ async function runColabJob({
       }
     }
 
-    if (selectedGpu || cooldownHit || !activeCandidates.length) break;
+    if (selectedGpu || cooldownHit || !activeCandidates.length || (signal && signal.aborted)) break;
     if (round < maxRetries) {
       const waitMs = computeAcquireBackoffMs(round, acquireWaitSec, rng);
       if (acqTimeoutMs > 0 && (now() - startMs + waitMs) > acqTimeoutMs) break;
-      if (typeof onHeartbeat === 'function') {
-        try {
-          onHeartbeat({
-            jobId,
-            sessionId: '',
-            gpu: '',
-            phase: 'acquiring',
-            round: round + 1,
-            maxRetries,
-            nextWaitMs: waitMs,
-            elapsedMs: Math.max(0, now() - startMs),
-          });
-        } catch {}
-      }
+      hbState.gpu = '';
+      emitHeartbeat({
+        sessionId: '',
+        gpu: '',
+        phase: 'acquiring',
+        round: round + 1,
+        maxRetries,
+        nextWaitMs: waitMs,
+      });
       await doSleep(waitMs, signal);
+      if (signal && signal.aborted) break;
     }
+  }
+
+  if (signal && signal.aborted) {
+    const sidToStop = sessionId || (mayHaveLeakedSession ? desiredSession : '');
+    let stopRes = { stopped: false, stopError: '' };
+    if (sidToStop) {
+      hbState.phase = 'stopping';
+      stopRes = await stopSessionBestEffort(sidToStop);
+    }
+    const baseErr = sidToStop ? '作业在申请 Colab 运行时期间已被取消并释放运行时' : '作业在申请 Colab 运行时前已被取消';
+    const warn = (!stopRes.stopped && stopRes.stopError && sessionId)
+      ? `；警告：colab stop 失败（${stopRes.stopError}），请人工核查运行时状态`
+      : '';
+    return {
+      ok: false,
+      exitCode: 130,
+      error: baseErr + warn,
+      cancelled: true,
+      gpu: selectedGpu,
+      triedGpus,
+      droppedGpus,
+      acquireAttempts,
+      sessionId: sidToStop,
+      usage,
+      stopped: stopRes.stopped,
+      stopError: stopRes.stopError,
+      durationMs: Math.max(0, now() - startMs),
+      tail: '',
+    };
   }
 
   if (!selectedGpu) {
     if (mayHaveLeakedSession) {
+      hbState.phase = 'stopping';
       await stopSessionBestEffort(desiredSession);
     }
     const reasonTag = cooldownHit
@@ -878,6 +965,11 @@ async function runColabJob({
       tail: '',
     };
   }
+
+  hbState.gpu = selectedGpu;
+  hbState.sessionId = sessionId;
+  hbState.phase = 'running';
+  emitHeartbeat();
 
   // 3) Execute lifecycle inside try/finally to guarantee `colab stop` and temp cleanup
   const rolling = [];
@@ -940,22 +1032,6 @@ async function runColabJob({
     }
   }
 
-  let hbTimer = null;
-  if (typeof onHeartbeat === 'function' && heartbeatIntervalMs > 0) {
-    hbTimer = setInterval(() => {
-      try {
-        onHeartbeat({
-          jobId,
-          sessionId,
-          gpu: selectedGpu,
-          phase: 'running',
-          elapsedMs: Math.max(0, now() - startMs),
-        });
-      } catch {}
-    }, heartbeatIntervalMs);
-    if (hbTimer.unref) hbTimer.unref();
-  }
-
   const maxDurationMs = Math.max(1, Math.round(maxDurMin * 60 * 1000));
   const timeoutTimer = setTimeout(() => {
     timedOut = true;
@@ -994,6 +1070,7 @@ async function runColabJob({
     const rawUploads = Array.isArray(uploadPaths)
       ? uploadPaths
       : (typeof uploadPaths === 'string' && uploadPaths.trim() ? [uploadPaths.trim()] : []);
+    if (rawUploads.length) hbState.phase = 'uploading';
     const dirUploads = [];
     const chunkedUploads = [];
 
@@ -1066,6 +1143,7 @@ async function runColabJob({
     }
 
     // 3b) Remote command execution via Python wrapper (`colab exec --timeout 0 -f <wrapper.py>`)
+    hbState.phase = 'running';
     const dlRemote = cleanStr(downloadPath, 300);
     const dlLocal = cleanStr(outputDir, 500);
     let execMarkers = { exitCode: null, downloadFile: '', downloadArchive: '', downloadParts: null, downloadMissing: '' };
@@ -1106,6 +1184,7 @@ async function runColabJob({
 
     // 3c) Optional artifact download (supports single file, auto-tarred directory, and chunked large downloads)
     if (ok && !execController.signal.aborted && dlRemote && dlLocal) {
+      hbState.phase = 'downloading';
       if (execMarkers.downloadMissing) {
         ok = false;
         exitCode = 1;
@@ -1209,7 +1288,6 @@ async function runColabJob({
       errMsg = cleanStr((e && e.message) || 'Colab 作业执行异常', 220);
     }
   } finally {
-    if (hbTimer) clearInterval(hbTimer);
     clearTimeout(timeoutTimer);
     if (signal) {
       try { signal.removeEventListener('abort', onExternalAbort); } catch {}
@@ -1217,6 +1295,7 @@ async function runColabJob({
     for (const f of localTempFiles) safeUnlink(f);
 
     // Unconditionally stop the cloud runtime to prevent CCU billing leaks.
+    hbState.phase = 'stopping';
     const stopRes = await stopSessionBestEffort(sessionId);
     stopped = stopRes.stopped;
     stopError = stopRes.stopError;
@@ -1254,6 +1333,12 @@ async function runColabJob({
     tail: rolling.join('\n').slice(-2000),
     error: errMsg,
   };
+  } finally {
+    if (hbTimer) {
+      clearInterval(hbTimer);
+      hbTimer = null;
+    }
+  }
 }
 
 module.exports = {

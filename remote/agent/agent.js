@@ -575,6 +575,17 @@ function connect() {
   connectUrl(cfg.server, false);
 }
 
+let shuttingDown = false;
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    Promise.resolve(computeDispatcher.shutdownColabJobs(15000))
+      .catch(() => {})
+      .finally(() => process.exit(0));
+  });
+}
+
 meshBridge.startMeshBridge();
 connect();
 console.log(`Ame 看板 agent 启动，扫描 ${PROJECTS}；文件浏览：${browse.enabled ? '开' : '关'}；远程控制：${CONTROL ? `开（经本机糖糖 127.0.0.1:${PET_PORT}，糖糖菜单里还要勾「允许远程控制」）` : '关'}`);

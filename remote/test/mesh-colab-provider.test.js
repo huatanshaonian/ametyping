@@ -19,6 +19,7 @@ const {
   runColabJob,
 } = require('../agent/colab-runner');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
+const { createComputeDispatcher } = require('../agent/compute-dispatcher');
 
 describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)', () => {
   it('findColabBin locates ~/.local/bin/colab or PATH binary and returns null when missing', () => {
@@ -550,6 +551,167 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('sends periodic heartbeats throughout probing and slow multi-GPU colab new acquisition and cleans up timer on exit', async () => {
+    const heartbeats = [];
+    const nonce = 'hbacq01';
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const mockExec = async (bin, args) => {
+      if (args[0] === 'usage') {
+        await sleep(60);
+        return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+      }
+      if (args[0] === 'new') {
+        const g = args[args.indexOf('--gpu') + 1];
+        await sleep(70);
+        if (g !== 'T4') {
+          return { ok: false, code: 1, stdout: '', stderr: '[colab] Allocation refused (precondition failed).' };
+        }
+        return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+      }
+      if (args[0] === 'exec') {
+        await sleep(50);
+        return { ok: true, code: 0, stdout: `done\n__AME_COLAB_EXIT_${nonce}=0\n`, stderr: '' };
+      }
+      if (args[0] === 'stop') {
+        return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+      }
+      return { ok: true, code: 0, stdout: '', stderr: '' };
+    };
+
+    const res = await runColabJob({
+      jobId: 'qjob_hb_acq',
+      gpu: 'A100',
+      fallbackGpus: ['L4', 'T4'],
+      acquireRetries: 0,
+      command: 'echo hi',
+      nonce,
+      heartbeatIntervalMs: 25,
+      onHeartbeat: (hb) => heartbeats.push(hb),
+      execFn: mockExec,
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.gpu, 'T4');
+    const probingHbs = heartbeats.filter((h) => h.phase === 'probing');
+    const acquiringHbs = heartbeats.filter((h) => h.phase === 'acquiring');
+    const runningHbs = heartbeats.filter((h) => h.phase === 'running');
+    assert.ok(probingHbs.length >= 1, `expected probing heartbeats, got ${JSON.stringify(heartbeats)}`);
+    assert.ok(acquiringHbs.length >= 3, `expected >=3 acquiring heartbeats during round-0 GPU scan, got ${acquiringHbs.length}`);
+    assert.ok(runningHbs.length >= 1, 'expected running heartbeats');
+
+    // Confirm hbTimer was cleared and no more heartbeats fire after return
+    const countAtEnd = heartbeats.length;
+    await sleep(80);
+    assert.equal(heartbeats.length, countAtEnd, 'hbTimer must not leak after runColabJob returns');
+  });
+
+  it('calls colab stop when aborted mid-flight during colab new and retries transient colab stop errors', async () => {
+    // 1) Abort during in-flight `colab new` must stop the desiredSession and not try fallback GPUs
+    const ac = new AbortController();
+    const calls = [];
+    const nonce = 'abnew01';
+    const expectedSession = buildSessionName('qjob_abort_new', nonce);
+    let stopTries = 0;
+
+    const rAbortNew = await runColabJob({
+      jobId: 'qjob_abort_new',
+      gpu: 'A100',
+      fallbackGpus: ['L4', 'T4'],
+      acquireRetries: 3,
+      command: 'echo never',
+      nonce,
+      signal: ac.signal,
+      stopRetryDelayMs: 0,
+      execFn: (bin, args, opts = {}) => new Promise((resolve) => {
+        calls.push(args);
+        if (args[0] === 'usage') {
+          return resolve({ ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' });
+        }
+        if (args[0] === 'new') {
+          setTimeout(() => ac.abort(), 20);
+          if (opts.signal) {
+            opts.signal.addEventListener('abort', () => {
+              resolve({ ok: false, code: 130, stdout: '', stderr: 'aborted' });
+            }, { once: true });
+          }
+          return;
+        }
+        if (args[0] === 'stop') {
+          stopTries++;
+          if (stopTries === 1) {
+            return resolve({ ok: false, code: 1, stdout: '', stderr: 'ConnectionResetError(104, Connection reset by peer)' });
+          }
+          return resolve({ ok: true, code: 0, stdout: 'stopped\n', stderr: '' });
+        }
+        resolve({ ok: true, code: 0, stdout: '', stderr: '' });
+      }),
+    });
+
+    assert.equal(rAbortNew.ok, false);
+    assert.equal(rAbortNew.cancelled, true);
+    assert.equal(rAbortNew.exitCode, 130);
+    assert.equal(rAbortNew.stopped, true);
+    assert.equal(stopTries, 2, 'stopSessionBestEffort must retry transient network error');
+    assert.equal(calls.filter((c) => c[0] === 'new').length, 1, 'must not try fallback GPUs after abort');
+    assert.ok(calls.some((c) => c[0] === 'stop' && c[1] === '--session' && c[2] === expectedSession));
+    assert.equal(calls.some((c) => c[0] === 'exec'), false);
+
+    // 2) Speculative stop on already-absent session does not retry 3 times
+    const ac2 = new AbortController();
+    let absentStopTries = 0;
+    const rAbsent = await runColabJob({
+      jobId: 'qjob_abort_absent',
+      gpu: 'T4',
+      fallbackGpus: [],
+      command: 'echo never',
+      nonce: 'abnew02',
+      signal: ac2.signal,
+      stopRetryDelayMs: 0,
+      execFn: (bin, args, opts = {}) => new Promise((resolve) => {
+        if (args[0] === 'usage') return resolve({ ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' });
+        if (args[0] === 'new') {
+          setTimeout(() => ac2.abort(), 15);
+          if (opts.signal) opts.signal.addEventListener('abort', () => resolve({ ok: false, code: 130, stdout: '', stderr: 'aborted' }), { once: true });
+          return;
+        }
+        if (args[0] === 'stop') {
+          absentStopTries++;
+          return resolve({ ok: false, code: 1, stdout: '', stderr: 'Session not found' });
+        }
+        resolve({ ok: true, code: 0, stdout: '', stderr: '' });
+      }),
+    });
+    assert.equal(rAbsent.cancelled, true);
+    assert.equal(absentStopTries, 1, 'must not waste retries when session is already absent');
+
+    // 3) If colab new succeeds on the same tick abort fires, must still stop and never run exec
+    const ac3 = new AbortController();
+    const raceCalls = [];
+    const rRace = await runColabJob({
+      jobId: 'qjob_abort_race',
+      gpu: 'T4',
+      fallbackGpus: [],
+      command: 'echo never',
+      nonce: 'abnew03',
+      signal: ac3.signal,
+      stopRetryDelayMs: 0,
+      execFn: async (bin, args) => {
+        raceCalls.push(args);
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') {
+          ac3.abort();
+          return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        }
+        if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(rRace.cancelled, true);
+    assert.equal(rRace.stopped, true);
+    assert.equal(raceCalls.some((c) => c[0] === 'exec'), false);
+    assert.equal(raceCalls.filter((c) => c[0] === 'stop').length, 1);
+  });
 });
 
 describe('mesh-compute-queue Colab provider integration', () => {
@@ -652,5 +814,124 @@ describe('mesh-compute-queue Colab provider integration', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('reclaimStale sends colab-kill before dispatching next Colab job, and late/unknown Colab heartbeats re-trigger colab-kill (local-agent unaffected)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-colab-reclaim-'));
+    try {
+      let curTime = 6000000;
+      const events = [];
+      const cancelled = [];
+
+      const q = createComputeQueue({
+        dataDir: tmp,
+        now: () => curTime,
+        leaseMs: 60000,
+        onDispatchRemote: (job) => events.push(`dispatch:${job.id}`),
+        onCancelRemote: (job) => {
+          events.push(`kill:${job.id}`);
+          cancelled.push(job);
+        },
+      });
+
+      q.registerProvider({
+        id: 'colab',
+        name: 'Google Colab (WSL CLI)',
+        status: 'active',
+        meta: { machine: 'ubuntu_hpc', available: true, balanceCcu: 200, at: curTime },
+      });
+
+      const j1 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'T4', command: 'python s11.py', label: 'S11-1' });
+      const j2 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'T4', command: 'python s11.py', label: 'S11-2' });
+      const localJob = q.enqueue({ machine: 'dell97', providerType: 'local-agent', mode: 'remote', resource: 'gpu', command: 'python local.py' });
+      assert.equal(j1.granted, true);
+      assert.equal(j2.granted, false);
+      assert.equal(localJob.granted, true);
+      events.length = 0;
+
+      // Advance past leaseMs without heartbeat -> both j1 (colab) and localJob expire,
+      // but ONLY j1 (colab) receives onCancelRemote, and kill:j1 fires BEFORE dispatch:j2.
+      curTime += 65000;
+      q.reconcile();
+      const jobs = q.list({}).jobs;
+      assert.equal(jobs.find((x) => x.id === j1.job.id).status, 'failed');
+      assert.equal(jobs.find((x) => x.id === j1.job.id).heartbeatLost, true);
+      assert.equal(jobs.find((x) => x.id === j2.job.id).status, 'running');
+      assert.equal(jobs.find((x) => x.id === localJob.job.id).status, 'failed');
+      assert.deepEqual(events, [`kill:${j1.job.id}`, `dispatch:${j2.job.id}`]);
+
+      // Late heartbeat from reclaimed Colab job (e.g. after reconnect) immediately re-issues colab-kill
+      const hbLate = q.heartbeat(j1.job.id, { providerType: 'colab', machine: 'ubuntu_hpc' });
+      assert.equal(hbLate.killSent, true);
+      assert.equal(cancelled.filter((x) => x.id === j1.job.id).length, 2);
+
+      // Late heartbeat from local-agent job does NOT trigger onCancelRemote
+      const hbLocal = q.heartbeat(localJob.job.id, { machine: 'dell97' });
+      assert.equal(hbLocal.killSent, undefined);
+      assert.equal(cancelled.some((x) => x.id === localJob.job.id), false);
+
+      // Heartbeat from an evicted/unknown Colab job also triggers colab-kill
+      const hbGhost = q.heartbeat('qjob_ghost_colab', { providerType: 'colab', machine: 'ubuntu_hpc' });
+      assert.equal(hbGhost.ok, false);
+      assert.equal(hbGhost.killSent, true);
+      assert.ok(cancelled.some((x) => x.id === 'qjob_ghost_colab' && x.machine === 'ubuntu_hpc' && x.providerType === 'colab'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('compute-dispatcher re-heartbeats active Colab jobs on reconnect, serializes next job behind stopping job, and stops on shutdown', async () => {
+    const sent = [];
+    const order = [];
+    let releaseStop = null;
+    const waitStop = new Promise((r) => { releaseStop = r; });
+
+    const dispatcher = createComputeDispatcher({
+      controlOn: () => true,
+      sendJSON: (msg) => sent.push(msg),
+      isOnline: () => true,
+      createQjobs: () => ({ start: () => ({ ok: true }), kill: () => {} }),
+      runColab: async ({ jobId, signal, onHeartbeat }) => {
+        order.push(`start:${jobId}`);
+        onHeartbeat({ phase: 'acquiring', gpu: 'T4' });
+        if (jobId === 'qjob_first') {
+          await new Promise((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          order.push(`stopping:${jobId}`);
+          await waitStop;
+          order.push(`stopped:${jobId}`);
+          return { ok: false, exitCode: 130, cancelled: true, stopped: true, durationMs: 10, tail: '' };
+        }
+        await new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        order.push(`stopped:${jobId}`);
+        return { ok: false, exitCode: 130, cancelled: true, stopped: true, durationMs: 10, tail: '' };
+      },
+    });
+
+    dispatcher.runRemoteColab({ jobId: 'qjob_first', command: 'echo 1' });
+    // Heartbeat emitted with providerType='colab' and phase='acquiring'
+    assert.ok(sent.some((m) => m.t === 'compute-heartbeat' && m.jobId === 'qjob_first' && m.providerType === 'colab' && m.phase === 'acquiring'));
+
+    // Reconnect immediately re-heartbeats active Colab job
+    sent.length = 0;
+    dispatcher.resetConnection();
+    assert.ok(sent.some((m) => m.t === 'compute-heartbeat' && m.jobId === 'qjob_first' && m.providerType === 'colab'));
+
+    // Kill first job, immediately dispatch second job -> second waits until first finishes colab stop
+    dispatcher.killRemoteColab('qjob_first');
+    dispatcher.runRemoteColab({ jobId: 'qjob_second', command: 'echo 2' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(order, ['start:qjob_first', 'stopping:qjob_first']);
+
+    releaseStop();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(order, ['start:qjob_first', 'stopping:qjob_first', 'stopped:qjob_first', 'start:qjob_second']);
+
+    // Shutdown aborts active second job and waits for it to stop cleanly
+    await dispatcher.shutdownColabJobs(2000);
+    assert.deepEqual(order, ['start:qjob_first', 'stopping:qjob_first', 'stopped:qjob_first', 'start:qjob_second', 'stopped:qjob_second']);
   });
 });

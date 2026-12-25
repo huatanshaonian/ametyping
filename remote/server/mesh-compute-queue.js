@@ -251,8 +251,14 @@ function createComputeQueue({
         lost.push(j);
       }
     }
-    // a job reclaimed this way never sends its own "done": its node (and through it the user) must still hear of it
-    for (const j of lost) { try { onJobLost({ ...j }); } catch {} }
+    for (const j of lost) {
+      // Colab burns paid CCU without an external GPU probe: reclaim must stop the runner and runtime.
+      if (j.mode === 'remote' && j.providerType === 'colab' && typeof onCancelRemote === 'function') {
+        try { Promise.resolve(onCancelRemote({ ...j })).catch(() => {}); } catch {}
+      }
+      // a job reclaimed this way never sends its own "done": its node (and through it the user) must still hear of it
+      try { onJobLost({ ...j }); } catch {}
+    }
     return changed;
   }
 
@@ -497,6 +503,7 @@ function createComputeQueue({
         }
       }
     }
+    if (changed) save();
     if (newlyDispatched.length && typeof onDispatchRemote === 'function') {
       for (const job of newlyDispatched) {
         try { Promise.resolve(onDispatchRemote(job)).catch(() => {}); } catch {}
@@ -672,12 +679,28 @@ function createComputeQueue({
   // mem: { memUsedGiB, memPeakGiB } the agent measured for the job's unit (Linux); kept for the memory admission
   function heartbeat(jobId, mem = {}) {
     const job = state.jobs.find((j) => j.id === jobId);
-    if (!job) return { ok: false, msg: '找不到作业' };
+    if (!job) {
+      if (mem && mem.providerType === 'colab' && typeof onCancelRemote === 'function') {
+        try {
+          Promise.resolve(onCancelRemote({
+            id: cleanStr(jobId, 60), machine: cleanStr(mem.machine, 60), providerType: 'colab', mode: 'remote',
+          })).catch(() => {});
+        } catch {}
+        return { ok: false, msg: '找不到作业', killSent: true };
+      }
+      return { ok: false, msg: '找不到作业' };
+    }
     if (job.status === 'running') {
       job.heartbeatAt = now();
       noteMem(job, mem);
       noteSlurm(job, mem);
       save();
+      return { ok: true, job };
+    }
+    // Re-issue colab-kill if an orphaned Colab runner keeps heartbeating after reclaim/cancel/done (e.g. post-reconnect).
+    if (job.providerType === 'colab' && job.mode === 'remote' && typeof onCancelRemote === 'function') {
+      try { Promise.resolve(onCancelRemote({ ...job, machine: cleanStr(mem.machine, 60) || job.machine })).catch(() => {}); } catch {}
+      return { ok: true, job, killSent: true };
     }
     return { ok: true, job };
   }

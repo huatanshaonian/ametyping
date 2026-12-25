@@ -20,7 +20,7 @@ const COLAB_PROBE_INTERVAL_MS = 5 * 60 * 1000;
 const AGY_QUOTA_INTERVAL_MS = 5 * 60 * 1000; // `agy usage` is a ~8 s network call, keep it sparse
 
 function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota,
-  createQjobs = (o) => createQjobManager(o) }) {
+  createQjobs = (o) => createQjobManager(o), runColab = runColabJob }) {
   let lastProbeAt = 0;
   let lastProbeSig = '';
   let lastColabProbeAt = 0;
@@ -39,7 +39,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   // local queue jobs run apart from this process and are picked up again after an agent restart (qjob-manager.js)
   const qjobs = createQjobs({ sendJSON, isOnline });
   const xidWatcher = createXidWatcher();
-  const activeColabJobs = new Map();    // jobId -> AbortController
+  const activeColabJobs = new Map();    // jobId -> { ac, promise, stopping }
   const activeSugonJobs = new Map();    // jobId -> AbortController
 
   function pushLocalQuota(now = Date.now(), force = false) {
@@ -90,6 +90,10 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     lastAgyQuotaSig = '';
     pushLocalQuota(Date.now(), true);
     pushAgyQuota(Date.now(), true);
+    // Re-sync active Colab leases immediately on reconnect so still-running jobs renew and reclaimed orphans get killed.
+    for (const [jobId, entry] of activeColabJobs) {
+      if (!entry.stopping) sendJSON({ t: 'compute-heartbeat', jobId, providerType: 'colab' });
+    }
   }
 
   function maybeReportColabStatus(now = Date.now(), force = false) {
@@ -185,26 +189,52 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     const jobId = String(d.jobId || '').trim();
     const cmdStr = String(d.command || '').trim();
     if (!jobId || !cmdStr) return;
+    if (activeColabJobs.has(jobId)) return;
     const ac = new AbortController();
-    activeColabJobs.set(jobId, ac);
-    runColabJob({
-      jobId,
-      gpu: d.gpu || 'A100',
-      fallbackGpus: Array.isArray(d.fallbackGpus) ? d.fallbackGpus : ['L4', 'T4'],
-      highMem: Boolean(d.highMem),
-      acquireRetries: Number.isFinite(Number(d.acquireRetries)) ? Number(d.acquireRetries) : 0,
-      acquireWaitSec: Number.isFinite(Number(d.acquireWaitSec)) ? Number(d.acquireWaitSec) : 30,
-      acquireTimeoutMin: Number.isFinite(Number(d.acquireTimeoutMin)) ? Number(d.acquireTimeoutMin) : 0,
-      command: cmdStr,
-      cwd: typeof d.cwd === 'string' ? d.cwd : '',
-      uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
-      downloadPath: typeof d.downloadPath === 'string' ? d.downloadPath : '',
-      outputDir: typeof d.outputDir === 'string' ? d.outputDir : '',
-      maxDurationMin: Number(d.maxDurationMin) || 120,
-      minBalanceCcu: d.minBalanceCcu != null ? Number(d.minBalanceCcu) : 15,
-      signal: ac.signal,
-      onHeartbeat: () => sendJSON({ t: 'compute-heartbeat', jobId }),
-    })
+    const stoppingPromises = [...activeColabJobs.values()].filter((x) => x.stopping && x.promise).map((x) => x.promise);
+    const entry = { ac, stopping: false, promise: null };
+    activeColabJobs.set(jobId, entry);
+    const execPromise = (async () => {
+      if (stoppingPromises.length) {
+        await Promise.allSettled(stoppingPromises);
+        if (ac.signal.aborted) {
+          return {
+            ok: false,
+            exitCode: 130,
+            durationMs: 0,
+            tail: '',
+            error: 'Colab 作业在等待前一运行时停止期间已被取消',
+            cancelled: true,
+            stopped: false,
+          };
+        }
+      }
+      return runColab({
+        jobId,
+        gpu: d.gpu || 'A100',
+        fallbackGpus: Array.isArray(d.fallbackGpus) ? d.fallbackGpus : ['L4', 'T4'],
+        highMem: Boolean(d.highMem),
+        acquireRetries: Number.isFinite(Number(d.acquireRetries)) ? Number(d.acquireRetries) : 0,
+        acquireWaitSec: Number.isFinite(Number(d.acquireWaitSec)) ? Number(d.acquireWaitSec) : 30,
+        acquireTimeoutMin: Number.isFinite(Number(d.acquireTimeoutMin)) ? Number(d.acquireTimeoutMin) : 0,
+        command: cmdStr,
+        cwd: typeof d.cwd === 'string' ? d.cwd : '',
+        uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
+        downloadPath: typeof d.downloadPath === 'string' ? d.downloadPath : '',
+        outputDir: typeof d.outputDir === 'string' ? d.outputDir : '',
+        maxDurationMin: Number(d.maxDurationMin) || 120,
+        minBalanceCcu: d.minBalanceCcu != null ? Number(d.minBalanceCcu) : 15,
+        signal: ac.signal,
+        onHeartbeat: (info = {}) => sendJSON({
+          t: 'compute-heartbeat',
+          jobId,
+          providerType: 'colab',
+          ...(info && info.phase ? { phase: info.phase } : {}),
+          ...(info && info.gpu ? { colabGpuActive: info.gpu } : {}),
+          ...(info && info.sessionId ? { colabSessionId: info.sessionId } : {}),
+        }),
+      });
+    })()
       .then((res) => {
         activeColabJobs.delete(jobId);
         sendJSON({
@@ -228,11 +258,36 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         activeColabJobs.delete(jobId);
         sendJSON({ t: 'compute-done', jobId, exitCode: 1, durationMs: 0, error: (err && err.message) || 'Colab 作业运行异常' });
       });
+    entry.promise = execPromise;
   }
 
   function killRemoteColab(jobId) {
-    const ac = activeColabJobs.get(String(jobId || ''));
-    if (ac) { try { ac.abort(); } catch {} }
+    const entry = activeColabJobs.get(String(jobId || ''));
+    if (entry) {
+      entry.stopping = true;
+      try { entry.ac.abort(); } catch {}
+    }
+  }
+
+  async function shutdownColabJobs(timeoutMs = 15000) {
+    const entries = [...activeColabJobs.values()];
+    if (!entries.length) return;
+    for (const entry of entries) {
+      entry.stopping = true;
+      try { entry.ac.abort(); } catch {}
+    }
+    let timer = null;
+    try {
+      await Promise.race([
+        Promise.allSettled(entries.map((e) => e.promise)),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          if (timer.unref) timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   function runRemoteSugon(d) {
@@ -310,6 +365,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     killRemoteCompute,
     runRemoteColab,
     killRemoteColab,
+    shutdownColabJobs,
     runRemoteSugon,
     killRemoteSugon,
     handleSugonQuery,
