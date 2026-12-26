@@ -315,6 +315,42 @@ function createSnapshotStore({
     clearAllDropTimers();
   }
 
+  function snapshotPreview(sessions, { parked = null } = {}) {
+    const out = new Map();
+    for (const [id, item] of retained) out.set(id, item);
+    const iter = sessions instanceof Map ? sessions.values() : (Array.isArray(sessions) ? sessions : []);
+    for (const s of iter) {
+      if (isRestorableSession(s, parked)) {
+        const clean = serializeSession(s);
+        out.set(clean.id, clean);
+      }
+    }
+    return [...out.values()].map((item) => ({
+      ...item,
+      roleCategory: roleCategoryOf(item),
+    })).sort((a, b) => {
+      const ra = a.roleCategory === 'worker' ? 1 : 0;
+      const rb = b.roleCategory === 'worker' ? 1 : 0;
+      if (ra !== rb) return ra - rb;
+      return (b.last || 0) - (a.last || 0);
+    });
+  }
+
+  function freezeNow(sessions, { parked = null } = {}) {
+    clearAllDropTimers();
+    const list = snapshotPreview(sessions, { parked });
+    retained.clear();
+    for (const item of list) retained.set(item.id, item);
+    hadLiveSinceBoot = hadLiveSinceBoot || list.length > 0;
+    if (list.length > 0) writeDisk(list, 0);
+    frozen = true;
+    return list;
+  }
+
+  function unfreeze() {
+    frozen = false;
+  }
+
   return {
     loadBoot,
     syncLive,
@@ -324,6 +360,9 @@ function createSnapshotStore({
     removePending,
     dismissAll,
     freeze,
+    freezeNow,
+    unfreeze,
+    snapshotPreview,
     isFrozen: () => frozen,
     bootSavedAt: () => bootSavedAt,
   };

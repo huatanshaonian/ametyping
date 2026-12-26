@@ -332,6 +332,11 @@
       applyAudio('click');
       return true;
     }
+    if (ph === 'rose_dome') {
+      applyAudio('click');
+      if (window.pet && window.pet.requestPowerAction) window.pet.requestPowerAction().catch(() => {});
+      return true;
+    }
     return false;
   }
 

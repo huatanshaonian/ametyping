@@ -685,11 +685,12 @@
           const rim = rose && img(rose.file);
           if (rim) {
             const rH = h * 0.255;
-            stand(ctx, rim, cx + h * 0.68, m.backY + h * 0.045, rH, {
+            rects.rose_dome = stand(ctx, rim, cx + h * 0.68, m.backY + h * 0.045, rH, {
               alignRight: true,
+              hover: hover === 'rose_dome',
               filter: yami ? 'brightness(0.76) saturate(1.06)' : 'brightness(0.88)',
               shadow: { shearX: 0.48, squashY: 0.21, castAlpha: 0.34, castBlur: 4.5, contactAlpha: 0.64, translucent: true },
-              rimGlow: alwaysOnTop ? { from: 'left', rgb: '246, 98, 154', alpha: 0.38, yFrac: 0.58, radius: 0.72 } : null,
+              rimGlow: alwaysOnTop ? { from: 'left', rgb: '246, 98, 154', alpha: hover === 'rose_dome' ? 0.62 : 0.38, yFrac: 0.58, radius: 0.72 } : null,
             });
           }
 
@@ -800,7 +801,7 @@
         const i = spellFanRects.findIndex((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
         return i >= 0 ? `spell:${spellFanRects[i].id}` : 'spell-outside';
       }
-      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'plan_book', 'deck', 'gramophone', 'album_frame'];
+      const order = ['grip', 'voice', 'coin', 'bell', 'bottle', 'candle', 'candle_r', 'key', 'plan_book', 'deck', 'rose_dome', 'gramophone', 'album_frame'];
       for (const k of order) {
         const r = rects[k];
         if (r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return k;
