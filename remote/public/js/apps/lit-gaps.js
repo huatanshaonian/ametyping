@@ -23,28 +23,25 @@ export function mount(el, ctx) {
   const notes = h('div', { class: 'lg-notes' });
   const query = h('input', { class: 'field', type: 'search', placeholder: '题名、作者或 DOI', 'aria-label': '搜索缺件' });
   const filter = select('范围'), reason = select('原因'), col = select('分类'), project = select('项目'), year = select('发表年份');
-  filter.append(opt('', '待补全文'), opt('ready', '可批量补齐'), opt('noid', '无 DOI'), opt('ignored', '已忽略'));
-  const bulk = btn('补齐所选', () => act('retry', [...selected]), 'go');
-  const all = btn('选前 20 篇', () => {
-    selected.clear();
-    for (const x of visible.filter(batchable).slice(0, 20)) selected.add(x.key);
-    render();
-  });
+  filter.append(opt('', '待补全文'), opt('ready', '可批量补齐'), opt('noid', '无 DOI'), opt('ignored', '永久跳过'));
+  const bulk = btn('一键补齐', enqueue, 'go');
   const clear = btn('清空', () => { selected.clear(); render(); });
   const exportBtn = btn('导出简报', exportMd);
-  const controls = h('div', { class: 'lit-sub lg-actions' }, all, bulk, clear, message, exportBtn, btn('刷新', refresh));
+  const controls = h('div', { class: 'lit-sub lg-actions' }, bulk, clear, message, exportBtn, btn('刷新', refresh));
   const filters = [query, filter, reason, project, col, year];
   for (const f of filters) f.addEventListener(f === query ? 'input' : 'change', () => {
     selected.clear(); list.scrollTop = 0; render();
   });
   el.append(h('div', { class: 'lit-sub lg-filters' }, ...filters), counts, notes, list, controls);
 
-  function batchable(x) { return x.canRetry && !!x.doi && !x.peer; }
+  function batchable(x) { return x.batchable; }
   function selection() {
-    bulk.textContent = '补齐所选（' + selected.size + '）';
-    bulk.disabled = pending || !selected.size;
-    clear.disabled = !selected.size;
-    all.disabled = !visible.some(batchable);
+    const n = selected.size || visible.filter(batchable).length;
+    bulk.textContent = (selected.size ? '补齐所选' : '一键补齐') + '（' + n + '）';
+    bulk.title = '只提交当前范围内可补齐的论文，每批最多 20 篇，按现有额度逐篇执行';
+    bulk.disabled = pending || !n || !!data?.error;
+    clear.hidden = !selected.size;
+    clear.disabled = pending;
     exportBtn.disabled = !visible.length && !data?.unmatched?.length;
   }
   function render() {
@@ -63,7 +60,7 @@ export function mount(el, ctx) {
     for (const k of selected) if (!visible.some(x => x.key === k && batchable(x))) selected.delete(k);
     const ignored = data.items.filter(x => x.ignored).length;
     counts.replaceChildren(h('strong', { text: '当前 ' + visible.length + ' 条' }),
-      '文献 ' + data.total + ' 条 · 可读 ' + (data.total - data.items.length) + ' · 待补 ' + (data.items.length - ignored) + ' · 忽略 ' + ignored,
+      '文献 ' + data.total + ' 条 · 可读 ' + (data.total - data.items.length) + ' · 待补 ' + (data.items.length - ignored) + ' · 跳过 ' + ignored,
       h('span', { text: '按入库时间从新到旧' }));
     list.replaceChildren(...visible.map(row));
     if (!visible.length) list.append(h('p', { class: 'lit-empty', text: data.error ? '暂时无法确认附件状态' : '当前范围没有待处理的条目' }));
@@ -72,17 +69,19 @@ export function mount(el, ctx) {
   function row(x) {
     const box = h('input', { type: 'checkbox', 'aria-label': '选择 ' + x.title, disabled: !batchable(x), checked: selected.has(x.key),
       onchange: () => {
-        if (box.checked && selected.size >= 20) { box.checked = false; message.textContent = '一次最多选 20 篇'; return; }
         if (box.checked) selected.add(x.key); else selected.delete(x.key);
         selection();
       } });
     const choices = h('div', { class: 'lg-choices' });
-    const meta = [x.authors.slice(0, 2).join('、'), x.year, x.doi || '无 DOI'].filter(Boolean).join(' · ');
+    const type = { journalArticle: '期刊', conferencePaper: '会议', report: '报告', preprint: '预印本', thesis: '学位论文' }[x.type];
+    const meta = [type, x.authors.slice(0, 2).join('、'), x.year, x.doi || '无 DOI'].filter(Boolean).join(' · ');
     return h('div', { class: 'lg-row', dataset: { key: x.key } }, box,
       h('div', { class: 'lg-paper' },
         h('button', { type: 'button', class: 'lg-title', text: x.title || x.key, onclick: () => ctx.openItem(x.key) }),
         h('div', { class: 'lg-meta', text: meta }),
         h('div', { class: 'lg-why' }, h('b', { text: labels[x.code] }), x.reason + ' · ' + x.action),
+        x.ignored ? h('div', { class: 'lg-meta', text: x.skipReason || '已永久跳过' }) :
+          x.cooling && x.canRetry ? h('div', { class: 'lg-meta', text: '失败未满一小时，不参与一键补齐' }) : null,
         x.last && x.last !== x.reason ? h('div', { class: 'lg-meta', text: '上次失败 · ' + x.last }) : null, choices),
       h('div', { class: 'lg-ops' },
         h('span', { text: x.at ? '最近记录 ' + date(x.at) : '入库 ' + date(x.added) }),
@@ -90,7 +89,7 @@ export function mount(el, ctx) {
         x.canRetry && x.doi ? btn(x.peer ? '补到本条' : '补齐', () => act('retry', [x.key])) : null,
         x.canRetry && !x.doi ? btn('查 DOI', () => lookup(x, choices)) : null,
         !x.ignored ? btn(x.canRetry ? '查看 / 上传' : '查看', () => ctx.openItem(x.key)) : null,
-        btn(x.ignored ? '恢复' : '忽略', () => act(x.ignored ? 'restore' : 'skip', [x.key]))));
+        x.busy && !x.ignored ? null : btn(x.ignored ? '恢复' : '永久跳过', () => act(x.ignored ? 'restore' : 'skip', [x.key]))));
   }
   async function lookup(x, target) {
     target.textContent = '正在按题名查询 OpenAlex…';
@@ -100,6 +99,31 @@ export function mount(el, ctx) {
       h('div', {}, h('a', { href: 'https://doi.org/' + m.doi, text: m.title + ' · ' + m.doi, rel: 'noopener noreferrer', target: '_blank' }),
         ' · ' + [m.year, ...m.authors].filter(Boolean).join(' · '), btn('确认并补齐', () => act('retry', [x.key], m.doi)))));
   }
+  async function enqueue() {
+    if (pending) return;
+    // Snapshot the reviewed scope before live queue updates change the list.
+    const rows = visible.filter(x => batchable(x) && (!selected.size || selected.has(x.key)));
+    if (!rows.length) return;
+    pending = true; selection();
+    let queued = 0, skipped = 0, why = '';
+    try {
+      for (let i = 0; i < rows.length; i += 20) {
+        const chunk = rows.slice(i, i + 20);
+        message.textContent = '已处理 ' + i + ' / ' + rows.length;
+        const r = await post('/api/lit/gaps', { action: 'batch', keys: chunk.map(x => x.key),
+          expected: Object.fromEntries(chunk.map(x => [x.key, x.doi])) });
+        if (!r?.results) { why = r?.msg || '提交中断，请刷新核对'; break; }
+        for (const x of r.results) {
+          if (x.ok) { queued++; selected.delete(x.key); }
+          else { skipped++; why ||= x.msg; }
+        }
+      }
+    } catch { why = '连接中断，请刷新核对'; }
+    finally {
+      message.textContent = '已排队 ' + queued + ' / ' + rows.length + (skipped ? ' · 跳过 ' + skipped : '') + (why ? ' · ' + why : '');
+      pending = false; selection(); await refresh();
+    }
+  }
   async function act(action, keys, doi) {
     if (pending || !keys.length) return;
     pending = true; selection(); message.textContent = '处理中…';
@@ -107,7 +131,7 @@ export function mount(el, ctx) {
       const r = await post('/api/lit/gaps', { action, keys, doi });
       const ok = r?.results?.filter(x => x.ok) || [], skipped = r?.results?.filter(x => !x.ok) || [];
       for (const item of ok) selected.delete(item.key);
-      message.textContent = r?.msg || (r?.results ? (action === 'retry' ? '已排队 ' : action === 'skip' ? '已隐藏（不取消排队）' : '已恢复 ') + ok.length + ' 条' +
+      message.textContent = r?.msg || (r?.results ? (action === 'retry' ? '已排队 ' : action === 'skip' ? '已永久跳过 ' : '已恢复 ') + ok.length + ' 条' +
         (skipped.length ? ' · 跳过 ' + skipped.length + ' 条，' + skipped[0].msg : '') : '请求失败，请刷新核对');
       await refresh();
     } finally { pending = false; selection(); }
@@ -135,7 +159,7 @@ export function mount(el, ctx) {
     const safe = v => String(v).replace(/[\r\n]+/g, ' ').replace(/[\\*_[\]<>]/g, c => '\\' + c);
     const lines = ['# 文献全文简报', '', new Date(data.at).toLocaleString('zh-CN') + ' · 当前筛选 ' + visible.length + ' 条'];
     for (const x of visible) lines.push('', '## ' + safe(x.title || x.key), '', '- ' + safe(x.doi || '无 DOI') + ' · ' + x.key,
-      '- ' + safe(x.reason) + ' · 最近记录 ' + date(x.at), '- 建议 · ' + safe(x.action), ...(x.last && x.last !== x.reason ? ['- 上次失败 · ' + safe(x.last)] : []));
+      '- ' + safe(x.reason) + ' · 最近记录 ' + date(x.at), '- 建议 · ' + safe(x.action), ...(x.ignored ? ['- ' + safe(x.skipReason || '已永久跳过')] : []), ...(x.last && x.last !== x.reason ? ['- 上次失败 · ' + safe(x.last)] : []));
     if (data.unmatched.length) {
       lines.push('', '## 未匹配到文库条目的失败任务（全库）', '');
       for (const x of data.unmatched) lines.push('- ' + safe(x.doi) + ' · ' + safe(x.id) + ' · ' + safe(x.reason) + ' · ' + date(x.at));

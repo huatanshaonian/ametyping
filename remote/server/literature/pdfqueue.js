@@ -15,7 +15,7 @@ const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 const KEEP_DONE_MS = 14 * 86400e3;
 const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
-function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 5000 }) {
+function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext, ignored = () => false, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 5000 }) {
   const file = path.join(dir, 'pdf-queue.json');
   let st = { items: {}, blocks: {}, day: '', count: 0 };
   const loaded = readJsonSafe(file);
@@ -29,7 +29,7 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
 
   // add(key, { doi, url, title }, { front }): a paper without a PDF; -> the item, or null (off, has one, nothing to go by)
   function add(key, p, { front = false, quiet = false } = {}) {
-    if (!library.enabled() || !key || !(p.doi || p.url) || fulltext.blocked(key, p.doi)) return null;
+    if (!library.enabled() || !key || ignored(key) || !(p.doi || p.url) || fulltext.blocked(key, p.doi)) return null;
     if (p.doi && Object.values(st.items).some(x => x.key !== key && x.doi === p.doi && x.state === 'waiting')) return null;
     const old = st.items[key];
     if (old && (old.state === 'waiting' || old.state === 'done')) return old;
@@ -41,7 +41,7 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
   function fill(collectionKeys, skip = () => false) {
     let n = 0;
     for (const ck of collectionKeys) for (const it of mirror.inCollection(ck)) {
-      if (!it.doi || skip(it) || mirror.sameDoi(it.doi).length > 1 || fulltext.blocked(it.key) || (st.items[it.key] && st.items[it.key].state !== 'failed')) continue;
+      if (!it.doi || ignored(it.key) || skip(it) || mirror.sameDoi(it.doi).length > 1 || fulltext.blocked(it.key) || (st.items[it.key] && st.items[it.key].state !== 'failed')) continue;
       delete st.items[it.key];
       if (add(it.key, { doi: it.doi, title: it.title }, { quiet: true })) n++;
     }
@@ -51,7 +51,7 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
   function retry(key) {
     const it = st.items[key];
     if (!it || it.state === 'done') return { ok: false, msg: '这篇不在等下载' };
-    const msg = fulltext.blocked(key, it.doi);
+    const msg = ignored(key) ? '已永久跳过' : fulltext.blocked(key, it.doi);
     if (msg || key === running) return { ok: false, msg: msg || '正在下载' };
     Object.assign(it, { state: 'waiting', why: '', tries: 0, at: now() }); nextAt = 0; changed();
     return { ok: true };
@@ -81,7 +81,7 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
     running = it.key; it.at = now(); onChange();
     try {
       if (fulltext.hasPdf(it.key)) { Object.assign(it, { state: 'done', why: '已经有 PDF 了' }); return; }
-      const reason = fulltext.blocked(it.key, it.doi);
+      const reason = ignored(it.key) ? '已永久跳过' : fulltext.blocked(it.key, it.doi);
       if (reason) { Object.assign(it, { state: 'failed', why: reason }); return; }
       if (!api.canWrite()) { browser = '要先授权写入 Zotero（文献 › 推送页上方）'; nextAt = now() + 5 * 60e3; return; }
       st.count = today() + 1;

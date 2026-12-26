@@ -43,7 +43,7 @@ function pdfName(it, fallback = 'paper.pdf') {
 
 // lookups: [(doi) -> paper | null] (OpenAlex, then Crossref); fetchPdf: intake.fetchPdf
 // projects: projects.js (none: a request naming a project is refused); tagger: tags.js (none: labels refused)
-function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
+function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, ignored = () => false, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
   const file = path.join(dir, 'downloads.json');
   const loaded = readJsonSafe(file);
   let st = { jobs: {}, ...(loaded && typeof loaded === 'object' ? loaded : {}) };
@@ -258,6 +258,7 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
         await mirror.refresh(true).catch(() => {});
       } else { j.key = it.key; j.title = it.title; }
       await fileJob(j);
+      if (ignored(j.key) && !fulltext.hasPdf(j.key)) { end(j, 'failed', '已永久跳过，未下载全文'); return true; }
       if (fulltext.hasPdf(j.key)) { end(j, 'done', it ? '库里本来就有 PDF' : ''); return true; }
       const blocked = fulltext.blocked?.(j.key, j.doi);
       if (blocked) { end(j, 'failed', blocked); return true; }
@@ -307,6 +308,7 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
   // serial worker, metadata lookups, quota and library queue as DOI jobs.
   function repair(key, doi) {
     const it = mirror.item(key);
+    if (ignored(key)) return { ok: false, msg: '已永久跳过' };
     if (!it || !DOI.test(doi) || (it.doi && it.doi !== doi)) return { ok: false, msg: '请先核对 DOI' };
     const prev = byDoi(doi);
     if (prev) view(prev);
@@ -327,4 +329,4 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
   return { submit, repair, reconcile, jobs, list, pdf, limits, start, stop, kick, refile, pending, idle: () => !working, TAG };
 }
 
-module.exports = { createDownloads, doisIn, pdfName };
+module.exports = { createDownloads, doisIn, pdfName, validDoi: doi => DOI.test(doi) };

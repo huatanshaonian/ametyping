@@ -3,6 +3,7 @@
 'use strict';
 const path = require('path');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
+const { validDoi } = require('./downloads');
 const { normDoi } = require('./zotero/mirror');
 
 const TYPES = new Set(['journalArticle', 'conferencePaper', 'report', 'preprint', 'thesis']);
@@ -23,6 +24,17 @@ function explain(why, doi) {
 function createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects, search, log = () => {}, onChange = () => {}, now = Date.now }) {
   const file = path.join(dir, 'pdf-gaps.json');
   const data = { ignored: {}, history: {}, pending: {}, events: [], ...readJsonSafe(file, {}) };
+  // Manual exclusions stay in the service ledger. A bibliographic exclusion also
+  // follows the DOI across a Zotero merge. Older ledgers stored a timestamp.
+  function exclusion(it) {
+    if (!it) return null;
+    if (data.ignored[it.key]) return it.key;
+    if (it.doi) return Object.keys(data.ignored).find(k => data.ignored[k]?.doi === it.doi);
+  }
+  function ignored(key) {
+    const it = mirror.item(key);
+    return !!(it && (!TYPES.has(it.type) || exclusion(it)));
+  }
   const save = () => writeJsonAtomic(file, data, { mode: 0o600 });
   let summary = { missing: 0, alert: 0 }, timer, scanTimer;
   function list() {
@@ -69,9 +81,14 @@ function createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects, searc
           classify('queued', busyPeer ? '同 DOI 正在处理' : pdfq.note(key) || job?.msg || '已排队', '等待处理');
       } else if (peer) info = classify('duplicate', '同 DOI 有多个条目', '核对后仅为保留的条目补件');
       else if (f.missing === 'linked' && !last) info = classify('link', '只有外部链接', '查找可保存的全文');
-      const ignored = !!data.ignored[key];
+      const skipKey = exclusion(it);
+      const ignored = !!skipKey;
+      const skipReason = data.ignored[skipKey]?.reason || '';
+      const busy = !!(active || working || busyPeer);
       const canRetry = !ignored && !existing && !active && !working && !busyPeer && info.code !== 'storage';
-      items.push({ key, title, added, year, doi, authors: it.creators.slice(0, 3), collections: it.collections,
+      const cooling = !!last?.at && now() - last.at < 3600e3;
+      const batchable = canRetry && !peer && validDoi(doi) && !cooling;
+      items.push({ key, title, added, year, doi, type: it.type, batchable, busy, cooling, skipReason, authors: it.creators.slice(0, 3), collections: it.collections,
         projects: projects.namesOf(key), ignored, at, canRetry, peer: peer?.key, ...info,
         last: last && explain(last.msg, doi).reason, lastAt: last?.at || 0 });
       seen.add(job?.id);
@@ -141,10 +158,11 @@ function createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects, searc
     candidates.set(key, { at: now(), title: it.title, matches });
     return { ok: true, matches };
   }
-  async function act({ action, keys, doi }) {
+  async function act({ action, keys, doi, reason, expected }) {
     if (!Array.isArray(keys) || !keys.length || keys.length > 20 || keys.some(k => typeof k !== 'string' || !/^[A-Z0-9]{8}$/.test(k))) return { ok: false, msg: '每次选择 1–20 篇' };
-    if (!['skip','restore','retry'].includes(action)) return { ok: false, msg: '操作无效' };
-    if (action === 'retry') {
+    if (!['skip','restore','retry','batch'].includes(action)) return { ok: false, msg: '操作无效' };
+    const enqueue = action === 'retry' || action === 'batch';
+    if (enqueue) {
       try { await mirror.refresh(); } catch { return { ok: false, msg: 'Zotero 不在线，未提交下载' }; }
     }
     const gaps = new Map(list().items.map(x => [x.key, x]));
@@ -152,9 +170,20 @@ function createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects, searc
     for (const key of new Set(keys)) {
       const x = gaps.get(key);
       if (!x) { results.push({ key, ok: false, msg: '条目已变化，请刷新' }); continue; }
-      if (action !== 'retry') {
-        if (action === 'skip') data.ignored[key] = now();
-        else delete data.ignored[key];
+      if (action === 'batch' && (!x.batchable || !x.doi || expected?.[key] !== x.doi)) {
+        results.push({ key, ok: false, msg: '条目有变化、需核对或仍在重试冷却期' }); continue;
+      }
+      if (!enqueue) {
+        if (action === 'skip') {
+          if (x.busy || x.ignored || (doi && doi !== x.doi)) {
+            results.push({ key, ok: false, msg: '条目已变化或正处理，未更改' }); continue;
+          }
+          const label = typeof reason === 'string' ? reason.trim().slice(0, 120) : '';
+          data.ignored[key] = { at: now(), reason: label || '手动永久跳过', doi: doi && label ? x.doi : '' };
+        } else {
+          const skipKey = exclusion(mirror.item(key));
+          if (skipKey) delete data.ignored[skipKey];
+        }
         results.push({ key, ok: true }); continue;
       }
       const guess = candidates.get(key);
@@ -168,11 +197,11 @@ function createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects, searc
       if (r.ok) seen.add(id);
       results.push({ key, ...r });
     }
-    if (action !== 'retry') save();
+    if (!enqueue) save();
     schedule(); onChange();
     return { ok: results.some(x => x.ok), results };
   }
-  return { list, lookup, act, scan, schedule, daily, ignored: key => !!data.ignored[key], summary: () => summary,
+  return { list, lookup, act, scan, schedule, daily, ignored, summary: () => summary,
     start() { schedule(); timer = setInterval(safeScan, 60000); timer.unref(); },
     stop() { clearInterval(timer); clearTimeout(scanTimer); } };
 }

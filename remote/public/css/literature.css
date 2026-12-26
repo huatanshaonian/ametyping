@@ -254,7 +254,7 @@ html[data-theme="win98"] .lr-me { background: var(--fill); }
 .lg-notes details, .lg-notes p { padding: 4px 10px; margin: 0; overflow-wrap: anywhere; }
 .lg-notes summary { cursor: pointer; }
 .lg-list { flex: 1; overflow: auto; border-top: 1px solid var(--edge); min-height: 0; }
-.lg-row { display: grid; grid-template-columns: auto minmax(0,1fr) 188px; padding: 12px 10px; column-gap: 9px; border-bottom: 1px dotted var(--edge); align-items: start; }
+.lg-row { display: grid; grid-template-columns: auto minmax(0,1fr) 218px; padding: 12px 10px; column-gap: 9px; border-bottom: 1px dotted var(--edge); align-items: start; }
 .lg-row:hover, .lg-row:has(input:checked) { background: var(--gamepink); }
 .lg-row input { margin: 4px 0; }
 .lg-paper { line-height: 1.45; overflow-wrap: anywhere; }

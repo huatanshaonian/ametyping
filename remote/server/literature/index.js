@@ -205,7 +205,8 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   const feed = createFeed({ dir, cfg: conf, mirror, profile, sources, ask: askFeed, cards, mail, likes, log, holdAbstracts: () => !!(libAccess && libAccess.enabled()), embed, kbStruct, paradigm, ...(cfg.feedOpts || {}), onChange: () => { changed('feed'); wantFeed(); setImmediate(() => scheduleAutoKeep()); } });
   // 图书馆通道: PDFs no open-access copy was found for, through the browser signed in to the user's library access
   libAccess = createLibrary({ port: () => conf().browserPort, account: () => conf().ieeeAccount, idp: () => conf().ieeeIdp, accessAccount: () => conf().myloftAccount, log, ...(cfg.browser || {}) });
-  const pdfq = createPdfQueue({ dir, cfg: conf, library: libAccess, api, mirror, fulltext, log, onChange: () => changed('pdfq'), ...(cfg.pdfQueue || {}) });
+  const ignored = key => !!gaps?.ignored(key);
+  const pdfq = createPdfQueue({ dir, ignored, cfg: conf, library: libAccess, api, mirror, fulltext, log, onChange: () => changed('pdfq'), ...(cfg.pdfQueue || {}) });
   const upload = createUpload({ api, mirror, fulltext, pdfq, log });
   // abstracts the indexes lack, read off the articles' pages in that browser while the PDF queue has nothing to do
   const absjob = createAbsJob({ feed, library: libAccess, idle: () => !pdfq.status().running, log, ...(cfg.absJob || {}) });
@@ -246,13 +247,13 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   // 下载: papers by DOI, from 文献库's box or an agent (the MCP: over the server's agent link, mcp-hub.js, or a local
   // socket, agent-socket.js -- the same routes)
   const tagger = createTags({ api, mirror, log, onChange: () => changed('tags') });
-  downloads = createDownloads({ dir, cfg: conf, api, mirror, fulltext, pdfq, fetchPdf: intake.fetchPdf, projects: projectLib, tagger, log, onChange: () => changed('downloads'),
+  downloads = createDownloads({ dir, ignored, cfg: conf, api, mirror, fulltext, pdfq, fetchPdf: intake.fetchPdf, projects: projectLib, tagger, log, onChange: () => changed('downloads'),
     lookups: [sources.openalex && ((d) => sources.openalex.byDoi(d)), sources.crossref && ((d) => sources.crossref.byDoi(d))].filter(Boolean), ...(cfg.downloadsOpts || {}) });
   gaps = require('./pdf-gaps').createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects: projectLib,
     search: sources.openalex?.search, log, onChange: () => changed('gaps') });
   const agentKb = { mirror, fulltext, kbStruct, evidence, paradigm, embed, librarySearch: libraryHybrid };
   const agentRoutes = createAgentRoutes({ downloads, kb: agentKb, projects: projectLib, tagger, audit });
-  const agentSock = cfg.agentSocket === false ? null : createAgentSocket({ socket: cfg.agentSocket || defaultSocket(dir), downloads, log, audit, projects: projectLib, tagger, kb: agentKb });
+  const agentSock = cfg.agentSocket === false ? null : createAgentSocket({ socket: cfg.agentSocket || defaultSocket(dir), downloads, gaps, log, audit, projects: projectLib, tagger, kb: agentKb });
   const reader = createReader({ dir, kb, mirror, fulltext, cards, profile, ask: askRead, vision, log, onChange: (k) => changed('read:' + k) });
   const survey = createSurvey({ cfg: conf, api, mirror, profile, openalex: sources.openalex, ask: askFeed, fetchPdf: intake.fetchPdf, fulltext, pdfq, log, onChange: () => changed('survey') });
   const stats = createStats({ kb, feed, todos });
@@ -316,7 +317,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
       annotations: mirror.annotationsOf(key).map((a) => ({ type: a.type, text: a.text, comment: a.comment, page: a.page, color: a.color })),
       card: card ? { path: card.path, text: card.text, hash: card.hash, meta: card.meta } : null, job: cards.state(key), actions: cards.actions(key), entry,
       pdfFile: fulltext.state(key), pdfBlocked: fulltext.blocked(key),
-      pdfNote: pdfq.note(key), pdfVia: pdfq.status().enabled && !!it.doi,
+      pdfNote: ignored(key) ? '已跳过全文下载，仍可手动上传' : pdfq.note(key), pdfVia: !ignored(key) && pdfq.status().enabled && !!it.doi,
       collectionNames: it.collections.map((c) => (mirror.collections().find((x) => x.key === c) || {}).name).filter(Boolean) };
   }
   // a pick as 今日 shows it: an open one with its abstract in Chinese, a kept one with its card in brief
@@ -570,11 +571,12 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     // user did what a site waited for
     else if (what === 'pdfq/add') { const it = KEY.test(key) ? mirror.item(key) : null; r = !it ? { ok: false, msg: '找不到这篇' } : !it.doi ? { ok: false, msg: '这篇没有 DOI' } : fulltext.hasPdf(key) ? { ok: false, msg: '已经有 PDF 了' }
       : !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : (downloads.pending(key) || ['waiting','running'].includes(pdfq.info(key)?.state)) ? { ok: false, msg: '已在队列中' }
+      : ignored(key) ? { ok: false, msg: '已永久跳过' }
       : fulltext.blocked(key) ? { ok: false, msg: fulltext.blocked(key) }
       : (pdfq.drop(key), pdfq.add(key, { doi: it.doi, title: it.title }, { front: true })) ? { ok: true } : { ok: false, msg: '没能排上' }; }
     else if (what === 'pdfq/fill') {
       const cols = [conf().inboxCollection, conf().surveyCollection].map((n) => mirror.collectionByName(n)).filter(Boolean).map((c) => c.key);
-      r = !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : { ok: true, n: pdfq.fill(cols, it => gaps.ignored(it.key) || downloads.pending(it.key)) };
+      r = !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : { ok: true, n: pdfq.fill(cols, it => downloads.pending(it.key)) };
     }
     // 下载: the DOIs in what was typed (several at once), a failed one tried again at once
     else if (what === 'download') {

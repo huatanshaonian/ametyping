@@ -214,3 +214,68 @@ test('daily report includes failures and recoveries in its half-open time window
   const beforeRecovery = await gen.generate({ ...job, to: w.now() });
   assert.deepEqual(beforeRecovery.pdf, { failed: 1, recovered: 0, manual: 0, alert: 0 });
 });
+
+test('one click revalidates DOI, peer, queue, cooling and permanent exclusions on the server', async t => {
+  const w = await setup(t, [paper('PAPER002','10.1234/peer'), paper('PAPER003','10.1234/peer'),
+    paper('PAPER004','10.1234/busy'), paper('PAPER005','10.1234/skip'), paper('PAPER006','10.1234/failed'),
+    paper('PAPER007','10.1234/stale'), paper('PAPER008','bad')]);
+  w.q.set('PAPER004', { state: 'waiting', at: w.now() });
+  w.q.set('PAPER006', { state: 'failed', at: w.now(), why: 'timeout' });
+  assert.equal((await w.gaps.act({ action: 'skip', keys: ['PAPER004'] })).ok, false);
+  await w.gaps.act({ action: 'skip', keys: ['PAPER005'], doi: '10.1234/skip', reason: '专著' });
+  const g = w.audit(); t.after(() => g.stop());
+  assert.equal(g.ignored('PAPER005'), true);
+  assert.equal(g.list().items.find(x => x.key === 'PAPER005').skipReason, '专著');
+  const expected = Object.fromEntries(g.list().items.map(x => [x.key, x.doi]));
+  expected.PAPER007 = '10.1234/changed';
+  const r = await g.act({ action: 'batch', keys: Object.keys(expected), expected });
+  assert.deepEqual(r.results.filter(x => x.ok).map(x => x.key), [id]);
+  await w.downloads.kick();
+  assert.deepEqual(w.writes, [id]);
+  w.advance(3600e3);
+  assert.equal(g.list().items.find(x => x.key === 'PAPER006').batchable, true);
+  await g.act({ action: 'restore', keys: ['PAPER005'] });
+  assert.equal(g.ignored('PAPER005'), false);
+});
+
+test('the legacy collection fill and retry exclude non-papers and permanent skips after restart', async t => {
+  const w = await setup(t, [{ ...paper('BOOK0001','10.1234/monograph'), itemType: 'book' },
+    { ...paper('WEBPAGE1','10.1234/article'), itemType: 'webpage' }, paper('PAPER002','10.1234/song')]);
+  const { createPdfQueue } = require('../server/literature/pdfqueue');
+  const mirror = { ...w.mirror, inCollection: w.mirror.items };
+  await w.gaps.act({ action: 'skip', keys: ['PAPER002'] });
+  const g = w.audit();
+  const q = createPdfQueue({ dir: w.dir, mirror, fulltext: w.fulltext, ignored: g.ignored, library: { enabled: () => true } });
+  assert.equal(q.fill(['C']), 1);
+  assert.equal(q.status().items[0].key, id);
+  assert.equal(q.add('BOOK0001', { doi: '10.1234/monograph' }), null);
+  assert.equal(q.add('PAPER002', { doi: '10.1234/song' }), null);
+  assert.equal(w.mirror.items().length, 4);
+});
+
+test('local maintenance socket uses the same validated batches and exclusions as the dashboard', async t => {
+  const { createAgentSocket, defaultSocket } = require('../server/literature/agent-socket');
+  const http = require('http');
+  const w = await setup(t, [paper('PAPER002','10.1234/book')]);
+  const socket = defaultSocket(w.dir);
+  const srv = createAgentSocket({ socket, downloads: w.downloads, gaps: w.gaps });
+  srv.start(); t.after(() => srv.stop());
+  const call = body => new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: socket, path: '/v1/pdf-gaps', method: body ? 'POST' : 'GET' }, res => {
+      let s = '';
+      res.setEncoding('utf8');
+      res.on('data', part => { s += part; });
+      res.on('end', () => resolve(JSON.parse(s)));
+    });
+    req.on('error', reject);
+    req.end(body && JSON.stringify(body));
+  });
+  assert.equal((await call()).items.filter(x => x.batchable).length, 2);
+  assert.equal((await call({ action: 'skip', keys: ['PAPER002'], doi: '10.1234/book', reason: '专著' })).ok, true);
+  const req = { action: 'batch', keys: [id, 'PAPER002'], expected: { [id]: doi, PAPER002: '10.1234/book' } };
+  const result = await call(req);
+  assert.deepEqual(result.results.map(x => x.ok), [true,false]);
+  await w.downloads.kick();
+  assert.deepEqual(w.writes, [id]);
+  assert.equal((await call(req)).ok, false);
+});
