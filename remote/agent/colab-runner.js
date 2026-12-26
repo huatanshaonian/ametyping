@@ -43,7 +43,7 @@ const STOP_RETRY_DELAY_MS = 2000;
 const DEFAULT_POLL_INTERVAL_MS = 45000;
 const DEFAULT_POLL_TIMEOUT_MS = 90000;
 const DEFAULT_POLL_RETRY_DELAY_MS = 15000;
-const DEFAULT_MAX_POLL_ERRORS = 10;
+const DEFAULT_MAX_POLL_DISCONNECT_MS = 15 * 60 * 1000;
 const DEFAULT_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const LAUNCH_MAX_RETRIES = 3;
 const LAUNCH_TIMEOUT_MS = 120000;
@@ -603,7 +603,8 @@ async function runColabJob({
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   pollTimeoutMs = DEFAULT_POLL_TIMEOUT_MS,
   pollRetryDelayMs = DEFAULT_POLL_RETRY_DELAY_MS,
-  maxPollErrors = DEFAULT_MAX_POLL_ERRORS,
+  maxPollDisconnectMs = DEFAULT_MAX_POLL_DISCONNECT_MS,
+  maxPollErrors = 0,
   syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS,
   stopRetryDelayMs = STOP_RETRY_DELAY_MS,
   proxy = '',
@@ -661,9 +662,12 @@ async function runColabJob({
   const pollRetryMs = Number.isFinite(Number(pollRetryDelayMs)) && Number(pollRetryDelayMs) >= 0
     ? Number(pollRetryDelayMs)
     : DEFAULT_POLL_RETRY_DELAY_MS;
-  const pollMaxErr = Number.isFinite(Number(maxPollErrors)) && Number(maxPollErrors) >= 1
+  const pollDisconnectLimitMs = Number.isFinite(Number(maxPollDisconnectMs)) && Number(maxPollDisconnectMs) > 0
+    ? Number(maxPollDisconnectMs)
+    : DEFAULT_MAX_POLL_DISCONNECT_MS;
+  const pollMaxErr = Number.isFinite(Number(maxPollErrors)) && Number(maxPollErrors) > 0
     ? Math.trunc(Number(maxPollErrors))
-    : DEFAULT_MAX_POLL_ERRORS;
+    : 0;
   const syncMs = Number.isFinite(Number(syncIntervalMs)) && Number(syncIntervalMs) > 0
     ? Number(syncIntervalMs)
     : DEFAULT_SYNC_INTERVAL_MS;
@@ -1358,6 +1362,7 @@ async function runColabJob({
       if (launched && !execController.signal.aborted) {
         let consecutivePollErrors = 0;
         let sessionGoneErrors = 0;
+        let firstPollErrorAt = 0;
 
         while (!execController.signal.aborted) {
           const wantSync = Boolean(dlRemote && dlLocal) && ((now() - lastSyncAt) >= syncMs);
@@ -1371,20 +1376,24 @@ async function runColabJob({
             if (gone) sessionGoneErrors++;
             else sessionGoneErrors = 0;
             consecutivePollErrors++;
+            if (!firstPollErrorAt) firstPollErrorAt = now();
+            const disconnectedMs = Math.max(0, now() - firstPollErrorAt);
+            hbState.phase = 'reconnecting';
 
             if (gone && sessionGoneErrors >= 2) {
               exitCode = 1;
               errMsg = `Colab VM 运行时已断开或被 Google 回收：${cleanStr(rawErr, 180)}`;
               break;
             }
-            if (consecutivePollErrors >= pollMaxErr) {
+            if ((pollMaxErr > 0 && consecutivePollErrors >= pollMaxErr) || disconnectedMs >= pollDisconnectLimitMs) {
+              const mins = Math.max(1, Math.round(disconnectedMs / 60000));
               exitCode = 1;
-              errMsg = `Colab 轮询连续 ${consecutivePollErrors} 次断连无法恢复：${cleanStr(rawErr, 180)}`;
+              errMsg = `Colab 轮询已连续失联 ${mins} 分钟（重连 ${consecutivePollErrors} 次均失败）：${cleanStr(rawErr, 180)}`;
               break;
             }
 
             const retryWait = pollRetryMs > 0 ? Math.min(60000, pollRetryMs * consecutivePollErrors) : 0;
-            const warnLine = `[colab-runner] 轮询断连 (${consecutivePollErrors}/${pollMaxErr})，${Math.round(retryWait / 1000)}s 后重连同一会话（远端进程继续运行）：${cleanStr(rawErr, 120)}`;
+            const warnLine = `[colab-runner] 轮询断连（第 ${consecutivePollErrors} 次，已失联 ${Math.round(disconnectedMs / 1000)}s / 上限 ${Math.round(pollDisconnectLimitMs / 1000)}s），${Math.round(retryWait / 1000)}s 后重连同一会话（远端进程继续运行）：${cleanStr(rawErr, 120)}`;
             pushLines(warnLine);
             appendJobLog(warnLine + '\n');
             await doSleep(retryWait, execController.signal);
@@ -1393,6 +1402,8 @@ async function runColabJob({
 
           consecutivePollErrors = 0;
           sessionGoneErrors = 0;
+          firstPollErrorAt = 0;
+          hbState.phase = 'running';
           absorbPollLog(parsed);
           absorbMem(parsed.stat);
 
@@ -1650,4 +1661,5 @@ module.exports = {
   DEFAULT_MAX_DURATION_MIN,
   DEFAULT_MIN_BALANCE_CCU,
   DEFAULT_ACQUIRE_WAIT_SEC,
+  DEFAULT_MAX_POLL_DISCONNECT_MS,
 };

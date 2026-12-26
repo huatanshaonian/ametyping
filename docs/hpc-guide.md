@@ -241,7 +241,7 @@ flowchart TB
 
 ### 8.2 断连免疫、日志落盘与增量/无条件回传
 
-- **VM 后台脱离执行**：不再依赖 `colab exec --timeout 0` 单条长流式 WebSocket。启动时由短 `colab exec` 在 VM 中以 `start_new_session=True` 后台拉起守护进程与目标命令，网关机每隔 45 s 用短 `colab exec` 轮询。代理抖动或 `Connection was lost` 不会杀掉 VM 内正在算的程序，网关机自动退避重连同一会话（连续 10 次不可达或连续 2 次确认会话消失才判失败）。
+- **VM 后台脱离执行**：不再依赖 `colab exec --timeout 0` 单条长流式 WebSocket。启动时由短 `colab exec` 在 VM 中以 `start_new_session=True` 后台拉起守护进程与目标命令，网关机每隔 45 s 用短 `colab exec` 轮询。代理抖动或 `Connection was lost` 不会杀掉 VM 内正在算的程序，网关机自动退避重连同一会话（默认允许连续失联 **15 分钟**；仅当连续 15 分钟完全失联或连续 2 次确认会话已消失才判失败并停表）。
 - **全阶段心跳与回收止损**：从额度探测、抢卡循环到运行/下载全程周期发心跳；若仍因断网触发队列超时回收，服务端立即下发 `colab-kill`（重连时心跳也会补发），抢卡中途取消与 agent `SIGTERM` 退出同样触发 `colab stop`（含 3 次瞬态重试）。
 - **完整日志落盘**：只要指定了 `outputDir`，轮询期间实时增量写入 `<outputDir>/job.log`（不再只留尾部 40 行）。
 - **增量同步与失败抢救下载**：长作业默认每 10 分钟增量同步 `downloadPath` 中的新增/变更文件到 `outputDir`；作业结束时**不论退出码是否为 0（含 OOM 与超时）**都会尝试拉回最新产物，并在非 0/超时时写入 `<outputDir>/_INCOMPLETE.json` 标记为不完整。

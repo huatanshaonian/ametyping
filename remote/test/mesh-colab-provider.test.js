@@ -1129,12 +1129,85 @@ describe('mesh-compute-queue Colab provider integration', () => {
       assert.deepEqual(downloadedRemotes, ['/content/out/partial.npz', '/content/out/final.npz']);
       const fullLog = fs.readFileSync(path.join(outDir, 'job.log'), 'utf8');
       assert.ok(fullLog.includes('step 10000 energy -10 dB'));
-      assert.ok(fullLog.includes('轮询断连 (1/10)'));
+      assert.ok(fullLog.includes('轮询断连（第 1 次'));
       assert.ok(fullLog.includes('SELFCHECK OK'));
       assert.equal(fs.existsSync(path.join(outDir, '_INCOMPLETE.json')), false);
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
     }
+  });
+
+  it('tolerates up to 15 minutes of continuous poll disconnects before failing and stopping the runtime', async () => {
+    // 1) 14 minutes of consecutive disconnects -> still recovers when network returns at minute 14
+    let t1 = 1000000;
+    let calls1 = 0;
+    const nonce1 = 'disc14m';
+    const rOk = await runColabJob({
+      jobId: 'qjob_disc_14m',
+      gpu: 'T4',
+      fallbackGpus: [],
+      command: 'python solve.py',
+      pollIntervalMs: 0,
+      pollRetryDelayMs: 60000,
+      now: () => t1,
+      sleepFn: async (ms) => { t1 += ms; },
+      nonce: nonce1,
+      execFn: async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        if (args[0] === 'exec') {
+          calls1++;
+          if (calls1 === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce1}=900\n`, stderr: '' };
+          if (calls1 <= 15) return { ok: false, code: 1, stdout: '', stderr: 'RuntimeError: Connection was lost.' };
+          return {
+            ok: true,
+            code: 0,
+            stdout: pollStdout(nonce1, {
+              state: 'done',
+              done: { exitCode: 0, memTotalMiB: 12978, peakHostMemMiB: 4000, peakProcRssMiB: 3000 },
+              stat: null, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '', dl: null,
+            }),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(rOk.ok, true, `should survive 14m outage, got: ${rOk.error}`);
+    assert.equal(rOk.stopped, true);
+
+    // 2) Continuous outage >= 15 minutes -> fails cleanly and stops the runtime
+    let t2 = 2000000;
+    let calls2 = 0;
+    let stopped2 = 0;
+    const nonce2 = 'disc16m';
+    const rFail = await runColabJob({
+      jobId: 'qjob_disc_16m',
+      gpu: 'T4',
+      fallbackGpus: [],
+      command: 'python solve.py',
+      pollIntervalMs: 0,
+      pollRetryDelayMs: 60000,
+      now: () => t2,
+      sleepFn: async (ms) => { t2 += ms; },
+      nonce: nonce2,
+      execFn: async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        if (args[0] === 'exec') {
+          calls2++;
+          if (calls2 === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce2}=901\n`, stderr: '' };
+          return { ok: false, code: 1, stdout: '', stderr: 'RuntimeError: Connection was lost.' };
+        }
+        if (args[0] === 'stop') { stopped2++; return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' }; }
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(rFail.ok, false);
+    assert.equal(rFail.stopped, true);
+    assert.equal(stopped2, 1);
+    assert.match(rFail.error, /连续失联 15 分钟/);
   });
 
   it('unconditionally rescues artifacts on OOM (-9/137/247), writes _INCOMPLETE.json, and reports clear OOM/RAM diagnostics', async () => {
