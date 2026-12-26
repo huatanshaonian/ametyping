@@ -416,14 +416,14 @@ test('Magpie keys: an old Magpie and a key without the admin level get messages 
 });
 
 // ---------- server: the orchestration with an agent socket that runs the real agent modules ----------
-function setup({ agentCfg = {}, edited = false, platform = 'linux', env = { INVOCATION_ID: 'x' }, magpieKeys } = {}) {
+function setup({ agentCfg = {}, edited = false, platform = 'linux', env = { INVOCATION_ID: 'x' }, magpieKeys, now, gateway = 'https://gw.example' } = {}) {
   const dataDir = tmp('data'), bundle = path.join(dataDir, 'fleet', 'bundle');
   const files = { 'remote/agent/agent.js': 'new agent\n', 'remote/agent/keep.js': 'same\n' };
   for (const [p, s] of Object.entries(files)) write(path.join(bundle, 'files', p), s);
   const manifest = { commit: C2, at: new Date().toISOString(), headless: [], files: Object.fromEntries(Object.entries(files).map(([p, s]) => [p, blobId(Buffer.from(s))])),
     known: [blobId(Buffer.from('old agent\n')), blobId(Buffer.from('same\n'))] };
   write(path.join(bundle, 'manifest.json'), JSON.stringify(manifest));
-  write(path.join(dataDir, 'fleet', 'state.json'), JSON.stringify({ settings: { auto: true, gateway: 'https://gw.example', models: {} } }));
+  write(path.join(dataDir, 'fleet', 'state.json'), JSON.stringify({ settings: { auto: true, gateway, models: {} } }));
   const root = tmp('root'), home = tmp('home');
   write(path.join(root, 'remote/agent/agent.js'), edited ? 'edited by hand\n' : 'old agent\n');
   write(path.join(root, 'remote/agent/keep.js'), 'same\n');
@@ -446,11 +446,11 @@ function setup({ agentCfg = {}, edited = false, platform = 'linux', env = { INVO
   const m = { name: 'dell97', online: true, sockets: new Set([ws]) };
   machines.set('dell97', m);
   const changes = [];
-  fleet = createServerFleet({ dataDir, machines, control: true, onChange: () => changes.push(1), tickMs: 3600e3, magpieKeys,
+  fleet = createServerFleet({ dataDir, machines, control: true, onChange: () => changes.push(1), tickMs: 3600e3, magpieKeys, now,
     templateFile: path.join(dataDir, 'none.json') });
   const harnesses = [{ id: 'claude', installed: true, version: '1.0' }, { id: 'codex', installed: true, version: '1.0' },
     { id: 'opencode', installed: false }, { id: 'agy', installed: false }];
-  const hello = async () => fleet.fromAgent(m, { t: 'fleet-version', ...(await agent.version()), control: true, magpieKey: conf.keyInfo(), harnesses }, ws);
+  const hello = async (clientReconcile = false) => fleet.fromAgent(m, { t: 'fleet-version', ...(await agent.version()), control: true, magpieKey: conf.keyInfo(), harnesses, clientReconcile }, ws);
   return { fleet, agent, root, home, ws, hello, guards: () => guards, dataDir, mach: m };
 }
 const until = async (f, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await new Promise((r) => setTimeout(r, 20)); } return false; };
@@ -535,6 +535,144 @@ test('统一配置: the saved OpenCode configuration and Claude models go to eve
   assert.equal(j.model, 'magpie/group/a'); assert.deepEqual(Object.keys(j.providers.magpie.models), ['group/a', 'group/b']); assert.deepEqual(j.mcp, { m: {} });
   assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, '.claude', 'settings.json'))).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/claude-opus');
   assert.doesNotMatch(fs.readFileSync(path.join(s.dataDir, 'fleet', 'state.json'), 'utf8'), /sk-machine-secret/);
+});
+
+async function saveClients(fleet, body) {
+  let response;
+  await fleet.handle({ method: 'POST' }, null, new URL('http://x/api/fleet/settings'), '', (_r, _c, v) => { response = v; },
+    async () => JSON.stringify(body), () => true);
+  return response;
+}
+
+test('Windose: seed empty mappings once, keep pinned Opus through upgrades and retirement, respect explicit clear', async (t) => {
+  let time = Date.now();
+  const s = setup({ gateway: 'https://magapi.huatan.org', now: () => time });
+  t.after(() => s.fleet.close());
+  const initial = s.fleet.view().settings;
+  assert.deepEqual(initial.models, { opus: 'cc-ubuntu/claude/claude-opus-5-5', sonnet: 'cc-ubuntu/claude/claude-sonnet-5-5',
+    haiku: 'cc-ubuntu/claude/claude-haiku-5-5', fable: 'devin/claude-fable-5-2' });
+  assert.equal(initial.pinOpus, true);
+  const opencode = { model: 'magpie/kiro/claude-opus-5.5', providers: { magpie: { models: { 'kiro/claude-opus-5.5': {} } } } };
+  assert.ok((await saveClients(s.fleet, { opencode })).ok);
+  const catalog = { opencode: ['magpie/kiro/claude-opus-5.6', 'magpie/cc-ubuntu/claude/claude-opus-5-6',
+    'magpie/cc-ubuntu/claude/claude-sonnet-5-6', ...Object.values(initial.models).map((id) => 'magpie/' + id)] };
+  const plan = s.fleet.syncClientModels(catalog);
+  assert.equal(plan.models.opus, initial.models.opus);
+  assert.equal(plan.models.sonnet, 'cc-ubuntu/claude/claude-sonnet-5-6');
+  assert.equal(plan.template.model, opencode.model);
+  const missing = { opencode: catalog.opencode.filter((id) => !id.endsWith('opus-5-5')) };
+  s.fleet.syncClientModels(missing);
+  time += 7 * 3600e3;
+  s.fleet.syncClientModels(missing);
+  assert.equal(s.fleet.view().settings.models.opus, initial.models.opus);
+  assert.equal(s.fleet.view().settings.opencode.model, opencode.model);
+  assert.equal((await saveClients(s.fleet, { models: { opus: 'bad value' } })).ok, false);
+  assert.equal(s.fleet.view().settings.models.opus, initial.models.opus);
+  assert.ok((await saveClients(s.fleet, { pinOpus: false })).ok);
+  assert.equal(s.fleet.syncClientModels(catalog).models.opus, 'cc-ubuntu/claude/claude-opus-5-6');
+  assert.ok((await saveClients(s.fleet, { models: {} })).ok);
+  const restored = createServerFleet({ dataDir: s.dataDir, machines: new Map(), control: true });
+  t.after(() => restored.close());
+  assert.deepEqual(restored.view().settings.models, {});
+  assert.equal(restored.view().settings.pinOpus, false);
+});
+
+test('file events: coalesce edits, ignore own writes and unrelated fields, stop on disconnect', async (t) => {
+  const home = tmp('watch'), c = createAgentConfig({ home, env: {} });
+  const cc = path.join(home, '.claude/settings.json'), oc = path.join(home, '.config/opencode/opencode.json');
+  const d = { gateway: 'https://gw.example', models: { opus: 'cc/opus' }, manageModels: true, targets: ['claude', 'opencode'],
+    template: { model: 'magpie/test', providers: { magpie: { models: { test: {} } } } } };
+  const read = (f) => JSON.parse(fs.readFileSync(f));
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 250));
+  let calls = 0;
+  const watcher = c.watch(() => {
+    calls++;
+    watcher.update(d, c.apply(d));
+  }, { debounceMs: 60 });
+  t.after(() => watcher.close());
+  watcher.update(d, c.apply({ ...d, key: { id: 'test', name: 't', secret: 'sk-watch-test' } }));
+  write(cc, JSON.stringify({ ...read(cc), model: 'opus[1m]' }));
+  write(oc, JSON.stringify({ ...read(oc), mcp: { example: {} } }));
+  await pause();
+  assert.equal(calls, 0);
+  write(cc, '{'); // intermediate state during save
+  write(cc, JSON.stringify({ env: {}, model: 'opus[1m]' }));
+  write(oc + '.new', JSON.stringify({ ...read(oc), model: 'edited' }));
+  fs.renameSync(oc + '.new', oc);
+  assert.ok(await until(() => calls > 0));
+  await pause();
+  assert.equal(calls, 1);
+  assert.equal(read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/opus');
+  assert.equal(read(oc).model, 'magpie/test');
+  assert.deepEqual(read(oc).mcp, { example: {} });
+  write(cc, '{}');
+  watcher.close();
+  write(oc, '{}');
+  await pause();
+  assert.equal(calls, 1);
+  assert.deepEqual(read(cc), {});
+});
+
+test('same revision: repair CC and OC locally, without key reissue, extra backups or changed unrelated fields', async (t) => {
+  let time = Date.now(), issued = 0;
+  const s = setup({ now: () => time, magpieKeys: { available: () => ({ ok: true }), usable: async () => true,
+    issue: async (name) => ({ id: 'k-' + ++issued, name, secret: 'sk-test-machine' }) } });
+  t.after(() => s.fleet.close());
+  const opencode = { model: 'magpie/group/main', agents: { general: { model: 'magpie/group/main' } },
+    providers: { magpie: { models: { 'group/main': {} } } } };
+  await s.hello();
+  assert.ok((await saveClients(s.fleet, { opencode, models: { opus: 'cc/opus' } })).ok);
+  assert.equal(s.ws.sent.filter((d) => d.t === 'agent-config').length, 0);
+  assert.ok((await s.fleet.configure('dell97', { targets: ['opencode', 'claude'] })).ok);
+  const cc = path.join(s.home, '.claude/settings.json'), oc = path.join(s.home, '.config/opencode/opencode.json');
+  const key = path.join(s.home, '.config/opencode/.secrets/magpie-nas.key');
+  const backups = () => fs.readdirSync(path.join(s.home, '.ametyping/config-backups')).sort();
+  const read = (file) => JSON.parse(fs.readFileSync(file));
+  const c = read(cc), o = read(oc);
+  c.model = 'opus[1m]'; c.hooks = { keep: true }; c.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'local';
+  c.env.ANTHROPIC_DEFAULT_FABLE_MODEL = 'stale'; c.env.ANTHROPIC_API_KEY = 'override';
+  o.model = 'local'; o.mcp = { kept: {} }; o.providers.mine = {}; o.agents = {};
+  write(cc, JSON.stringify(c)); write(oc, JSON.stringify(o)); write(key, 'different');
+  const attempts = () => s.ws.sent.filter((d) => d.reconcile);
+  const changed = () => s.fleet.fromAgent(s.mach, { t: 'fleet-client-changed' }, s.ws);
+  changed(); // old agent
+  assert.equal(attempts().length, 0);
+  await s.hello(true);
+  assert.ok(await until(() => read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/opus'));
+  assert.equal(attempts().length, 1);
+  assert.equal(attempts()[0].key, undefined);
+  assert.equal(read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/opus');
+  assert.equal(read(cc).env.ANTHROPIC_DEFAULT_FABLE_MODEL, undefined);
+  assert.equal(read(cc).env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(read(cc).model, 'opus[1m]'); assert.deepEqual(read(cc).hooks, c.hooks);
+  assert.equal(read(oc).model, opencode.model); assert.deepEqual(read(oc).agents, opencode.agents);
+  assert.deepEqual(read(oc).mcp, o.mcp); assert.deepEqual(read(oc).providers.mine, {});
+  assert.equal(fs.readFileSync(key, 'utf8').trim(), 'sk-test-machine');
+  const files = [cc, oc, key], before = backups();
+  assert.equal(before.length, 2);
+  for (const f of files) fs.utimesSync(f, 123456789, 123456789);
+  time += 24 * 3600e3;
+  await s.hello(true); // repeated inventory report on the same connection
+  assert.equal(attempts().length, 1);
+  changed();
+  assert.ok(await until(() => attempts().length === 2));
+  assert.deepEqual(backups(), before);
+  for (const f of files) assert.equal(fs.statSync(f).mtimeMs, 123456789000);
+  write(cc, '{ broken'); write(oc, JSON.stringify({ ...read(oc), model: 'local' }));
+  changed();
+  assert.ok(await until(() => s.fleet.view().client.behind.includes('dell97')));
+  assert.equal(fs.readFileSync(cc, 'utf8'), '{ broken'); assert.equal(read(oc).model, opencode.model);
+  assert.deepEqual(s.fleet.view().client.behind, ['dell97']);
+  write(cc, JSON.stringify(c));
+  const rev = s.fleet.view().client.rev;
+  await saveClients(s.fleet, { opencode, models: { opus: 'cc/opus' } });
+  assert.ok(await until(() => !s.fleet.view().client.behind.length));
+  assert.equal(read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/opus');
+  assert.equal(s.fleet.view().client.rev, rev);
+  assert.equal(issued, 1);
+  s.ws.fleet.control = false;
+  changed();
+  assert.equal(attempts().length, 4);
 });
 
 test('客户端配置跟随 Magpie: an upgrade goes to every configured computer at once; one offline gets it when back', async () => {

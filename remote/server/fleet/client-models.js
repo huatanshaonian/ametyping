@@ -8,11 +8,19 @@
 const { followLive, missingLongEnough } = require('../mesh-model-catalog');
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
+// Initial mappings for the Windose gateway. The panel owns subsequent edits, including an empty mapping.
+const WINDOSE_MODELS = Object.freeze({
+  opus: 'cc-ubuntu/claude/claude-opus-5-5',
+  sonnet: 'cc-ubuntu/claude/claude-sonnet-5-5',
+  haiku: 'cc-ubuntu/claude/claude-haiku-5-5',
+  fable: 'devin/claude-fable-5-2',
+});
+
 const strip = (ref) => String(ref || '').replace(/^magpie\//, '');
 
 // template: opencode.json-shaped; models: { opus, sonnet, ... }; live: Magpie ids; labels: { id: display name };
 // missing: { key: since } (mutated). -> { template, models, changes: [text], opencode: bool, claude: bool }
-function planClientModels(template, models, live, { labels = {}, missing = {}, now = Date.now(), grace } = {}) {
+function planClientModels(template, models, live, { labels = {}, missing = {}, now = Date.now(), grace, pinOpus = false } = {}) {
   const out = { template, models, changes: [], opencode: false, claude: false };
   const ids = [...(live || [])];
   const mag = template && template.providers && template.providers.magpie;
@@ -21,6 +29,8 @@ function planClientModels(template, models, live, { labels = {}, missing = {}, n
   // id -> what it becomes: a new id, or null (taken out); ids not listed stay
   let have = null;                                    // is an id already among the models being followed
   const follow = (key, id) => {
+    // A pin survives a catalog outage, even after the normal retirement grace period.
+    if (pinOpus && (key.startsWith('claude|') ? id === models.opus : /(?:^|\/)claude-opus[-.]/i.test(id))) return null;
     const r = followLive(id, ids);
     const gone = r.status === 'replace' || r.status === 'gone';
     if (gone) touched.add(key);
@@ -79,4 +89,4 @@ function planClientModels(template, models, live, { labels = {}, missing = {}, n
   return out;
 }
 
-module.exports = { planClientModels };
+module.exports = { planClientModels, WINDOSE_MODELS };

@@ -3,10 +3,10 @@
 //   the bundle   <dataDir>/fleet/bundle/{manifest.json, files/...}: what an agent machine runs at the deployed commit,
 //                put there by remote/deploy/deploy.js (manifest: { commit, files: { path: blob }, headless: [paths],
 //                known: [every blob id these paths ever had] -- a file with another id was edited on that machine)
-//   agent -> server  fleet-version { mode, commit, auto, why, last, control, magpieKey, harnesses, proxy }   on connecting
+//   agent -> server  fleet-version { mode, commit, auto, why, last, control, magpieKey, clientReconcile, harnesses, proxy }   on connecting
 //                    fleet-have / fleet-ack / fleet-result / agent-config-result / harness-result  answers (by rid)
 //   server -> agent  fleet-check { files } -> fleet-files { items } ... -> fleet-apply { commit, mode, files, headless }
-//                    agent-config { gateway, key?, models, targets, proxy, template }
+//                    agent-config { gateway, key?, models, manageModels, targets, proxy, template, reconcile }
 //                    harness-run { id, action: install|update, proxy }   Claude Code / Codex / OpenCode / Antigravity
 // Harnesses: Claude Code and OpenCode use Magpie on the LAN (no proxy); Codex keeps its ChatGPT sign-in and goes through
 // the computer's proxy (per computer, else settings.proxy), as do the downloads of an install or update.
@@ -33,7 +33,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pipeline } = require('stream');
 const { createMagpieKeys } = require('./magpie-keys');
-const { planClientModels } = require('./client-models');
+const { planClientModels, WINDOSE_MODELS } = require('./client-models');
 const { createReleases, cmp } = require('./releases');
 const { createEgress } = require('../egress');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
@@ -102,6 +102,17 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   }
   function save() {
     writeJsonAtomic(stateFile, state, { indent: 2, mode: 0o600 });
+  }
+  // Migrate an unconfigured Windose installation once. A later explicit clear must survive restarts.
+  if (control && state.settings.gateway === 'https://magapi.huatan.org' && !client().modelsManaged &&
+      !Object.keys(state.settings.models).length) {
+    state.settings.models = { ...WINDOSE_MODELS };
+    state.settings.pinOpus = true;
+    const c = client();
+    c.modelsManaged = true;
+    c.rev++;
+    c.log = [{ at: now(), by: 'init', changes: ['初始化 Claude 四项映射，锁定 Opus 5.5'] }, ...c.log].slice(0, 30);
+    save();
   }
   let manifest = null, manifestAt = 0, known = new Set();
   function bundle() {
@@ -309,6 +320,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         auto: d.auto === true, why: str(d.why, 300), platform: str(d.platform, 20), node: str(d.node, 20),
         control: d.control === true, pending: d.pending === true,
         last: d.last && typeof d.last === 'object' ? { ok: d.last.ok === true, commit: str(d.last.commit, 40), tried: str(d.last.tried, 40), msg: str(d.last.msg, 300), at: str(d.last.at, 40), notes: Array.isArray(d.last.notes) ? d.last.notes.slice(0, 8).map((n) => str(n, 200)) : [] } : null,
+        clientReconcile: d.clientReconcile === true,
         magpieKey: d.magpieKey && typeof d.magpieKey === 'object' ? { id: str(d.magpieKey.id, 80), name: str(d.magpieKey.name, 120) } : null,
         proxy: PROXY.test(d.proxy || '') ? d.proxy : '',
         harnesses: Array.isArray(d.harnesses) ? d.harnesses.filter((x) => x && HARNESSES.includes(x.id)).map((x) => ({
@@ -332,7 +344,16 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       }
       onChange();
       setTimeout(() => maybeAuto(m.name), 3000).unref?.();
-      setTimeout(() => catchUpClient(m.name), 8000).unref?.();
+      // A fresh socket or a newly enrolled key gets one check, independent of the stored revision.
+      if (dueClient(m.name)) checkClients();
+      return true;
+    }
+    if (d.t === 'fleet-client-changed') {
+      // Only the authenticated machine can request its own current template.
+      if (ws === socketOf(m.name) && ws.fleet?.clientReconcile) {
+        checkedRevision.delete(ws);
+        if (dueClient(m.name)) checkClients();
+      }
       return true;
     }
     if (d.t === 'fleet-sync-pull') {
@@ -376,9 +397,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const lab = {};
     for (const [k, v] of Object.entries(labels || {})) if (k.startsWith('opencode|magpie/')) lab[k.slice('opencode|magpie/'.length)] = v;
     const c = client(), before = JSON.stringify(c.missing);
-    const r = planClientModels(tpl, state.settings.models || {}, live, { labels: lab, missing: c.missing, now: now() });
+    const r = planClientModels(tpl, state.settings.models || {}, live, { labels: lab, missing: c.missing, now: now(), pinOpus: state.settings.pinOpus });
     if (!r.opencode && !r.claude) { if (JSON.stringify(c.missing) !== before) try { save(); } catch {} return null; }
     state.settings = { ...state.settings, ...(r.opencode ? { opencode: r.template } : {}), ...(r.claude ? { models: r.models } : {}) };
+    if (r.claude) c.modelsManaged = true;
     changedClient(r.changes, 'auto');
     return r;
   }
@@ -392,7 +414,18 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     onChange();
     pushClient().catch((e) => log('客户端配置下发失败：' + e.message));
   }
-  // computers configured before (they have a key) and online, behind the current rev
+  // Multiple inventory reports on one connection must not re-trigger a push.
+  // A new revision, a new connection or an explicit drift notification re-arms it.
+  const checkedRevision = new WeakMap();
+  function dueClient(name) {
+    const ws = socketOf(name), v = ws && ws.fleet;
+    if (!control || !state.settings.gateway || !v?.control || !v.magpieKey?.id) return false;
+    if (checkedRevision.get(ws) === client().rev) return false;
+    return v.clientReconcile || behindClient(name);
+  }
+  function checkClients() {
+    if (control) return pushClient().catch((e) => log('客户端配置核对失败：' + e.message));
+  }
   let pushing = null, pushAgain = false;
   function pushClient() {
     if (pushing) { pushAgain = true; return pushing; }
@@ -401,8 +434,8 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   }
   async function pushOnce() {
     const c = client();
-    const names = [...machines.keys()].filter((n) => behindClient(n));
-    await Promise.all(names.map((n) => configure(n, { targets: ['claude', 'opencode'] }, 'auto')
+    const names = [...machines.keys()].filter(dueClient);
+    await Promise.all(names.map((n) => configure(n, { targets: KEYED, reconcile: true }, 'auto')
       .then((r) => { if (!r.ok) log(`${n}：客户端配置没写成：${r.msg || (r.results || []).filter((x) => !x.ok).map((x) => x.target + ' ' + x.msg).join('，')}`); })
       .catch((e) => log(`${n}：客户端配置没写成：${e.message}`))));
     return c.rev;
@@ -411,7 +444,6 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const ws = socketOf(name), v = ws && ws.fleet, c = client();
     return !!(c.rev && v && v.control && v.magpieKey && v.magpieKey.id && (c.applied[name] || 0) < c.rev);
   }
-  function catchUpClient(name) { if (control && behindClient(name)) pushClient().catch((e) => log('客户端配置补发失败：' + e.message)); }
 
   // every online computer that allows it, with its own key (kept, or one issued when it has none)
   async function configureAll(targets, ip = '') {
@@ -423,7 +455,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     return { ok: !bad.length, machines: per, msg: bad.length ? bad.map((x) => `${x.machine}：${x.msg || (x.results || []).filter((r) => !r.ok).map((r) => r.target + ' ' + r.msg).join('，') || '有的没写成'}`).join('；')
       : `已写到 ${names.join('、')}；已经开着的 Claude Code / OpenCode 重开后生效` };
   }
-  async function configure(name, { targets, reissue = false, proxy } = {}, ip = '') {
+  async function configure(name, { targets, reissue = false, proxy, reconcile = false } = {}, ip = '') {
     const ws = socketOf(name), v = ws && ws.fleet;
     if (!ws) return { ok: false, msg: '这台电脑不在线，或 agent 版本太旧' };
     if (!v.control) return { ok: false, msg: '这台电脑没开远程控制（agent.json "control": true）' };
@@ -433,23 +465,45 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const keyed = list.some((t) => KEYED.includes(t));
     if (keyed && !state.settings.gateway) return { ok: false, msg: '先填网关地址' };
     if (list.includes('codex') && !proxyOf(name)) return { ok: false, msg: 'Codex 要走代理：先填这台电脑的代理（或默认代理）' };
-    const template = clientTemplate();
+    if (reconcile && (!control || !v.magpieKey?.id)) return { ok: false, msg: '未配置客户端密钥' };
+    const template = clientTemplate(), rev = client().rev;
     const msg = { t: 'agent-config', gateway: state.settings.gateway, models: state.settings.models || {}, targets: list, template,
-      proxy: (state.net[name] && state.net[name].proxy) || '', fallback: state.settings.proxy || '' };
+      manageModels: !!client().modelsManaged || !!Object.keys(state.settings.models).length,
+      ...(reconcile ? { reconcile: true } : { proxy: (state.net[name] && state.net[name].proxy) || '', fallback: state.settings.proxy || '' }) };
     let key = null;
     const have = v.magpieKey && v.magpieKey.id;
-    if (keyed && (reissue || !have || !(await magpieKeys.usable(have).catch(() => true)))) {
+    if (!reconcile && keyed && (reissue || !have || !(await magpieKeys.usable(have).catch(() => true)))) {
       try { key = await magpieKeys.issue('windose-' + name); }
       catch (e) { if (reissue || !have) return { ok: false, msg: e.message }; }
     }
-    const rev = client().rev;
+    if (reconcile) checkedRevision.set(ws, rev);
     const r = await ask(ws, key ? { ...msg, key } : msg, 'agent-config-result');
+    const results = Array.isArray(r.results) ? r.results.filter((x) => x && list.includes(x.target)) : [];
+    const complete = KEYED.every((t) => list.includes(t) && results.some((x) => x.target === t && x.ok && !x.skipped));
+    if (r.ok && complete && client().rev === rev && client().applied[name] !== rev) {
+      client().applied[name] = rev;
+      try { save(); } catch {}
+      onChange();
+    }
+    if (reconcile) {
+      if (!complete && client().applied[name] === rev) {
+        delete client().applied[name];
+        try { save(); } catch {}
+        onChange();
+      }
+      const repaired = results.filter((x) => x.ok && x.changed).map((x) => x.target);
+      if (repaired.length) {
+        log(`${name}：已同步客户端配置第 ${rev} 版（${repaired.join('、')}）`);
+        audit('fleet-client-reconcile', ip, name, repaired.join(','), String(rev));
+      }
+      const skipped = results.find((x) => x.skipped);
+      return { ok: r.ok === true && complete, msg: r.msg || skipped?.msg, results };
+    }
     if (r.key && r.key.id) { state.keys[name] = { id: r.key.id, name: r.key.name, at: new Date().toISOString() }; v.magpieKey = { id: str(r.key.id, 80), name: str(r.key.name, 120) }; try { save(); } catch {} }
-    if (r.ok === true && list.includes('opencode')) { client().applied[name] = rev; try { save(); } catch {} }
     audit('fleet-configure', ip, name, list.join(','), key ? (key.rotated ? 'key-rotated' : 'key-issued') : 'key-kept');
     onChange();
     return { ok: r.ok === true, msg: r.msg, key: r.key ? { id: r.key.id, name: r.key.name, issued: !!key } : undefined,
-      results: Array.isArray(r.results) ? r.results.map((x) => ({ target: str(x.target, 20), ok: x.ok === true, file: str(x.file, 300), backup: str(x.backup, 300), msg: str(x.msg, 300) })) : [] };
+      results: results.map((x) => ({ target: str(x.target, 20), ok: x.ok === true, file: str(x.file, 300), backup: str(x.backup, 300), msg: str(x.msg, 300) })) };
   }
 
   // ---- harnesses: install / update ----
@@ -914,16 +968,25 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         if (d.gateway) { try { const u = new URL(d.gateway); if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search) throw 0; s.gateway = u.href.replace(/\/+$/, '').replace(/\/v1$/, ''); } catch { json(res, 200, { ok: false, msg: '网关地址要是 http(s)://… 的形式' }); return true; } }
         else s.gateway = '';
       }
-      if (d.models && typeof d.models === 'object') {
+      const manage = d.models !== undefined;
+      if (manage) {
+        if (!d.models || typeof d.models !== 'object' || Array.isArray(d.models)) { json(res, 200, { ok: false, msg: 'Claude 模型映射格式不正确' }); return true; }
         s.models = {};
-        for (const k of ['opus', 'sonnet', 'haiku', 'fable']) if (typeof d.models[k] === 'string' && /^[\w./:@#-]{0,160}$/.test(d.models[k]) && d.models[k]) s.models[k] = d.models[k];
+        for (const [k, v] of Object.entries(d.models)) {
+          if (!['opus', 'sonnet', 'haiku', 'fable'].includes(k) || typeof v !== 'string' || !/^[\w./:@#-]{0,160}$/.test(v)) {
+            json(res, 200, { ok: false, msg: 'Claude 模型名称或映射项不正确' }); return true;
+          }
+          if (v) s.models[k] = v;
+        }
       }
       if (d.opencode !== undefined) {
         if (d.opencode === null) delete s.opencode;
         else if (!validTemplate(d.opencode)) { json(res, 200, { ok: false, msg: 'OpenCode 配置要有 providers.magpie.models，且不能带密钥' }); return true; }
         else s.opencode = JSON.parse(JSON.stringify(d.opencode));
       }
-      const clientChanged = JSON.stringify([s.opencode || null, s.models || {}]) !== JSON.stringify([state.settings.opencode || null, state.settings.models || {}]);
+      if (typeof d.pinOpus === 'boolean') s.pinOpus = d.pinOpus;
+      const signature = (v) => JSON.stringify([v.gateway, v.opencode || null, v.models || {}, !!v.pinOpus]);
+      const clientChanged = signature(s) !== signature(state.settings) || (manage && !client().modelsManaged);
       if (typeof d.proxy === 'string') {
         if (d.proxy.trim() && !PROXY.test(d.proxy.trim())) { json(res, 200, { ok: false, msg: '默认代理要是 http(s)://… 的形式' }); return true; }
         s.proxy = d.proxy.trim();
@@ -940,10 +1003,16 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       if (d.permissions && typeof d.permissions === 'object') {
         s.permissions = normalizePolicy(d.permissions);
       }
+      if (manage) client().modelsManaged = true;
       state.settings = s; save(); audit('fleet-settings', ip, s.auto ? 'auto' : 'manual'); onChange();
       if (clientChanged) changedClient([], 'manual');
+      else if (manage || d.opencode !== undefined) {
+        // "Save and push" also repairs local edits immediately when the template itself did not change.
+        for (const name of machines.keys()) checkedRevision.delete(socketOf(name));
+        checkClients();
+      }
       if (s.auto || (s.permissions && s.permissions.autoSync)) for (const name of machines.keys()) maybeAuto(name);
-      json(res, 200, { ok: true, settings: s, permissionsPolicy: s.permissions, permissionsHash: policyHash(s.permissions) }); return true;
+      json(res, 200, { ok: true, settings: s, client: { rev: client().rev, log: client().log.slice(0, 5) }, permissionsPolicy: s.permissions, permissionsHash: policyHash(s.permissions) }); return true;
     }
     if (p === '/api/fleet/check') {
       if (checking) { json(res, 200, { ok: false, msg: '正在检查' }); return true; }
