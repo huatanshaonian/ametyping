@@ -680,7 +680,30 @@ function advanceReadCursorOnOwnPost(node, seq, readKey = 'lastReadSeq') {
   if (cur >= seq - 1) node[readKey] = Math.max(cur, seq);
 }
 
+// Read-only lookup of active project node roles for a machine (used by the desktop pet for Worker filtering & restore).
+function collectSessionRoles(projects, machine = '') {
+  const out = [];
+  const target = String(machine || '').trim();
+  for (const p of projects || []) {
+    if (!p || p.status === 'completed') continue;
+    for (const n of p.nodes || []) {
+      if (!n || n.archived || !n.sessionId) continue;
+      if (target && n.machine && n.machine !== target) continue;
+      out.push({
+        sessionId: String(n.sessionId),
+        projectId: String(p.id || ''),
+        projectName: cleanStr(p.name || '', 80),
+        nodeId: String(n.id || ''),
+        role: cleanStr(n.role || 'worker', 32).toLowerCase(),
+        alias: cleanStr(n.alias || '', 60),
+      });
+    }
+  }
+  return out;
+}
+
 module.exports = {
+  collectSessionRoles,
   isCoworkProject,
   isAutoArchiveOnExit,
   autoArchiveDiscussNode,

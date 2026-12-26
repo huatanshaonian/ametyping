@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('bubble', {
   openSession: (id) => ipcRenderer.send('bubble-open-session', id),
   openTopo: (projectId, nodeId) => ipcRenderer.send('bubble-open-topo', projectId, nodeId),
   focusTerminal: (id) => ipcRenderer.invoke('bubble-focus-terminal', id),
+  setFilter: (mode) => ipcRenderer.invoke('bubble-set-filter', mode),
+  restoreOne: (id) => ipcRenderer.invoke('bubble-restore-one', id),
+  restoreAll: (opts) => ipcRenderer.invoke('bubble-restore-all', opts),
+  dismissRestore: (id) => ipcRenderer.invoke('bubble-restore-dismiss', id),
   // chat mode
   onChat: (fn) => ipcRenderer.on('chat-log', (_e, d) => fn(d)),
   select: (id) => ipcRenderer.send('chat-select', id),

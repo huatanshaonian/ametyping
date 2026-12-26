@@ -64,7 +64,7 @@
       drunk: clamp(Number(opts.drunk) || 0, 0, 100),
       dragging: false,
       sleeping: false,
-      panel: { collapsed: false, unread: 0, waiting: false, n: 0, slots: [] },
+      panel: { collapsed: false, unread: 0, waiting: false, n: 0, restorable: 0, restorableTotal: 0, slots: [] },
       lastActiveAt: initNow,
       thinkingSince: 0,
       idleVariantIdx: 0,
@@ -489,6 +489,8 @@
         unread: Math.max(0, Number(panelState.unread) || 0),
         waiting: !!panelState.waiting,
         n: Math.max(0, Number(panelState.n) || 0),
+        restorable: Math.max(0, Number(panelState.restorable) || 0),
+        restorableTotal: Math.max(0, Number(panelState.restorableTotal) || 0),
         slots: Array.isArray(panelState.slots)
           ? panelState.slots.slice(0, 3).map((s) => ({
               id: String(s.id || ''),

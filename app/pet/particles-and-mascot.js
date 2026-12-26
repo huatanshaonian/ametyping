@@ -260,30 +260,36 @@
       }
       const wideFull = w / h >= 1.35 && barMode === 'full';
       const alert = panel.waiting || panel.unread > 0;
-      const idleSleep = !panel.n && !alert;
+      const restoreCount = Math.max(0, Number(panel.restorable) || Number(panel.restorableTotal) || 0);
+      const hasRestore = restoreCount > 0;
+      const idleSleep = !panel.n && !alert && !hasRestore;
       // Anchor to the visible right edge of the active bar (full 16:9 vs centered 1:1 counter)
       const rightEdge = wideFull ? w : Math.min(w, Math.round(w / 2 + h * 0.5));
       const baseSize = Math.round(h * (wideFull ? 0.195 : 0.145));
       const hoverScale = mascotHover ? 1.09 : 1.0;
       const breath = 1 + Math.sin(tSec * (idleSleep ? 1.6 : 3.0)) * 0.032;
-      const bounceY = alert ? Math.abs(Math.sin(tSec * 6.2)) * 8 : (idleSleep ? 0 : Math.sin(tSec * 2.4) * 2);
-      const tilt = alert ? Math.sin(tSec * 6.2) * 0.07 : (idleSleep ? Math.sin(tSec * 1.4) * 0.04 : 0);
+      const bounceY = alert ? Math.abs(Math.sin(tSec * 6.2)) * 8
+        : hasRestore ? Math.abs(Math.sin(tSec * 3.6)) * 4.5
+        : (idleSleep ? 0 : Math.sin(tSec * 2.4) * 2);
+      const tilt = alert ? Math.sin(tSec * 6.2) * 0.07
+        : hasRestore ? Math.sin(tSec * 3.6) * 0.04
+        : (idleSleep ? Math.sin(tSec * 1.4) * 0.04 : 0);
 
       const drawW = baseSize * hoverScale * breath;
       const drawH = baseSize * hoverScale * (2 - breath);
       const floorY = Number.isFinite(surfaceY) ? Math.min(h - 6, surfaceY + 18) : (h - 6);
       const cx = rightEdge - baseSize * 0.50 - (wideFull ? 8 : 3);
       const cy = floorY - drawH * 0.5 - bounceY;
-      mascotRect = { x: cx - drawW * 0.55, y: cy - drawH * 0.55, w: drawW * 1.1, h: drawH * 1.1 };
+      mascotRect = { x: cx - drawW * 0.55, y: cy - drawH * 0.85, w: drawW * 1.15, h: drawH * 1.4 };
 
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(tilt);
 
-      if (alert) {
+      if (alert || hasRestore) {
         const g = ctx.createRadialGradient(0, 0, drawW * 0.15, 0, 0, drawW * 0.72);
-        g.addColorStop(0, 'rgba(206,126,170,0.45)');
-        g.addColorStop(0.65, 'rgba(147,148,193,0.22)');
+        g.addColorStop(0, alert ? 'rgba(206,126,170,0.45)' : 'rgba(201,162,91,0.34)');
+        g.addColorStop(0.65, alert ? 'rgba(147,148,193,0.22)' : 'rgba(156,70,111,0.16)');
         g.addColorStop(1, 'rgba(17,12,18,0)');
         ctx.fillStyle = g;
         ctx.beginPath();
@@ -302,6 +308,44 @@
         ctx.font = 'bold 11px "Microsoft YaHei UI", sans-serif';
         ctx.globalAlpha = 0.65 + Math.sin(tSec * 2.2) * 0.3;
         ctx.fillText('zZ', cx + drawW * 0.22, cy - drawH * 0.36 - (tSec % 2) * 4);
+        ctx.restore();
+      }
+
+      if (hasRestore && !alert) {
+        const label = `↺ 恢复 ${restoreCount}`;
+        ctx.save();
+        ctx.font = 'bold 10px "Microsoft YaHei UI", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pw = Math.ceil(tw + 14);
+        const ph = 19;
+        const px = Math.max(6, Math.min(rightEdge - pw - 8, cx - pw / 2));
+        const floatY = Math.sin(tSec * 3.0) * 1.6;
+        const py = Math.max(4, cy - drawH * 0.56 - ph - 5 + floatY);
+        const r = 4;
+        ctx.fillStyle = 'rgba(24, 18, 25, 0.94)';
+        ctx.strokeStyle = '#C9A25B';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(px + r, py);
+        ctx.lineTo(px + pw - r, py);
+        ctx.quadraticCurveTo(px + pw, py, px + pw, py + r);
+        ctx.lineTo(px + pw, py + ph - r);
+        ctx.quadraticCurveTo(px + pw, py + ph, px + pw - r, py + ph);
+        const tipX = Math.max(px + 8, Math.min(px + pw - 8, cx));
+        ctx.lineTo(tipX + 4, py + ph);
+        ctx.lineTo(tipX, py + ph + 4.5);
+        ctx.lineTo(tipX - 4, py + ph);
+        ctx.lineTo(px + r, py + ph);
+        ctx.quadraticCurveTo(px, py + ph, px, py + ph - r);
+        ctx.lineTo(px, py + r);
+        ctx.quadraticCurveTo(px, py, px + r, py);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#F5DFB0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, px + pw / 2, py + ph / 2 + 0.5);
         ctx.restore();
       }
 

@@ -21,6 +21,8 @@ const { focusTerminal } = require('./focus-terminal');
 const { createPermissions } = require('./permissions');
 const { normalizeSession } = require('./session-source');
 const { PERM_END, createControlGuard, createCliUpdateTracker } = require('./control-guard');
+const { createSnapshotStore, roleCategoryOf, modelStringForLaunch } = require('./session-snapshot');
+const { sleep } = require('./cli-common');
 
 const WORKING = new Set(['message', 'thinking', 'reading', 'error']);
 const STALE_WORK_MS = 10 * 60e3, WAIT_SHOW_MS = 10 * 60e3, AUTOHIDE_MS = 25e3;
@@ -53,14 +55,81 @@ function createSessionRuntime({
   morning,
   mailNotice,
   quotaNotice,
+  queryMeshRoles = null,
+  onRestoreChanged = () => {},
 }) {
   const sessions = new Map();
   const chats = new Map();
   const pendingMeshLaunches = [];
+  const meshRoleCache = new Map(); // sessionId -> { projectId, projectName, nodeId, role, alias }
   let chatSel = null;
   let hideTimer = null;
   let cachedMachine = '';
   let cachedMachineAt = 0;
+  let restoringBatch = false;
+  let roleSyncRunning = false;
+
+  const snapshotStore = createSnapshotStore({
+    file: path.join(app.getPath('home'), '.ametyping', 'session-snapshot.json'),
+  });
+  snapshotStore.loadBoot();
+
+  function restorableList() {
+    return snapshotStore.listPending(sessions).map((item) => ({
+      ...item,
+      label: item.title || item.project || (item.provider === 'codex' ? 'Codex' : item.provider === 'opencode' ? 'OpenCode' : item.provider === 'agy' ? 'Antigravity' : item.provider === 'kiro' ? 'Kiro' : 'Claude'),
+    }));
+  }
+
+  function restorableSummary() {
+    const items = restorableList().filter((x) => x.cwdExists);
+    const primary = items.filter((x) => x.roleCategory !== 'worker').length;
+    return { primary, total: items.length };
+  }
+
+  function applyCachedRole(s) {
+    if (!s || !s.id) return false;
+    const hit = meshRoleCache.get(s.id) || (s.rawSession && meshRoleCache.get(s.rawSession));
+    if (!hit) return false;
+    const next = {
+      projectId: hit.projectId,
+      ...(hit.nodeId ? { nodeId: hit.nodeId } : {}),
+      ...(hit.role ? { role: hit.role } : {}),
+      ...(hit.alias ? { alias: hit.alias } : {}),
+      ...(hit.projectName ? { projectName: hit.projectName } : {}),
+    };
+    if (JSON.stringify(s.mesh || null) === JSON.stringify(next)) return false;
+    s.mesh = next;
+    return true;
+  }
+
+  async function refreshMeshRoles() {
+    if (typeof queryMeshRoles !== 'function' || roleSyncRunning) return false;
+    roleSyncRunning = true;
+    try {
+      const r = await queryMeshRoles(localMachineName());
+      if (!r || !r.ok || !Array.isArray(r.roles)) return false;
+      meshRoleCache.clear();
+      for (const item of r.roles) {
+        if (item && item.sessionId) meshRoleCache.set(String(item.sessionId), item);
+      }
+      let changed = false;
+      for (const s of sessions.values()) {
+        if (applyCachedRole(s)) changed = true;
+      }
+      if (snapshotStore.applyMeshRoles(r.roles)) changed = true;
+      if (changed) {
+        snapshotStore.syncLive(sessions, { parked: sessionLineage().parked });
+        pushBubble(null);
+        onRestoreChanged();
+      }
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      roleSyncRunning = false;
+    }
+  }
 
   function localMachineName() {
     if (cachedMachine && Date.now() - cachedMachineAt < 30000) return cachedMachine;
@@ -174,21 +243,29 @@ function createSessionRuntime({
     if (!bubbleWin || bubbleWin.isDestroyed() || e.sender !== bubbleWin.webContents) return { ok: false };
     return { ok: permissions.decide(id, choice, extra) };
   });
-  app.on('before-quit', () => permissions.clear());
+  app.on('before-quit', () => {
+    snapshotStore.freeze();
+    permissions.clear();
+  });
 
   function pushBubble(changedId) {
+    const { bg, parked } = sessionLineage();
+    snapshotStore.syncLive(sessions, { parked });
     const bubbleWin = getBubbleWin();
-    if (!bubbleWin || bubbleWin.isDestroyed()) return;
+    if (!bubbleWin || bubbleWin.isDestroyed()) { sendPanel(); return; }
     const chatUi = chatMode() || settings.panelMode === 'pchan';
     const list = listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, state: s.state, lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: sessionLineage().bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, state: s.state, lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: bg.has(s.id),
       provider: s.provider, via: replyVia(s), canFocus: Boolean(!s.codexDaemon && s.claudePid && s.state !== 'ended' && !s.headless), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
-      mesh: s.mesh || undefined,
+      mesh: s.mesh || undefined, roleCategory: roleCategoryOf(s),
     }));
+    const restorable = restorableList();
     sendPanel();
-    if (!list.length && !chatUi) { hideBubble(); return; }
+    if (!list.length && !restorable.length && !chatUi) { hideBubble(); return; }
     bubbleWin.webContents.send('bubble-state', {
       sessions: list,
+      restorable,
+      filter: settings.bubbleFilter === 'primary' ? 'primary' : 'all',
       changedId,
       mode: chatUi ? 'chat' : settings.panelMode,
       sound: settings.petSound !== false,
@@ -240,11 +317,18 @@ function createSessionRuntime({
     if (d.transcript) s.transcript = String(d.transcript);
     if (d.cwd && !((d.provider === 'codex' || d.provider === 'agy') && d.agentId)) s.cwd = String(d.cwd);
     if (meshId(d.projectId)) {
-      s.mesh = { projectId: meshId(d.projectId), ...(meshId(d.nodeId) ? { nodeId: meshId(d.nodeId) } : {}) };
+      const prevRole = s.mesh && s.mesh.role;
+      const roleVal = typeof d.nodeRole === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(d.nodeRole) ? d.nodeRole.toLowerCase() : prevRole;
+      s.mesh = {
+        projectId: meshId(d.projectId),
+        ...(meshId(d.nodeId) ? { nodeId: meshId(d.nodeId) } : {}),
+        ...(roleVal ? { role: roleVal } : {}),
+      };
     } else if (!s.mesh && s.cwd) {
       const pm = matchPendingMesh(s.cwd);
       if (pm) s.mesh = pm;
     }
+    applyCachedRole(s);
     if (d.model) s.model = d.model;
     if (d.ai) s.ai = d.ai;
     if (s.provider === 'agy' && !d.model && s.transcript && !(s.modelReadAt > t - 15000)) {
@@ -368,38 +452,50 @@ function createSessionRuntime({
 
   function pushChat(force) {
     const bubbleWin = getBubbleWin();
-    const s = chatSel && sessions.get(chatSel);
+    const liveS = chatSel && sessions.get(chatSel);
+    const snapS = !liveS && chatSel ? snapshotStore.getPending(chatSel) : null;
+    const s = liveS || snapS;
     const chatUi = chatMode() || settings.panelMode === 'pchan';
     if (!s || !chatUi || !bubbleWin || bubbleWin.isDestroyed() || !bubbleWin.isVisible()) return;
     const recMod = PROVIDER_RECORDS[s.provider];
     if (recMod) {
-      if (syncRecordTitle(s, force)) pushBubble(null);
-      if (!s.transcript && Date.now() - (s.lookedAt || 0) > 5000) {
-        s.lookedAt = Date.now();
+      if (liveS && syncRecordTitle(liveS, force)) pushBubble(null);
+      if (!s.transcript && (snapS || Date.now() - (s.lookedAt || 0) > 5000)) {
+        if (liveS) s.lookedAt = Date.now();
         s.transcript = recMod.fileOf(s.rawSession);
       }
     }
     if (recMod && !s.transcript) {
-      if (force || s.chatPushed !== s.last) {
-        s.chatPushed = s.last;
-        const banner = s.provider === 'codex' ? 'Codex 实时进度' : s.provider === 'opencode' ? 'OpenCode 实时进度' : s.provider === 'agy' ? 'Antigravity 实时进度' : 'Kiro 实时进度';
+      if (force || (liveS && s.chatPushed !== s.last)) {
+        if (liveS) s.chatPushed = s.last;
+        const banner = snapS
+          ? '关机前会话（未找到本地聊天记录，可直接点击右上角「恢复终端」）'
+          : (s.provider === 'codex' ? 'Codex 实时进度' : s.provider === 'opencode' ? 'OpenCode 实时进度' : s.provider === 'agy' ? 'Antigravity 实时进度' : 'Kiro 实时进度');
         bubbleWin.webContents.send('chat-log', {
           id: s.id,
           msgs: [
-            { role: 'sys', text: banner, t: s.born },
-            ...s.lines.filter((l) => !l.sep).map((l) => ({ role: 'sys', text: l.text, t: l.t })),
+            { role: 'sys', text: banner, t: s.born || s.last || Date.now() },
+            ...((s.lines || []).filter((l) => !l.sep).map((l) => ({ role: 'sys', text: l.text, t: l.t }))),
           ],
         });
       }
       return;
     }
     if (!s.transcript && s.provider === 'claude') s.transcript = findTranscript(s.id);
-    if (!s.transcript) return;
+    if (!s.transcript) {
+      if (snapS && force) {
+        bubbleWin.webContents.send('chat-log', {
+          id: s.id,
+          msgs: [{ role: 'sys', text: '关机前会话（未找到本地聊天记录，可直接点击右上角「恢复终端」）', t: s.last || Date.now() }],
+        });
+      }
+      return;
+    }
     let c = chats.get(s.id);
     if (!c || c.file !== s.transcript) { c = { file: s.transcript }; chats.set(s.id, c); }
     let changed = false;
     try { changed = transcript.poll(c, recMod ? recMod.recordsOf : undefined); } catch (e) { console.error('transcript: ' + e.message); }
-    if (c.title && !s.title) { s.title = String(c.title).slice(0, 60); pushBubble(null); }
+    if (liveS && c.title && !s.title) { s.title = String(c.title).slice(0, 60); pushBubble(null); }
     if ((changed || force) && c.msgs) bubbleWin.webContents.send('chat-log', { id: s.id, msgs: c.msgs.slice(-200) });
   }
   setInterval(() => pushChat(false), 1000);
@@ -435,6 +531,98 @@ function createSessionRuntime({
     if (s.state === 'ended' || !s.claudePid) return { ok: false, msg: '该会话已结束或未关联本地终端进程' };
     return focusTerminal(s.claudePid, s.title || sessionLabel(s));
   });
+
+  async function restoreOne(id) {
+    const item = typeof id === 'string' ? snapshotStore.getPending(id) : null;
+    if (!item) return { ok: false, msg: '该待恢复会话已不在列表里' };
+    const existing = sessions.get(item.id);
+    if (existing && existing.claudePid && await procAlive(existing.claudePid)) {
+      snapshotStore.removePending(item.id);
+      pushBubble(null);
+      onRestoreChanged();
+      return { ok: true, alreadyOpen: true, msg: '这个会话已经开着了' };
+    }
+    if (!item.cwd || !fs.existsSync(item.cwd)) {
+      return { ok: false, msg: `原文件夹已不存在：${item.cwd || '(空)'}` };
+    }
+    const apiArg = item.provider === 'claude' && item.api ? { id: item.api, local: true } : null;
+    const meshEnv = item.mesh && item.mesh.projectId && item.mesh.nodeId
+      ? {
+          AME_PROJECT_ID: item.mesh.projectId,
+          AME_NODE_ID: item.mesh.nodeId,
+          ...(item.mesh.role ? { AME_NODE_ROLE: item.mesh.role } : {}),
+        }
+      : null;
+    const modelArg = item.provider === 'opencode' ? '' : modelStringForLaunch(item);
+    if (meshEnv) {
+      pendingMeshLaunches.push({ cwd: item.cwd, mesh: item.mesh, at: Date.now() });
+    }
+    const res = await launch(item.cwd, '', item.id, item.provider, apiArg, meshEnv, modelArg);
+    if (res && res.ok) {
+      snapshotStore.removePending(item.id);
+      pushBubble(null);
+      onRestoreChanged();
+    }
+    return res || { ok: false, msg: '恢复失败' };
+  }
+
+  async function restoreAll({ includeWorkers = false } = {}) {
+    if (restoringBatch) return { ok: false, msg: '正在批量恢复中，请稍候…' };
+    const candidates = restorableList().filter((item) => item.cwdExists && (includeWorkers || item.roleCategory !== 'worker'));
+    if (!candidates.length) {
+      return { ok: false, msg: includeWorkers ? '没有可恢复的会话' : '没有可恢复的主控或独立会话' };
+    }
+    restoringBatch = true;
+    let launched = 0, skipped = 0, failed = 0;
+    const errors = [];
+    try {
+      for (let i = 0; i < candidates.length; i++) {
+        if (i > 0) await sleep(650);
+        const r = await restoreOne(candidates[i].id);
+        if (r && r.ok) {
+          if (r.alreadyOpen) skipped++;
+          else launched++;
+        } else {
+          failed++;
+          errors.push(`${candidates[i].label}：${(r && r.msg) || '失败'}`);
+        }
+      }
+    } finally {
+      restoringBatch = false;
+      pushBubble(null);
+      onRestoreChanged();
+    }
+    const msg = launched
+      ? `已拉起 ${launched} 个终端窗口${skipped ? `，${skipped} 个已在运行` : ''}${failed ? `，${failed} 个失败` : ''}`
+      : (skipped ? `${skipped} 个会话已经在运行中` : `未能拉起会话：${errors[0] || '请检查目录与环境'}`);
+    return { ok: launched > 0 || (skipped > 0 && failed === 0), total: candidates.length, launched, skipped, failed, errors, msg };
+  }
+
+  function dismissRestorable(id) {
+    const changed = typeof id === 'string' && id ? snapshotStore.removePending(id) : snapshotStore.dismissAll();
+    if (changed) {
+      pushBubble(null);
+      onRestoreChanged();
+    }
+    return { ok: true, changed };
+  }
+
+  ipcMain.handle('bubble-set-filter', (_e, mode) => {
+    const next = mode === 'primary' ? 'primary' : 'all';
+    if (settings.bubbleFilter !== next) {
+      settings.bubbleFilter = next;
+      save();
+    }
+    pushBubble(null);
+    return { ok: true, filter: next };
+  });
+  ipcMain.handle('bubble-restore-one', (_e, id) => restoreOne(id));
+  ipcMain.handle('bubble-restore-all', (_e, opts) => restoreAll(opts || {}));
+  ipcMain.handle('bubble-restore-dismiss', (_e, id) => dismissRestorable(id));
+
+  setTimeout(() => { refreshMeshRoles().catch(() => {}); }, 2500);
+  const roleTimer = setInterval(() => { refreshMeshRoles().catch(() => {}); }, 30000);
+  if (roleTimer.unref) roleTimer.unref();
 
   // ---- Control & Hook HTTP server ----
   const { writeToken, removeToken, controlOk } = createControlGuard(port, () => app.getPath('home'));
@@ -512,7 +700,11 @@ function createSessionRuntime({
       if (typeof d.cwd !== 'string' || !d.cwd || (d.prompt != null && typeof d.prompt !== 'string')) return out(400, { ok: false, msg: '无效请求' });
       const mEnv = cleanMeshEnv(d.meshEnv);
       if (mEnv && mEnv.AME_PROJECT_ID) {
-        const meshInfo = { projectId: mEnv.AME_PROJECT_ID, ...(mEnv.AME_NODE_ID ? { nodeId: mEnv.AME_NODE_ID } : {}) };
+        const meshInfo = {
+          projectId: mEnv.AME_PROJECT_ID,
+          ...(mEnv.AME_NODE_ID ? { nodeId: mEnv.AME_NODE_ID } : {}),
+          ...(mEnv.AME_NODE_ROLE ? { role: mEnv.AME_NODE_ROLE.toLowerCase() } : {}),
+        };
         pendingMeshLaunches.push({ cwd: d.cwd, mesh: meshInfo, at: Date.now() });
         if (typeof d.resume === 'string' && sessions.has(d.resume)) sessions.get(d.resume).mesh = meshInfo;
       }
@@ -565,7 +757,18 @@ function createSessionRuntime({
     try { writeToken(); } catch (e) { console.error('control token: ' + e.message); }
   });
 
-  return { sessions, pushBubble, onClaudeEvent };
+  return {
+    sessions,
+    pushBubble,
+    onClaudeEvent,
+    refreshMeshRoles,
+    restorableList,
+    restorableSummary,
+    restoreOne,
+    restoreAll,
+    dismissRestorable,
+    freezeSnapshot: () => snapshotStore.freeze(),
+  };
 }
 
 module.exports = { createSessionRuntime };

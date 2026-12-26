@@ -54,7 +54,7 @@ const PORT = +process.env.AME_PORT || 3940;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 const settings = {
-  scale: 1.0, petScaleV2: true, x: null, y: null, clickThrough: false, alwaysOnTop: true, debug: false,
+  scale: 1.0, petScaleV2: true, x: null, y: null, panelX: null, panelY: null, bubbleFilter: 'all', clickThrough: false, alwaysOnTop: true, debug: false,
   panelMode: 'popup', remoteControl: false,
   dashboardUrl: 'https://win98.huatan.org',
   petSound: true, petBarSfx: true, petVoice: true, petMuted: false, petAutoVoiceVol: 0.65, petAutoVoiceFreq: 'normal', personaMode: 'auto', packId: 'femme-soule', barMode: 'full', aspect: '16:9', drunk: 0,
@@ -144,6 +144,7 @@ const ui = createPanelAndGestures({
   bridge,
   getWin: () => win,
   getSessions: () => (runtime ? runtime.sessions : new Map()),
+  getRestorableCount: () => (runtime ? runtime.restorableSummary() : { primary: 0, total: 0 }),
   onPushBubble: (id) => runtime && runtime.pushBubble(id),
 });
 
@@ -166,6 +167,8 @@ runtime = createSessionRuntime({
   morning: () => morning,
   mailNotice: () => mailNotice,
   quotaNotice: () => quotaNotice,
+  queryMeshRoles: (machine) => callLocalBridge('/mesh/rpc', { op: 'session_roles', machine }, 10000),
+  onRestoreChanged: () => buildMenu(),
 });
 
 morning = createMorning({
@@ -603,8 +606,12 @@ function createWindow() {
     win.webContents.send('config', cfg());
     ui.sendPanel();
   });
-  win.on('move', () => ui.placeBubble());
-  win.on('resize', () => ui.placeBubble());
+  win.on('move', () => {
+    if (!Number.isFinite(settings.panelX) || !Number.isFinite(settings.panelY)) ui.placeBubble();
+  });
+  win.on('resize', () => {
+    if (!Number.isFinite(settings.panelX) || !Number.isFinite(settings.panelY)) ui.placeBubble();
+  });
   win.on('focus', () => { ui.keepAmeOnTop(); raiseNotices(); });
   win.on('blur', () => ui.endGesture());
   win.on('moved', () => { const [px, py] = win.getPosition(); settings.x = px; settings.y = py; save(); });
@@ -711,7 +718,45 @@ function buildMenuTemplate() {
     },
   ];
 
+  const restItems = runtime ? runtime.restorableList().filter((x) => x.cwdExists) : [];
+  const restPrimary = restItems.filter((x) => x.roleCategory !== 'worker');
+  const restoreMenuItem = restItems.length ? [
+    {
+      label: `🔄 恢复关机前的会话（${restPrimary.length || restItems.length} 个）`,
+      submenu: [
+        ...(restPrimary.length ? [{
+          label: `一键恢复全部主控 + 独立会话（${restPrimary.length} 个）`,
+          click: () => {
+            runtime.restoreAll({ includeWorkers: false }).then((r) => {
+              if (r && r.msg) pushPetBubble(`🔄 ${r.msg}`, 5000);
+            }).catch(() => {});
+          },
+        }] : []),
+        {
+          label: '打开对话面板按需选择…',
+          click: () => ui.expandPanel(),
+        },
+        { type: 'separator' },
+        ...restItems.slice(0, 12).map((item) => ({
+          label: `${item.roleCategory === 'master' ? '[Master] ' : item.roleCategory === 'worker' ? '[Worker] ' : ''}${item.label}（${item.provider}）`,
+          click: () => {
+            runtime.restoreOne(item.id).then((r) => {
+              if (r && r.msg) pushPetBubble(`${r.ok ? '🔄' : '⚠️'} ${r.msg}`, 4500);
+            }).catch(() => {});
+          },
+        })),
+        { type: 'separator' },
+        {
+          label: '忽略上次快照（不再提示）',
+          click: () => { runtime.dismissRestorable(); },
+        },
+      ],
+    },
+    { type: 'separator' },
+  ] : [];
+
   return [
+    ...restoreMenuItem,
     { label: '🌐 打开 Windose 桌面', click: () => openWebHash('') },
     { label: '💬 打开 AI 看板', click: () => openWebHash('#dashboard') },
     { label: '📊 查看 AI 额度', click: () => openWebHash('#magpie') },
@@ -1025,6 +1070,7 @@ app.whenReady().then(() => {
   // Keep screen-saver topmost Z-order alive on Windows after Win+D / display changes / resume (only when enabled)
   screen.on('display-metrics-changed', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
   powerMonitor.on('resume', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
+  powerMonitor.on('shutdown', () => { if (runtime) runtime.freezeSnapshot(); });
   setInterval(() => {
     if (settings.alwaysOnTop !== false && win && !win.isDestroyed()) {
       win.setAlwaysOnTop(true, 'screen-saver', 0);
@@ -1056,7 +1102,11 @@ app.whenReady().then(() => {
     home: app.getPath('home'),
     isClaude: (n) => CLAUDE_EXE.test(n),
     isTerminal: (n) => TERM_HOSTS.test(n),
-    onChange: () => runtime.pushBubble(null),
+    onChange: () => { runtime.pushBubble(null); buildMenu(); },
+  }).then(() => {
+    runtime.pushBubble(null);
+    buildMenu();
+    return runtime.refreshMeshRoles();
   }).catch((e) => console.error('adopt:', e.message)), 1500);
 
   // Foreground window activity classifier (with unknown-app LLM cache) + Windows SMTC media monitor

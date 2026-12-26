@@ -86,10 +86,11 @@ function sipHand(side) {
 
 // ---------- P-chan (ピーちゃん) ----------
 const PCH = { x: 1105, y: 1180, h: 118 };
-const panel = { collapsed: false, unread: 0, waiting: false, n: 0 };
+const panel = { collapsed: false, unread: 0, waiting: false, n: 0, restorable: 0, restorableTotal: 0 };
 const pch = { target: 0, hover: 0, hop: -1e9, blinkAt: now() + 2200, blinkUntil: 0 };
 window.pet.onPanel((s) => Object.assign(panel, s));
-const pchState = () => (panel.n === 0 ? 'sleep' : panel.unread > 0 || panel.waiting ? 'alert' : 'idle');
+const pchRestorable = () => Math.max(0, Number(panel.restorable) || Number(panel.restorableTotal) || 0);
+const pchState = () => (panel.unread > 0 || panel.waiting ? 'alert' : (panel.n === 0 && !pchRestorable() ? 'sleep' : 'idle'));
 
 function pchRect() {
   const im = img.pchan_idle;
@@ -149,6 +150,23 @@ function drawPchan() {
     ctx.beginPath(); ctx.arc(bx, by, 25, 0, Math.PI * 2); ctx.stroke(); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = 'bold 32px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, bx, by + 2); ctx.restore();
+  } else if (pchRestorable() > 0) {
+    const label = `↺ 恢复 ${pchRestorable()}`;
+    ctx.save();
+    ctx.font = 'bold 24px "Microsoft YaHei UI", sans-serif';
+    const tw = ctx.measureText(label).width;
+    const pw = tw + 26, ph = 38;
+    const px = PCH.x - pw / 2, py = PCH.y + dy - r.h - ph - 10;
+    ctx.fillStyle = 'rgba(24,18,25,0.92)';
+    ctx.strokeStyle = '#C9A25B';
+    ctx.lineWidth = 3;
+    ctx.fillRect(px, py, pw, ph);
+    ctx.strokeRect(px, py, pw, ph);
+    ctx.fillStyle = '#F5DFB0';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, px + pw / 2, py + ph / 2 + 1);
+    ctx.restore();
   }
 }
 

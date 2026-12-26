@@ -1,7 +1,7 @@
 // AmeMesh HTTP `/api/mesh/*` router and agent WebSocket `mesh-req` RPC dispatcher.
 'use strict';
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
-const { cleanStr, compactProjectForRpc, pausedBy } = require('./helpers');
+const { cleanStr, compactProjectForRpc, pausedBy, collectSessionRoles } = require('./helpers');
 const {
   normalizeConcurrencyCaps,
   resolveConcurrencyCaps,
@@ -587,6 +587,9 @@ function createMeshRoutes(ctx) {
           nodeId: resolved && resolved.node ? resolved.node.id : '',
           sessionId: resolved && resolved.node ? resolved.node.sessionId : '',
         });
+      }
+      if (op === 'session_roles') {
+        return reply({ ok: true, roles: collectSessionRoles(data.projects, d.machine || machineName) });
       }
       if (op === 'status' || op === 'scope') {
         return reply(scopedViewFor({ projectId: d.projectId, nodeId: callerNodeId, machine: d.machine || machineName, sessionId: d.sessionId || d.fromSessionId, callerCwd, includeTree: d.includeTree === true }));

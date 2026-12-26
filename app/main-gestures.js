@@ -18,6 +18,7 @@ function createPanelAndGestures({
   bridge,
   getWin,
   getSessions,
+  getRestorableCount = () => ({ primary: 0, total: 0 }),
   onPushBubble,
 }) {
   const chatMode = () => settings.panelMode === 'chat';
@@ -55,9 +56,39 @@ function createPanelAndGestures({
     };
   }
 
-  const maxPanelDX = (b) => bubW / 2 + b.width / 2;
-  const minPanelDY = () => 6 - bubH;
-  const clampDY = (dy) => Math.max(minPanelDY(), Math.min(0, dy || 0));
+  function clampPanelBounds(x, y, w, h) {
+    const cx = Math.round(x + w / 2);
+    const cy = Math.round(y + 20);
+    const wa = screen.getDisplayMatching({ x: cx, y: cy, width: 1, height: 1 }).workArea;
+    const keepVisibleX = Math.min(140, Math.round(w * 0.4));
+    const minX = wa.x - w + keepVisibleX;
+    const maxX = wa.x + wa.width - keepVisibleX;
+    const minY = wa.y;
+    const maxY = Math.max(wa.y, wa.y + wa.height - 36);
+    return {
+      x: Math.round(Math.max(minX, Math.min(maxX, x))),
+      y: Math.round(Math.max(minY, Math.min(maxY, y))),
+    };
+  }
+
+  function hasCustomPanelPos() {
+    return Number.isFinite(settings.panelX) && Number.isFinite(settings.panelY);
+  }
+
+  function defaultPanelPos() {
+    const win = getWin();
+    const b = win && !win.isDestroyed() ? win.getBounds() : null;
+    const wa = b ? screen.getDisplayMatching(b).workArea : screen.getPrimaryDisplay().workArea;
+    if (!b) {
+      return clampPanelBounds(wa.x + wa.width - bubW - 24, wa.y + wa.height - bubH - 24, bubW, bubH);
+    }
+    const cx = Math.round(b.x + b.width / 2 - bubW / 2);
+    // Prefer above the pet when there is room; otherwise clamp inside the work area beside/over it.
+    const aboveY = b.y - bubH - 8;
+    const y = aboveY >= wa.y ? aboveY : Math.max(wa.y, Math.min(wa.y + wa.height - bubH, b.y + b.height - bubH));
+    const x = Math.max(wa.x, Math.min(wa.x + wa.width - bubW, cx));
+    return { x: Math.round(x), y: Math.round(y) };
+  }
 
   // Keep the expanded rabbit companion panel ABOVE the desktop pet so the pet never covers it.
   function keepAmeOnTop() {
@@ -73,11 +104,14 @@ function createPanelAndGestures({
     if (!win || win.isDestroyed()) return;
     const all = [...getSessions().values()];
     const recent = all.filter((s) => s.state !== 'ended').sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 3);
+    const rest = getRestorableCount() || { primary: 0, total: 0 };
     win.webContents.send('panel', {
       collapsed: folded(),
       unread: all.length ? panelUnread : 0,
       waiting: all.some((s) => s.state === 'waiting'),
       n: all.length,
+      restorable: Math.max(0, Number(rest.primary) || 0),
+      restorableTotal: Math.max(0, Number(rest.total) || 0),
       slots: recent.map((s) => ({ id: s.id, label: s.title || s.project || s.provider || 'AI', state: s.state })),
     });
   }
@@ -88,21 +122,15 @@ function createPanelAndGestures({
   }
 
   function placeBubble() {
-    const win = getWin();
-    if (!bubbleWin || bubbleWin.isDestroyed() || !win || win.isDestroyed()) return;
-    const b = win.getBounds(), wa = screen.getDisplayMatching(b).workArea;
-    const m = maxPanelDX(b);
-    settings.panelDX = Math.max(-m, Math.min(m, settings.panelDX || 0));
-    settings.panelDY = clampDY(settings.panelDY);
-    const hang = b.y + b.height - 6;
-    let x = Math.round(b.x + b.width / 2 - bubW / 2 + settings.panelDX);
-    let y = hang + settings.panelDY;
-    if (y + bubH > wa.y + wa.height) y = wa.y + wa.height - bubH;
-    x = Math.max(wa.x, Math.min(wa.x + wa.width - bubW, x));
-    y = Math.max(wa.y, y);
-    settings.panelDX = x + bubW / 2 - (b.x + b.width / 2);
-    settings.panelDY = clampDY(y - hang);
-    bubbleWin.setBounds({ x, y: Math.round(y), width: bubW, height: bubH });
+    if (!bubbleWin || bubbleWin.isDestroyed()) return;
+    const pos = hasCustomPanelPos()
+      ? clampPanelBounds(settings.panelX, settings.panelY, bubW, bubH)
+      : defaultPanelPos();
+    if (hasCustomPanelPos()) {
+      settings.panelX = pos.x;
+      settings.panelY = pos.y;
+    }
+    bubbleWin.setBounds({ x: pos.x, y: pos.y, width: bubW, height: bubH });
     keepAmeOnTop();
   }
 
@@ -114,7 +142,8 @@ function createPanelAndGestures({
   // sessionId: open the panel on this session (a click on its glass, or click on rabbit mascot)
   function expandPanel(sessionId) {
     if (!bubbleWin || bubbleWin.isDestroyed()) return;
-    if (!getSessions().size && !chatUi()) return;
+    const rest = getRestorableCount() || { primary: 0, total: 0 };
+    if (!getSessions().size && !rest.total && !chatUi()) return;
     // Clicking the rabbit while already expanded (without picking a specific glass) folds it cleanly back
     if (pchanMode() && panelPeek && !sessionId && bubbleWin.isVisible()) {
       hideBubble();
@@ -167,18 +196,19 @@ function createPanelAndGestures({
     return bubbleWin;
   }
 
-  // ---- Bubble panel drag & resize ----
+  // ---- Bubble panel drag & resize (fully independent free positioning) ----
   let panelGest = null, panelTimer = null;
   function endPanelResize() {
     if (!panelGest) return;
     const wasDrag = panelGest.drag;
     clearInterval(panelTimer);
     panelGest = null;
-    const win = getWin();
     if (wasDrag) {
-      if (win && !win.isDestroyed()) {
-        const [x, y] = win.getPosition();
-        settings.x = x; settings.y = y; save();
+      if (bubbleWin && !bubbleWin.isDestroyed()) {
+        const pb = bubbleWin.getBounds();
+        settings.panelX = pb.x;
+        settings.panelY = pb.y;
+        save();
       }
       return;
     }
@@ -197,10 +227,12 @@ function createPanelAndGestures({
   ipcMain.on('bubble-size', () => {});
 
   ipcMain.on('bubble-gesture', (_e, kind) => {
-    const win = getWin();
-    if (!bubbleWin || bubbleWin.isDestroyed() || !win || win.isDestroyed()) return;
+    if (!bubbleWin || bubbleWin.isDestroyed()) return;
     if (kind === 'resize-start') {
       const p = screen.getCursorScreenPoint();
+      const pb = bubbleWin.getBounds();
+      settings.panelX = pb.x;
+      settings.panelY = pb.y;
       panelGest = { x0: p.x, y0: p.y, w0: bubW, h0: bubH };
       clearInterval(panelTimer);
       panelTimer = setInterval(() => {
@@ -212,22 +244,17 @@ function createPanelAndGestures({
     } else if (kind === 'resize-end') {
       endPanelResize();
     } else if (kind === 'drag-start') {
-      const p = screen.getCursorScreenPoint(), wb = win.getBounds();
-      panelGest = { drag: true, x0: p.x, y0: p.y, dx0: settings.panelDX || 0, dy0: clampDY(settings.panelDY), px: wb.x, py: wb.y, w: wb.width, h: wb.height };
+      const p = screen.getCursorScreenPoint();
+      const pb = bubbleWin.getBounds();
+      panelGest = { drag: true, mx0: p.x, my0: p.y, x0: pb.x, y0: pb.y };
       clearInterval(panelTimer);
       panelTimer = setInterval(() => {
-        const wNow = getWin();
-        if (!wNow || wNow.isDestroyed() || !panelGest) return;
+        if (!bubbleWin || bubbleWin.isDestroyed() || !panelGest) return;
         const c = screen.getCursorScreenPoint(), g = panelGest;
-        const m = maxPanelDX({ width: g.w });
-        const want = g.dx0 + (c.x - g.x0), wantY = g.dy0 + (c.y - g.y0);
-        const dx = Math.max(-m, Math.min(m, want)), dy = clampDY(wantY);
-        const pull = want - dx, pullY = wantY - dy;
-        const pos = clampToScreen(g.px + pull, g.py + pullY, g.w, g.h);
-        settings.panelDX = dx; settings.panelDY = dy;
-        const curB = wNow.getBounds();
-        if (pos.x !== curB.x || pos.y !== curB.y) wNow.setBounds({ x: pos.x, y: pos.y, width: g.w, height: g.h });
-        else placeBubble();
+        const pos = clampPanelBounds(g.x0 + (c.x - g.mx0), g.y0 + (c.y - g.my0), bubW, bubH);
+        settings.panelX = pos.x;
+        settings.panelY = pos.y;
+        bubbleWin.setBounds({ x: pos.x, y: pos.y, width: bubW, height: bubH });
       }, 8);
     } else if (kind === 'drag-end') {
       endPanelResize();
@@ -250,16 +277,6 @@ function createPanelAndGestures({
       if (c.x !== gest.lx || c.y !== gest.ly) {
         win.webContents.send('winmove', c.x - gest.lx, c.y - gest.ly);
         gest.lx = c.x; gest.ly = c.y;
-        if (bubbleWin && !bubbleWin.isDestroyed() && bubbleWin.isVisible()) {
-          const cx = c.x + gest.w / 2, m = maxPanelDX({ width: gest.w });
-          if (gest.panelCX == null) { const pb = bubbleWin.getBounds(); gest.panelCX = pb.x + pb.width / 2; }
-          gest.panelCX = Math.max(cx - m, Math.min(cx + m, gest.panelCX));
-          settings.panelDX = gest.panelCX - cx;
-          const hang = c.y + gest.h - 6;
-          if (gest.panelTY == null) gest.panelTY = bubbleWin.getBounds().y;
-          gest.panelTY = Math.max(hang + minPanelDY(), Math.min(hang, gest.panelTY));
-          settings.panelDY = gest.panelTY - hang;
-        }
         win.setBounds({ x: c.x, y: c.y, width: gest.w, height: gest.h });
       }
     } else {

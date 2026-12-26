@@ -15,8 +15,39 @@
   body.collapsed #wrap, body.collapsed #grip { display: none; }
   #wrap { display: flex; flex: 1; min-height: 0; margin: 0 4px 4px 4px; background: var(--bg-window); }
   #right { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  #list { width: 156px; flex: none; overflow-y: auto; border-right: 1px solid var(--pd-border); background: var(--bg-list); }
+  #side { width: 204px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--pd-border); background: var(--bg-list); }
+  #lfilter { flex: none; display: flex; gap: 3px; padding: 5px 6px; border-bottom: 1px solid var(--line-soft); background: #18131A; }
+  .fbtn { flex: 1; height: 20px; padding: 0 4px; font: inherit; font-size: var(--fs-xs); line-height: 18px; cursor: pointer;
+    color: var(--muted); background: var(--bg-well); border: 1px solid var(--line-soft); border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fbtn:hover { color: var(--pd-text); border-color: #6E545F; }
+  .fbtn.on { color: #F7E7C2; background: var(--fill); border-color: var(--pd-gold); font-weight: 600; }
+  #list-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  #restore-sec { border-bottom: 1px solid var(--pd-gold); background: rgba(201, 162, 91, 0.06); }
+  #restore-sec[hidden] { display: none; }
+  #restore-head { display: flex; align-items: center; gap: 4px; padding: 5px 7px; border-bottom: 1px solid rgba(201, 162, 91, 0.25); background: rgba(201, 162, 91, 0.11); }
+  #restore-title { flex: 1; min-width: 0; font-size: var(--fs-xs); font-weight: 600; color: #F5DFB0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rbtn { flex: none; height: 18px; padding: 0 5px; font: inherit; font-size: var(--fs-xs); line-height: 16px; cursor: pointer;
+    color: #F7E7C2; background: var(--fill); border: 1px solid var(--pd-gold); border-radius: 0; }
+  .rbtn:hover { background: #8B465E; color: #FFF; }
+  .rbtn:disabled { opacity: .5; cursor: default; }
+  .rbtn.ghost { color: var(--muted); background: transparent; border-color: #57434D; padding: 0 4px; }
+  .rbtn.ghost:hover { color: var(--pd-text); border-color: var(--pd-gold); background: var(--pd-elevated); }
+  #list { min-height: 0; }
+  .list-empty { padding: 10px 9px; font-size: var(--fs-xs); color: var(--faint); line-height: 16px; }
   .card { position: relative; padding: 6px 9px 7px 10px; border-bottom: 1px solid var(--line-soft); cursor: pointer; transition: background 0.08s; }
+  .card.restorable { background: rgba(201, 162, 91, 0.03); }
+  .card.restorable.dead { opacity: 0.6; }
+  .card-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 2px; }
+  .card-row .st { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rtag { display: inline-block; padding: 0 4px; font-size: 10px; line-height: 13px; border: 1px solid #57434D; color: var(--muted); background: var(--bg-well); vertical-align: 1px; margin-left: 4px; flex: none; }
+  .rtag.master { color: #F5DFB0; border-color: var(--pd-gold); background: rgba(201, 162, 91, 0.16); }
+  .rtag.worker { color: #A69FB5; border-color: #463B4D; background: rgba(147, 148, 193, 0.10); }
+  .card-act { flex: none; height: 16px; padding: 0 5px; font: inherit; font-size: 10px; line-height: 14px; cursor: pointer;
+    color: #F7E7C2; background: var(--fill); border: 1px solid var(--pd-gold); border-radius: 0; }
+  .card-act:hover { background: #8B465E; color: #FFF; }
+  .card-act:disabled { opacity: .45; cursor: default; }
+  .hlink.primary { color: #F7E7C2; background: var(--fill); border-color: var(--pd-gold); font-weight: 600; }
+  .hlink.primary:hover { background: #8B465E; color: #FFF; }
   .card:hover { background: var(--hover); }
   .card.sel { background: var(--pd-elevated); box-shadow: inset 2px 0 0 var(--pd-gold); }
   .card .nm .prov { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -2px; background: currentColor;
@@ -155,7 +186,7 @@
 <div id="box" class="pd-frame">
   <div id="title" class="pd-titlebar"><span id="who">Pandemonium · AI 会话面板</span><span id="meta"></span><span id="ub"><i></i><b id="ubn"></b></span><span id="fold" class="pd-winbtn" title="收成兔子玩偶">&minus;</span><span id="close" class="pd-winbtn" title="收起">×</span></div>
   <div id="grip" title="拖动调整大小"></div>
-  <div id="wrap"><div id="list"></div><div id="right"><div id="head"><span id="hname"></span><button id="hterm" class="hlink" type="button" hidden title="定位并切到电脑上此会话的终端窗口">&gt;_ 终端</button><button id="hopen" class="hlink" type="button" hidden title="在 Windose 看板打开">↗ 看板</button><button id="htopo" class="hlink" type="button" hidden title="在项目拓扑打开">↗ 拓扑</button><span id="hmeta"></span></div><div id="log"></div>
+  <div id="wrap"><div id="side"><div id="lfilter"><button id="f-all" class="fbtn on" type="button" data-f="all" title="显示全部会话">全部</button><button id="f-primary" class="fbtn" type="button" data-f="primary" title="只看 Master 主控与独立会话（隐藏 Worker）">主控+独立</button></div><div id="list-scroll"><div id="restore-sec" hidden><div id="restore-head"><span id="restore-title">上次关机前</span><button id="restore-all" class="rbtn" type="button" title="一键拉起所有主控与独立会话">全部恢复</button><button id="restore-dismiss" class="rbtn ghost" type="button" title="忽略本次关机前快照">×</button></div><div id="restore-list"></div></div><div id="list"></div></div></div><div id="right"><div id="head"><span id="hname"></span><button id="hrestore" class="hlink primary" type="button" hidden title="用启动器打开终端并恢复此对话">▶ 恢复终端</button><button id="hdrop" class="hlink" type="button" hidden title="从待恢复列表中移除此项">× 移除</button><button id="hterm" class="hlink" type="button" hidden title="定位并切到电脑上此会话的终端窗口">&gt;_ 终端</button><button id="hopen" class="hlink" type="button" hidden title="在 Windose 看板打开">↗ 看板</button><button id="htopo" class="hlink" type="button" hidden title="在项目拓扑打开">↗ 拓扑</button><span id="hmeta"></span></div><div id="log"></div>
     <div id="permissions" aria-live="polite"></div>
     <div id="chat"></div>
     <div id="compose"><div id="note"></div><textarea id="input" placeholder="回复（Enter 发送，Shift+Enter 换行）"></textarea><button id="sendb">发送</button></div></div></div>
