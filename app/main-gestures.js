@@ -18,6 +18,7 @@ function createPanelAndGestures({
   bridge,
   getWin,
   getSessions,
+  getSessionLabel = (s) => s.title || s.project || s.provider || 'AI',
   getRestorableCount = () => ({ primary: 0, total: 0 }),
   onPushBubble,
 }) {
@@ -112,7 +113,7 @@ function createPanelAndGestures({
       n: all.length,
       restorable: Math.max(0, Number(rest.primary) || 0),
       restorableTotal: Math.max(0, Number(rest.total) || 0),
-      slots: recent.map((s) => ({ id: s.id, label: s.title || s.project || s.provider || 'AI', state: s.state })),
+      slots: recent.map((s) => ({ id: s.id, label: getSessionLabel(s) || s.title || s.project || s.provider || 'AI', state: s.state })),
     });
   }
 
