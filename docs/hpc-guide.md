@@ -225,7 +225,30 @@ flowchart TB
 - 12-14 掉线的是 GPU 0（`73:00`，Xid 79）。内核日志里驱动把它叫 “GPU1”，和 nvidia-smi 的序号不同，以 UUID / 总线地址为准。
 - 主板 PCIe AER 由固件接管（启动日志 `_OSC: platform does not support [... AER ...]`），系统看不到 PCIe 链路错误；没有 vPro、没有加载硬件看门狗（`iTCO_wdt` 模块存在未加载）。
 
-## 8. 改动记录与未做事项
+## 8. Google Colab 执行器（`providerType="colab"`）
+
+网关机 `ubuntu_hpc` 通过 `google-colab-cli` 执行 Colab 作业（`remote/agent/colab-runner.js` + `colab-scripts.js`）。
+
+### 8.1 机型与主机内存红线
+
+| 机型 | 显存 | 主机内存（参考） | 建议 |
+|---|---|---|---|
+| T4（标准，`colabHighMem: false`） | 15 GiB | **约 12.7 GiB** | 仅适合轻量验证或单次短测；大网格/场监视器/后处理容易触发 OOM（`-9` / `137` / `247`） |
+| T4（高内存，`colabHighMem: true`） | 15 GiB | **约 51 GiB** | **大作业（FDTD / 远场 / 后处理）默认开启 `colabHighMem: true`** |
+| L4 / A100 / H100 | 22–80 GiB | 默认高内存档 | 后端只提供单一高内存档；高峰时段易遇 503/无库存，可在 `hpc_status` 的 `colab.meta.acquireStats` 查看近 7 天分时段分配成功率 |
+
+作业运行期间，VM 内的后台守护脚本每 2 秒采样 `/proc/meminfo`、cgroup 与进程树 RSS，结束时写入峰值内存；若发生 `-9` / `137` / `247` 或 cgroup `oom_kill > 0`，结果与报错会明确标注「疑似主机内存溢出」及峰值内存。
+
+### 8.2 断连免疫、日志落盘与增量/无条件回传
+
+- **VM 后台脱离执行**：不再依赖 `colab exec --timeout 0` 单条长流式 WebSocket。启动时由短 `colab exec` 在 VM 中以 `start_new_session=True` 后台拉起守护进程与目标命令，网关机每隔 45 s 用短 `colab exec` 轮询。代理抖动或 `Connection was lost` 不会杀掉 VM 内正在算的程序，网关机自动退避重连同一会话（连续 10 次不可达或连续 2 次确认会话消失才判失败）。
+- **全阶段心跳与回收止损**：从额度探测、抢卡循环到运行/下载全程周期发心跳；若仍因断网触发队列超时回收，服务端立即下发 `colab-kill`（重连时心跳也会补发），抢卡中途取消与 agent `SIGTERM` 退出同样触发 `colab stop`（含 3 次瞬态重试）。
+- **完整日志落盘**：只要指定了 `outputDir`，轮询期间实时增量写入 `<outputDir>/job.log`（不再只留尾部 40 行）。
+- **增量同步与失败抢救下载**：长作业默认每 10 分钟增量同步 `downloadPath` 中的新增/变更文件到 `outputDir`；作业结束时**不论退出码是否为 0（含 OOM 与超时）**都会尝试拉回最新产物，并在非 0/超时时写入 `<outputDir>/_INCOMPLETE.json` 标记为不完整。
+- **同批短作业会话复用（`reuseSession: true`）**：同一 `batchId`、同 `colabHighMem` 且 GPU 兼容的下一排队作业会复接已开好的运行时，省去重开卡、重复上传和几何预处理；若同批无下一排队作业、作业失败/超时、或 45 秒内未接管，网关机自动执行 `colab stop` 停表止损。
+- **专用代理覆盖**：如需让 Colab 流量避开默认代理，可在 `ubuntu_hpc` 的 `ame-agent` 环境中设置 `COLAB_PROXY=http://...`（仅作用于 `colab` 子进程）。
+
+## 9. 改动记录与未做事项
 
 | 提交 | 内容 |
 |---|---|

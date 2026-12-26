@@ -5,6 +5,7 @@
 // Files: an attachment item is created, then the bytes go through the upload flow (authorize -> upload -> register);
 // Zotero files them in its storage and syncs them to WebDAV itself.
 'use strict';
+const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { readJsonSafe, writeJsonAtomic } = require('../../lib/json-store');
@@ -21,7 +22,7 @@ function createLocalApi({ base = 'http://127.0.0.1:23119', http, dir, log = () =
 
   // GET /api/users/0/<p> -> { data, version } (data: parsed JSON)
   async function get(p, opts = {}) {
-    const r = await http.request(U('/api/users/0/' + p.replace(/^\//, '')), { headers: { 'Zotero-API-Version': '3', Accept: 'application/json' }, timeoutMs: opts.timeoutMs || 60e3 });
+    const r = await http.request(U('/api/users/0/' + p.replace(/^\//, '')), { headers: { 'Zotero-API-Version': '3', Accept: 'application/json', Connection: 'close' }, timeoutMs: opts.timeoutMs || 60e3 });
     if (r.headers['zotero-server-id']) serverId = String(r.headers['zotero-server-id']);
     if (r.status === 403) throw Object.assign(new Error('Zotero 的本地 API 没有打开（设置 → 高级 → 允许其他应用通讯）'), { status: 403 });
     if (r.status < 200 || r.status >= 300) throw Object.assign(new Error(`Zotero 返回 ${r.status}：${r.body.toString('utf8').slice(0, 120)}`), { status: r.status });
@@ -62,8 +63,8 @@ function createLocalApi({ base = 'http://127.0.0.1:23119', http, dir, log = () =
     if (!serverId) await version();
     const isForm = typeof body === 'string' && extra['Content-Type'] === 'application/x-www-form-urlencoded';
     const r = await http.request(U('/api/users/0/' + p.replace(/^\//, '')), { method,
-      headers: { 'Zotero-API-Version': '3', 'Zotero-API-Key': cred.key, 'Zotero-Server-ID': serverId, ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...extra },
-      body: body == null ? null : isForm ? body : JSON.stringify(body), timeoutMs: 60e3 });
+      headers: { 'Zotero-API-Version': '3', 'Zotero-API-Key': cred.key, 'Zotero-Server-ID': serverId, Connection: 'close', ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...extra },
+      body: body == null ? null : isForm ? body : JSON.stringify(body), timeoutMs: 90e3 });
     if (r.status === 401) {                                      // the key was single-use or revoked
       cred = {}; try { fs.unlinkSync(keyFile); } catch {}
       throw Object.assign(new Error('Zotero 的写入授权失效了，需要重新授权'), { need: 'authorize' });

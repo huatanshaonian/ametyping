@@ -44,6 +44,7 @@ function createComputeQueue({
   getMachineProbe = () => null,
   onDispatchRemote = null,
   onCancelRemote = null,
+  onStopColabSession = null,
   onChange = () => {},
   onHealthChange = null, // (machine, health, previous) -- a machine's GPUs went bad or came back
   isExcluded = () => false, // (machine) -> true: marked "not for HPC", takes no local queue jobs
@@ -54,6 +55,7 @@ function createComputeQueue({
   const file = path.join(dataDir, 'mesh-compute-queue.json');
   // slots[machine] = { gpu: n, cpu: m }; gpuBaseline[machine] = { uuids: [...], maxCount, ackXidAt } (the GPUs it should have)
   let state = { jobs: [], slots: {}, gpuBaseline: {} };
+  let pendingReusableColab = null;
   const providers = new Map([
     ['local-agent', { id: 'local-agent', name: '局域网/Tailscale 算力机', status: 'active', note: '通过 AmeTyping Agent 实时探针与无头作业执行' }],
     ['colab', { id: 'colab', name: 'Google Colab (CLI)', status: 'planned', note: '已预留云算力接入槽位（支持 A100/L4/T4/G4）' }],
@@ -300,6 +302,13 @@ function createComputeQueue({
           continue;
         }
         if (runningColab < maxColabConcurrent) {
+          if (pendingReusableColab && job.reuseSession && Boolean(job.colabHighMem) === pendingReusableColab.highMem
+            && (!pendingReusableColab.batchId || job.batchId === pendingReusableColab.batchId)
+            && [job.colabGpu, ...(Array.isArray(job.fallbackGpus) ? job.fallbackGpus : [])].includes(pendingReusableColab.gpu)) {
+            job.reuseSessionId = pendingReusableColab.sessionId;
+            job.reuseGpu = pendingReusableColab.gpu;
+            pendingReusableColab = null;
+          }
           job.status = 'running';
           job.startedAt = now();
           job.heartbeatAt = job.startedAt;
@@ -310,6 +319,13 @@ function createComputeQueue({
         } else {
           job.waitReason = `Google Colab 并发槽位已满（运行中 ${runningColab}/${maxColabConcurrent}），排队等待释放`;
         }
+      }
+    }
+    if (pendingReusableColab) {
+      const staleReuse = pendingReusableColab;
+      pendingReusableColab = null;
+      if (typeof onStopColabSession === 'function') {
+        try { Promise.resolve(onStopColabSession(staleReuse)).catch(() => {}); } catch {}
       }
     }
 
@@ -517,7 +533,7 @@ function createComputeQueue({
 
   function enqueue({
     machine, resource = 'gpu', gpus, numa, cpus, priority = 'normal', mode = 'local', providerType = 'local-agent',
-    colabGpu = '', gpu = '', fallbackGpus, colabHighMem = false, acquireRetries, acquireWaitSec, acquireTimeoutMin,
+    colabGpu = '', gpu = '', fallbackGpus, colabHighMem = false, reuseSession = false, acquireRetries, acquireWaitSec, acquireTimeoutMin,
     maxDurationMin, minBalanceCcu, uploadPaths, downloadPath = '', outputDir = '', sugonProfile = '', profile = '',
     partition = '', nodes, ntasks, walltime = '', remoteWorkDir = '', cwd = '', label = '', projectId = '', nodeId = '',
     batchId = '', notifyMode = '', memGiB, command = '',
@@ -562,42 +578,29 @@ function createComputeQueue({
     const cpuReq = parseCpusRequest(cpus);
     if (cpuReq.error) return { ok: false, msg: cpuReq.error };
 
+    const clampInt = (v, lo, hi, fb) => (Number.isFinite(Number(v)) && Number(v) >= lo ? Math.min(hi, Math.max(lo, Math.trunc(Number(v)))) : fb);
+    const cleanUploads = Array.isArray(uploadPaths) ? uploadPaths.map((x) => cleanStr(String(x || ''), 500)).filter(Boolean).slice(0, 20) : [];
     const colabOpts = provType === 'colab' ? {
       colabGpu: cleanStr(colabGpu || gpu || 'A100', 24).toUpperCase() || 'A100',
-      fallbackGpus: Array.isArray(fallbackGpus)
-        ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 6)
-        : ['L4', 'T4'],
+      fallbackGpus: Array.isArray(fallbackGpus) ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 6) : ['L4', 'T4'],
       colabHighMem: Boolean(colabHighMem),
-      acquireRetries: Number.isFinite(Number(acquireRetries)) && Number(acquireRetries) >= 0
-        ? Math.min(30, Math.trunc(Number(acquireRetries)))
-        : 0,
-      acquireWaitSec: Number.isFinite(Number(acquireWaitSec)) && Number(acquireWaitSec) > 0
-        ? Math.min(300, Math.max(5, Math.trunc(Number(acquireWaitSec))))
-        : 30,
-      acquireTimeoutMin: Number.isFinite(Number(acquireTimeoutMin)) && Number(acquireTimeoutMin) >= 0
-        ? Math.min(360, Math.trunc(Number(acquireTimeoutMin)))
-        : 0,
-      maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0
-        ? Math.min(720, Math.max(1, Math.trunc(Number(maxDurationMin))))
-        : 120,
-      minBalanceCcu: Number.isFinite(Number(minBalanceCcu)) && Number(minBalanceCcu) >= 0
-        ? Number(minBalanceCcu)
-        : 15,
-      uploadPaths: Array.isArray(uploadPaths)
-        ? uploadPaths.map((x) => cleanStr(String(x || ''), 500)).filter(Boolean).slice(0, 20)
-        : [],
+      ...(reuseSession ? { reuseSession: true } : {}),
+      acquireRetries: clampInt(acquireRetries, 0, 30, 0),
+      acquireWaitSec: Number.isFinite(Number(acquireWaitSec)) && Number(acquireWaitSec) > 0 ? clampInt(acquireWaitSec, 5, 300, 30) : 30,
+      acquireTimeoutMin: clampInt(acquireTimeoutMin, 0, 360, 0),
+      maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0 ? clampInt(maxDurationMin, 1, 720, 120) : 120,
+      minBalanceCcu: Number.isFinite(Number(minBalanceCcu)) && Number(minBalanceCcu) >= 0 ? Number(minBalanceCcu) : 15,
+      uploadPaths: cleanUploads,
       downloadPath: cleanStr(downloadPath, 300),
       outputDir: cleanStr(outputDir, 500),
     } : provType === 'sugon' ? {
       sugonProfile: cleanStr(sugonProfile || profile, 60),
       partition: cleanStr(partition, 80),
-      nodes: Number.isFinite(Number(nodes)) && Number(nodes) >= 1 ? Math.trunc(Number(nodes)) : 1,
-      ntasks: Number.isFinite(Number(ntasks)) && Number(ntasks) >= 1 ? Math.trunc(Number(ntasks)) : 1,
+      nodes: clampInt(nodes, 1, 1024, 1),
+      ntasks: clampInt(ntasks, 1, 65536, 1),
       walltime: cleanStr(walltime, 32),
       remoteWorkDir: cleanStr(remoteWorkDir, 300),
-      uploadPaths: Array.isArray(uploadPaths)
-        ? uploadPaths.map((x) => cleanStr(String(x || ''), 500)).filter(Boolean).slice(0, 20)
-        : [],
+      uploadPaths: cleanUploads,
       downloadPath: cleanStr(downloadPath, 300),
       outputDir: cleanStr(outputDir, 500),
     } : {};
@@ -705,7 +708,7 @@ function createComputeQueue({
     return { ok: true, job };
   }
 
-  function complete(jobId, { ok = true, reason = '', exitCode = null, durationMs = 0, tail = '', memPeakGiB, slurmJobId, profileId } = {}) {
+  function complete(jobId, { ok = true, reason = '', exitCode = null, durationMs = 0, tail = '', memPeakGiB, slurmJobId, profileId, reusableSessionId = '', colabActiveGpu = '' } = {}) {
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, msg: '找不到作业' };
     if (job.status !== 'queued' && job.status !== 'running') return { ok: true, job, duplicate: true };
@@ -717,6 +720,9 @@ function createComputeQueue({
     if (durationMs) job.durationMs = Math.max(0, Number(durationMs) || 0);
     if (tail) job.tail = String(tail).slice(-2000);
     job.endedAt = now();
+    if (ok && job.providerType === 'colab' && job.reuseSession && reusableSessionId) {
+      pendingReusableColab = { sessionId: cleanStr(reusableSessionId, 120), gpu: cleanStr(colabActiveGpu || job.colabGpu, 24).toUpperCase(), highMem: Boolean(job.colabHighMem), batchId: job.batchId || '', machine: job.machine };
+    }
     reconcile();
     save();
     if (typeof onChange === 'function') { try { onChange(); } catch {} }

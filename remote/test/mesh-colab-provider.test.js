@@ -7,19 +7,75 @@ const path = require('path');
 
 const {
   findColabBin,
+  buildColabEnv,
   stripUpdateBanner,
   parseColabUsage,
   parseSessionId,
   buildSessionName,
   classifyProvisionError,
   normalizeUploadSpec,
+  isOomExitCode,
+  isSessionGoneError,
   buildExecWrapperScript,
   parseExecMarkers,
+  buildDetachedLaunchScript,
+  buildDetachedPollScript,
+  parseLaunchMarker,
+  parsePollMarker,
   probeColabUsage,
   runColabJob,
 } = require('../agent/colab-runner');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
 const { createComputeDispatcher } = require('../agent/compute-dispatcher');
+const { createColabStats } = require('../server/mesh/colab-stats');
+const { createDownloads } = require('../server/literature/downloads');
+
+function pollStdout(nonce, obj) {
+  return `__AME_COLAB_POLL_${nonce}=${JSON.stringify(obj)}\n`;
+}
+
+function makeSimpleDetachedExec(nonce, { exitCode = 0, logText = 'ok\n', dl = null, doneExtra = {} } = {}) {
+  let execStep = 0;
+  return (args) => {
+    execStep++;
+    if (execStep === 1) {
+      return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce}=4242\n`, stderr: '' };
+    }
+    const logBuf = Buffer.from(logText, 'utf8');
+    if (execStep === 2) {
+      return {
+        ok: true,
+        code: 0,
+        stdout: pollStdout(nonce, {
+          state: 'done',
+          done: { exitCode, memTotalMiB: 12978, peakHostMemMiB: 4200, peakProcRssMiB: 3100, ...doneExtra },
+          stat: null,
+          logOffset: 0,
+          logNextOffset: logBuf.length,
+          logTotalBytes: logBuf.length,
+          logB64: logBuf.toString('base64'),
+          dl: null,
+        }),
+        stderr: '',
+      };
+    }
+    return {
+      ok: true,
+      code: 0,
+      stdout: pollStdout(nonce, {
+        state: 'done',
+        done: { exitCode, memTotalMiB: 12978, peakHostMemMiB: 4200, peakProcRssMiB: 3100, ...doneExtra },
+        stat: null,
+        logOffset: logBuf.length,
+        logNextOffset: logBuf.length,
+        logTotalBytes: logBuf.length,
+        logB64: '',
+        dl,
+      }),
+      stderr: '',
+    };
+  };
+}
 
 describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)', () => {
   it('findColabBin locates ~/.local/bin/colab or PATH binary and returns null when missing', () => {
@@ -148,13 +204,18 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     assert.deepEqual(calls[0], ['usage']);
   });
 
-  it('uses real CLI signatures: new --session, upload <local> <remote>, exec --timeout 0 -f, download <remote> <localFile>, and stop', async () => {
+  it('uses real CLI signatures: new --session, upload, detached launch + poll exec, download, job.log, and stop', async () => {
     const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-out-'));
     try {
       const calls = [];
-      let wrapperContent = '';
+      let launchScript = '';
       const nonce = 'testnonce01';
       const expectedSession = buildSessionName('qjob_fallback', nonce);
+      const detached = makeSimpleDetachedExec(nonce, {
+        exitCode: 0,
+        logText: 'RCS converged: -18.4 dBsm\n',
+        dl: { mode: 'file', remotePath: '/content/results/out.npz', isArchive: false, fileName: 'out.npz', totalBytes: 64, changedCount: 1 },
+      });
 
       const mockExec = async (bin, args) => {
         calls.push(args);
@@ -172,21 +233,13 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
         }
         if (args[0] === 'exec') {
           const fIdx = args.indexOf('-f');
-          assert.ok(fIdx > 0 && args[fIdx + 1], 'exec must pass -f <wrapper.py>');
-          assert.ok(args.includes('--timeout') && args[args.indexOf('--timeout') + 1] === '0', 'exec must disable 30s default timeout');
-          wrapperContent = fs.readFileSync(args[fIdx + 1], 'utf8');
-          return {
-            ok: true,
-            code: 0,
-            stdout: [
-              'RCS converged: -18.4 dBsm',
-              `__AME_COLAB_DL_FILE_${nonce}=/content/results/out.npz`,
-              `__AME_COLAB_EXIT_${nonce}=0`,
-            ].join('\n'),
-            stderr: '',
-          };
+          assert.ok(fIdx > 0 && args[fIdx + 1], 'exec must pass -f <script.py>');
+          assert.ok(args.includes('--timeout'), 'exec must pass explicit --timeout');
+          if (!launchScript) launchScript = fs.readFileSync(args[fIdx + 1], 'utf8');
+          return detached(args);
         }
         if (args[0] === 'download') {
+          fs.writeFileSync(args[4], 'NPZDATA');
           return { ok: true, code: 0, stdout: '[colab] Downloaded\n', stderr: '' };
         }
         if (args[0] === 'stop') {
@@ -205,6 +258,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
         downloadPath: 'results/out.npz',
         outputDir: outDir,
         minBalanceCcu: 15,
+        pollIntervalMs: 5,
         nonce,
         execFn: mockExec,
       });
@@ -216,62 +270,77 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       assert.equal(res.sessionId, expectedSession);
       assert.equal(res.stopped, true);
       assert.match(res.tail, /RCS converged/);
-      assert.equal(res.tail.includes('__AME_COLAB_EXIT_'), false);
-      assert.ok(wrapperContent.includes('python3 solve.py --freq 10e9'));
+      assert.equal(res.tail.includes('__AME_COLAB_POLL_'), false);
+      assert.ok(launchScript.includes('python3 solve.py --freq 10e9'));
+      assert.ok(launchScript.includes('start_new_session=True'));
+      assert.equal(fs.readFileSync(path.join(outDir, 'job.log'), 'utf8'), 'RCS converged: -18.4 dBsm\n');
+      assert.equal(fs.readFileSync(path.join(outDir, 'out.npz'), 'utf8'), 'NPZDATA');
+      assert.equal(fs.existsSync(path.join(outDir, '_INCOMPLETE.json')), false);
+      assert.equal(res.acquireEvents.length, 2);
+      assert.equal(res.acquireEvents[0].outcome, 'capacity');
+      assert.equal(res.acquireEvents[1].outcome, 'ok');
 
-      assert.deepEqual(calls.map((c) => c[0]), ['usage', 'new', 'new', 'upload', 'exec', 'download', 'stop']);
       assert.deepEqual(calls[1], ['new', '--session', expectedSession, '--gpu', 'A100', '--high-mem']);
       assert.deepEqual(calls[2], ['new', '--session', expectedSession, '--gpu', 'L4', '--high-mem']);
       assert.deepEqual(calls[3], ['upload', '--session', expectedSession, 'solve.py', '/content/solve.py']);
-      assert.equal(calls[5][0], 'download');
-      assert.equal(calls[5][1], '--session');
-      assert.equal(calls[5][2], expectedSession);
-      assert.equal(calls[5][3], '/content/results/out.npz');
-      assert.equal(calls[5][4], path.join(outDir, 'out.npz'));
-      assert.deepEqual(calls[6], ['stop', '--session', expectedSession]);
+      const dlCall = calls.find((c) => c[0] === 'download');
+      assert.ok(dlCall);
+      assert.equal(dlCall[3], '/content/results/out.npz');
+      assert.equal(dlCall[4], path.join(outDir, 'out.npz'));
+      assert.deepEqual(calls[calls.length - 1], ['stop', '--session', expectedSession]);
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
     }
   });
 
-  it('catches non-zero remote exit codes and missing sentinel even when colab exec CLI exits 0', async () => {
+  it('catches non-zero remote exit codes, OOM (-9/137/247), and dead remote processes', async () => {
     const nonce1 = 'failrc01';
+    const d1 = makeSimpleDetachedExec(nonce1, { exitCode: 2, logText: 'Traceback...\n' });
     const rNonZero = await runColabJob({
       jobId: 'qjob_rc2',
       gpu: 'T4',
       command: 'python3 bad.py',
       nonce: nonce1,
+      pollIntervalMs: 5,
       execFn: async (bin, args) => {
         if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
         if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
-        if (args[0] === 'exec') return { ok: true, code: 0, stdout: `Traceback...\n__AME_COLAB_EXIT_${nonce1}=2\n`, stderr: '' };
+        if (args[0] === 'exec') return d1(args);
         if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped', stderr: '' };
         return { ok: true, code: 0, stdout: '', stderr: '' };
       },
     });
     assert.equal(rNonZero.ok, false);
     assert.equal(rNonZero.exitCode, 2);
+    assert.equal(rNonZero.oomSuspected, false);
     assert.equal(rNonZero.stopped, true);
     assert.match(rNonZero.error, /退出码 2/);
 
     const nonce2 = 'oomkill2';
-    const rMissingMarker = await runColabJob({
+    let step2 = 0;
+    const rDead = await runColabJob({
       jobId: 'qjob_oom',
       gpu: 'T4',
       command: 'python3 oom.py',
       nonce: nonce2,
+      pollIntervalMs: 5,
       execFn: async (bin, args) => {
         if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
         if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
-        if (args[0] === 'exec') return { ok: true, code: 0, stdout: 'Killed\n', stderr: '' };
+        if (args[0] === 'exec') {
+          step2++;
+          if (step2 === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce2}=500\n`, stderr: '' };
+          return { ok: true, code: 0, stdout: pollStdout(nonce2, { state: 'dead', done: null, stat: { memTotalMiB: 12978, peakHostMemMiB: 12700 }, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '', dl: null }), stderr: '' };
+        }
         if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped', stderr: '' };
         return { ok: true, code: 0, stdout: '', stderr: '' };
       },
     });
-    assert.equal(rMissingMarker.ok, false);
-    assert.equal(rMissingMarker.exitCode, 1);
-    assert.equal(rMissingMarker.stopped, true);
-    assert.match(rMissingMarker.error, /未收到退出码标记/);
+    assert.equal(rDead.ok, false);
+    assert.equal(rDead.exitCode, 1);
+    assert.equal(rDead.oomSuspected, true);
+    assert.equal(rDead.stopped, true);
+    assert.match(rDead.error, /异常消失|OOM/);
   });
 
   it('implements classified GPU acquire retries: retries 412, drops 400 entitlement errors, and aborts on 429 cooldown', async () => {
@@ -283,6 +352,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     const sleepWaits = [];
     const newCalls = [];
     const nonce = 'retry01';
+    const detachedRetry = makeSimpleDetachedExec(nonce, { exitCode: 0, logText: 'hi\n' });
     let a100Tries = 0;
     const rRetry = await runColabJob({
       jobId: 'qjob_grab',
@@ -292,6 +362,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       acquireWaitSec: 20,
       command: 'echo hi',
       nonce,
+      pollIntervalMs: 5,
       rng: () => 0.5,
       sleepFn: async (ms) => { sleepWaits.push(ms); },
       execFn: async (bin, args) => {
@@ -308,7 +379,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
           }
           return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
         }
-        if (args[0] === 'exec') return { ok: true, code: 0, stdout: `hi\n__AME_COLAB_EXIT_${nonce}=0\n`, stderr: '' };
+        if (args[0] === 'exec') return detachedRetry(args);
         if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped', stderr: '' };
         return { ok: true, code: 0, stdout: '', stderr: '' };
       },
@@ -489,8 +560,20 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
 
       const uploadedChunks = [];
       let failOnce408 = true;
-      let wrapperCode = '';
+      let launchCode = '';
       const nonce = 'chk001';
+      const detachedChunk = makeSimpleDetachedExec(nonce, {
+        exitCode: 0,
+        logText: 'ok\n',
+        dl: {
+          mode: 'parts',
+          parts: ['/content/_ame_dl_chk001.part000', '/content/_ame_dl_chk001.part001'],
+          isArchive: false,
+          fileName: 'result.bin',
+          totalBytes: 12,
+          changedCount: 1,
+        },
+      });
 
       const mockExec = async (bin, args) => {
         if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
@@ -504,19 +587,8 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
           return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
         }
         if (args[0] === 'exec') {
-          wrapperCode = fs.readFileSync(args[args.indexOf('-f') + 1], 'utf8');
-          const partsMeta = JSON.stringify({
-            parts: ['/content/_ame_dl_chk001.part000', '/content/_ame_dl_chk001.part001'],
-            isArchive: false,
-            fileName: 'result.bin',
-            totalBytes: 12,
-          });
-          return {
-            ok: true,
-            code: 0,
-            stdout: `ok\n__AME_COLAB_DL_PARTS_${nonce}=${partsMeta}\n__AME_COLAB_EXIT_${nonce}=0\n`,
-            stderr: '',
-          };
+          if (!launchCode) launchCode = fs.readFileSync(args[args.indexOf('-f') + 1], 'utf8');
+          return detachedChunk(args);
         }
         if (args[0] === 'download') {
           const remote = args[3];
@@ -537,6 +609,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
         outputDir: outDir,
         uploadChunkBytes: 1000,
         downloadChunkBytes: 6,
+        pollIntervalMs: 5,
         nonce,
         sleepFn: async () => {},
         execFn: mockExec,
@@ -545,7 +618,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       assert.equal(res.ok, true);
       assert.equal(uploadedChunks.length, 3);
       assert.deepEqual(uploadedChunks.map((c) => c.size), [1000, 1000, 500]);
-      assert.ok(wrapperCode.includes('_ame_chunked_uploads'));
+      assert.ok(launchCode.includes('_ame_chunked_uploads'));
       assert.equal(fs.readFileSync(path.join(outDir, 'result.bin'), 'utf8'), 'HELLO_WORLD!');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -555,6 +628,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
   it('sends periodic heartbeats throughout probing and slow multi-GPU colab new acquisition and cleans up timer on exit', async () => {
     const heartbeats = [];
     const nonce = 'hbacq01';
+    const detachedHb = makeSimpleDetachedExec(nonce, { exitCode: 0, logText: 'done\n' });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const mockExec = async (bin, args) => {
       if (args[0] === 'usage') {
@@ -570,8 +644,8 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
         return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
       }
       if (args[0] === 'exec') {
-        await sleep(50);
-        return { ok: true, code: 0, stdout: `done\n__AME_COLAB_EXIT_${nonce}=0\n`, stderr: '' };
+        await sleep(30);
+        return detachedHb(args);
       }
       if (args[0] === 'stop') {
         return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
@@ -586,6 +660,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       acquireRetries: 0,
       command: 'echo hi',
       nonce,
+      pollIntervalMs: 5,
       heartbeatIntervalMs: 25,
       onHeartbeat: (hb) => heartbeats.push(hb),
       execFn: mockExec,
@@ -933,5 +1008,336 @@ describe('mesh-compute-queue Colab provider integration', () => {
     // Shutdown aborts active second job and waits for it to stop cleanly
     await dispatcher.shutdownColabJobs(2000);
     assert.deepEqual(order, ['start:qjob_first', 'stopping:qjob_first', 'stopped:qjob_first', 'start:qjob_second', 'stopped:qjob_second']);
+  });
+
+  it('survives multiple streaming/proxy disconnects during detached polling and persists full job.log + incremental sync', async () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-resilient-'));
+    try {
+      const nonce = 'reconn01';
+      let curTime = 1000000;
+      let execCalls = 0;
+      let stopCalls = 0;
+      const downloadedRemotes = [];
+      const line1 = 'step 10000 energy -10 dB\n';
+      const line2 = 'step 120000 energy -40 dB\nSELFCHECK OK\n';
+      const b1 = Buffer.from(line1, 'utf8');
+      const b2 = Buffer.from(line2, 'utf8');
+
+      const mockExec = async (bin, args) => {
+        if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+        if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+        if (args[0] === 'exec') {
+          execCalls++;
+          // 1: launch (then advance clock > syncIntervalMs so poll #1 triggers incremental sync)
+          if (execCalls === 1) {
+            curTime += 610000;
+            return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce}=777\n`, stderr: '' };
+          }
+          // 2: running + first log chunk + incremental sync payload
+          if (execCalls === 2) {
+            return {
+              ok: true,
+              code: 0,
+              stdout: pollStdout(nonce, {
+                state: 'running',
+                done: null,
+                stat: { memTotalMiB: 12978, hostUsedMiB: 5200, peakHostMemMiB: 5200, peakProcRssMiB: 4100 },
+                logOffset: 0,
+                logNextOffset: b1.length,
+                logTotalBytes: b1.length,
+                logB64: b1.toString('base64'),
+                dl: { mode: 'file', remotePath: '/content/out/partial.npz', isArchive: false, fileName: 'partial.npz', totalBytes: 10, changedCount: 1, snapshot: { '__file__': '10:100' } },
+              }),
+              stderr: '',
+            };
+          }
+          // 3, 4, 5: 3 consecutive proxy disconnects (RuntimeError: Connection was lost.)
+          if (execCalls >= 3 && execCalls <= 5) {
+            return { ok: false, code: 1, stdout: '', stderr: 'RuntimeError: Connection was lost.' };
+          }
+          // 6: reconnected to SAME session! Job finished while disconnected.
+          if (execCalls === 6) {
+            return {
+              ok: true,
+              code: 0,
+              stdout: pollStdout(nonce, {
+                state: 'done',
+                done: { exitCode: 0, oomSuspected: false, memTotalMiB: 12978, peakHostMemMiB: 8400, peakProcRssMiB: 7200 },
+                stat: null,
+                logOffset: b1.length,
+                logNextOffset: b1.length + b2.length,
+                logTotalBytes: b1.length + b2.length,
+                logB64: b2.toString('base64'),
+                dl: null,
+              }),
+              stderr: '',
+            };
+          }
+          // 7: final download prep
+          return {
+            ok: true,
+            code: 0,
+            stdout: pollStdout(nonce, {
+              state: 'done',
+              done: { exitCode: 0, memTotalMiB: 12978, peakHostMemMiB: 8400, peakProcRssMiB: 7200 },
+              stat: null,
+              logOffset: b1.length + b2.length,
+              logNextOffset: b1.length + b2.length,
+              logTotalBytes: b1.length + b2.length,
+              logB64: '',
+              dl: { mode: 'file', remotePath: '/content/out/final.npz', isArchive: false, fileName: 'final.npz', totalBytes: 20, changedCount: 1 },
+            }),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'download') {
+          downloadedRemotes.push(args[3]);
+          fs.writeFileSync(args[4], `DATA:${args[3]}`);
+          return { ok: true, code: 0, stdout: 'downloaded\n', stderr: '' };
+        }
+        if (args[0] === 'stop') {
+          stopCalls++;
+          return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+        }
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      };
+
+      // Advance curTime before poll #1 so wantSync triggers on poll #1
+      curTime += 700000;
+      const res = await runColabJob({
+        jobId: 'qjob_reconn',
+        gpu: 'T4',
+        fallbackGpus: [],
+        command: 'python run_fdtd.py',
+        downloadPath: '/content/out',
+        outputDir: outDir,
+        pollIntervalMs: 0,
+        pollRetryDelayMs: 0,
+        syncIntervalMs: 600000,
+        now: () => curTime,
+        sleepFn: async () => {},
+        nonce,
+        execFn: mockExec,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.stopped, true);
+      assert.equal(stopCalls, 1, 'must NOT call colab stop during transient disconnects');
+      assert.equal(res.peakHostMemMiB, 8400);
+      assert.equal(res.memPeakGiB, 8.2);
+      assert.deepEqual(downloadedRemotes, ['/content/out/partial.npz', '/content/out/final.npz']);
+      const fullLog = fs.readFileSync(path.join(outDir, 'job.log'), 'utf8');
+      assert.ok(fullLog.includes('step 10000 energy -10 dB'));
+      assert.ok(fullLog.includes('轮询断连 (1/10)'));
+      assert.ok(fullLog.includes('SELFCHECK OK'));
+      assert.equal(fs.existsSync(path.join(outDir, '_INCOMPLETE.json')), false);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('unconditionally rescues artifacts on OOM (-9/137/247), writes _INCOMPLETE.json, and reports clear OOM/RAM diagnostics', async () => {
+    assert.equal(isOomExitCode(-9), true);
+    assert.equal(isOomExitCode(137), true);
+    assert.equal(isOomExitCode(247), true);
+    assert.equal(isOomExitCode(1), false);
+    assert.equal(isSessionGoneError("Session 'ame_x' not found"), true);
+    assert.equal(isSessionGoneError('RuntimeError: Connection was lost.'), false);
+    assert.equal(buildColabEnv({}, 'http://127.0.0.1:10809').HTTPS_PROXY, 'http://127.0.0.1:10809');
+
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-oom-'));
+    try {
+      const nonce = 'oom247';
+      const detached = makeSimpleDetachedExec(nonce, {
+        exitCode: 247,
+        logText: 'FDTD run: 126800 steps 3236.0s\nCFD30 rc -9\n',
+        doneExtra: { oomSuspected: true, oomKillCount: 1, memTotalMiB: 12978, peakHostMemMiB: 12810, peakProcRssMiB: 11900 },
+        dl: { mode: 'file', remotePath: '/content/out/partial_s11.npz', isArchive: false, fileName: 'partial_s11.npz', totalBytes: 128, changedCount: 1 },
+      });
+
+      const res = await runColabJob({
+        jobId: 'qjob_oom247',
+        gpu: 'T4',
+        fallbackGpus: [],
+        command: 'python run_cfd30.py',
+        downloadPath: '/content/out',
+        outputDir: outDir,
+        pollIntervalMs: 0,
+        nonce,
+        sleepFn: async () => {},
+        execFn: async (bin, args) => {
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'exec') return detached(args);
+          if (args[0] === 'download') {
+            fs.writeFileSync(args[4], 'RESCUED_S11_DATA');
+            return { ok: true, code: 0, stdout: 'downloaded\n', stderr: '' };
+          }
+          if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+
+      assert.equal(res.ok, false);
+      assert.equal(res.exitCode, 247);
+      assert.equal(res.oomSuspected, true);
+      assert.equal(res.stopped, true);
+      assert.equal(res.downloadedFiles, 1);
+      assert.match(res.error, /疑似主机内存溢出/);
+      assert.match(res.error, /colabHighMem: true/);
+      assert.match(res.error, /_INCOMPLETE\.json/);
+      assert.equal(fs.readFileSync(path.join(outDir, 'partial_s11.npz'), 'utf8'), 'RESCUED_S11_DATA');
+      assert.ok(fs.readFileSync(path.join(outDir, 'job.log'), 'utf8').includes('FDTD run: 126800 steps'));
+      const marker = JSON.parse(fs.readFileSync(path.join(outDir, '_INCOMPLETE.json'), 'utf8'));
+      assert.equal(marker.incomplete, true);
+      assert.equal(marker.oomSuspected, true);
+      assert.equal(marker.exitCode, 247);
+      assert.equal(marker.peakHostMemMiB, 12810);
+      assert.equal(marker.downloadedFiles, 1);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks GPU allocation success rates in colab-stats and supports safe same-batch session reuse with idle auto-stop watchdog', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-reuse-'));
+    try {
+      // 1) colab-stats persistence & summary
+      const nowMs = Date.UTC(2026, 11, 26, 2, 0, 0); // 10:00 UTC+8 -> 06-12 block
+      const stats = createColabStats({ dataDir: tmp, now: () => nowMs });
+      stats.record([
+        { at: nowMs, gpu: 'A100', outcome: 'capacity', latencyMs: 1200 },
+        { at: nowMs, gpu: 'T4', outcome: 'ok', latencyMs: 8000 },
+        { at: nowMs, gpu: 'T4', outcome: 'capacity', latencyMs: 2000 },
+      ]);
+      const reloaded = createColabStats({ dataDir: tmp, now: () => nowMs });
+      const sum = reloaded.summary(nowMs);
+      assert.equal(sum.totalAttempts, 3);
+      assert.equal(sum.byGpu.A100.successRatePct, 0);
+      assert.equal(sum.byGpu.T4.successRatePct, 50);
+      assert.equal(sum.byGpu.T4.byHourBlock['06-12'], '1/2');
+
+      // 2) Queue hands off reusable session to compatible queued job in same batchId, and stops it when batch ends
+      const dispatched = [];
+      const stoppedIdle = [];
+      let curTime = 7000000;
+      const q = createComputeQueue({
+        dataDir: tmp,
+        now: () => curTime,
+        onDispatchRemote: (job) => dispatched.push({ ...job }),
+        onStopColabSession: (s) => stoppedIdle.push(s),
+      });
+      q.registerProvider({ id: 'colab', status: 'active', meta: { machine: 'ubuntu_hpc', available: true, at: curTime } });
+
+      const j1 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'T4', fallbackGpus: [], colabHighMem: true, reuseSession: true, batchId: 'B_SHORT', command: 'echo 1' });
+      const j2 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'T4', fallbackGpus: [], colabHighMem: true, reuseSession: true, batchId: 'B_SHORT', command: 'echo 2' });
+      assert.equal(j1.granted, true);
+      assert.equal(j2.granted, false);
+
+      // Complete j1 with reusable session -> j2 is immediately dispatched WITH reuseSessionId, NO stop sent
+      q.complete(j1.job.id, { ok: true, exitCode: 0, reusableSessionId: 'ame_batch_sess1', colabActiveGpu: 'T4' });
+      assert.equal(stoppedIdle.length, 0);
+      assert.equal(dispatched.length, 2);
+      assert.equal(dispatched[1].id, j2.job.id);
+      assert.equal(dispatched[1].reuseSessionId, 'ame_batch_sess1');
+      assert.equal(dispatched[1].reuseGpu, 'T4');
+
+      // Complete j2 with reusable session when NO j3 is queued -> server immediately asks gateway to stop session!
+      q.complete(j2.job.id, { ok: true, exitCode: 0, reusableSessionId: 'ame_batch_sess1', colabActiveGpu: 'T4' });
+      assert.equal(stoppedIdle.length, 1);
+      assert.equal(stoppedIdle[0].sessionId, 'ame_batch_sess1');
+
+      // 3) Runner reuses live session without calling `colab new`, and keeps session when keepSessionOnSuccess=true
+      const nonce = 'reus01';
+      const det = makeSimpleDetachedExec(nonce, { exitCode: 0, logText: 'fast\n' });
+      const reuseCalls = [];
+      const rReuse = await runColabJob({
+        jobId: 'qjob_reused',
+        gpu: 'T4',
+        fallbackGpus: [],
+        reuseSessionId: 'ame_batch_sess1',
+        reuseGpu: 'T4',
+        keepSessionOnSuccess: true,
+        command: 'echo fast',
+        pollIntervalMs: 0,
+        nonce,
+        execFn: async (bin, args) => {
+          reuseCalls.push(args);
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'status') return { ok: true, code: 0, stdout: 'Session READY\n', stderr: '' };
+          if (args[0] === 'exec') return det(args);
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.equal(rReuse.ok, true);
+      assert.equal(rReuse.reusedSession, true);
+      assert.equal(rReuse.sessionKept, true);
+      assert.equal(rReuse.stopped, false);
+      assert.equal(reuseCalls.some((c) => c[0] === 'new'), false, 'must skip colab new when reusing live session');
+      assert.equal(reuseCalls.some((c) => c[0] === 'stop'), false, 'must hand session to dispatcher watchdog');
+
+      // 4) Dispatcher local idle auto-stop watchdog guarantees billing stop even if server never sends colab-stop-session
+      const watchdogStopped = [];
+      const disp = createComputeDispatcher({
+        controlOn: () => true,
+        sendJSON: () => {},
+        isOnline: () => true,
+        createQjobs: () => ({ start: () => ({ ok: true }), kill: () => {} }),
+        idleReuseStopMs: 30,
+        stopColab: async (sid) => { watchdogStopped.push(sid); return { stopped: true, stopError: '' }; },
+        runColab: async () => ({
+          ok: true, exitCode: 0, gpu: 'T4', sessionId: 'ame_watchdog_sess', sessionKept: true, stopped: false, durationMs: 10, tail: '',
+        }),
+      });
+      disp.runRemoteColab({ jobId: 'qjob_wd1', command: 'echo ok', reuseSession: true });
+      await new Promise((r) => setTimeout(r, 90));
+      assert.deepEqual(watchdogStopped, ['ame_watchdog_sess']);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('literature downloads recovers Zotero item key when createItems times out after SQLite commit (127.0.0.1 没有回应)', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-lit-recover-'));
+    try {
+      let itemInZotero = null;
+      const queuedInLibrary = [];
+      const dl = createDownloads({
+        dir: tmp,
+        api: {
+          canWrite: () => true,
+          createItems: async () => {
+            // Simulate Zotero writing the item to SQLite, then timing out on HTTP/1.0 response
+            itemInZotero = { key: 'ZRDT6YRP', title: 'Open-Ended Coaxial Probe: Model Limitations', doi: '10.1109/tim.2008.917683' };
+            throw new Error('127.0.0.1 没有回应');
+          },
+        },
+        mirror: {
+          findDoi: (doi) => (itemInZotero && itemInZotero.doi === doi ? itemInZotero : null),
+          refresh: async () => {},
+          collectionByName: () => ({ key: 'COL_DL' }),
+        },
+        fulltext: { hasPdf: () => false },
+        pdfq: {
+          status: () => ({ enabled: true, today: 0 }),
+          add: (key, info) => { queuedInLibrary.push({ key, ...info }); return true; },
+          info: () => ({ state: 'waiting', ahead: 0 }),
+        },
+        fetchPdf: async () => null,
+        lookups: [async (doi) => ({ doi, title: 'Open-Ended Coaxial Probe: Model Limitations', authors: ['Test'], year: 2008 })],
+      });
+
+      const sub = dl.submit(['10.1109/tim.2008.917683']);
+      assert.equal(sub.ok, true);
+      await dl.kick();
+      assert.equal(queuedInLibrary.length, 1);
+      assert.equal(queuedInLibrary[0].key, 'ZRDT6YRP');
+      const listed = dl.list({});
+      assert.equal(listed[0].state, 'waiting');
+      assert.equal(listed[0].key, 'ZRDT6YRP');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { createComputeQueue } = require('../mesh-compute-queue');
 const { diagnoseSugonFailure } = require('../mesh-sugon-advisor');
+const { createColabStats } = require('./colab-stats');
 const { cleanStr } = require('./helpers');
 
 // Environment for a local-agent remote job (sent with 'compute-exec'; the agent merges it over its own env).
@@ -37,6 +38,7 @@ function buildRemoteComputeEnv(job) {
 
 function createMeshHpc(ctx) {
   const { dataDir, data, machines, getMagpie, getEgress, onChange, notify } = ctx;
+  const colabStats = createColabStats({ dataDir });
 
   function resolveGateway(providerId, preferredMachine = '') {
     const prov = computeQueue.getProvider(providerId);
@@ -76,6 +78,7 @@ function createMeshHpc(ctx) {
         balanceCcu,
         burnRatePerHour,
         activeRuntimes,
+        acquireStats: colabStats.summary(),
         error: errTxt,
         at,
       },
@@ -195,6 +198,9 @@ function createMeshHpc(ctx) {
           gpu: job.colabGpu || 'A100',
           fallbackGpus: Array.isArray(job.fallbackGpus) ? job.fallbackGpus : ['L4', 'T4'],
           highMem: Boolean(job.colabHighMem),
+          reuseSession: Boolean(job.reuseSession),
+          ...(job.reuseSessionId ? { reuseSessionId: job.reuseSessionId } : {}),
+          ...(job.reuseGpu ? { reuseGpu: job.reuseGpu } : {}),
           acquireRetries: Number.isFinite(Number(job.acquireRetries)) ? Number(job.acquireRetries) : 0,
           acquireWaitSec: Number.isFinite(Number(job.acquireWaitSec)) ? Number(job.acquireWaitSec) : 30,
           acquireTimeoutMin: Number.isFinite(Number(job.acquireTimeoutMin)) ? Number(job.acquireTimeoutMin) : 0,
@@ -257,6 +263,14 @@ function createMeshHpc(ctx) {
     }
   }
 
+  function stopIdleColabSession({ machine = '', sessionId = '' } = {}) {
+    if (!sessionId) return;
+    const { sock } = resolveColabGateway(machine);
+    if (sock) {
+      try { sock.send(JSON.stringify({ t: 'colab-stop-session', sessionId })); } catch {}
+    }
+  }
+
   const recentSugonAlerts = new Map(); // key -> ts (dedupe 30 min)
   async function onSugonAlert(machineName, alert = {}, job = null) {
     if (!alert || typeof alert !== 'object') return { ok: false };
@@ -314,9 +328,18 @@ function createMeshHpc(ctx) {
     const ok = exitCode === 0;
     const durationMs = Math.max(0, Number(d.durationMs) || 0);
     const tail = typeof d.tail === 'string' ? d.tail.slice(-2000) : '';
+    if (Array.isArray(d.acquireEvents) && d.acquireEvents.length) {
+      colabStats.record(d.acquireEvents);
+      const colabProv = computeQueue.getProvider('colab');
+      if (colabProv && colabProv.meta) {
+        colabProv.meta.acquireStats = colabStats.summary();
+      }
+    }
     const r = computeQueue.complete(jobId, {
       slurmJobId: d.slurmJobId, profileId: d.profileId,
       memPeakGiB: d.memPeakGiB,
+      reusableSessionId: d.colab && d.colab.reusable ? (d.colab.sessionId || '') : '',
+      colabActiveGpu: (d.colab && d.colab.gpu) || '',
       ok,
       reason: ok ? '' : (cleanStr(d.error, 160) || `exit ${exitCode}`),
       exitCode,
@@ -475,6 +498,7 @@ function createMeshHpc(ctx) {
     getMachineProbe: (mName) => (machines && machines.get(mName) && machines.get(mName).computeProbe) || null,
     onDispatchRemote: dispatchRemoteComputeJob,
     onCancelRemote: cancelRemoteComputeJob,
+    onStopColabSession: stopIdleColabSession,
     onChange: () => onChange(),
     isExcluded: (mName) => typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName),
     // a job lost for a missed heartbeat ends like a failed one: its node is woken and the user is told

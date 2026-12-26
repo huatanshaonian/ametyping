@@ -211,7 +211,24 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
         p = await meta(j.doi);
         if (!p) { end(j, 'failed', '查不到这个 DOI（OpenAlex、Crossref 都没有记录）'); return true; }
         const col = await collection();
-        const [key] = await api.createItems([toZotero(p, { collections: [col.key], tags: [TAG] })]);
+        let key = null;
+        try {
+          [key] = await api.createItems([toZotero(p, { collections: [col.key], tags: [TAG] })]);
+        } catch (err) {
+          // Zotero's HTTP/1.0 local API can commit the item in SQLite even when the response times out.
+          if (/没有回应/.test(String((err && err.message) || ''))) {
+            await mirror.refresh(true).catch(() => {});
+            const recovered = mirror.findDoi(j.doi);
+            if (recovered && recovered.key) {
+              key = recovered.key;
+              log(`文献：Zotero 写入回应超时但条目已落库，恢复继续下载 ${j.doi} → ${key}`);
+            } else {
+              throw err;
+            }
+          } else {
+            throw err;
+          }
+        }
         if (!key) throw new Error('Zotero 没有收下这个条目');
         j.key = key; j.title = p.title;
         log(`文献：按 DOI 收下「${p.title.slice(0, 60)}」→ Zotero ${key}（${j.by}）`);

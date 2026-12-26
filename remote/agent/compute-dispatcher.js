@@ -3,7 +3,7 @@
 
 const { probeCompute, createXidWatcher } = require('./compute-probe');
 const { createQjobManager } = require('./qjob-manager');
-const { findColabBin, probeColabUsage, runColabJob } = require('./colab-runner');
+const { findColabBin, probeColabUsage, runColabJob, stopColabSession } = require('./colab-runner');
 const {
   loadSugonConfig,
   probeSugonStatus,
@@ -18,9 +18,11 @@ const { readAgyQuota } = require('./agy-quota');
 
 const COLAB_PROBE_INTERVAL_MS = 5 * 60 * 1000;
 const AGY_QUOTA_INTERVAL_MS = 5 * 60 * 1000; // `agy usage` is a ~8 s network call, keep it sparse
+const DEFAULT_IDLE_REUSE_STOP_MS = 45 * 1000;
 
 function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota,
-  createQjobs = (o) => createQjobManager(o), runColab = runColabJob }) {
+  createQjobs = (o) => createQjobManager(o), runColab = runColabJob, stopColab = stopColabSession,
+  idleReuseStopMs = DEFAULT_IDLE_REUSE_STOP_MS }) {
   let lastProbeAt = 0;
   let lastProbeSig = '';
   let lastColabProbeAt = 0;
@@ -41,6 +43,46 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   const xidWatcher = createXidWatcher();
   const activeColabJobs = new Map();    // jobId -> { ac, promise, stopping }
   const activeSugonJobs = new Map();    // jobId -> AbortController
+  let idleReusableColab = null;         // { sessionId, gpu, timer }
+  let idleStopPromise = null;
+
+  function clearIdleReusableTimer() {
+    if (idleReusableColab && idleReusableColab.timer) {
+      clearTimeout(idleReusableColab.timer);
+      idleReusableColab.timer = null;
+    }
+  }
+
+  function stopIdleColabSession(targetSessionId = '') {
+    if (!idleReusableColab) return idleStopPromise || Promise.resolve();
+    const sid = idleReusableColab.sessionId;
+    if (targetSessionId && sid !== String(targetSessionId).trim()) return Promise.resolve();
+    clearIdleReusableTimer();
+    idleReusableColab = null;
+    const p = Promise.resolve(stopColab(sid)).catch(() => {}).finally(() => {
+      if (idleStopPromise === p) idleStopPromise = null;
+      maybeReportColabStatus(Date.now(), true);
+    });
+    idleStopPromise = p;
+    return p;
+  }
+
+  function holdReusableColabSession(sessionId, gpu) {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return;
+    if (idleReusableColab && idleReusableColab.sessionId !== sid) {
+      stopIdleColabSession();
+    }
+    clearIdleReusableTimer();
+    const timeoutMs = Number.isFinite(Number(idleReuseStopMs)) && Number(idleReuseStopMs) > 0
+      ? Number(idleReuseStopMs)
+      : DEFAULT_IDLE_REUSE_STOP_MS;
+    const timer = setTimeout(() => {
+      stopIdleColabSession(sid);
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+    idleReusableColab = { sessionId: sid, gpu: gpu || '', timer };
+  }
 
   function pushLocalQuota(now = Date.now(), force = false) {
     if (!isOnline() || (!force && now - lastLocalQuotaAt < 60000)) return;
@@ -191,7 +233,23 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     if (!jobId || !cmdStr) return;
     if (activeColabJobs.has(jobId)) return;
     const ac = new AbortController();
-    const stoppingPromises = [...activeColabJobs.values()].filter((x) => x.stopping && x.promise).map((x) => x.promise);
+    const requestedReuseSid = typeof d.reuseSessionId === 'string' ? d.reuseSessionId.trim() : '';
+    let reuseGpu = typeof d.reuseGpu === 'string' ? d.reuseGpu.trim() : '';
+    let waitForIdleStop = null;
+    if (idleReusableColab) {
+      if (requestedReuseSid && idleReusableColab.sessionId === requestedReuseSid) {
+        if (!reuseGpu) reuseGpu = idleReusableColab.gpu || '';
+        clearIdleReusableTimer();
+        idleReusableColab = null;
+      } else {
+        waitForIdleStop = stopIdleColabSession();
+      }
+    }
+    const stoppingPromises = [
+      ...[...activeColabJobs.values()].filter((x) => x.stopping && x.promise).map((x) => x.promise),
+      ...(waitForIdleStop ? [waitForIdleStop] : []),
+      ...(idleStopPromise ? [idleStopPromise] : []),
+    ];
     const entry = { ac, stopping: false, promise: null };
     activeColabJobs.set(jobId, entry);
     const execPromise = (async () => {
@@ -217,6 +275,9 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         acquireRetries: Number.isFinite(Number(d.acquireRetries)) ? Number(d.acquireRetries) : 0,
         acquireWaitSec: Number.isFinite(Number(d.acquireWaitSec)) ? Number(d.acquireWaitSec) : 30,
         acquireTimeoutMin: Number.isFinite(Number(d.acquireTimeoutMin)) ? Number(d.acquireTimeoutMin) : 0,
+        reuseSessionId: requestedReuseSid,
+        reuseGpu,
+        keepSessionOnSuccess: Boolean(d.reuseSession),
         command: cmdStr,
         cwd: typeof d.cwd === 'string' ? d.cwd : '',
         uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
@@ -232,24 +293,40 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
           ...(info && info.phase ? { phase: info.phase } : {}),
           ...(info && info.gpu ? { colabGpuActive: info.gpu } : {}),
           ...(info && info.sessionId ? { colabSessionId: info.sessionId } : {}),
+          ...(info && info.memUsedGiB != null ? { memUsedGiB: info.memUsedGiB } : {}),
+          ...(info && info.memPeakGiB != null ? { memPeakGiB: info.memPeakGiB } : {}),
         }),
       });
     })()
       .then((res) => {
         activeColabJobs.delete(jobId);
+        if (res && res.sessionKept && res.sessionId) {
+          holdReusableColabSession(res.sessionId, res.gpu || '');
+        }
         sendJSON({
           t: 'compute-done',
           jobId,
           exitCode: res && typeof res.exitCode === 'number' ? res.exitCode : 1,
           durationMs: (res && res.durationMs) || 0,
           tail: (res && res.tail) || '',
+          ...(res && res.memPeakGiB != null ? { memPeakGiB: res.memPeakGiB } : {}),
+          ...(res && Array.isArray(res.acquireEvents) && res.acquireEvents.length ? { acquireEvents: res.acquireEvents } : {}),
           ...(res && res.error ? { error: res.error } : {}),
           colab: res ? {
             gpu: res.gpu || '',
             sessionId: res.sessionId || '',
             stopped: Boolean(res.stopped),
+            reusable: Boolean(res.sessionKept),
+            reusedSession: Boolean(res.reusedSession),
             timedOut: Boolean(res.timedOut),
             cancelled: Boolean(res.cancelled),
+            oomSuspected: Boolean(res.oomSuspected),
+            memTotalMiB: Number(res.memTotalMiB) || 0,
+            peakHostMemMiB: Number(res.peakHostMemMiB) || 0,
+            peakProcRssMiB: Number(res.peakProcRssMiB) || 0,
+            downloadedFiles: Number(res.downloadedFiles) || 0,
+            logPath: res.logPath || '',
+            incompleteMarkerPath: res.incompleteMarkerPath || '',
           } : undefined,
         });
         maybeReportColabStatus(Date.now(), true);
@@ -271,15 +348,19 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
 
   async function shutdownColabJobs(timeoutMs = 15000) {
     const entries = [...activeColabJobs.values()];
-    if (!entries.length) return;
+    const tasks = entries.map((e) => e.promise);
     for (const entry of entries) {
       entry.stopping = true;
       try { entry.ac.abort(); } catch {}
     }
+    if (idleReusableColab || idleStopPromise) {
+      tasks.push(stopIdleColabSession());
+    }
+    if (!tasks.length) return;
     let timer = null;
     try {
       await Promise.race([
-        Promise.allSettled(entries.map((e) => e.promise)),
+        Promise.allSettled(tasks),
         new Promise((resolve) => {
           timer = setTimeout(resolve, timeoutMs);
           if (timer.unref) timer.unref();
@@ -365,6 +446,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     killRemoteCompute,
     runRemoteColab,
     killRemoteColab,
+    stopIdleColabSession,
     shutdownColabJobs,
     runRemoteSugon,
     killRemoteSugon,

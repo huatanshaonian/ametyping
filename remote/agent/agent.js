@@ -452,6 +452,7 @@ function handleServerMessage(socket, raw, isBinary) {
   if (d.t === 'compute-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteCompute(d.jobId);
   if (d.t === 'colab-exec' && typeof d.jobId === 'string') return computeDispatcher.runRemoteColab(d);
   if (d.t === 'colab-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteColab(d.jobId);
+  if (d.t === 'colab-stop-session' && typeof d.sessionId === 'string') return computeDispatcher.stopIdleColabSession(d.sessionId);
   if (d.t === 'sugon-exec' && typeof d.jobId === 'string') return computeDispatcher.runRemoteSugon(d);
   if (d.t === 'sugon-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteSugon(d.jobId);
   if (d.t === 'sugon-query' && typeof d.rid === 'string') return computeDispatcher.handleSugonQuery(d);

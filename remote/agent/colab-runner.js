@@ -1,15 +1,30 @@
 // Pure deterministic Google Colab CLI runner (zero LLM tokens).
 // Supports CCU usage probing, quota-floor guard, smart GPU provisioning with
 // classified backoff retry & fallback (H100 -> A100 -> G4 -> L4 -> T4),
-// upload (file & auto-tarred dir) -> exec (Python wrapper with --timeout 0 & nonce exit code)
-// -> download (file & auto-tarred dir), heartbeat callbacks, timeout/abort handling,
-// and guaranteed try/finally `colab stop` billing stop-loss.
+// GPU allocation success-rate telemetry, safe same-batch session reuse,
+// detached VM execution with short-poll reconnect resilience across proxy drops,
+// full stdout persistence (job.log), periodic incremental & unconditional final
+// artifact downloads (+ _INCOMPLETE.json on non-zero/timeout), host OOM/RAM telemetry,
+// full-lifecycle heartbeat callbacks, and guaranteed billing stop-loss (`colab stop`).
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const child_process = require('child_process');
+const {
+  DEFAULT_DOWNLOAD_CHUNK_BYTES,
+  DEFAULT_POLL_LOG_CHUNK_BYTES,
+  normalizeRemotePath,
+  isOomExitCode,
+  isSessionGoneError,
+  buildExecWrapperScript,
+  parseExecMarkers,
+  buildDetachedLaunchScript,
+  buildDetachedPollScript,
+  parseLaunchMarker,
+  parsePollMarker,
+} = require('./colab-scripts');
 
 const DEFAULT_FALLBACK_GPUS = ['L4', 'T4'];
 const DEFAULT_MAX_DURATION_MIN = 120;
@@ -21,14 +36,32 @@ const MAX_ACQUIRE_RETRIES = 30;
 const COLAB_NEW_TIMEOUT_MS = 150000;
 const COLAB_CLI_REQUEST_TIMEOUT_SEC = '120';
 const DEFAULT_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024;
-const DEFAULT_DOWNLOAD_CHUNK_BYTES = 10 * 1024 * 1024;
 const TRANSFER_MAX_RETRIES = 3;
 const TRANSFER_RETRY_DELAY_MS = 3000;
 const STOP_MAX_RETRIES = 3;
 const STOP_RETRY_DELAY_MS = 2000;
+const DEFAULT_POLL_INTERVAL_MS = 45000;
+const DEFAULT_POLL_TIMEOUT_MS = 90000;
+const DEFAULT_POLL_RETRY_DELAY_MS = 15000;
+const DEFAULT_MAX_POLL_ERRORS = 10;
+const DEFAULT_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+const LAUNCH_MAX_RETRIES = 3;
+const LAUNCH_TIMEOUT_MS = 120000;
 
 function cleanStr(v, max = 300) {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
+}
+
+function buildColabEnv(extraEnv = {}, proxyUrl = '') {
+  const proxy = cleanStr(proxyUrl || process.env.COLAB_PROXY || '', 300);
+  const out = { ...(extraEnv || {}) };
+  if (proxy) {
+    out.HTTP_PROXY = proxy;
+    out.HTTPS_PROXY = proxy;
+    out.http_proxy = proxy;
+    out.https_proxy = proxy;
+  }
+  return out;
 }
 
 function findColabBin({
@@ -89,7 +122,6 @@ function parseColabUsage(stdout, now = () => Date.now()) {
     };
   }
 
-  // Try JSON format first
   if (raw.startsWith('{') && raw.endsWith('}')) {
     try {
       const obj = JSON.parse(raw);
@@ -166,11 +198,6 @@ function buildSessionName(jobId = '', nonce = '') {
   return base ? `ame_${base}_${suffix}` : `ame_${suffix}`;
 }
 
-// Classify `colab new` failure output to guide GPU retry & fallback safely.
-// Returns:
-//   'entitlement' -> account lacks quota/entitlement for this GPU (400); drop from candidates
-//   'cooldown'    -> rate-limited / account usage limit (429 / usage limits); abort retry loop to protect account
-//   'capacity'    -> temporary capacity / 412 / 5xx / timeout; eligible for fallback & backoff retry
 function classifyProvisionError(errText) {
   const s = String(errText || '');
   if (/not have quota or entitlement|backend rejected accelerator|invalid\s+--gpu|unsupported.*accelerator|\b400\b.*bad\s*request/i.test(s)) {
@@ -188,7 +215,7 @@ function computeAcquireBackoffMs(roundIndex, baseWaitSec, rng = Math.random) {
     : DEFAULT_ACQUIRE_WAIT_SEC;
   const scaled = Math.min(MAX_ACQUIRE_WAIT_SEC, base * Math.pow(1.5, Math.max(0, roundIndex)));
   const r = typeof rng === 'function' ? Number(rng()) : 0.5;
-  const jitter = 0.85 + Math.min(1, Math.max(0, Number.isFinite(r) ? r : 0.5)) * 0.3; // [0.85, 1.15]
+  const jitter = 0.85 + Math.min(1, Math.max(0, Number.isFinite(r) ? r : 0.5)) * 0.3;
   return Math.max(500, Math.round(scaled * jitter * 1000));
 }
 
@@ -212,15 +239,12 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
-// Parse upload spec: supports "/local/path.tar.gz" or "/local/path.tar.gz:/content/target.tar.gz"
-// while safely preserving Windows drive letters like "C:\foo\bar.bin".
 function normalizeUploadSpec(spec) {
   const raw = cleanStr(String(spec || ''), 600);
   if (!raw) return null;
   let localPath = raw;
   let remotePath = '';
 
-  // Find a colon separator that is NOT a Windows drive letter (index 1 followed by \ or /)
   let splitIdx = -1;
   for (let i = 0; i < raw.length; i++) {
     if (raw[i] !== ':') continue;
@@ -242,168 +266,15 @@ function normalizeUploadSpec(spec) {
   return { localPath, remotePath, baseName };
 }
 
-function normalizeRemotePath(remotePath) {
-  const raw = cleanStr(remotePath, 400);
-  if (!raw) return '';
-  if (raw.startsWith('/')) return raw;
-  return `/content/${raw.replace(/^\.\/+/, '')}`;
-}
-
-function buildExecWrapperScript({
-  command,
-  nonce,
-  chunkedUploads = [],
-  dirUploads = [],
-  downloadPath = '',
-  downloadChunkBytes = DEFAULT_DOWNLOAD_CHUNK_BYTES,
-}) {
-  const exitPrefix = `__AME_COLAB_EXIT_${nonce}=`;
-  const dlFilePrefix = `__AME_COLAB_DL_FILE_${nonce}=`;
-  const dlArchivePrefix = `__AME_COLAB_DL_ARCHIVE_${nonce}=`;
-  const dlPartsPrefix = `__AME_COLAB_DL_PARTS_${nonce}=`;
-  const dlMissingPrefix = `__AME_COLAB_DL_MISSING_${nonce}=`;
-  const dlNorm = downloadPath ? normalizeRemotePath(downloadPath) : '';
-  const dlArchivePath = `/content/_ame_dl_${nonce}.tar.gz`;
-  const dlChunkLimit = Number.isFinite(Number(downloadChunkBytes)) && Number(downloadChunkBytes) > 0
-    ? Math.trunc(Number(downloadChunkBytes))
-    : DEFAULT_DOWNLOAD_CHUNK_BYTES;
-
-  const lines = [
-    'import json, os, sys, tarfile, subprocess, traceback',
-    'os.makedirs("/content", exist_ok=True)',
-    'os.chdir("/content")',
-  ];
-
-  if (Array.isArray(chunkedUploads) && chunkedUploads.length) {
-    lines.push(`_ame_chunked_uploads = ${JSON.stringify(chunkedUploads)}`);
-    lines.push('for _cu in _ame_chunked_uploads:');
-    lines.push('    _target = _cu["remotePath"]');
-    lines.push('    os.makedirs(os.path.dirname(_target) or "/content", exist_ok=True)');
-    lines.push('    with open(_target, "wb") as _out:');
-    lines.push('        for _part in _cu["parts"]:');
-    lines.push('            with open(_part, "rb") as _inp:');
-    lines.push('                while True:');
-    lines.push('                    _buf = _inp.read(1048576)');
-    lines.push('                    if not _buf: break');
-    lines.push('                    _out.write(_buf)');
-    lines.push('            try: os.remove(_part)');
-    lines.push('            except OSError: pass');
-  }
-
-  if (Array.isArray(dirUploads) && dirUploads.length) {
-    lines.push(`_ame_dir_uploads = ${JSON.stringify(dirUploads)}`);
-    lines.push('for _item in _ame_dir_uploads:');
-    lines.push('    _arc = _item["archiveRemote"]');
-    lines.push('    _dst = _item["extractDir"]');
-    lines.push('    os.makedirs(_dst, exist_ok=True)');
-    lines.push('    with tarfile.open(_arc, "r:gz") as _tf:');
-    lines.push('        try: _tf.extractall(_dst, filter="data")');
-    lines.push('        except TypeError: _tf.extractall(_dst)');
-    lines.push('    try: os.remove(_arc)');
-    lines.push('    except OSError: pass');
-  }
-
-  lines.push(`_ame_cmd = ${JSON.stringify(String(command || ''))}`);
-  lines.push('_ame_rc = 1');
-  lines.push('try:');
-  lines.push('    _ame_proc = subprocess.Popen(');
-  lines.push('        ["bash", "-lc", _ame_cmd],');
-  lines.push('        cwd="/content",');
-  lines.push('        stdout=subprocess.PIPE,');
-  lines.push('        stderr=subprocess.STDOUT,');
-  lines.push('        text=True,');
-  lines.push('        bufsize=1,');
-  lines.push('    )');
-  lines.push('    if _ame_proc.stdout is not None:');
-  lines.push('        for _ame_line in _ame_proc.stdout:');
-  lines.push('            sys.stdout.write(_ame_line)');
-  lines.push('            sys.stdout.flush()');
-  lines.push('    _ame_rc = _ame_proc.wait()');
-  lines.push('except Exception:');
-  lines.push('    traceback.print_exc()');
-  lines.push('    _ame_rc = 1');
-
-  if (dlNorm) {
-    lines.push('if _ame_rc == 0:');
-    lines.push(`    _ame_dl = ${JSON.stringify(dlNorm)}.rstrip("/") or "/content"`);
-    lines.push(`    _ame_chunk_limit = ${dlChunkLimit}`);
-    lines.push('    _ame_src = ""');
-    lines.push('    _ame_is_arc = False');
-    lines.push('    if os.path.isdir(_ame_dl):');
-    lines.push(`        _ame_src = ${JSON.stringify(dlArchivePath)}`);
-    lines.push('        _ame_is_arc = True');
-    lines.push('        with tarfile.open(_ame_src, "w:gz") as _tf:');
-    lines.push('            for _entry in os.listdir(_ame_dl):');
-    lines.push('                _tf.add(os.path.join(_ame_dl, _entry), arcname=_entry)');
-    lines.push('    elif os.path.isfile(_ame_dl):');
-    lines.push('        _ame_src = _ame_dl');
-    lines.push('    else:');
-    lines.push(`        print(${JSON.stringify(dlMissingPrefix)} + _ame_dl, flush=True)`);
-    lines.push('    if _ame_src:');
-    lines.push('        _ame_sz = os.path.getsize(_ame_src)');
-    lines.push('        if _ame_sz > _ame_chunk_limit:');
-    lines.push('            _ame_parts = []');
-    lines.push('            with open(_ame_src, "rb") as _rf:');
-    lines.push('                _pidx = 0');
-    lines.push('                while True:');
-    lines.push('                    _chunk = _rf.read(_ame_chunk_limit)');
-    lines.push('                    if not _chunk: break');
-    lines.push(`                    _ppath = f"/content/_ame_dl_${nonce}.part{_pidx:03d}"`);
-    lines.push('                    with open(_ppath, "wb") as _wf: _wf.write(_chunk)');
-    lines.push('                    _ame_parts.append(_ppath)');
-    lines.push('                    _pidx += 1');
-    lines.push('            if _ame_is_arc:');
-    lines.push('                try: os.remove(_ame_src)');
-    lines.push('                except OSError: pass');
-    lines.push(`            print(${JSON.stringify(dlPartsPrefix)} + json.dumps({"parts": _ame_parts, "isArchive": _ame_is_arc, "fileName": os.path.basename(_ame_src), "totalBytes": _ame_sz}), flush=True)`);
-    lines.push('        elif _ame_is_arc:');
-    lines.push(`            print(${JSON.stringify(dlArchivePrefix)} + _ame_src, flush=True)`);
-    lines.push('        else:');
-    lines.push(`            print(${JSON.stringify(dlFilePrefix)} + _ame_src, flush=True)`);
-  }
-
-  lines.push(`print(${JSON.stringify(exitPrefix)} + str(_ame_rc), flush=True)`);
-  return lines.join('\n') + '\n';
-}
-
-function parseExecMarkers(stdout, nonce) {
-  const text = String(stdout || '');
-  const esc = String(nonce || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const rcRe = new RegExp(`__AME_COLAB_EXIT_${esc}=(-?\\d+)`, 'g');
-  let exitCode = null;
-  let m;
-  while ((m = rcRe.exec(text)) !== null) {
-    const n = Number(m[1]);
-    if (Number.isFinite(n)) exitCode = Math.trunc(n);
-  }
-  const fileMatch = new RegExp(`__AME_COLAB_DL_FILE_${esc}=([^\\r\\n]+)`).exec(text);
-  const archiveMatch = new RegExp(`__AME_COLAB_DL_ARCHIVE_${esc}=([^\\r\\n]+)`).exec(text);
-  const partsMatch = new RegExp(`__AME_COLAB_DL_PARTS_${esc}=([^\\r\\n]+)`).exec(text);
-  const missingMatch = new RegExp(`__AME_COLAB_DL_MISSING_${esc}=([^\\r\\n]+)`).exec(text);
-  let downloadParts = null;
-  if (partsMatch) {
-    try {
-      const parsed = JSON.parse(partsMatch[1].trim());
-      if (parsed && Array.isArray(parsed.parts) && parsed.parts.length) {
-        downloadParts = parsed;
-      }
-    } catch {}
-  }
-  return {
-    exitCode,
-    downloadFile: fileMatch ? fileMatch[1].trim() : '',
-    downloadArchive: archiveMatch ? archiveMatch[1].trim() : '',
-    downloadParts,
-    downloadMissing: missingMatch ? missingMatch[1].trim() : '',
-  };
-}
-
 function defaultExecFn(bin, args, opts = {}) {
   return new Promise((resolve) => {
     const cwd = (typeof opts.cwd === 'string' && opts.cwd.trim() && fs.existsSync(opts.cwd.trim()))
       ? opts.cwd.trim()
       : undefined;
     const mergedEnv = opts.env ? { ...process.env, ...opts.env } : process.env;
+    const maxStdout = Number.isFinite(Number(opts.maxStdoutBytes)) && Number(opts.maxStdoutBytes) > 0
+      ? Math.trunc(Number(opts.maxStdoutBytes))
+      : 32000;
     const child = child_process.spawn(bin, args, {
       cwd,
       windowsHide: true,
@@ -429,16 +300,11 @@ function defaultExecFn(bin, args, opts = {}) {
       } catch {}
     };
 
-    const onAbort = () => {
-      killChild();
-    };
+    const onAbort = () => killChild();
 
     if (opts.signal) {
-      if (opts.signal.aborted) {
-        killChild();
-      } else {
-        opts.signal.addEventListener('abort', onAbort, { once: true });
-      }
+      if (opts.signal.aborted) killChild();
+      else opts.signal.addEventListener('abort', onAbort, { once: true });
     }
 
     if (opts.timeoutMs && opts.timeoutMs > 0) {
@@ -470,7 +336,7 @@ function defaultExecFn(bin, args, opts = {}) {
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
         const s = chunk.toString('utf8');
-        stdout = (stdout + s).slice(-32000);
+        stdout = (stdout + s).slice(-maxStdout);
         if (typeof opts.onOutput === 'function') opts.onOutput(s);
       });
     }
@@ -487,7 +353,11 @@ function defaultExecFn(bin, args, opts = {}) {
 }
 
 function isTransientNetError(text) {
-  return /408\s+client\s+error|request\s+timeout|connection\s+aborted|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|bad\s+gateway|502|503|504/i.test(String(text || ''));
+  return /408\s+client\s+error|request\s+timeout|connection\s+aborted|connection\s+was\s+lost|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|bad\s+gateway|502|503|504|\beof\b/i.test(String(text || ''));
+}
+
+function isSessionAlreadyGone(text) {
+  return /not\s+found|no\s+such\s+session|does\s+not\s+exist|already\s+stopped|no\s+active\s+session/i.test(String(text || ''));
 }
 
 function splitFileToTempChunks(filePath, chunkBytes, prefix) {
@@ -527,6 +397,42 @@ function concatFilesToTarget(partPaths, targetPath) {
   }
 }
 
+function sessionFlagArgs(sessionId) {
+  return sessionId ? ['--session', sessionId] : [];
+}
+
+async function stopColabSession(sessionId, opts = {}) {
+  const sid = cleanStr(sessionId, 120);
+  if (!sid) return { stopped: false, stopError: '' };
+  const bin = opts.bin || (opts.execFn ? 'colab' : findColabBin(opts));
+  if (!bin) return { stopped: false, stopError: '未检测到 colab CLI' };
+  const run = typeof opts.execFn === 'function' ? opts.execFn : defaultExecFn;
+  const doSleep = typeof opts.sleepFn === 'function' ? opts.sleepFn : sleepWithSignal;
+  const stopDelayMs = Number.isFinite(Number(opts.stopRetryDelayMs)) && Number(opts.stopRetryDelayMs) >= 0
+    ? Number(opts.stopRetryDelayMs)
+    : STOP_RETRY_DELAY_MS;
+  const env = buildColabEnv({}, opts.proxy || '');
+
+  let lastStopErr = '';
+  for (let attempt = 1; attempt <= STOP_MAX_RETRIES; attempt++) {
+    try {
+      const stopRes = await run(bin, ['stop', ...sessionFlagArgs(sid)], { timeoutMs: 30000, env });
+      const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
+      if (stopCode === 0) return { stopped: true, stopError: '' };
+      lastStopErr = cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180);
+      if (isSessionAlreadyGone(lastStopErr)) {
+        return { stopped: false, stopError: lastStopErr };
+      }
+    } catch (e) {
+      lastStopErr = cleanStr((e && e.message) || 'colab stop 异常', 180);
+    }
+    if (attempt < STOP_MAX_RETRIES && stopDelayMs > 0) {
+      await doSleep(stopDelayMs);
+    }
+  }
+  return { stopped: false, stopError: lastStopErr };
+}
+
 async function probeColabUsage(execFn = null, opts = {}) {
   const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
   const bin = opts.bin || (execFn ? 'colab' : findColabBin(opts));
@@ -545,11 +451,12 @@ async function probeColabUsage(execFn = null, opts = {}) {
   const doSleep = typeof opts.sleepFn === 'function' ? opts.sleepFn : sleepWithSignal;
   const maxAttempts = Number.isFinite(Number(opts.retries)) ? Math.max(1, Math.trunc(Number(opts.retries)) + 1) : 3;
   const retryDelayMs = Number.isFinite(Number(opts.retryDelayMs)) ? Math.max(0, Number(opts.retryDelayMs)) : 1500;
+  const env = buildColabEnv({}, opts.proxy || '');
 
   let lastResult = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await run(bin, ['usage'], { timeoutMs: opts.timeoutMs || 20000 });
+      const res = await run(bin, ['usage'], { timeoutMs: opts.timeoutMs || 20000, env, signal: opts.signal });
       const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
       const stdout = (res && res.stdout) || '';
       const stderr = (res && res.stderr) || '';
@@ -613,10 +520,6 @@ function normalizeGpuList(gpu, fallbackGpus) {
   return list.length ? list : ['A100', 'L4', 'T4'];
 }
 
-function sessionFlagArgs(sessionId) {
-  return sessionId ? ['--session', sessionId] : [];
-}
-
 function safeUnlink(filePath) {
   if (!filePath) return;
   try {
@@ -647,6 +550,33 @@ function tarExtractArchive(archivePath, destDir) {
   }
 }
 
+function resolveLogDir(outputDir) {
+  const dlLocal = cleanStr(outputDir, 500);
+  if (!dlLocal) return '';
+  try {
+    if (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory()) return dlLocal;
+  } catch {}
+  if (dlLocal.endsWith('/') || dlLocal.endsWith('\\') || !path.extname(dlLocal)) return dlLocal;
+  return path.dirname(dlLocal);
+}
+
+function formatOomMessage({ exitCode, memTotalMiB, peakHostMemMiB, peakProcRssMiB, oomKillCount }) {
+  const parts = [];
+  if (peakHostMemMiB > 0 && memTotalMiB > 0) {
+    parts.push(`主机峰值 ${(peakHostMemMiB / 1024).toFixed(1)}/${(memTotalMiB / 1024).toFixed(1)} GiB`);
+  } else if (peakHostMemMiB > 0) {
+    parts.push(`主机峰值 ${(peakHostMemMiB / 1024).toFixed(1)} GiB`);
+  }
+  if (peakProcRssMiB > 0) {
+    parts.push(`进程 RSS 峰值 ${(peakProcRssMiB / 1024).toFixed(1)} GiB`);
+  }
+  if (oomKillCount > 0) {
+    parts.push(`cgroup oom_kill=${oomKillCount}`);
+  }
+  const detail = parts.length ? `，${parts.join('，')}` : '';
+  return `疑似主机内存溢出（OOM / SIGKILL，退出码 ${exitCode}${detail}）；标准 T4 机型主机内存仅约 12.7 GB，大作业请启用 colabHighMem: true（约 51 GB）`;
+}
+
 async function runColabJob({
   jobId = '',
   gpu = 'A100',
@@ -655,6 +585,9 @@ async function runColabJob({
   acquireRetries = 0,
   acquireWaitSec = DEFAULT_ACQUIRE_WAIT_SEC,
   acquireTimeoutMin = 0,
+  reuseSessionId = '',
+  reuseGpu = '',
+  keepSessionOnSuccess = false,
   command = '',
   cwd = '',
   uploadPaths = [],
@@ -665,8 +598,15 @@ async function runColabJob({
   maxDurationMin = DEFAULT_MAX_DURATION_MIN,
   minBalanceCcu = DEFAULT_MIN_BALANCE_CCU,
   onHeartbeat = null,
+  onAcquireEvent = null,
   heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS,
+  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  pollTimeoutMs = DEFAULT_POLL_TIMEOUT_MS,
+  pollRetryDelayMs = DEFAULT_POLL_RETRY_DELAY_MS,
+  maxPollErrors = DEFAULT_MAX_POLL_ERRORS,
+  syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS,
   stopRetryDelayMs = STOP_RETRY_DELAY_MS,
+  proxy = '',
   signal = null,
   execFn = null,
   sleepFn = null,
@@ -712,10 +652,26 @@ async function runColabJob({
   const acqTimeoutMs = Number.isFinite(Number(acquireTimeoutMin)) && Number(acquireTimeoutMin) > 0
     ? Math.round(Number(acquireTimeoutMin) * 60 * 1000)
     : 0;
+  const pollMs = Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) >= 0
+    ? Number(pollIntervalMs)
+    : DEFAULT_POLL_INTERVAL_MS;
+  const pollToMs = Number.isFinite(Number(pollTimeoutMs)) && Number(pollTimeoutMs) > 0
+    ? Number(pollTimeoutMs)
+    : DEFAULT_POLL_TIMEOUT_MS;
+  const pollRetryMs = Number.isFinite(Number(pollRetryDelayMs)) && Number(pollRetryDelayMs) >= 0
+    ? Number(pollRetryDelayMs)
+    : DEFAULT_POLL_RETRY_DELAY_MS;
+  const pollMaxErr = Number.isFinite(Number(maxPollErrors)) && Number(maxPollErrors) >= 1
+    ? Math.trunc(Number(maxPollErrors))
+    : DEFAULT_MAX_POLL_ERRORS;
+  const syncMs = Number.isFinite(Number(syncIntervalMs)) && Number(syncIntervalMs) > 0
+    ? Number(syncIntervalMs)
+    : DEFAULT_SYNC_INTERVAL_MS;
   const runNonce = cleanStr(nonce, 24) || crypto.randomBytes(6).toString('hex');
   const stopDelayMs = Number.isFinite(Number(stopRetryDelayMs)) && Number(stopRetryDelayMs) >= 0
     ? Number(stopRetryDelayMs)
     : STOP_RETRY_DELAY_MS;
+  const proxyEnv = buildColabEnv({}, proxy);
 
   const hbState = {
     phase: 'probing',
@@ -724,6 +680,8 @@ async function runColabJob({
     round: 0,
     maxRetries,
     acquireAttempts: 0,
+    memUsedGiB: null,
+    memPeakGiB: null,
   };
   const emitHeartbeat = (extra = {}) => {
     if (typeof onHeartbeat !== 'function') return;
@@ -736,328 +694,388 @@ async function runColabJob({
         round: hbState.round,
         maxRetries: hbState.maxRetries,
         acquireAttempts: hbState.acquireAttempts,
+        ...(hbState.memUsedGiB != null ? { memUsedGiB: hbState.memUsedGiB } : {}),
+        ...(hbState.memPeakGiB != null ? { memPeakGiB: hbState.memPeakGiB } : {}),
         elapsedMs: Math.max(0, now() - startMs),
         ...extra,
       });
     } catch {}
   };
 
-  // Start periodic heartbeat BEFORE quota probe and GPU provisioning so long acquire loops never trip lease timeout.
   let hbTimer = null;
   if (typeof onHeartbeat === 'function' && heartbeatIntervalMs > 0) {
     hbTimer = setInterval(() => emitHeartbeat(), heartbeatIntervalMs);
     if (hbTimer.unref) hbTimer.unref();
   }
 
+  const acquireEvents = [];
+  const noteAcquireEvent = (ev) => {
+    acquireEvents.push(ev);
+    if (typeof onAcquireEvent === 'function') {
+      try { onAcquireEvent(ev); } catch {}
+    }
+  };
+
+  const stopSessionBestEffort = (sid) => stopColabSession(sid, {
+    bin: colabBin,
+    execFn: run,
+    sleepFn: doSleep,
+    stopRetryDelayMs: stopDelayMs,
+    proxy,
+  });
+
   try {
-  // 1) Pre-flight CCU balance red-line check (with transient network retry)
-  const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal });
-  if (signal && signal.aborted) {
-    return {
-      ok: false,
-      exitCode: 130,
-      error: '作业在申请 Colab 运行时前已被取消',
-      cancelled: true,
-      triedGpus: [],
-      acquireAttempts: 0,
-      usage,
-      stopped: false,
-      durationMs: Math.max(0, now() - startMs),
-      tail: '',
-    };
-  }
-  if (!usage.available || usage.balanceCcu === null) {
-    return {
-      ok: false,
-      exitCode: 1,
-      error: `Colab 额度检查失败，拒绝开卡：${usage.error || '无法读取余额'}`,
-      usage,
-      rejectedByQuota: true,
-      stopped: false,
-      durationMs: Math.max(0, now() - startMs),
-      tail: '',
-    };
-  }
-  if (usage.balanceCcu < floorCcu) {
-    return {
-      ok: false,
-      exitCode: 1,
-      error: `Colab CCU 余额不足（当前 ${usage.balanceCcu} < 红线 ${floorCcu}），已拦截开卡止损`,
-      usage,
-      rejectedByQuota: true,
-      stopped: false,
-      durationMs: Math.max(0, now() - startMs),
-      tail: '',
-    };
-  }
-
-  // 2) Provision runtime with explicit session name, GPU fallback & classified backoff retry
-  const gpuCandidates = normalizeGpuList(gpu, fallbackGpus);
-  const activeCandidates = [...gpuCandidates];
-  const droppedGpus = [];
-  const triedGpus = [];
-  const desiredSession = buildSessionName(jobId, runNonce);
-  let selectedGpu = '';
-  let sessionId = '';
-  let lastNewErr = '';
-  let cooldownHit = false;
-  let acquireAttempts = 0;
-  let mayHaveLeakedSession = false;
-
-  const isSessionAlreadyGone = (text) =>
-    /not\s+found|no\s+such\s+session|does\s+not\s+exist|already\s+stopped|no\s+active\s+session/i.test(String(text || ''));
-
-  const stopSessionBestEffort = async (sid) => {
-    if (!sid) return { stopped: false, stopError: '' };
-    let lastStopErr = '';
-    for (let attempt = 1; attempt <= STOP_MAX_RETRIES; attempt++) {
-      try {
-        const stopArgs = ['stop', ...sessionFlagArgs(sid)];
-        const stopRes = await run(colabBin, stopArgs, { timeoutMs: 30000 });
-        const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
-        if (stopCode === 0) return { stopped: true, stopError: '' };
-        lastStopErr = cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180);
-        if (isSessionAlreadyGone(lastStopErr)) {
-          return { stopped: false, stopError: lastStopErr };
-        }
-      } catch (e) {
-        lastStopErr = cleanStr((e && e.message) || 'colab stop 异常', 180);
-      }
-      if (attempt < STOP_MAX_RETRIES && stopDelayMs > 0) {
-        // Never pass the aborted job signal into stop-loss backoff sleep.
-        await doSleep(stopDelayMs);
-      }
+    // 1) Pre-flight CCU balance red-line check
+    const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal, proxy });
+    if (signal && signal.aborted) {
+      return {
+        ok: false,
+        exitCode: 130,
+        error: '作业在申请 Colab 运行时前已被取消',
+        cancelled: true,
+        triedGpus: [],
+        acquireAttempts: 0,
+        acquireEvents,
+        usage,
+        stopped: false,
+        durationMs: Math.max(0, now() - startMs),
+        tail: '',
+      };
     }
-    return { stopped: false, stopError: lastStopErr };
-  };
+    if (!usage.available || usage.balanceCcu === null) {
+      return {
+        ok: false,
+        exitCode: 1,
+        error: `Colab 额度检查失败，拒绝开卡：${usage.error || '无法读取余额'}`,
+        usage,
+        acquireEvents,
+        rejectedByQuota: true,
+        stopped: false,
+        durationMs: Math.max(0, now() - startMs),
+        tail: '',
+      };
+    }
+    if (usage.balanceCcu < floorCcu) {
+      return {
+        ok: false,
+        exitCode: 1,
+        error: `Colab CCU 余额不足（当前 ${usage.balanceCcu} < 红线 ${floorCcu}），已拦截开卡止损`,
+        usage,
+        acquireEvents,
+        rejectedByQuota: true,
+        stopped: false,
+        durationMs: Math.max(0, now() - startMs),
+        tail: '',
+      };
+    }
 
-  hbState.phase = 'acquiring';
-  for (let round = 0; round <= maxRetries; round++) {
-    hbState.round = round;
-    if (!activeCandidates.length) break;
-    if (signal && signal.aborted) break;
-    if (acqTimeoutMs > 0 && round > 0 && (now() - startMs) >= acqTimeoutMs) break;
+    // 2) Provision runtime (or reuse an existing live session from the same batch)
+    const gpuCandidates = normalizeGpuList(gpu, fallbackGpus);
+    const activeCandidates = [...gpuCandidates];
+    const droppedGpus = [];
+    const triedGpus = [];
+    const desiredSession = buildSessionName(jobId, runNonce);
+    let selectedGpu = '';
+    let sessionId = '';
+    let reusedSession = false;
+    let lastNewErr = '';
+    let cooldownHit = false;
+    let acquireAttempts = 0;
+    let mayHaveLeakedSession = false;
 
-    for (let idx = 0; idx < activeCandidates.length; idx++) {
-      const candidate = activeCandidates[idx];
-      if (signal && signal.aborted) break;
-
-      acquireAttempts++;
-      hbState.acquireAttempts = acquireAttempts;
-      hbState.gpu = candidate;
-      if (!triedGpus.includes(candidate)) triedGpus.push(candidate);
-
-      const newArgs = ['new', '--session', desiredSession, '--gpu', candidate];
-      if (highMem) newArgs.push('--high-mem');
-
+    const cleanReuseSid = cleanStr(reuseSessionId, 120);
+    if (cleanReuseSid && !(signal && signal.aborted)) {
+      hbState.phase = 'acquiring';
+      hbState.sessionId = cleanReuseSid;
       try {
-        const res = await run(colabBin, newArgs, {
+        const stRes = await run(colabBin, ['status', '--session', cleanReuseSid], {
           cwd,
-          timeoutMs: COLAB_NEW_TIMEOUT_MS,
+          timeoutMs: 25000,
           signal,
-          env: { COLAB_CLI_REQUEST_TIMEOUT: COLAB_CLI_REQUEST_TIMEOUT_SEC },
+          env: buildColabEnv({ COLAB_CLI_REQUEST_TIMEOUT: '20' }, proxy),
         });
-        const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
-        if (code === 0) {
-          selectedGpu = candidate;
-          const parsedSid = parseSessionId(res && res.stdout);
-          sessionId = parsedSid || desiredSession;
-          hbState.sessionId = sessionId;
-          break;
+        const stCode = stRes && typeof stRes.code === 'number' ? stRes.code : (stRes && stRes.ok ? 0 : 1);
+        if (stCode === 0 && !(signal && signal.aborted)) {
+          sessionId = cleanReuseSid;
+          selectedGpu = cleanStr(reuseGpu || gpu || 'T4', 24).toUpperCase();
+          reusedSession = true;
         }
-        if ((res && res.timedOut) || (signal && signal.aborted)) {
-          mayHaveLeakedSession = true;
-        }
+      } catch {}
+    }
+
+    if (!selectedGpu) {
+      hbState.phase = 'acquiring';
+      hbState.sessionId = '';
+      for (let round = 0; round <= maxRetries; round++) {
+        hbState.round = round;
+        if (!activeCandidates.length) break;
         if (signal && signal.aborted) break;
-        const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || `exit ${code}`);
-        lastNewErr = cleanStr(rawErr, 240);
-        const errKind = classifyProvisionError(rawErr);
-        if (errKind === 'entitlement') {
-          droppedGpus.push(candidate);
-          activeCandidates.splice(idx, 1);
-          idx--;
-        } else if (errKind === 'cooldown') {
-          cooldownHit = true;
-          break;
+        if (acqTimeoutMs > 0 && round > 0 && (now() - startMs) >= acqTimeoutMs) break;
+
+        for (let idx = 0; idx < activeCandidates.length; idx++) {
+          const candidate = activeCandidates[idx];
+          if (signal && signal.aborted) break;
+
+          acquireAttempts++;
+          hbState.acquireAttempts = acquireAttempts;
+          hbState.gpu = candidate;
+          if (!triedGpus.includes(candidate)) triedGpus.push(candidate);
+
+          const newArgs = ['new', '--session', desiredSession, '--gpu', candidate];
+          if (highMem) newArgs.push('--high-mem');
+          const tTry = now();
+
+          try {
+            const res = await run(colabBin, newArgs, {
+              cwd,
+              timeoutMs: COLAB_NEW_TIMEOUT_MS,
+              signal,
+              env: buildColabEnv({ COLAB_CLI_REQUEST_TIMEOUT: COLAB_CLI_REQUEST_TIMEOUT_SEC }, proxy),
+            });
+            const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+            const latencyMs = Math.max(0, now() - tTry);
+            if (code === 0) {
+              selectedGpu = candidate;
+              const parsedSid = parseSessionId(res && res.stdout);
+              sessionId = parsedSid || desiredSession;
+              hbState.sessionId = sessionId;
+              noteAcquireEvent({ at: now(), gpu: candidate, highMem: Boolean(highMem), outcome: 'ok', latencyMs });
+              break;
+            }
+            if ((res && res.timedOut) || (signal && signal.aborted)) {
+              mayHaveLeakedSession = true;
+            }
+            if (signal && signal.aborted) {
+              noteAcquireEvent({ at: now(), gpu: candidate, highMem: Boolean(highMem), outcome: 'aborted', latencyMs });
+              break;
+            }
+            const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || `exit ${code}`);
+            lastNewErr = cleanStr(rawErr, 240);
+            const errKind = (res && res.timedOut) ? 'timeout' : classifyProvisionError(rawErr);
+            noteAcquireEvent({ at: now(), gpu: candidate, highMem: Boolean(highMem), outcome: errKind, latencyMs, error: cleanStr(rawErr, 140) });
+            if (errKind === 'entitlement') {
+              droppedGpus.push(candidate);
+              activeCandidates.splice(idx, 1);
+              idx--;
+            } else if (errKind === 'cooldown') {
+              cooldownHit = true;
+              break;
+            }
+          } catch (e) {
+            const latencyMs = Math.max(0, now() - tTry);
+            if (signal && signal.aborted) {
+              mayHaveLeakedSession = true;
+              noteAcquireEvent({ at: now(), gpu: candidate, highMem: Boolean(highMem), outcome: 'aborted', latencyMs });
+              break;
+            }
+            lastNewErr = cleanStr((e && e.message) || 'colab new 异常', 240);
+            const errKind = classifyProvisionError(lastNewErr);
+            noteAcquireEvent({ at: now(), gpu: candidate, highMem: Boolean(highMem), outcome: errKind, latencyMs, error: cleanStr(lastNewErr, 140) });
+            if (errKind === 'cooldown') {
+              cooldownHit = true;
+              break;
+            }
+          }
         }
-      } catch (e) {
-        if (signal && signal.aborted) {
-          mayHaveLeakedSession = true;
-          break;
-        }
-        lastNewErr = cleanStr((e && e.message) || 'colab new 异常', 240);
-        const errKind = classifyProvisionError(lastNewErr);
-        if (errKind === 'cooldown') {
-          cooldownHit = true;
-          break;
+
+        if (selectedGpu || cooldownHit || !activeCandidates.length || (signal && signal.aborted)) break;
+        if (round < maxRetries) {
+          const waitMs = computeAcquireBackoffMs(round, acquireWaitSec, rng);
+          if (acqTimeoutMs > 0 && (now() - startMs + waitMs) > acqTimeoutMs) break;
+          hbState.gpu = '';
+          emitHeartbeat({
+            sessionId: '',
+            gpu: '',
+            phase: 'acquiring',
+            round: round + 1,
+            maxRetries,
+            nextWaitMs: waitMs,
+          });
+          await doSleep(waitMs, signal);
+          if (signal && signal.aborted) break;
         }
       }
     }
 
-    if (selectedGpu || cooldownHit || !activeCandidates.length || (signal && signal.aborted)) break;
-    if (round < maxRetries) {
-      const waitMs = computeAcquireBackoffMs(round, acquireWaitSec, rng);
-      if (acqTimeoutMs > 0 && (now() - startMs + waitMs) > acqTimeoutMs) break;
-      hbState.gpu = '';
-      emitHeartbeat({
-        sessionId: '',
-        gpu: '',
-        phase: 'acquiring',
-        round: round + 1,
-        maxRetries,
-        nextWaitMs: waitMs,
+    if (signal && signal.aborted) {
+      const sidToStop = sessionId || (mayHaveLeakedSession ? desiredSession : '');
+      let stopRes = { stopped: false, stopError: '' };
+      if (sidToStop) {
+        hbState.phase = 'stopping';
+        stopRes = await stopSessionBestEffort(sidToStop);
+      }
+      const baseErr = sidToStop ? '作业在申请 Colab 运行时期间已被取消并释放运行时' : '作业在申请 Colab 运行时前已被取消';
+      const warn = (!stopRes.stopped && stopRes.stopError && sessionId)
+        ? `；警告：colab stop 失败（${stopRes.stopError}），请人工核查运行时状态`
+        : '';
+      return {
+        ok: false,
+        exitCode: 130,
+        error: baseErr + warn,
+        cancelled: true,
+        gpu: selectedGpu,
+        triedGpus,
+        droppedGpus,
+        acquireAttempts,
+        acquireEvents,
+        sessionId: sidToStop,
+        usage,
+        stopped: stopRes.stopped,
+        stopError: stopRes.stopError,
+        durationMs: Math.max(0, now() - startMs),
+        tail: '',
+      };
+    }
+
+    if (!selectedGpu) {
+      if (mayHaveLeakedSession) {
+        hbState.phase = 'stopping';
+        await stopSessionBestEffort(desiredSession);
+      }
+      const reasonTag = cooldownHit
+        ? '触发账号限流/使用配额冷却，已立即停止重试保护账号'
+        : (activeCandidates.length === 0 && droppedGpus.length
+          ? `候选 GPU（${droppedGpus.join(', ')}）均被后端拒绝（无资格或配额）`
+          : `无可用库存（已尝试 ${acquireAttempts} 次：${triedGpus.join(' -> ')}）`);
+      return {
+        ok: false,
+        exitCode: 1,
+        error: `无法申请 Colab GPU 运行时（${reasonTag}）：${lastNewErr || '无可用库存'}`,
+        triedGpus,
+        droppedGpus,
+        acquireAttempts,
+        acquireEvents,
+        cooldownHit,
+        usage,
+        stopped: false,
+        durationMs: Math.max(0, now() - startMs),
+        tail: '',
+      };
+    }
+
+    hbState.gpu = selectedGpu;
+    hbState.sessionId = sessionId;
+    hbState.phase = 'running';
+    emitHeartbeat();
+
+    // 3) Execute lifecycle inside try/finally to guarantee billing stop-loss & temp cleanup
+    const rolling = [];
+    const dlRemote = cleanStr(downloadPath, 300);
+    const dlLocal = cleanStr(outputDir, 500);
+    const logDir = resolveLogDir(dlLocal);
+    let logFilePath = '';
+    if (logDir) {
+      try {
+        fs.mkdirSync(logDir, { recursive: true });
+        logFilePath = path.join(logDir, 'job.log');
+        fs.writeFileSync(logFilePath, '', 'utf8');
+      } catch {
+        logFilePath = '';
+      }
+    }
+
+    const appendJobLog = (bufOrStr) => {
+      if (!logFilePath || !bufOrStr) return;
+      try { fs.appendFileSync(logFilePath, bufOrStr); } catch {}
+    };
+
+    const pushLines = (text) => {
+      if (!text) return;
+      for (const line of String(text).split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (/^\s*\[colab\]\s*(?:A new version of Colab CLI|Run 'colab update'|To silence this check)/i.test(trimmed)) {
+          continue;
+        }
+        if (trimmed.includes(`__AME_COLAB_EXIT_${runNonce}=`)
+          || trimmed.includes(`__AME_COLAB_LAUNCHED_${runNonce}=`)
+          || trimmed.includes(`__AME_COLAB_POLL_${runNonce}=`)
+          || trimmed.includes(`__AME_COLAB_DL_FILE_${runNonce}=`)
+          || trimmed.includes(`__AME_COLAB_DL_ARCHIVE_${runNonce}=`)
+          || trimmed.includes(`__AME_COLAB_DL_PARTS_${runNonce}=`)
+          || trimmed.includes(`__AME_COLAB_DL_MISSING_${runNonce}=`)) {
+          continue;
+        }
+        rolling.push(line);
+        if (rolling.length > 40) rolling.shift();
+      }
+    };
+
+    const execController = new AbortController();
+    let timedOut = false;
+    let cancelled = false;
+    let ok = false;
+    let exitCode = 1;
+    let errMsg = '';
+    let stopped = false;
+    let stopError = '';
+    let sessionKept = false;
+    let oomSuspected = false;
+    let oomKillCount = 0;
+    let memTotalMiB = 0;
+    let peakHostMemMiB = 0;
+    let peakProcRssMiB = 0;
+    let downloadedFiles = 0;
+    let incompleteMarkerPath = '';
+    const localTempFiles = [];
+
+    const onExternalAbort = () => {
+      cancelled = true;
+      execController.abort();
+    };
+    if (signal) {
+      if (signal.aborted) onExternalAbort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    const maxDurationMs = Math.max(1, Math.round(maxDurMin * 60 * 1000));
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      execController.abort();
+    }, maxDurationMs);
+
+    const runLogged = async (args, extraOpts = {}) => {
+      let streamed = false;
+      const env = buildColabEnv(extraOpts.env || {}, proxy);
+      const res = await run(colabBin, args, {
+        cwd,
+        signal: extraOpts.signal !== undefined ? extraOpts.signal : execController.signal,
+        ...extraOpts,
+        env,
+        onOutput: (chunk) => {
+          streamed = true;
+          if (!extraOpts.quietLog) pushLines(chunk);
+        },
       });
-      await doSleep(waitMs, signal);
-      if (signal && signal.aborted) break;
-    }
-  }
-
-  if (signal && signal.aborted) {
-    const sidToStop = sessionId || (mayHaveLeakedSession ? desiredSession : '');
-    let stopRes = { stopped: false, stopError: '' };
-    if (sidToStop) {
-      hbState.phase = 'stopping';
-      stopRes = await stopSessionBestEffort(sidToStop);
-    }
-    const baseErr = sidToStop ? '作业在申请 Colab 运行时期间已被取消并释放运行时' : '作业在申请 Colab 运行时前已被取消';
-    const warn = (!stopRes.stopped && stopRes.stopError && sessionId)
-      ? `；警告：colab stop 失败（${stopRes.stopError}），请人工核查运行时状态`
-      : '';
-    return {
-      ok: false,
-      exitCode: 130,
-      error: baseErr + warn,
-      cancelled: true,
-      gpu: selectedGpu,
-      triedGpus,
-      droppedGpus,
-      acquireAttempts,
-      sessionId: sidToStop,
-      usage,
-      stopped: stopRes.stopped,
-      stopError: stopRes.stopError,
-      durationMs: Math.max(0, now() - startMs),
-      tail: '',
-    };
-  }
-
-  if (!selectedGpu) {
-    if (mayHaveLeakedSession) {
-      hbState.phase = 'stopping';
-      await stopSessionBestEffort(desiredSession);
-    }
-    const reasonTag = cooldownHit
-      ? '触发账号限流/使用配额冷却，已立即停止重试保护账号'
-      : (activeCandidates.length === 0 && droppedGpus.length
-        ? `候选 GPU（${droppedGpus.join(', ')}）均被后端拒绝（无资格或配额）`
-        : `无可用库存（已尝试 ${acquireAttempts} 次：${triedGpus.join(' -> ')}）`);
-    return {
-      ok: false,
-      exitCode: 1,
-      error: `无法申请 Colab GPU 运行时（${reasonTag}）：${lastNewErr || '无可用库存'}`,
-      triedGpus,
-      droppedGpus,
-      acquireAttempts,
-      cooldownHit,
-      usage,
-      stopped: false,
-      durationMs: Math.max(0, now() - startMs),
-      tail: '',
-    };
-  }
-
-  hbState.gpu = selectedGpu;
-  hbState.sessionId = sessionId;
-  hbState.phase = 'running';
-  emitHeartbeat();
-
-  // 3) Execute lifecycle inside try/finally to guarantee `colab stop` and temp cleanup
-  const rolling = [];
-  const pushLines = (text) => {
-    if (!text) return;
-    for (const line of String(text).split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      if (/^\s*\[colab\]\s*(?:A new version of Colab CLI|Run 'colab update'|To silence this check)/i.test(trimmed)) {
-        continue;
-      }
-      if (trimmed.includes(`__AME_COLAB_EXIT_${runNonce}=`)
-        || trimmed.includes(`__AME_COLAB_DL_FILE_${runNonce}=`)
-        || trimmed.includes(`__AME_COLAB_DL_ARCHIVE_${runNonce}=`)
-        || trimmed.includes(`__AME_COLAB_DL_PARTS_${runNonce}=`)
-        || trimmed.includes(`__AME_COLAB_DL_MISSING_${runNonce}=`)) {
-        continue;
-      }
-      rolling.push(line);
-      if (rolling.length > 40) rolling.shift();
-    }
-  };
-  const runLogged = async (args, extraOpts = {}) => {
-    let streamed = false;
-    const res = await run(colabBin, args, {
-      cwd,
-      signal: execController.signal,
-      ...extraOpts,
-      onOutput: (chunk) => {
-        streamed = true;
-        pushLines(chunk);
-      },
-    });
-    if (!streamed) {
-      pushLines(res && res.stdout);
-      pushLines(res && res.stderr);
-    }
-    return res;
-  };
-
-  const execController = new AbortController();
-  let timedOut = false;
-  let cancelled = false;
-  let ok = false;
-  let exitCode = 1;
-  let errMsg = '';
-  let stopped = false;
-  let stopError = '';
-  const localTempFiles = [];
-
-  const onExternalAbort = () => {
-    cancelled = true;
-    execController.abort();
-  };
-  if (signal) {
-    if (signal.aborted) {
-      onExternalAbort();
-    } else {
-      signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-
-  const maxDurationMs = Math.max(1, Math.round(maxDurMin * 60 * 1000));
-  const timeoutTimer = setTimeout(() => {
-    timedOut = true;
-    execController.abort();
-  }, maxDurationMs);
-
-  const runTransferWithRetry = async (args, label) => {
-    let lastRes = null;
-    for (let attempt = 1; attempt <= TRANSFER_MAX_RETRIES; attempt++) {
-      if (execController.signal.aborted) break;
-      const res = await runLogged(args);
-      const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
-      lastRes = res;
-      if (code === 0) return res;
-      const errTxt = stripUpdateBanner((res && (res.stderr || res.stdout)) || '');
-      if (attempt < TRANSFER_MAX_RETRIES && isTransientNetError(errTxt)) {
-        pushLines(`[colab-runner] ${label} 第 ${attempt}/${TRANSFER_MAX_RETRIES} 次遇瞬态超时/断连，${TRANSFER_RETRY_DELAY_MS / 1000}s 后重试`);
-        await doSleep(TRANSFER_RETRY_DELAY_MS, execController.signal);
-        continue;
+      if (!streamed && !extraOpts.quietLog) {
+        pushLines(res && res.stdout);
+        pushLines(res && res.stderr);
       }
       return res;
-    }
-    return lastRes;
-  };
+    };
 
-  try {
+    const runTransferWithRetry = async (args, label, extraOpts = {}) => {
+      let lastRes = null;
+      const sig = extraOpts.signal !== undefined ? extraOpts.signal : execController.signal;
+      for (let attempt = 1; attempt <= TRANSFER_MAX_RETRIES; attempt++) {
+        if (sig && sig.aborted) break;
+        const res = await runLogged(args, extraOpts);
+        const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+        lastRes = res;
+        if (code === 0) return res;
+        const errTxt = stripUpdateBanner((res && (res.stderr || res.stdout)) || '');
+        if (attempt < TRANSFER_MAX_RETRIES && isTransientNetError(errTxt)) {
+          const msg = `[colab-runner] ${label} 第 ${attempt}/${TRANSFER_MAX_RETRIES} 次遇瞬态超时/断连，${TRANSFER_RETRY_DELAY_MS / 1000}s 后重试`;
+          pushLines(msg);
+          appendJobLog(msg + '\n');
+          await doSleep(TRANSFER_RETRY_DELAY_MS, sig);
+          continue;
+        }
+        return res;
+      }
+      return lastRes;
+    };
+
     const sessArgs = sessionFlagArgs(sessionId);
     const upChunkSize = Number.isFinite(Number(uploadChunkBytes)) && Number(uploadChunkBytes) > 0
       ? Math.trunc(Number(uploadChunkBytes))
@@ -1066,273 +1084,538 @@ async function runColabJob({
       ? Math.trunc(Number(downloadChunkBytes))
       : DEFAULT_DOWNLOAD_CHUNK_BYTES;
 
-    // 3a) Optional uploads (supports single file, local:remote, auto-tarred dirs, and chunked large uploads)
-    const rawUploads = Array.isArray(uploadPaths)
-      ? uploadPaths
-      : (typeof uploadPaths === 'string' && uploadPaths.trim() ? [uploadPaths.trim()] : []);
-    if (rawUploads.length) hbState.phase = 'uploading';
-    const dirUploads = [];
-    const chunkedUploads = [];
+    let syncSnapshot = {};
+    const downloadPrepared = async (dl, { allowOnTimeout = false } = {}) => {
+      if (!dl || !dlLocal) return { ok: true, count: 0, missing: false };
+      if (dl.mode === 'empty') {
+        if (dl.snapshot && typeof dl.snapshot === 'object') syncSnapshot = dl.snapshot;
+        return { ok: true, count: 0, missing: false };
+      }
+      if (dl.mode === 'missing') {
+        return { ok: false, count: 0, missing: true, error: `远端产物不存在：${dl.remotePath || dlRemote}` };
+      }
+      const sig = allowOnTimeout ? (signal || undefined) : execController.signal;
+      const isArchive = Boolean(dl.isArchive);
+      const looksLikeDirOut = dlLocal.endsWith('/') || dlLocal.endsWith('\\')
+        || (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory())
+        || !path.extname(dlLocal)
+        || isArchive;
 
-    for (let i = 0; i < rawUploads.length; i++) {
-      if (execController.signal.aborted) break;
-      const spec = normalizeUploadSpec(rawUploads[i]);
-      if (!spec) continue;
-
-      let uploadLocal = spec.localPath;
-      let uploadRemote = spec.remotePath;
-
-      let isDir = false;
-      try {
-        if (fs.existsSync(spec.localPath) && fs.statSync(spec.localPath).isDirectory()) {
-          isDir = true;
-        }
-      } catch {}
-
-      if (isDir) {
-        const tmpArc = path.join(os.tmpdir(), `ame-colab-up-${runNonce}-${i}.tar.gz`);
-        localTempFiles.push(tmpArc);
-        tarCreateDir(spec.localPath, tmpArc);
-        uploadLocal = tmpArc;
-        uploadRemote = `/content/_ame_up_${runNonce}_${i}.tar.gz`;
-        dirUploads.push({
-          archiveRemote: uploadRemote,
-          extractDir: spec.remotePath,
-        });
+      let localFileTarget = dlLocal;
+      if (isArchive) {
+        fs.mkdirSync(dlLocal, { recursive: true });
+        localFileTarget = path.join(dlLocal, `_ame_dl_${runNonce}_${Date.now()}.tar.gz`);
+        localTempFiles.push(localFileTarget);
+      } else if (looksLikeDirOut) {
+        fs.mkdirSync(dlLocal, { recursive: true });
+        localFileTarget = path.join(dlLocal, dl.fileName || path.basename(normalizeRemotePath(dlRemote)) || 'artifact.bin');
+      } else {
+        fs.mkdirSync(path.dirname(dlLocal), { recursive: true });
       }
 
-      let fileSize = 0;
-      try {
-        if (fs.existsSync(uploadLocal) && fs.statSync(uploadLocal).isFile()) {
-          fileSize = fs.statSync(uploadLocal).size;
+      if (dl.mode === 'parts' && Array.isArray(dl.parts) && dl.parts.length) {
+        const localPartFiles = [];
+        for (let p = 0; p < dl.parts.length; p++) {
+          if (sig && sig.aborted) return { ok: false, count: 0, error: '下载已中止' };
+          const partLocal = path.join(os.tmpdir(), `ame-colab-dlchunk-${runNonce}-${Date.now()}-${String(p).padStart(3, '0')}.part`);
+          localTempFiles.push(partLocal);
+          localPartFiles.push(partLocal);
+          const dlRes = await runTransferWithRetry(
+            ['download', ...sessArgs, dl.parts[p], partLocal],
+            `下载产物分块 ${p + 1}/${dl.parts.length}`,
+            { signal: sig, timeoutMs: 120000 }
+          );
+          const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
+          if (dlCode !== 0) {
+            return {
+              ok: false,
+              count: 0,
+              error: `下载产物分块失败 (${dl.parts[p]} [${p + 1}/${dl.parts.length}])：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`,
+            };
+          }
         }
-      } catch {}
+        try {
+          if (localPartFiles.every((f) => fs.existsSync(f))) {
+            concatFilesToTarget(localPartFiles, localFileTarget);
+            if (isArchive) tarExtractArchive(localFileTarget, dlLocal);
+          }
+        } catch (e) {
+          return { ok: false, count: 0, error: `合并或解压分块产物失败 (${localFileTarget})：${cleanStr((e && e.message) || 'concat/extract error', 180)}` };
+        }
+      } else {
+        const remoteTarget = dl.remotePath || normalizeRemotePath(dlRemote);
+        const dlRes = await runTransferWithRetry(
+          ['download', ...sessArgs, remoteTarget, localFileTarget],
+          `下载产物 (${path.basename(remoteTarget)})`,
+          { signal: sig, timeoutMs: 120000 }
+        );
+        const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
+        if (dlCode !== 0) {
+          return {
+            ok: false,
+            count: 0,
+            error: `下载产物失败 (${remoteTarget} -> ${localFileTarget})：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`,
+          };
+        }
+        if (isArchive && fs.existsSync(localFileTarget)) {
+          try {
+            tarExtractArchive(localFileTarget, dlLocal);
+          } catch (e) {
+            return { ok: false, count: 0, error: `解压产物归档失败 (${localFileTarget} -> ${dlLocal})：${cleanStr((e && e.message) || 'tar extract error', 180)}` };
+          }
+        }
+      }
 
-      if (fileSize > upChunkSize) {
-        const localParts = splitFileToTempChunks(uploadLocal, upChunkSize, `ame-colab-upchunk-${runNonce}-${i}`);
-        localTempFiles.push(...localParts);
-        const remoteParts = [];
-        for (let p = 0; p < localParts.length; p++) {
-          if (execController.signal.aborted) break;
-          const remotePart = `/content/_ame_upchunk_${runNonce}_${i}_${String(p).padStart(3, '0')}.part`;
-          remoteParts.push(remotePart);
+      if (dl.snapshot && typeof dl.snapshot === 'object') syncSnapshot = dl.snapshot;
+      const cnt = Number(dl.changedCount) || 1;
+      downloadedFiles += cnt;
+      return { ok: true, count: cnt, missing: false };
+    };
+
+    try {
+      // 3a) Optional uploads (supports single file, local:remote, auto-tarred dirs, and chunked large uploads)
+      const rawUploads = Array.isArray(uploadPaths)
+        ? uploadPaths
+        : (typeof uploadPaths === 'string' && uploadPaths.trim() ? [uploadPaths.trim()] : []);
+      if (rawUploads.length) hbState.phase = 'uploading';
+      const dirUploads = [];
+      const chunkedUploads = [];
+
+      for (let i = 0; i < rawUploads.length; i++) {
+        if (execController.signal.aborted) break;
+        const spec = normalizeUploadSpec(rawUploads[i]);
+        if (!spec) continue;
+
+        let uploadLocal = spec.localPath;
+        let uploadRemote = spec.remotePath;
+
+        let isDir = false;
+        try {
+          if (fs.existsSync(spec.localPath) && fs.statSync(spec.localPath).isDirectory()) {
+            isDir = true;
+          }
+        } catch {}
+
+        if (isDir) {
+          const tmpArc = path.join(os.tmpdir(), `ame-colab-up-${runNonce}-${i}.tar.gz`);
+          localTempFiles.push(tmpArc);
+          tarCreateDir(spec.localPath, tmpArc);
+          uploadLocal = tmpArc;
+          uploadRemote = `/content/_ame_up_${runNonce}_${i}.tar.gz`;
+          dirUploads.push({
+            archiveRemote: uploadRemote,
+            extractDir: spec.remotePath,
+          });
+        }
+
+        let fileSize = 0;
+        try {
+          if (fs.existsSync(uploadLocal) && fs.statSync(uploadLocal).isFile()) {
+            fileSize = fs.statSync(uploadLocal).size;
+          }
+        } catch {}
+
+        if (fileSize > upChunkSize) {
+          const localParts = splitFileToTempChunks(uploadLocal, upChunkSize, `ame-colab-upchunk-${runNonce}-${i}`);
+          localTempFiles.push(...localParts);
+          const remoteParts = [];
+          for (let p = 0; p < localParts.length; p++) {
+            if (execController.signal.aborted) break;
+            const remotePart = `/content/_ame_upchunk_${runNonce}_${i}_${String(p).padStart(3, '0')}.part`;
+            remoteParts.push(remotePart);
+            const upRes = await runTransferWithRetry(
+              ['upload', ...sessArgs, localParts[p], remotePart],
+              `上传分块 ${p + 1}/${localParts.length} (${path.basename(spec.localPath)})`
+            );
+            const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
+            if (upCode !== 0) {
+              exitCode = upCode;
+              errMsg = `上传文件分块失败 (${spec.localPath} [${p + 1}/${localParts.length}])：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
+              throw new Error(errMsg);
+            }
+          }
+          chunkedUploads.push({ remotePath: uploadRemote, parts: remoteParts });
+        } else {
           const upRes = await runTransferWithRetry(
-            ['upload', ...sessArgs, localParts[p], remotePart],
-            `上传分块 ${p + 1}/${localParts.length} (${path.basename(spec.localPath)})`
+            ['upload', ...sessArgs, uploadLocal, uploadRemote],
+            `上传文件 (${path.basename(spec.localPath)})`
           );
           const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
           if (upCode !== 0) {
             exitCode = upCode;
-            errMsg = `上传文件分块失败 (${spec.localPath} [${p + 1}/${localParts.length}])：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
+            errMsg = `上传文件失败 (${spec.localPath} -> ${uploadRemote})：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
             throw new Error(errMsg);
           }
         }
-        chunkedUploads.push({ remotePath: uploadRemote, parts: remoteParts });
-      } else {
-        const upRes = await runTransferWithRetry(
-          ['upload', ...sessArgs, uploadLocal, uploadRemote],
-          `上传文件 (${path.basename(spec.localPath)})`
+      }
+
+      // 3b) Detached launch + short-poll execution loop (immune to streaming WebSocket drops)
+      hbState.phase = 'running';
+      let launched = false;
+      let logOffset = 0;
+      let logTotalBytes = 0;
+      let remoteLogPath = `/content/_ame_job_${runNonce}.log`;
+      let finalState = '';
+      let lastSyncAt = now();
+      let finalDownloadPrepared = null;
+
+      const absorbMem = (info) => {
+        if (!info || typeof info !== 'object') return;
+        if (Number(info.memTotalMiB) > 0) memTotalMiB = Math.max(memTotalMiB, Number(info.memTotalMiB));
+        if (Number(info.peakHostMemMiB) > 0) peakHostMemMiB = Math.max(peakHostMemMiB, Number(info.peakHostMemMiB));
+        if (Number(info.peakProcRssMiB) > 0) peakProcRssMiB = Math.max(peakProcRssMiB, Number(info.peakProcRssMiB));
+        const curMiB = Number(info.hostUsedMiB) || Number(info.procRssMiB) || 0;
+        const pkMiB = peakHostMemMiB || peakProcRssMiB || 0;
+        if (curMiB > 0) hbState.memUsedGiB = Math.round((curMiB / 1024) * 10) / 10;
+        if (pkMiB > 0) hbState.memPeakGiB = Math.round((pkMiB / 1024) * 10) / 10;
+      };
+
+      const absorbPollLog = (poll) => {
+        if (!poll || typeof poll !== 'object') return;
+        if (poll.logPath) remoteLogPath = String(poll.logPath);
+        if (Number.isFinite(Number(poll.logTotalBytes))) logTotalBytes = Math.max(logTotalBytes, Number(poll.logTotalBytes));
+        if (poll.logB64) {
+          try {
+            const buf = Buffer.from(String(poll.logB64), 'base64');
+            if (buf.length > 0) {
+              appendJobLog(buf);
+              pushLines(buf.toString('utf8'));
+            }
+          } catch {}
+        }
+        if (Number.isFinite(Number(poll.logNextOffset)) && Number(poll.logNextOffset) > logOffset) {
+          logOffset = Number(poll.logNextOffset);
+        }
+      };
+
+      const runPollOnce = async ({ prepareSync = false, killJob = false, allowOnTimeout = false } = {}) => {
+        const pollPath = path.join(os.tmpdir(), `ame-colab-poll-${runNonce}.py`);
+        const pollCode = buildDetachedPollScript({
+          nonce: runNonce,
+          logOffset,
+          logMaxBytes: DEFAULT_POLL_LOG_CHUNK_BYTES,
+          downloadPath: dlRemote && dlLocal ? dlRemote : '',
+          downloadChunkBytes: dlChunkSize,
+          syncSnapshot,
+          prepareSync,
+          killJob,
+        });
+        fs.writeFileSync(pollPath, pollCode, 'utf8');
+        if (!localTempFiles.includes(pollPath)) localTempFiles.push(pollPath);
+        const sig = allowOnTimeout ? (signal || undefined) : execController.signal;
+        const cliTimeoutSec = String(Math.max(30, Math.round(pollToMs / 1000)));
+        const res = await runLogged(
+          ['exec', ...sessArgs, '--timeout', cliTimeoutSec, '-f', pollPath],
+          { signal: sig, timeoutMs: pollToMs + 15000, maxStdoutBytes: 256 * 1024, quietLog: true }
         );
-        const upCode = upRes && typeof upRes.code === 'number' ? upRes.code : (upRes && upRes.ok ? 0 : 1);
-        if (upCode !== 0) {
-          exitCode = upCode;
-          errMsg = `上传文件失败 (${spec.localPath} -> ${uploadRemote})：${cleanStr(stripUpdateBanner((upRes && (upRes.stderr || upRes.stdout)) || `exit ${upCode}`), 180)}`;
-          throw new Error(errMsg);
-        }
-      }
-    }
+        const cliCode = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+        const parsed = cliCode === 0 ? parsePollMarker(res && res.stdout, runNonce) : null;
+        return { res, cliCode, parsed };
+      };
 
-    // 3b) Remote command execution via Python wrapper (`colab exec --timeout 0 -f <wrapper.py>`)
-    hbState.phase = 'running';
-    const dlRemote = cleanStr(downloadPath, 300);
-    const dlLocal = cleanStr(outputDir, 500);
-    let execMarkers = { exitCode: null, downloadFile: '', downloadArchive: '', downloadParts: null, downloadMissing: '' };
+      if (!execController.signal.aborted) {
+        const launchPath = path.join(os.tmpdir(), `ame-colab-launch-${runNonce}.py`);
+        const launchCode = buildDetachedLaunchScript({
+          command: cmdStr,
+          nonce: runNonce,
+          chunkedUploads,
+          dirUploads,
+        });
+        fs.writeFileSync(launchPath, launchCode, 'utf8');
+        localTempFiles.push(launchPath);
 
-    if (!execController.signal.aborted) {
-      const wrapperPath = path.join(os.tmpdir(), `ame-colab-exec-${runNonce}.py`);
-      const wrapperCode = buildExecWrapperScript({
-        command: cmdStr,
-        nonce: runNonce,
-        chunkedUploads,
-        dirUploads,
-        downloadPath: dlRemote && dlLocal ? dlRemote : '',
-        downloadChunkBytes: dlChunkSize,
-      });
-      fs.writeFileSync(wrapperPath, wrapperCode, 'utf8');
-      localTempFiles.push(wrapperPath);
-
-      const execRes = await runLogged(['exec', ...sessArgs, '--timeout', '0', '-f', wrapperPath]);
-      const cliCode = execRes && typeof execRes.code === 'number' ? execRes.code : (execRes && execRes.ok ? 0 : 1);
-
-      if (cliCode !== 0) {
-        exitCode = cliCode;
-        errMsg = cleanStr(stripUpdateBanner((execRes && (execRes.stderr || execRes.stdout)) || `colab exec 退出码 ${cliCode}`), 220);
-      } else {
-        execMarkers = parseExecMarkers(execRes && execRes.stdout, runNonce);
-        if (execMarkers.exitCode === null) {
-          exitCode = 1;
-          errMsg = 'Colab 远端执行异常中断（未收到退出码标记，可能内核崩溃或 VM 被回收）';
-        } else if (execMarkers.exitCode !== 0) {
-          exitCode = execMarkers.exitCode;
-          errMsg = cleanStr(stripUpdateBanner((execRes && execRes.stderr) || `远端命令退出码 ${execMarkers.exitCode}`), 220);
-        } else {
-          exitCode = 0;
-          ok = true;
-        }
-      }
-    }
-
-    // 3c) Optional artifact download (supports single file, auto-tarred directory, and chunked large downloads)
-    if (ok && !execController.signal.aborted && dlRemote && dlLocal) {
-      hbState.phase = 'downloading';
-      if (execMarkers.downloadMissing) {
-        ok = false;
-        exitCode = 1;
-        errMsg = `远端产物不存在：${execMarkers.downloadMissing}`;
-      } else if (execMarkers.downloadParts) {
-        const { parts, isArchive, fileName } = execMarkers.downloadParts;
-        const looksLikeDirOut = dlLocal.endsWith('/') || dlLocal.endsWith('\\')
-          || (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory())
-          || !path.extname(dlLocal)
-          || isArchive;
-        let localFileTarget = dlLocal;
-        if (isArchive) {
-          fs.mkdirSync(dlLocal, { recursive: true });
-          localFileTarget = path.join(dlLocal, `_ame_dl_${runNonce}.tar.gz`);
-          localTempFiles.push(localFileTarget);
-        } else if (looksLikeDirOut) {
-          fs.mkdirSync(dlLocal, { recursive: true });
-          localFileTarget = path.join(dlLocal, fileName || path.basename(normalizeRemotePath(dlRemote)) || 'artifact.bin');
-        } else {
-          fs.mkdirSync(path.dirname(dlLocal), { recursive: true });
-        }
-
-        const localPartFiles = [];
-        for (let p = 0; p < parts.length; p++) {
+        let lastLaunchErr = '';
+        for (let attempt = 1; attempt <= LAUNCH_MAX_RETRIES; attempt++) {
           if (execController.signal.aborted) break;
-          const partLocal = path.join(os.tmpdir(), `ame-colab-dlchunk-${runNonce}-${String(p).padStart(3, '0')}.part`);
-          localTempFiles.push(partLocal);
-          localPartFiles.push(partLocal);
-          const dlRes = await runTransferWithRetry(
-            ['download', ...sessArgs, parts[p], partLocal],
-            `下载产物分块 ${p + 1}/${parts.length}`
+          const launchRes = await runLogged(
+            ['exec', ...sessArgs, '--timeout', '120', '-f', launchPath],
+            { timeoutMs: LAUNCH_TIMEOUT_MS + 15000, quietLog: true }
           );
-          const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
-          if (dlCode !== 0) {
-            ok = false;
-            exitCode = dlCode;
-            errMsg = `下载产物分块失败 (${parts[p]} [${p + 1}/${parts.length}])：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`;
+          const cliCode = launchRes && typeof launchRes.code === 'number' ? launchRes.code : (launchRes && launchRes.ok ? 0 : 1);
+          const parsed = cliCode === 0 ? parseLaunchMarker(launchRes && launchRes.stdout, runNonce) : { launched: false };
+          if (cliCode === 0 && parsed.launched) {
+            launched = true;
             break;
           }
+          const rawErr = stripUpdateBanner((launchRes && (launchRes.stderr || launchRes.stdout)) || `colab exec launch exit ${cliCode}`);
+          lastLaunchErr = cleanStr(rawErr, 220);
+          if (attempt < LAUNCH_MAX_RETRIES && !isSessionGoneError(rawErr)) {
+            const msg = `[colab-runner] 后台启动第 ${attempt}/${LAUNCH_MAX_RETRIES} 次连接异常，${Math.round(pollRetryMs / 1000)}s 后重试（幂等防重跑）`;
+            pushLines(msg);
+            appendJobLog(msg + '\n');
+            await doSleep(pollRetryMs, execController.signal);
+            continue;
+          }
+          break;
         }
 
-        if (ok && !execController.signal.aborted) {
-          try {
-            if (localPartFiles.every((f) => fs.existsSync(f))) {
-              concatFilesToTarget(localPartFiles, localFileTarget);
-              if (isArchive) {
-                tarExtractArchive(localFileTarget, dlLocal);
+        if (!launched && !execController.signal.aborted) {
+          exitCode = 1;
+          errMsg = lastLaunchErr || 'Colab 远端后台启动失败（未收到启动标记）';
+        }
+      }
+
+      if (launched && !execController.signal.aborted) {
+        let consecutivePollErrors = 0;
+        let sessionGoneErrors = 0;
+
+        while (!execController.signal.aborted) {
+          const wantSync = Boolean(dlRemote && dlLocal) && ((now() - lastSyncAt) >= syncMs);
+          const { res, cliCode, parsed } = await runPollOnce({ prepareSync: wantSync });
+
+          if (execController.signal.aborted) break;
+
+          if (cliCode !== 0 || !parsed) {
+            const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || `colab poll exit ${cliCode}`);
+            const gone = isSessionGoneError(rawErr);
+            if (gone) sessionGoneErrors++;
+            else sessionGoneErrors = 0;
+            consecutivePollErrors++;
+
+            if (gone && sessionGoneErrors >= 2) {
+              exitCode = 1;
+              errMsg = `Colab VM 运行时已断开或被 Google 回收：${cleanStr(rawErr, 180)}`;
+              break;
+            }
+            if (consecutivePollErrors >= pollMaxErr) {
+              exitCode = 1;
+              errMsg = `Colab 轮询连续 ${consecutivePollErrors} 次断连无法恢复：${cleanStr(rawErr, 180)}`;
+              break;
+            }
+
+            const retryWait = pollRetryMs > 0 ? Math.min(60000, pollRetryMs * consecutivePollErrors) : 0;
+            const warnLine = `[colab-runner] 轮询断连 (${consecutivePollErrors}/${pollMaxErr})，${Math.round(retryWait / 1000)}s 后重连同一会话（远端进程继续运行）：${cleanStr(rawErr, 120)}`;
+            pushLines(warnLine);
+            appendJobLog(warnLine + '\n');
+            await doSleep(retryWait, execController.signal);
+            continue;
+          }
+
+          consecutivePollErrors = 0;
+          sessionGoneErrors = 0;
+          absorbPollLog(parsed);
+          absorbMem(parsed.stat);
+
+          if (wantSync && parsed.dl && parsed.state === 'running') {
+            lastSyncAt = now();
+            if (parsed.dl.mode !== 'empty' && parsed.dl.mode !== 'missing') {
+              const syncRes = await downloadPrepared(parsed.dl);
+              if (!syncRes.ok && syncRes.error) {
+                const syncWarn = `[colab-runner] 中途增量同步失败（下次重试，不中断计算）：${syncRes.error}`;
+                pushLines(syncWarn);
+                appendJobLog(syncWarn + '\n');
               }
             }
-          } catch (e) {
-            ok = false;
+          }
+
+          if (parsed.state === 'done') {
+            finalState = 'done';
+            const done = parsed.done || {};
+            absorbMem(done);
+            exitCode = Number.isFinite(Number(done.exitCode)) ? Math.trunc(Number(done.exitCode)) : 1;
+            oomKillCount = Number(done.oomKillCount) || 0;
+            oomSuspected = Boolean(done.oomSuspected) || isOomExitCode(exitCode);
+            if (exitCode === 0) {
+              ok = true;
+            } else if (oomSuspected) {
+              errMsg = formatOomMessage({ exitCode, memTotalMiB, peakHostMemMiB, peakProcRssMiB, oomKillCount });
+            } else {
+              errMsg = `远端命令退出码 ${exitCode}`;
+            }
+            if (parsed.dl) finalDownloadPrepared = parsed.dl;
+            break;
+          }
+
+          if (parsed.state === 'dead') {
+            finalState = 'dead';
             exitCode = 1;
-            errMsg = `合并或解压分块产物失败 (${localFileTarget})：${cleanStr((e && e.message) || 'concat/extract error', 180)}`;
+            errMsg = 'Colab 远端进程异常消失（未写入退出码，可能内核/容器被强制回收或 OOM）';
+            oomSuspected = true;
+            if (parsed.dl) finalDownloadPrepared = parsed.dl;
+            break;
+          }
+
+          // Drain bursty logs immediately before sleeping for the regular poll interval.
+          if (logOffset < logTotalBytes) {
+            continue;
+          }
+          await doSleep(pollMs, execController.signal);
+        }
+      }
+
+      // 3c) Final log drain & UNCONDITIONAL artifact recovery (even on non-zero exit / OOM / timeout!)
+      const canFinalizeOnVm = launched && !cancelled && !(signal && signal.aborted);
+      if (canFinalizeOnVm) {
+        if (timedOut) {
+          // Stop remote process group cleanly and collect partial outputs + remaining logs before colab stop.
+          hbState.phase = 'downloading';
+          const killPoll = await runPollOnce({
+            prepareSync: Boolean(dlRemote && dlLocal),
+            killJob: true,
+            allowOnTimeout: true,
+          }).catch(() => null);
+          if (killPoll && killPoll.parsed) {
+            absorbPollLog(killPoll.parsed);
+            absorbMem(killPoll.parsed.done || killPoll.parsed.stat);
+            if (killPoll.parsed.dl) finalDownloadPrepared = killPoll.parsed.dl;
+          }
+        } else if (finalState === 'done' || finalState === 'dead') {
+          // Drain remaining stdout into job.log
+          const unreadBytes = Math.max(0, logTotalBytes - logOffset);
+          if (unreadBytes > 256 * 1024 && logFilePath) {
+            const fullLogTmp = path.join(os.tmpdir(), `ame-colab-full-log-${runNonce}.log`);
+            localTempFiles.push(fullLogTmp);
+            const logDl = await runTransferWithRetry(
+              ['download', ...sessArgs, remoteLogPath, fullLogTmp],
+              '下载完整运行日志 (job.log)',
+              { signal: signal || undefined, timeoutMs: 120000 }
+            );
+            const logDlCode = logDl && typeof logDl.code === 'number' ? logDl.code : (logDl && logDl.ok ? 0 : 1);
+            if (logDlCode === 0 && fs.existsSync(fullLogTmp)) {
+              try {
+                fs.copyFileSync(fullLogTmp, logFilePath);
+                const tailBuf = fs.readFileSync(fullLogTmp);
+                pushLines(tailBuf.subarray(Math.max(0, tailBuf.length - 8192)).toString('utf8'));
+                logOffset = tailBuf.length;
+              } catch {}
+            }
+          } else {
+            for (let drain = 0; drain < 20 && logOffset < logTotalBytes; drain++) {
+              const dr = await runPollOnce({ prepareSync: false, allowOnTimeout: true }).catch(() => null);
+              if (!dr || !dr.parsed) break;
+              const prevOff = logOffset;
+              absorbPollLog(dr.parsed);
+              if (logOffset <= prevOff) break;
+            }
+          }
+
+          if (dlRemote && dlLocal && !finalDownloadPrepared) {
+            hbState.phase = 'downloading';
+            const prep = await runPollOnce({ prepareSync: true, allowOnTimeout: true }).catch(() => null);
+            if (prep && prep.parsed) {
+              absorbPollLog(prep.parsed);
+              if (prep.parsed.dl) finalDownloadPrepared = prep.parsed.dl;
+            }
           }
         }
-      } else {
-        const isArchive = Boolean(execMarkers.downloadArchive);
-        const remoteTarget = isArchive
-          ? execMarkers.downloadArchive
-          : (execMarkers.downloadFile || normalizeRemotePath(dlRemote));
-        const looksLikeDirOut = dlLocal.endsWith('/') || dlLocal.endsWith('\\')
-          || (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory())
-          || !path.extname(dlLocal)
-          || isArchive;
 
-        let localFileTarget = dlLocal;
-        if (isArchive) {
-          fs.mkdirSync(dlLocal, { recursive: true });
-          localFileTarget = path.join(dlLocal, `_ame_dl_${runNonce}.tar.gz`);
-          localTempFiles.push(localFileTarget);
-        } else if (looksLikeDirOut) {
-          fs.mkdirSync(dlLocal, { recursive: true });
-          localFileTarget = path.join(dlLocal, path.basename(remoteTarget) || 'artifact.bin');
-        } else {
-          fs.mkdirSync(path.dirname(dlLocal), { recursive: true });
-        }
-
-        const dlRes = await runTransferWithRetry(
-          ['download', ...sessArgs, remoteTarget, localFileTarget],
-          `下载产物 (${path.basename(remoteTarget)})`
-        );
-        const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
-        if (dlCode !== 0) {
-          ok = false;
-          exitCode = dlCode;
-          errMsg = `下载产物失败 (${remoteTarget} -> ${localFileTarget})：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`;
-        } else if (isArchive && fs.existsSync(localFileTarget)) {
-          try {
-            tarExtractArchive(localFileTarget, dlLocal);
-          } catch (e) {
-            ok = false;
-            exitCode = 1;
-            errMsg = `解压产物归档失败 (${localFileTarget} -> ${dlLocal})：${cleanStr((e && e.message) || 'tar extract error', 180)}`;
+        if (dlRemote && dlLocal && finalDownloadPrepared) {
+          hbState.phase = 'downloading';
+          const dlRes = await downloadPrepared(finalDownloadPrepared, { allowOnTimeout: true });
+          if (!dlRes.ok) {
+            if (ok) {
+              // Exit 0 but final download failed -> fail the job so missing artifacts are never silent.
+              ok = false;
+              exitCode = 1;
+              errMsg = dlRes.error || '下载产物失败';
+            } else if (!dlRes.missing && dlRes.error) {
+              const dlNote = `[colab-runner] 失败后抢救下载未完全成功：${dlRes.error}`;
+              pushLines(dlNote);
+              appendJobLog(dlNote + '\n');
+            }
           }
         }
       }
+    } catch (e) {
+      ok = false;
+      if (!errMsg) {
+        errMsg = cleanStr((e && e.message) || 'Colab 作业执行异常', 220);
+      }
+    } finally {
+      clearTimeout(timeoutTimer);
+      if (signal) {
+        try { signal.removeEventListener('abort', onExternalAbort); } catch {}
+      }
+      for (const f of localTempFiles) safeUnlink(f);
+
+      if (ok && keepSessionOnSuccess && sessionId && !timedOut && !cancelled && !(signal && signal.aborted)) {
+        sessionKept = true;
+        stopped = false;
+      } else {
+        // Unconditionally stop the cloud runtime to prevent CCU billing leaks.
+        hbState.phase = 'stopping';
+        const stopRes = await stopSessionBestEffort(sessionId);
+        stopped = stopRes.stopped;
+        stopError = stopRes.stopError;
+      }
     }
-  } catch (e) {
-    ok = false;
-    if (!errMsg) {
-      errMsg = cleanStr((e && e.message) || 'Colab 作业执行异常', 220);
+
+    if (timedOut) {
+      ok = false;
+      exitCode = 124;
+      errMsg = `Colab 作业超过最大时长上限（${maxDurMin} 分钟），已强制终止并释放运行时`;
+    } else if (cancelled) {
+      ok = false;
+      exitCode = 130;
+      errMsg = 'Colab 作业已被手动中止并释放运行时';
     }
-  } finally {
-    clearTimeout(timeoutTimer);
-    if (signal) {
-      try { signal.removeEventListener('abort', onExternalAbort); } catch {}
+
+    // Write explicit _INCOMPLETE.json marker whenever a job did not exit 0 so partial artifacts are never mistaken for complete.
+    if (!ok && logDir) {
+      try {
+        fs.mkdirSync(logDir, { recursive: true });
+        incompleteMarkerPath = path.join(logDir, '_INCOMPLETE.json');
+        fs.writeFileSync(incompleteMarkerPath, JSON.stringify({
+          jobId,
+          status: timedOut ? 'timeout' : (cancelled ? 'cancelled' : 'failed'),
+          incomplete: true,
+          exitCode,
+          oomSuspected,
+          oomKillCount,
+          memTotalMiB,
+          peakHostMemMiB,
+          peakProcRssMiB,
+          downloadedFiles,
+          logPath: logFilePath,
+          error: errMsg,
+          at: new Date(now()).toISOString(),
+        }, null, 2) + '\n', 'utf8');
+        if (downloadedFiles > 0 && !cancelled) {
+          errMsg = errMsg
+            ? `${errMsg}（已抢救下载 ${downloadedFiles} 个产物文件到输出目录，并写入 _INCOMPLETE.json）`
+            : `已抢救下载 ${downloadedFiles} 个产物文件到输出目录，并写入 _INCOMPLETE.json`;
+        }
+      } catch {}
     }
-    for (const f of localTempFiles) safeUnlink(f);
 
-    // Unconditionally stop the cloud runtime to prevent CCU billing leaks.
-    hbState.phase = 'stopping';
-    const stopRes = await stopSessionBestEffort(sessionId);
-    stopped = stopRes.stopped;
-    stopError = stopRes.stopError;
-  }
+    if (!sessionKept && !stopped && stopError) {
+      const warn = `警告：colab stop 失败（${stopError}），请人工核查运行时状态`;
+      errMsg = errMsg ? `${errMsg}；${warn}` : warn;
+    }
 
-  if (timedOut) {
-    ok = false;
-    exitCode = 124;
-    errMsg = `Colab 作业超过最大时长上限（${maxDurMin} 分钟），已强制终止并释放运行时`;
-  } else if (cancelled) {
-    ok = false;
-    exitCode = 130;
-    errMsg = 'Colab 作业已被手动中止并释放运行时';
-  }
+    const memPeakGiB = (peakHostMemMiB || peakProcRssMiB)
+      ? Math.round(((peakHostMemMiB || peakProcRssMiB) / 1024) * 10) / 10
+      : null;
 
-  if (!stopped && stopError) {
-    const warn = `警告：colab stop 失败（${stopError}），请人工核查运行时状态`;
-    errMsg = errMsg ? `${errMsg}；${warn}` : warn;
-  }
-
-  return {
-    ok,
-    exitCode,
-    gpu: selectedGpu,
-    triedGpus,
-    droppedGpus,
-    acquireAttempts,
-    sessionId,
-    timedOut,
-    cancelled,
-    stopped,
-    stopError,
-    usage,
-    durationMs: Math.max(0, now() - startMs),
-    tail: rolling.join('\n').slice(-2000),
-    error: errMsg,
-  };
+    return {
+      ok,
+      exitCode,
+      gpu: selectedGpu,
+      triedGpus,
+      droppedGpus,
+      acquireAttempts,
+      acquireEvents,
+      sessionId,
+      reusedSession,
+      sessionKept,
+      timedOut,
+      cancelled,
+      stopped,
+      stopError,
+      oomSuspected,
+      oomKillCount,
+      memTotalMiB,
+      peakHostMemMiB,
+      peakProcRssMiB,
+      memPeakGiB,
+      logPath: logFilePath,
+      incompleteMarkerPath,
+      downloadedFiles,
+      usage,
+      durationMs: Math.max(0, now() - startMs),
+      tail: rolling.join('\n').slice(-2000),
+      error: errMsg,
+    };
   } finally {
     if (hbTimer) {
       clearInterval(hbTimer);
@@ -1343,6 +1626,7 @@ async function runColabJob({
 
 module.exports = {
   findColabBin,
+  buildColabEnv,
   stripUpdateBanner,
   parseColabUsage,
   parseSessionId,
@@ -1350,8 +1634,16 @@ module.exports = {
   classifyProvisionError,
   computeAcquireBackoffMs,
   normalizeUploadSpec,
+  normalizeRemotePath,
+  isOomExitCode,
+  isSessionGoneError,
   buildExecWrapperScript,
   parseExecMarkers,
+  buildDetachedLaunchScript,
+  buildDetachedPollScript,
+  parseLaunchMarker,
+  parsePollMarker,
+  stopColabSession,
   probeColabUsage,
   runColabJob,
   DEFAULT_FALLBACK_GPUS,
