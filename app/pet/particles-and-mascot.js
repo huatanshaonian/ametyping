@@ -260,30 +260,36 @@
       }
       const wideFull = w / h >= 1.35 && barMode === 'full';
       const alert = panel.waiting || panel.unread > 0;
-      const idleSleep = !panel.n && !alert;
+      const restoreCount = Math.max(0, Number(panel.restorable) || Number(panel.restorableTotal) || 0);
+      const hasRestore = restoreCount > 0;
+      const idleSleep = !panel.n && !alert && !hasRestore;
       // Anchor to the visible right edge of the active bar (full 16:9 vs centered 1:1 counter)
       const rightEdge = wideFull ? w : Math.min(w, Math.round(w / 2 + h * 0.5));
       const baseSize = Math.round(h * (wideFull ? 0.195 : 0.145));
       const hoverScale = mascotHover ? 1.09 : 1.0;
       const breath = 1 + Math.sin(tSec * (idleSleep ? 1.6 : 3.0)) * 0.032;
-      const bounceY = alert ? Math.abs(Math.sin(tSec * 6.2)) * 8 : (idleSleep ? 0 : Math.sin(tSec * 2.4) * 2);
-      const tilt = alert ? Math.sin(tSec * 6.2) * 0.07 : (idleSleep ? Math.sin(tSec * 1.4) * 0.04 : 0);
+      const bounceY = alert ? Math.abs(Math.sin(tSec * 6.2)) * 8
+        : hasRestore ? Math.abs(Math.sin(tSec * 3.6)) * 4.5
+        : (idleSleep ? 0 : Math.sin(tSec * 2.4) * 2);
+      const tilt = alert ? Math.sin(tSec * 6.2) * 0.07
+        : hasRestore ? Math.sin(tSec * 3.6) * 0.04
+        : (idleSleep ? Math.sin(tSec * 1.4) * 0.04 : 0);
 
       const drawW = baseSize * hoverScale * breath;
       const drawH = baseSize * hoverScale * (2 - breath);
       const floorY = Number.isFinite(surfaceY) ? Math.min(h - 6, surfaceY + 18) : (h - 6);
       const cx = rightEdge - baseSize * 0.50 - (wideFull ? 8 : 3);
       const cy = floorY - drawH * 0.5 - bounceY;
-      mascotRect = { x: cx - drawW * 0.55, y: cy - drawH * 0.55, w: drawW * 1.1, h: drawH * 1.1 };
+      mascotRect = { x: cx - drawW * 0.55, y: cy - drawH * 0.85, w: drawW * 1.15, h: drawH * 1.4 };
 
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(tilt);
 
-      if (alert) {
+      if (alert || hasRestore) {
         const g = ctx.createRadialGradient(0, 0, drawW * 0.15, 0, 0, drawW * 0.72);
-        g.addColorStop(0, 'rgba(206,126,170,0.45)');
-        g.addColorStop(0.65, 'rgba(147,148,193,0.22)');
+        g.addColorStop(0, alert ? 'rgba(206,126,170,0.45)' : 'rgba(201,162,91,0.34)');
+        g.addColorStop(0.65, alert ? 'rgba(147,148,193,0.22)' : 'rgba(156,70,111,0.16)');
         g.addColorStop(1, 'rgba(17,12,18,0)');
         ctx.fillStyle = g;
         ctx.beginPath();
@@ -302,6 +308,49 @@
         ctx.font = 'bold 11px "Microsoft YaHei UI", sans-serif';
         ctx.globalAlpha = 0.65 + Math.sin(tSec * 2.2) * 0.3;
         ctx.fillText('zZ', cx + drawW * 0.22, cy - drawH * 0.36 - (tSec % 2) * 4);
+        ctx.restore();
+      }
+
+      if (hasRestore && !alert) {
+        const label = `↺ 恢复 ${restoreCount}`;
+        ctx.save();
+        ctx.font = '500 11px "Noto Serif SC", "STZhongsong", "Songti SC", serif';
+        const tw = ctx.measureText(label).width;
+        const pw = Math.ceil(tw + 20);
+        const ph = 20;
+        const px = Math.round(Math.max(6, Math.min(rightEdge - pw - 6, cx - pw / 2)));
+        const floatY = Math.sin(tSec * 2.8) * 1.4;
+        const py = Math.round(Math.max(4, cy - drawH * 0.54 - ph - 3 + floatY));
+
+        // Same tapered dark-velvet ribbon + faded antique-gold top/bottom serif lines as Femme's dialogue bubble
+        const bg = ctx.createLinearGradient(px, py, px + pw, py);
+        bg.addColorStop(0, 'rgba(18, 7, 14, 0.76)');
+        bg.addColorStop(0.16, 'rgba(20, 8, 16, 0.93)');
+        bg.addColorStop(0.84, 'rgba(20, 8, 16, 0.93)');
+        bg.addColorStop(1, 'rgba(18, 7, 14, 0.76)');
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, ph, 5);
+        ctx.fill();
+
+        for (const ly of [py + 0.75, py + ph - 0.75]) {
+          const lg = ctx.createLinearGradient(px, ly, px + pw, ly);
+          lg.addColorStop(0, 'rgba(201, 162, 91, 0.10)');
+          lg.addColorStop(0.25, 'rgba(201, 162, 91, 0.72)');
+          lg.addColorStop(0.75, 'rgba(201, 162, 91, 0.72)');
+          lg.addColorStop(1, 'rgba(201, 162, 91, 0.10)');
+          ctx.strokeStyle = lg;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(px + 3, ly);
+          ctx.lineTo(px + pw - 3, ly);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = '#F6ECF1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, px + pw / 2, py + ph / 2 + 0.5);
         ctx.restore();
       }
 

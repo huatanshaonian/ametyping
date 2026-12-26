@@ -86,10 +86,11 @@ function sipHand(side) {
 
 // ---------- P-chan (ピーちゃん) ----------
 const PCH = { x: 1105, y: 1180, h: 118 };
-const panel = { collapsed: false, unread: 0, waiting: false, n: 0 };
+const panel = { collapsed: false, unread: 0, waiting: false, n: 0, restorable: 0, restorableTotal: 0 };
 const pch = { target: 0, hover: 0, hop: -1e9, blinkAt: now() + 2200, blinkUntil: 0 };
 window.pet.onPanel((s) => Object.assign(panel, s));
-const pchState = () => (panel.n === 0 ? 'sleep' : panel.unread > 0 || panel.waiting ? 'alert' : 'idle');
+const pchRestorable = () => Math.max(0, Number(panel.restorable) || Number(panel.restorableTotal) || 0);
+const pchState = () => (panel.unread > 0 || panel.waiting ? 'alert' : (panel.n === 0 && !pchRestorable() ? 'sleep' : 'idle'));
 
 function pchRect() {
   const im = img.pchan_idle;
@@ -149,6 +150,40 @@ function drawPchan() {
     ctx.beginPath(); ctx.arc(bx, by, 25, 0, Math.PI * 2); ctx.stroke(); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = 'bold 32px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, bx, by + 2); ctx.restore();
+  } else if (pchRestorable() > 0) {
+    const label = `↺ 恢复 ${pchRestorable()}`;
+    ctx.save();
+    ctx.font = '500 24px "Noto Serif SC", "STZhongsong", "Songti SC", serif';
+    const tw = ctx.measureText(label).width;
+    const pw = tw + 36, ph = 40;
+    const px = PCH.x - pw / 2, py = PCH.y + dy - r.h - ph - 8;
+    const bg = ctx.createLinearGradient(px, py, px + pw, py);
+    bg.addColorStop(0, 'rgba(18, 7, 14, 0.76)');
+    bg.addColorStop(0.16, 'rgba(20, 8, 16, 0.93)');
+    bg.addColorStop(0.84, 'rgba(20, 8, 16, 0.93)');
+    bg.addColorStop(1, 'rgba(18, 7, 14, 0.76)');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pw, ph, 10);
+    ctx.fill();
+    for (const ly of [py + 1.5, py + ph - 1.5]) {
+      const lg = ctx.createLinearGradient(px, ly, px + pw, ly);
+      lg.addColorStop(0, 'rgba(201, 162, 91, 0.10)');
+      lg.addColorStop(0.25, 'rgba(201, 162, 91, 0.72)');
+      lg.addColorStop(0.75, 'rgba(201, 162, 91, 0.72)');
+      lg.addColorStop(1, 'rgba(201, 162, 91, 0.10)');
+      ctx.strokeStyle = lg;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px + 6, ly);
+      ctx.lineTo(px + pw - 6, ly);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#F6ECF1';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, px + pw / 2, py + ph / 2 + 1);
+    ctx.restore();
   }
 }
 

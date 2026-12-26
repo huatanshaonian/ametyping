@@ -1,0 +1,280 @@
+'use strict';
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const {
+  createSnapshotStore,
+  roleCategoryOf,
+  isPrimaryRole,
+  isRestorableSession,
+  modelStringForLaunch,
+} = require('./session-snapshot');
+const { createPanelAndGestures } = require('./main-gestures');
+const { collectSessionRoles } = require('../remote/server/mesh/helpers');
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'ame-snap-test-'));
+}
+
+describe('session-snapshot: role classification and filtering', () => {
+  it('classifies solo, master, and worker/verifier sessions cleanly', () => {
+    assert.equal(roleCategoryOf({ id: 'a' }), 'solo');
+    assert.equal(roleCategoryOf({ id: 'b', mesh: { projectId: 'p1', nodeId: 'n1', role: 'master' } }), 'master');
+    assert.equal(roleCategoryOf({ id: 'c', mesh: { projectId: 'p1', nodeId: 'n2', role: 'worker' } }), 'worker');
+    assert.equal(roleCategoryOf({ id: 'd', mesh: { projectId: 'p1', nodeId: 'n3', role: 'verifier' } }), 'worker');
+    assert.equal(roleCategoryOf({ id: 'e', mesh: { projectId: 'p1', nodeId: 'n4' } }), 'worker');
+    assert.equal(isPrimaryRole({ id: 'a' }), true);
+    assert.equal(isPrimaryRole({ id: 'b', mesh: { projectId: 'p1', nodeId: 'n1', role: 'master' } }), true);
+    assert.equal(isPrimaryRole({ id: 'c', mesh: { projectId: 'p1', nodeId: 'n2', role: 'worker' } }), false);
+  });
+
+  it('filters out non-restorable sessions (ended, headless, parked, IDE, missing cwd)', () => {
+    const parked = new Set(['s-parked']);
+    assert.equal(isRestorableSession({ id: 's1', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: true }, parked), true);
+    assert.equal(isRestorableSession({ id: 's2', provider: 'opencode', cwd: 'D:/work', state: 'idle', terminal: false }, parked), true);
+    assert.equal(isRestorableSession({ id: 's3', provider: 'claude', cwd: 'D:/work', state: 'ended', terminal: true }, parked), false);
+    assert.equal(isRestorableSession({ id: 's4', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: true, headless: true }, parked), false);
+    assert.equal(isRestorableSession({ id: 's5', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: false }, parked), false);
+    assert.equal(isRestorableSession({ id: 's-parked', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: true }, parked), false);
+    assert.equal(isRestorableSession({ id: 's6', provider: 'claude', cwd: '', state: 'idle', terminal: true }, parked), false);
+  });
+
+  it('formats launch model string for string and object models', () => {
+    assert.equal(modelStringForLaunch({ provider: 'codex', model: 'gpt-6.3-astra-high' }), 'gpt-6.3-astra-high');
+    assert.equal(modelStringForLaunch({ provider: 'opencode', model: { providerID: 'magpie', id: 'group/opus-main' } }), 'magpie/group/opus-main');
+    assert.equal(modelStringForLaunch({ provider: 'agy', model: { id: 'gemini-4-neon' } }), 'gemini-4-neon');
+  });
+});
+
+describe('session-snapshot: persistence, shutdown storm protection, and deduplication', () => {
+  it('survives reboot, keeps boot snapshot when no new sessions opened, and skips already-live sessions', () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    const cwdB = path.join(dir, 'proj-b');
+    fs.mkdirSync(cwdA);
+    fs.mkdirSync(cwdB);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    let clock = 1_700_000_000_000;
+
+    // Boot 1: save 3 sessions (solo, master, worker)
+    const store1 = createSnapshotStore({ file: snapFile, now: () => clock, emptyGraceMs: 50 });
+    const live1 = new Map([
+      ['s-solo', { id: 's-solo', provider: 'claude', cwd: cwdA, project: 'proj-a', title: 'SOLO', state: 'idle', terminal: true, last: clock - 1000 }],
+      ['codex:m1', { id: 'codex:m1', provider: 'codex', rawSession: 'm1', cwd: cwdB, project: 'proj-b', title: 'MASTER', state: 'idle', terminal: true, mesh: { projectId: 'p1', nodeId: 'n1', role: 'master' }, last: clock - 500 }],
+      ['agy:w1', { id: 'agy:w1', provider: 'agy', rawSession: 'w1', cwd: cwdB, project: 'proj-b', title: 'WORKER', state: 'idle', terminal: true, mesh: { projectId: 'p1', nodeId: 'n2', role: 'worker' }, last: clock }],
+    ]);
+    store1.syncLive(live1);
+
+    // Simulate Windows shutdown: freeze before terminals send SessionEnd
+    store1.freeze();
+    store1.syncLive(new Map());
+
+    // Boot 2: load snapshot
+    clock += 60_000;
+    const store2 = createSnapshotStore({ file: snapFile, now: () => clock, emptyGraceMs: 50 });
+    const loaded = store2.loadBoot();
+    assert.equal(loaded.length, 3);
+
+    // Calling syncLive with empty sessions before any new session starts must NOT erase boot snapshot
+    store2.syncLive(new Map());
+    const store2b = createSnapshotStore({ file: snapFile, now: () => clock });
+    assert.equal(store2b.loadBoot().length, 3);
+
+    // Master & solo are sorted before worker; live session is deduplicated
+    const live2 = new Map([
+      ['s-solo', { id: 's-solo', provider: 'claude', cwd: cwdA, state: 'idle', terminal: true }],
+    ]);
+    const pending = store2.listPending(live2);
+    assert.equal(pending.length, 2);
+    assert.equal(pending[0].id, 'codex:m1');
+    assert.equal(pending[0].roleCategory, 'master');
+    assert.equal(pending[0].cwdExists, true);
+    assert.equal(pending[1].id, 'agy:w1');
+    assert.equal(pending[1].roleCategory, 'worker');
+
+    // Dismiss clears boot snapshot on disk when no live sessions were recorded yet
+    store2.dismissAll();
+    assert.equal(store2.listPending().length, 0);
+    const store3 = createSnapshotStore({ file: snapFile, now: () => clock + 1000 });
+    assert.equal(store3.loadBoot().length, 0);
+  });
+
+  it('delays empty-clear during shutdown storm even if freeze arrives shortly after SessionEnd', async () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store = createSnapshotStore({ file: snapFile, emptyGraceMs: 80 });
+
+    store.syncLive(new Map([
+      ['s1', { id: 's1', provider: 'claude', cwd: cwdA, state: 'idle', terminal: true }],
+    ]));
+    // Terminals killed first during shutdown -> empty live list
+    store.syncLive(new Map());
+    // Freeze arrives 20ms later (before 80ms grace expires)
+    await new Promise((r) => setTimeout(r, 20));
+    store.freeze();
+    await new Promise((r) => setTimeout(r, 90));
+
+    // Disk snapshot must still contain s1!
+    const nextBoot = createSnapshotStore({ file: snapFile });
+    const loaded = nextBoot.loadBoot();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].id, 's1');
+  });
+
+  it('clears snapshot after emptyGraceMs during normal use when all terminals are closed', async () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store = createSnapshotStore({ file: snapFile, emptyGraceMs: 40 });
+
+    store.syncLive(new Map([
+      ['s1', { id: 's1', provider: 'claude', cwd: cwdA, state: 'idle', terminal: true }],
+    ]));
+    store.syncLive(new Map());
+    await new Promise((r) => setTimeout(r, 80));
+
+    const nextBoot = createSnapshotStore({ file: snapFile });
+    assert.equal(nextBoot.loadBoot().length, 0);
+  });
+
+  it('enriches pending snapshot items via applyMeshRoles', () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store1 = createSnapshotStore({ file: snapFile });
+    store1.syncLive(new Map([
+      ['s-master', { id: 's-master', provider: 'claude', cwd: cwdA, state: 'idle', terminal: true }],
+    ]));
+    const store2 = createSnapshotStore({ file: snapFile });
+    store2.loadBoot();
+    assert.equal(store2.listPending()[0].roleCategory, 'solo');
+
+    const changed = store2.applyMeshRoles([
+      { sessionId: 's-master', projectId: 'proj_1', projectName: 'Alpha', nodeId: 'node_m', role: 'master', alias: '主控' },
+    ]);
+    assert.equal(changed, true);
+    const pending = store2.listPending();
+    assert.equal(pending[0].roleCategory, 'master');
+    assert.equal(pending[0].mesh.projectName, 'Alpha');
+  });
+});
+
+describe('main-gestures: free bubble panel drag above pet without moving pet', () => {
+  it('moves bubble panel freely above pet body without dragging the pet window', async () => {
+    const ipc = new Map();
+    const ipcMain = { on: (ch, fn) => ipc.set(ch, fn) };
+    let cursor = { x: 1000, y: 700 };
+    const workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+    const screen = {
+      getCursorScreenPoint: () => ({ ...cursor }),
+      getDisplayMatching: () => ({ workArea }),
+      getPrimaryDisplay: () => ({ workArea }),
+    };
+
+    const petBounds = { x: 1200, y: 680, width: 640, height: 360 };
+    let petMovedCount = 0;
+    const petWin = {
+      isDestroyed: () => false,
+      getBounds: () => ({ ...petBounds }),
+      getPosition: () => [petBounds.x, petBounds.y],
+      setBounds: (b) => { petMovedCount++; Object.assign(petBounds, b); },
+      setPosition: (x, y) => { petMovedCount++; petBounds.x = x; petBounds.y = y; },
+      webContents: { send: () => {} },
+    };
+
+    let bubbleBounds = { x: 900, y: 680, width: 680, height: 460 };
+    let bubbleVisible = false;
+    class FakeBrowserWindow {
+      constructor(opts) {
+        bubbleBounds = { x: opts.x || 900, y: opts.y || 680, width: opts.width, height: opts.height };
+        this.webContents = { on: () => {}, send: () => {} };
+      }
+      isDestroyed() { return false; }
+      isVisible() { return bubbleVisible; }
+      show() { bubbleVisible = true; }
+      hide() { bubbleVisible = false; }
+      setAlwaysOnTop() {}
+      moveTop() {}
+      loadFile() {}
+      on() {}
+      getBounds() { return { ...bubbleBounds }; }
+      setBounds(b) { Object.assign(bubbleBounds, b); }
+    }
+
+    const settings = { panelMode: 'pchan', alwaysOnTop: true, barMode: 'full', panelX: null, panelY: null };
+    let saved = 0;
+    const ui = createPanelAndGestures({
+      app: { getPath: () => os.tmpdir() },
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain,
+      screen,
+      settings,
+      save: () => { saved++; },
+      ART_W: () => 640,
+      winSize: () => ({ width: 640, height: 360 }),
+      setScale: () => {},
+      buildMenu: () => {},
+      bridge: { start: () => {} },
+      getWin: () => petWin,
+      getSessions: () => new Map(),
+      getRestorableCount: () => ({ primary: 2, total: 2 }),
+      onPushBubble: () => {},
+    });
+
+    ui.createBubble();
+    // Even with 0 live sessions, restorable > 0 allows clicking rabbit to open panel
+    ui.expandPanel();
+    assert.equal(bubbleVisible, true);
+
+    // Place bubble near bottom then drag it far ABOVE the pet window (y = 120, pet is at y = 680)
+    bubbleBounds.x = 900;
+    bubbleBounds.y = 650;
+    cursor = { x: 1000, y: 660 };
+    ipc.get('bubble-gesture')(null, 'drag-start');
+    cursor = { x: 400, y: 120 }; // move left 600px, UP 540px
+    await new Promise((r) => setTimeout(r, 30));
+    ipc.get('bubble-gesture')(null, 'drag-end');
+
+    assert.equal(petMovedCount, 0, 'dragging panel upward must never move the pet window');
+    assert.equal(petBounds.y, 680);
+    assert.equal(bubbleBounds.x, 300);
+    assert.equal(bubbleBounds.y, 110);
+    assert.equal(settings.panelX, 300);
+    assert.equal(settings.panelY, 110);
+    assert.ok(saved > 0);
+  });
+});
+
+describe('mesh helpers: collectSessionRoles', () => {
+  it('collects non-archived active project node roles filtered by machine', () => {
+    const projects = [
+      {
+        id: 'p1',
+        name: 'Proj 1',
+        status: 'active',
+        nodes: [
+          { id: 'n1', role: 'master', machine: 'pc1', sessionId: 's1', alias: 'Master' },
+          { id: 'n2', role: 'worker', machine: 'pc1', sessionId: 'codex:w1', alias: 'W1' },
+          { id: 'n3', role: 'worker', machine: 'pc2', sessionId: 's3', alias: 'Remote' },
+          { id: 'n4', role: 'worker', machine: 'pc1', sessionId: 's4', archived: true },
+        ],
+      },
+      {
+        id: 'p2',
+        name: 'Done Proj',
+        status: 'completed',
+        nodes: [{ id: 'n5', role: 'master', machine: 'pc1', sessionId: 's5' }],
+      },
+    ];
+    const roles = collectSessionRoles(projects, 'pc1');
+    assert.equal(roles.length, 2);
+    assert.deepEqual(roles.map((r) => [r.sessionId, r.role]), [['s1', 'master'], ['codex:w1', 'worker']]);
+  });
+});

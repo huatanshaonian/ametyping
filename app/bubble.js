@@ -2,13 +2,29 @@
 // something new you have not looked at). Right: the selected session's log, newest line typed out.
 'use strict';
 const $ = (id) => document.getElementById(id);
-const list = $('list'), log = $('log'), se = $('se'), seTada = $('se-tada'), seRingin = $('se-ringin');
+const list = $('list'), restoreSec = $('restore-sec'), restoreList = $('restore-list'), log = $('log'), se = $('se'), seTada = $('se-tada'), seRingin = $('se-ringin');
 se.volume = 0.45;
 if (seTada) seTada.volume = 0.55;
 if (seRingin) seRingin.volume = 0.5;
-let data = [], selected = null, pinned = false, typeTimer = null, lastTypedKey = '', collapsed = false, sentUnread = -1;
-let localMachine = '';
+let data = [], restorable = [], filterMode = 'all', selected = null, pinned = false, typeTimer = null, lastTypedKey = '', collapsed = false, sentUnread = -1;
+let localMachine = '', restoringIds = new Set(), restoringAll = false;
 const seen = {};                       // session id -> last activity time the user has looked at
+
+function roleCategoryOf(s) {
+  if (s && s.roleCategory) return s.roleCategory;
+  const m = s && s.mesh;
+  if (!m || !m.projectId) return 'solo';
+  const r = String(m.role || '').trim().toLowerCase();
+  if (r === 'master') return 'master';
+  if (r) return 'worker';
+  return m.nodeId ? 'worker' : 'solo';
+}
+const keepByFilter = (s) => filterMode !== 'primary' || roleCategoryOf(s) !== 'worker';
+const visibleLive = () => data.filter(keepByFilter);
+const visibleRestorable = () => restorable.filter(keepByFilter);
+const findSelectedLive = () => data.find((x) => x.id === selected) || null;
+const findSelectedRestorable = () => restorable.find((x) => x.id === selected) || null;
+const provLabel = (p) => (p === 'codex' ? 'Codex' : p === 'opencode' ? 'OpenCode' : p === 'agy' ? 'Antigravity' : p === 'kiro' ? 'Kiro' : 'Claude');
 
 function applyShade(shade) {
   if (['dusk', 'night', 'plum', 'desert', 'green'].includes(shade)) document.documentElement.dataset.shade = shade;
@@ -31,9 +47,72 @@ function ensureHeadBtn(id, text, title) {
   }
   return b;
 }
+const hrestoreBtn = $('hrestore');
+const hdropBtn = $('hdrop');
 const htermBtn = ensureHeadBtn('hterm', '>_ 终端', '定位并切到电脑上此会话的终端窗口');
 const hopenBtn = ensureHeadBtn('hopen', '↗ 看板', '在网页看板中打开此会话');
 const htopoBtn = ensureHeadBtn('htopo', '🕸 拓扑', '在项目拓扑中打开此节点');
+
+async function setFilterMode(mode) {
+  const next = mode === 'primary' ? 'primary' : 'all';
+  if (next === filterMode) return;
+  filterMode = next;
+  ensureValidSelection();
+  renderAll(false);
+  if (chatOn) { selectChat(); composeState(); }
+  if (window.bubble && window.bubble.setFilter) {
+    try { await window.bubble.setFilter(next); } catch {}
+  }
+}
+
+async function doRestoreOne(id) {
+  if (!id || restoringIds.has(id) || !window.bubble || !window.bubble.restoreOne) return;
+  restoringIds.add(id);
+  renderAll(false);
+  showNote('正在拉起终端恢复对话…', 15000);
+  try {
+    const r = await window.bubble.restoreOne(id);
+    showNote((r && r.msg) || (r && r.ok ? '已拉起终端' : '恢复失败'), 6000);
+  } catch {
+    showNote('恢复失败', 6000);
+  } finally {
+    restoringIds.delete(id);
+    renderAll(false);
+  }
+}
+
+async function doRestoreAll() {
+  if (restoringAll || !window.bubble || !window.bubble.restoreAll) return;
+  restoringAll = true;
+  renderAll(false);
+  showNote('正在依次拉起关机前的主控与独立对话…', 30000);
+  try {
+    const r = await window.bubble.restoreAll({ includeWorkers: false });
+    showNote((r && r.msg) || (r && r.ok ? '已批量拉起终端' : '批量恢复失败'), 7000);
+  } catch {
+    showNote('批量恢复失败', 6000);
+  } finally {
+    restoringAll = false;
+    renderAll(false);
+  }
+}
+
+async function doDismissRestore(id) {
+  if (!window.bubble || !window.bubble.dismissRestore) return;
+  try {
+    await window.bubble.dismissRestore(id);
+    if (id) showNote('已从待恢复列表移除', 3000);
+    else showNote('已忽略本次关机前快照', 3000);
+  } catch {}
+}
+
+function ensureValidSelection() {
+  const visLive = visibleLive();
+  const visRest = visibleRestorable();
+  if (visLive.some((x) => x.id === selected) || visRest.some((x) => x.id === selected)) return;
+  selected = (visLive[0] && visLive[0].id) || (visRest[0] && visRest[0].id) || null;
+  pinned = false;
+}
 
 async function focusSessionTerminal() {
   const s = data.find((x) => x.id === selected);
@@ -49,14 +128,14 @@ async function focusSessionTerminal() {
 }
 
 function openSessionInWeb() {
-  const s = data.find((x) => x.id === selected);
+  const s = findSelectedLive() || findSelectedRestorable();
   if (!s || !window.bubble || !window.bubble.openExternal) return;
   const hash = localMachine ? '#s=' + encodeURIComponent(localMachine + '|' + s.id) : '#dashboard';
   window.bubble.openExternal(hash);
 }
 
 function openTopoInWeb() {
-  const s = data.find((x) => x.id === selected);
+  const s = findSelectedLive() || findSelectedRestorable();
   if (!s || !s.mesh || !s.mesh.projectId || !window.bubble || !window.bubble.openExternal) return;
   const hash = '#proj=' + encodeURIComponent(s.mesh.projectId) + '&tab=topo' + (s.mesh.nodeId ? '&node=' + encodeURIComponent(s.mesh.nodeId) : '');
   window.bubble.openExternal(hash);
@@ -73,31 +152,144 @@ const lastText = (s) => { for (let i = s.lines.length - 1; i >= 0; i--) if (!s.l
 const isUnread = (s) => (seen[s.id] || 0) < s.last && (collapsed || s.id !== selected);
 
 function header() {
-  const running = data.filter((s) => WORKING.has(s.state)).length, waiting = data.filter((s) => s.state === 'waiting').length;
-  $('who').textContent = `Claude / Codex / OpenCode / Agy ─ ${data.length} 个会话`;
-  $('meta').textContent = [running && `${running} 个在跑`, waiting && `${waiting} 个等你`].filter(Boolean).join(' · ') || '都停下了';
-  const nUnread = data.filter(isUnread).length;
+  const visLive = visibleLive();
+  const visRest = visibleRestorable();
+  const running = visLive.filter((s) => WORKING.has(s.state)).length, waiting = visLive.filter((s) => s.state === 'waiting').length;
+  const hiddenWorkers = data.length - visLive.length;
+  $('who').textContent = `AI 会话 ─ ${visLive.length} 在线${visRest.length ? ` · ${visRest.length} 待恢复` : ''}`;
+  $('meta').textContent = [running && `${running} 个在跑`, waiting && `${waiting} 个等你`, hiddenWorkers > 0 && `已过滤 ${hiddenWorkers} Worker`].filter(Boolean).join(' · ') || (visRest.length ? '可恢复上次会话' : '都停下了');
+  const fAll = $('f-all'), fPrimary = $('f-primary');
+  if (fAll && fPrimary) {
+    const primLive = data.filter((s) => roleCategoryOf(s) !== 'worker').length;
+    fAll.textContent = `全部 (${data.length})`;
+    fPrimary.textContent = `主控+独立 (${primLive})`;
+    fAll.classList.toggle('on', filterMode === 'all');
+    fPrimary.classList.toggle('on', filterMode === 'primary');
+  }
+  const nUnread = visLive.filter(isUnread).length;
   $('ub').classList.toggle('on', nUnread > 0); $('ubn').textContent = nUnread;
   if (nUnread !== sentUnread) { sentUnread = nUnread; window.bubble.unread(nUnread); }
-  const s = data.find((x) => x.id === selected);
+  const s = findSelectedLive();
+  const r = !s ? findSelectedRestorable() : null;
   if (s) {
     $('hname').textContent = s.project && s.project !== s.label ? `${s.label}  ─ ${s.project}` : s.label;
     $('hmeta').textContent = `${stateName(s.state, s)[1]}${s.steps ? ` · 第${s.steps}步` : ''} · ${ago(s.t0)}`;
+    if (hrestoreBtn) hrestoreBtn.hidden = true;
+    if (hdropBtn) hdropBtn.hidden = true;
     if (htermBtn) htermBtn.hidden = !(s.canFocus || s.via === 'terminal');
     if (hopenBtn) hopenBtn.hidden = false;
     if (htopoBtn) htopoBtn.hidden = !(s.mesh && s.mesh.projectId);
+  } else if (r) {
+    $('hname').textContent = r.project && r.project !== r.label ? `${r.label}  ─ ${r.project}` : r.label;
+    const roleTxt = roleCategoryOf(r) === 'master' ? 'Master' : roleCategoryOf(r) === 'worker' ? 'Worker·自动拉起' : '独立';
+    $('hmeta').textContent = `上次关机前 · ${roleTxt}`;
+    if (hrestoreBtn) {
+      hrestoreBtn.hidden = false;
+      hrestoreBtn.disabled = !r.cwdExists || restoringIds.has(r.id);
+      hrestoreBtn.textContent = restoringIds.has(r.id) ? '拉起中…' : (r.cwdExists ? '▶ 恢复终端' : '目录已不存在');
+    }
+    if (hdropBtn) hdropBtn.hidden = false;
+    if (htermBtn) htermBtn.hidden = true;
+    if (hopenBtn) hopenBtn.hidden = false;
+    if (htopoBtn) htopoBtn.hidden = !(r.mesh && r.mesh.projectId);
   } else {
+    $('hname').textContent = '';
+    $('hmeta').textContent = '';
+    if (hrestoreBtn) hrestoreBtn.hidden = true;
+    if (hdropBtn) hdropBtn.hidden = true;
     if (htermBtn) htermBtn.hidden = true;
     if (hopenBtn) hopenBtn.hidden = true;
     if (htopoBtn) htopoBtn.hidden = true;
   }
 }
 
+function makeProviderMark(s) {
+  let mark;
+  if (s.provider === 'opencode' || s.provider === 'agy' || s.provider === 'kiro') {
+    const pname = s.provider === 'agy' ? 'Antigravity' : s.provider === 'kiro' ? 'Kiro' : 'OpenCode';
+    mark = document.createElement('span'); mark.className = 'provs'; mark.title = pname;
+    const oc = document.createElement('span'); oc.className = 'prov ' + (s.provider === 'agy' ? 'agy' : s.provider === 'kiro' ? 'kiro' : 'opn'); mark.append(oc);
+    if (s.ai && /^[a-z0-9-]{1,32}$/.test(String(s.ai.slug || ''))) {
+      const ai = document.createElement('span'); ai.className = 'prov ai ai-' + s.ai.slug; ai.title = String(s.ai.name || '');
+      const model = String((s.model && typeof s.model === 'object' ? s.model.id : s.model) || '').trim().slice(0, 80);
+      if (model && model.toLowerCase() !== ai.title.toLowerCase()) ai.title = (ai.title ? ai.title + ' · ' : '') + model;
+      mark.append(ai); mark.title = pname + (ai.title ? ' · ' + ai.title : '');
+    }
+  } else {
+    mark = document.createElement('span'); mark.className = 'prov ' + (s.provider === 'codex' ? 'cdx' : 'cla');
+  }
+  return mark;
+}
+
+function makeRoleTag(cat) {
+  if (cat !== 'master' && cat !== 'worker') return null;
+  const tag = document.createElement('span');
+  tag.className = 'rtag ' + cat;
+  tag.textContent = cat === 'master' ? 'Master' : 'Worker';
+  return tag;
+}
+
+function renderRestorableList() {
+  if (!restoreSec || !restoreList) return;
+  const vis = visibleRestorable();
+  const primaryAlive = restorable.filter((x) => x.cwdExists && roleCategoryOf(x) !== 'worker');
+  if (!vis.length) {
+    restoreSec.hidden = true;
+    restoreList.innerHTML = '';
+    return;
+  }
+  restoreSec.hidden = false;
+  const titleEl = $('restore-title');
+  if (titleEl) titleEl.textContent = `关机前 (${vis.length})`;
+  const allBtn = $('restore-all');
+  if (allBtn) {
+    allBtn.hidden = primaryAlive.length === 0;
+    allBtn.disabled = restoringAll;
+    allBtn.textContent = restoringAll ? '拉起中…' : `恢复全部(${primaryAlive.length})`;
+  }
+  restoreList.innerHTML = '';
+  for (const r of vis) {
+    const cat = roleCategoryOf(r);
+    const c = document.createElement('div');
+    c.className = 'card restorable' + (r.id === selected ? ' sel' : '') + (!r.cwdExists ? ' dead' : '');
+    c.dataset.id = r.id;
+    c.dataset.restore = '1';
+    const nm = document.createElement('div');
+    nm.className = 'nm';
+    nm.textContent = r.label;
+    nm.prepend(makeProviderMark(r));
+    const sm = document.createElement('div');
+    sm.className = 'sm';
+    sm.textContent = r.cwdExists ? (r.project || r.cwd) : `目录已不在：${r.cwd}`;
+    const row = document.createElement('div');
+    row.className = 'card-row';
+    const st = document.createElement('div');
+    st.className = 'st idle';
+    st.textContent = `${provLabel(r.provider)}${cat === 'worker' ? ' · 自动唤醒' : ''}`;
+    const rt = makeRoleTag(cat);
+    if (rt) st.append(rt);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'card-act';
+    btn.dataset.restoreId = r.id;
+    btn.disabled = !r.cwdExists || restoringIds.has(r.id);
+    btn.textContent = restoringIds.has(r.id) ? '拉起中' : '恢复';
+    btn.title = r.cwdExists ? '用启动器打开终端并续上此对话' : '原文件夹已不存在';
+    row.append(st, btn);
+    c.append(nm, sm, row);
+    restoreList.appendChild(c);
+  }
+}
+
 const cards = new Map();
 function renderList() {
-  const ids = new Set(data.map((s) => s.id));
+  renderRestorableList();
+  const vis = visibleLive();
+  const ids = new Set(vis.map((s) => s.id));
   for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); }
-  data.forEach((s, i) => {
+  const oldEmpty = list.querySelector('.list-empty');
+  if (oldEmpty) oldEmpty.remove();
+  vis.forEach((s, i) => {
     let c = cards.get(s.id);
     if (!c) {
       c = document.createElement('div');
@@ -110,43 +302,64 @@ function renderList() {
     c.className = 'card' + (s.id === selected ? ' sel' : '') + (isUnread(s) ? ' unread' : '');
     const nm = c.querySelector('.nm');
     nm.textContent = s.label + (s.bg ? '（后台）' : '');
-    let mark;
-    if (s.provider === 'opencode' || s.provider === 'agy' || s.provider === 'kiro') {
-      const pname = s.provider === 'agy' ? 'Antigravity' : s.provider === 'kiro' ? 'Kiro' : 'OpenCode';
-      mark = document.createElement('span'); mark.className = 'provs'; mark.title = pname;
-      const oc = document.createElement('span'); oc.className = 'prov ' + (s.provider === 'agy' ? 'agy' : s.provider === 'kiro' ? 'kiro' : 'opn'); mark.append(oc);
-      if (s.ai && /^[a-z0-9-]{1,32}$/.test(String(s.ai.slug || ''))) {
-        const ai = document.createElement('span'); ai.className = 'prov ai ai-' + s.ai.slug; ai.title = String(s.ai.name || '');
-        const model = String((s.model && typeof s.model === 'object' ? s.model.id : s.model) || '').trim().slice(0, 80);
-        if (model && model.toLowerCase() !== ai.title.toLowerCase()) ai.title = (ai.title ? ai.title + ' · ' : '') + model;
-        mark.append(ai); mark.title = pname + (ai.title ? ' · ' + ai.title : '');
-      }
-    } else {
-      mark = document.createElement('span'); mark.className = 'prov ' + (s.provider === 'codex' ? 'cdx' : 'cla');
-    }
-    nm.prepend(mark);
+    nm.prepend(makeProviderMark(s));
     c.querySelector('.sm').textContent = lastText(s);
     const st = c.querySelector('.st'); st.className = 'st ' + cls;
-    st.textContent = `${s.provider === 'codex' ? 'Codex' : s.provider === 'opencode' ? 'OpenCode' : s.provider === 'agy' ? 'Antigravity' : s.provider === 'kiro' ? 'Kiro' : 'Claude'} · ${name}`;
+    st.textContent = `${provLabel(s.provider)} · ${name}`;
+    const rt = makeRoleTag(roleCategoryOf(s));
+    if (rt) st.append(rt);
   });
+  if (!vis.length) {
+    const hiddenW = data.length - vis.length;
+    const emp = document.createElement('div');
+    emp.className = 'list-empty';
+    emp.textContent = hiddenW > 0
+      ? `已隐藏 ${hiddenW} 个 Worker 会话（点「全部」查看）`
+      : (visibleRestorable().length ? '当前没有运行中的会话，可在上方按需恢复关机前的对话。' : '当前没有运行中的会话。');
+    list.appendChild(emp);
+  }
 }
 
-list.addEventListener('pointerdown', (e) => {
+$('list-scroll').addEventListener('pointerdown', (e) => {
   const hit = document.elementFromPoint(e.clientX, e.clientY);
-  const c = hit && hit.closest('.card');
+  const act = hit && hit.closest && hit.closest('.card-act');
+  if (act && act.dataset.restoreId) {
+    e.preventDefault();
+    doRestoreOne(act.dataset.restoreId);
+    return;
+  }
+  const c = hit && hit.closest && hit.closest('.card');
   if (!c) return;
-  const s = data.find((x) => x.id === c.dataset.id);
-  if (!s) return;
-  selected = s.id; pinned = true; seen[s.id] = s.last; lastTypedKey = '';
+  const id = c.dataset.id;
+  const s = data.find((x) => x.id === id);
+  const r = !s ? restorable.find((x) => x.id === id) : null;
+  if (!s && !r) return;
+  selected = id; pinned = true; if (s) seen[s.id] = s.last; lastTypedKey = '';
   renderAll(false);
   if (chatOn) { selectChat(); composeState(); }
 });
 
 function renderLog(typeNewest) {
   clearInterval(typeTimer);
-  const s = data.find((x) => x.id === selected);
+  const s = findSelectedLive();
   log.innerHTML = '';
-  if (!s) return;
+  if (!s) {
+    const r = findSelectedRestorable();
+    if (!r) return;
+    const rows = [
+      `上次关机前的 ${provLabel(r.provider)} 会话`,
+      `工作目录：${r.cwd}${r.cwdExists ? '' : '（目录已不存在）'}`,
+      r.mesh && r.mesh.projectName ? `所属项目：${r.mesh.projectName}（${roleCategoryOf(r) === 'master' ? 'Master 主控' : 'Worker'}）` : '',
+      r.cwdExists ? '点击右上角「▶ 恢复终端」或左侧「恢复」即可重新拉起该对话窗口。' : '原文件夹已不存在，可点击右上角「× 移除」。',
+    ].filter(Boolean);
+    for (const txt of rows) {
+      const d = document.createElement('div');
+      d.className = 'ln';
+      d.textContent = txt;
+      log.appendChild(d);
+    }
+    return;
+  }
   const lines = s.lines.slice(-40);
   let lastEl = null, lastLine = null;
   lines.forEach((l, i) => {
@@ -298,10 +511,20 @@ async function decidePermission(button) {
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const hit = document.elementFromPoint(e.clientX, e.clientY);
-  const headAction = hit && hit.closest && hit.closest('#hterm, #hopen, #htopo');
+  const fBtn = hit && hit.closest && hit.closest('.fbtn');
+  if (fBtn && fBtn.dataset.f) {
+    e.preventDefault();
+    setFilterMode(fBtn.dataset.f);
+    return;
+  }
+  if (hit && hit.id === 'restore-all') { e.preventDefault(); doRestoreAll(); return; }
+  if (hit && hit.id === 'restore-dismiss') { e.preventDefault(); doDismissRestore(); return; }
+  const headAction = hit && hit.closest && hit.closest('#hrestore, #hdrop, #hterm, #hopen, #htopo');
   if (headAction) {
     e.preventDefault();
-    if (headAction.id === 'hterm') focusSessionTerminal();
+    if (headAction.id === 'hrestore') doRestoreOne(selected);
+    else if (headAction.id === 'hdrop') doDismissRestore(selected);
+    else if (headAction.id === 'hterm') focusSessionTerminal();
     else if (headAction.id === 'hopen') openSessionInWeb();
     else if (headAction.id === 'htopo') openTopoInWeb();
     return;
@@ -312,6 +535,8 @@ document.addEventListener('pointerdown', (e) => {
 $('permissions').addEventListener('click', (e) => {
   if (e.detail === 0 && e.target.matches('button')) decidePermission(e.target);
 });
+if (hrestoreBtn) hrestoreBtn.addEventListener('click', (e) => { if (e.detail === 0) doRestoreOne(selected); });
+if (hdropBtn) hdropBtn.addEventListener('click', (e) => { if (e.detail === 0) doDismissRestore(selected); });
 if (htermBtn) htermBtn.addEventListener('click', (e) => { if (e.detail === 0) focusSessionTerminal(); });
 if (hopenBtn) hopenBtn.addEventListener('click', (e) => { if (e.detail === 0) openSessionInWeb(); });
 if (htopoBtn) htopoBtn.addEventListener('click', (e) => { if (e.detail === 0) openTopoInWeb(); });
@@ -332,12 +557,14 @@ function playClip(aud) {
   try { el.currentTime = 0; el.play(); } catch {}
 }
 
-window.bubble.onState(({ sessions, changedId, mode, sound = true, machine = '', shade = '' }) => {
+window.bubble.onState(({ sessions, restorable: nextRestorable, filter, changedId, mode, sound = true, machine = '', shade = '' }) => {
   if (machine) localMachine = machine;
+  if (filter === 'all' || filter === 'primary') filterMode = filter;
   applyShade(shade);
   const nowTs = Date.now();
   const prev = data.find((x) => x.id === changedId);
-  data = sessions;
+  data = Array.isArray(sessions) ? sessions : [];
+  restorable = Array.isArray(nextRestorable) ? nextRestorable : [];
   const activeIds = new Set();
   for (const x of data) {
     const steps = Number(x.steps) || 0;
@@ -362,12 +589,14 @@ window.bubble.onState(({ sessions, changedId, mode, sound = true, machine = '', 
     if (!x || x.state !== 'waiting') cancelWaitSound(id);
   }
   setMode(mode);
-  if (!data.find((x) => x.id === selected)) { selected = null; pinned = false; }
-  const changed = data.find((x) => x.id === changedId);
-  const cur = data.find((x) => x.id === selected);
+  const visLive = visibleLive();
+  const visRest = visibleRestorable();
+  if (!visLive.find((x) => x.id === selected) && !visRest.find((x) => x.id === selected)) { selected = null; pinned = false; }
+  const changed = visLive.find((x) => x.id === changedId);
+  const cur = visLive.find((x) => x.id === selected);
   if (changed && (!cur || changed.state === 'waiting' || (!pinned && !WORKING.has(cur.state) && cur.state !== 'waiting'))) selected = changedId;
-  if (!selected && data.length) selected = data[0].id;
-  const sel = data.find((x) => x.id === selected);
+  if (!selected) selected = (visLive[0] && visLive[0].id) || (visRest[0] && visRest[0].id) || null;
+  const sel = visLive.find((x) => x.id === selected);
   if (sel && !collapsed) seen[sel.id] = sel.last;
   renderAll(changedId === selected);
   if (changed && (!prev || prev.state !== changed.state)) {
@@ -417,7 +646,7 @@ const grip = $('grip');
 document.addEventListener('pointerdown', (e) => {
   const hit = document.elementFromPoint(e.clientX, e.clientY);
   if (hit === grip) { grip.setPointerCapture(e.pointerId); window.bubble.gesture('resize-start'); }
-  else if (hit && hit.closest && hit.closest('#title') && hit.id !== 'close' && hit.id !== 'fold' && !hit.closest('#hterm') && !hit.closest('#hopen') && !hit.closest('#htopo')) {
+  else if (hit && hit.closest && hit.closest('#title') && hit.id !== 'close' && hit.id !== 'fold' && !hit.closest('#hrestore') && !hit.closest('#hdrop') && !hit.closest('#hterm') && !hit.closest('#hopen') && !hit.closest('#htopo')) {
     const d = lastTitleDown, now = Date.now();
     if (now - d.t < 450 && Math.abs(e.clientX - d.x) < 6 && Math.abs(e.clientY - d.y) < 6) {
       lastTitleDown = { t: 0, x: 0, y: 0 }; window.bubble.collapse(!collapsed);
@@ -463,10 +692,18 @@ const PLACEHOLDER = {
   unknown: '等它下一次有动静，就知道它在哪个终端了',
 };
 function composeState() {
-  const s = data.find((x) => x.id === selected);
-  const via = s ? s.via : 'unknown';
-  input.disabled = !s || via === 'none' || via === 'busy' || via === 'unknown';
-  input.placeholder = s ? PLACEHOLDER[via] : '还没有会话';
+  const s = findSelectedLive();
+  if (!s) {
+    const r = findSelectedRestorable();
+    input.disabled = true;
+    input.placeholder = r
+      ? (r.cwdExists ? '关机前的会话：点右上角「▶ 恢复终端」打开窗口，或点左侧「恢复全部」' : '原目录已不存在，无法恢复终端')
+      : '还没有会话';
+    return;
+  }
+  const via = s.via || 'unknown';
+  input.disabled = via === 'none' || via === 'busy' || via === 'unknown';
+  input.placeholder = PLACEHOLDER[via] || PLACEHOLDER.unknown;
 }
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
