@@ -448,12 +448,21 @@ function handleServerMessage(socket, raw, isBinary) {
     });
     return;
   }
-  if (d.t === 'compute-exec' && typeof d.jobId === 'string') return computeDispatcher.runRemoteCompute(d);
+  if (d.t === 'compute-exec' && typeof d.jobId === 'string') {
+    if (shuttingDown) { sendJSON({ t: 'compute-rejected', jobId: d.jobId, reason: 'agent-restarting' }); return; }
+    return computeDispatcher.runRemoteCompute(d);
+  }
   if (d.t === 'compute-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteCompute(d.jobId);
-  if (d.t === 'colab-exec' && typeof d.jobId === 'string') return computeDispatcher.runRemoteColab(d);
+  if (d.t === 'colab-exec' && typeof d.jobId === 'string') {
+    if (shuttingDown) { sendJSON({ t: 'compute-rejected', jobId: d.jobId, reason: 'agent-restarting' }); return; }
+    return computeDispatcher.runRemoteColab(d);
+  }
   if (d.t === 'colab-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteColab(d.jobId);
   if (d.t === 'colab-stop-session' && typeof d.sessionId === 'string') return computeDispatcher.stopIdleColabSession(d.sessionId);
-  if (d.t === 'sugon-exec' && typeof d.jobId === 'string') return computeDispatcher.runRemoteSugon(d);
+  if (d.t === 'sugon-exec' && typeof d.jobId === 'string') {
+    if (shuttingDown) { sendJSON({ t: 'compute-rejected', jobId: d.jobId, reason: 'agent-restarting' }); return; }
+    return computeDispatcher.runRemoteSugon(d);
+  }
   if (d.t === 'sugon-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteSugon(d.jobId);
   if (d.t === 'sugon-query' && typeof d.rid === 'string') return computeDispatcher.handleSugonQuery(d);
   if (d.t === 'mesh-close-node' && typeof d.id === 'string') {
@@ -581,6 +590,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    sendJSON({ t: 'agent-draining', signal: sig });
     Promise.resolve(computeDispatcher.shutdownColabJobs(15000))
       .catch(() => {})
       .finally(() => process.exit(0));

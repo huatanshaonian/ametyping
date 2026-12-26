@@ -620,6 +620,38 @@ function formatOomMessage({ exitCode, memTotalMiB, peakHostMemMiB, peakProcRssMi
   return `疑似主机内存溢出（OOM / SIGKILL，退出码 ${exitCode}${detail}）；标准 T4 机型主机内存仅约 12.7 GB，大作业请启用 colabHighMem: true（约 51 GB）`;
 }
 
+function normalizeAbortReason(signal) {
+  const r = signal && signal.reason;
+  if (typeof r === 'string' && r.trim()) return r.trim();
+  return 'cancelled';
+}
+
+function describeAbortError(abortReason, stage = 'running', hasSession = true) {
+  if (abortReason === 'agent-shutdown') {
+    if (stage === 'acquiring') {
+      return hasSession
+        ? '作业在申请 Colab 运行时期间因网关 Agent 关停/重启被中止并释放运行时'
+        : '作业在申请 Colab 运行时前因网关 Agent 关停/重启被中止';
+    }
+    return 'Colab 作业因网关 Agent 关停/重启被中止并释放运行时';
+  }
+  if (abortReason.startsWith('terminated:')) {
+    const sig = abortReason.slice('terminated:'.length) || 'SIGTERM';
+    if (stage === 'acquiring') {
+      return hasSession
+        ? `作业在申请 Colab 运行时期间收到外部终止信号（${sig}），已中止并释放运行时`
+        : `作业在申请 Colab 运行时前收到外部终止信号（${sig}），已中止`;
+    }
+    return `Colab 作业托管进程收到外部终止信号（${sig}），已中止并释放运行时`;
+  }
+  if (stage === 'acquiring') {
+    return hasSession
+      ? '作业在申请 Colab 运行时期间已被取消并释放运行时'
+      : '作业在申请 Colab 运行时前已被取消';
+  }
+  return 'Colab 作业已被手动中止并释放运行时';
+}
+
 async function runColabJob({
   jobId = '',
   gpu = 'A100',
@@ -951,13 +983,14 @@ async function runColabJob({
     }
 
     if (signal && signal.aborted) {
+      const abortReason = normalizeAbortReason(signal);
       const sidToStop = sessionId || (mayHaveLeakedSession ? desiredSession : '');
       let stopRes = { stopped: false, stopError: '' };
       if (sidToStop) {
         hbState.phase = 'stopping';
         stopRes = await stopSessionBestEffort(sidToStop);
       }
-      const baseErr = sidToStop ? '作业在申请 Colab 运行时期间已被取消并释放运行时' : '作业在申请 Colab 运行时前已被取消';
+      const baseErr = describeAbortError(abortReason, 'acquiring', Boolean(sidToStop));
       const warn = (!stopRes.stopped && stopRes.stopError && sessionId)
         ? `；警告：colab stop 失败（${stopRes.stopError}），请人工核查运行时状态`
         : '';
@@ -965,7 +998,8 @@ async function runColabJob({
         ok: false,
         exitCode: 130,
         error: baseErr + warn,
-        cancelled: true,
+        cancelled: abortReason === 'cancelled',
+        abortReason,
         gpu: selectedGpu,
         triedGpus,
         droppedGpus,
@@ -1057,6 +1091,7 @@ async function runColabJob({
     const execController = new AbortController();
     let timedOut = false;
     let cancelled = false;
+    let abortReason = '';
     let ok = false;
     let exitCode = 1;
     let errMsg = '';
@@ -1074,6 +1109,7 @@ async function runColabJob({
 
     const onExternalAbort = () => {
       cancelled = true;
+      abortReason = normalizeAbortReason(signal);
       execController.abort();
     };
     if (signal) {
@@ -1638,7 +1674,7 @@ async function runColabJob({
     } else if (cancelled) {
       ok = false;
       exitCode = 130;
-      errMsg = 'Colab 作业已被手动中止并释放运行时';
+      errMsg = describeAbortError(abortReason || normalizeAbortReason(signal), 'running', Boolean(sessionId));
     }
 
     // Write explicit _INCOMPLETE.json marker whenever a job did not exit 0 so partial artifacts are never mistaken for complete.
@@ -1648,9 +1684,10 @@ async function runColabJob({
         incompleteMarkerPath = path.join(logDir, '_INCOMPLETE.json');
         fs.writeFileSync(incompleteMarkerPath, JSON.stringify({
           jobId,
-          status: timedOut ? 'timeout' : (cancelled ? 'cancelled' : 'failed'),
+          status: timedOut ? 'timeout' : (cancelled ? (abortReason && abortReason !== 'cancelled' ? 'aborted' : 'cancelled') : 'failed'),
           incomplete: true,
           exitCode,
+          ...(abortReason ? { abortReason } : {}),
           oomSuspected,
           oomKillCount,
           memTotalMiB,
@@ -1690,7 +1727,8 @@ async function runColabJob({
       reusedSession,
       sessionKept,
       timedOut,
-      cancelled,
+      cancelled: cancelled && (!abortReason || abortReason === 'cancelled'),
+      ...(abortReason ? { abortReason } : {}),
       stopped,
       stopError,
       oomSuspected,

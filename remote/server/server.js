@@ -476,6 +476,7 @@ function onAgentMessage(m, raw, ws) {
       });
     }
     mesh.onMachineState(m.name, [...m.sessions.values()]);
+    mesh.computeQueue.reconcile();
     broadcast({ t: 'sessions', data: snapshot() });
     // Provider files and keys stay on the computer. The server only keeps the public entry-point metadata.
     pushEvents.reset(m.name);                                        // (its first report is taken in, not told)
@@ -533,6 +534,11 @@ function onAgentMessage(m, raw, ws) {
   if (d.t === 'sugon-alert' && d.alert && typeof d.alert === 'object') { mesh.onSugonAlert(m.name, d.alert); return; }
   if (d.t === 'sugon-query-res' && typeof d.rid === 'string') { mesh.onSugonQueryRes(m.name, d); return; }
   if (d.t === 'mesh-close-node-res' && typeof d.id === 'string') { onCloseNodeRes(m.name, d); return; }
+  if (d.t === 'agent-draining') { ws.draining = true; return; }
+  if (d.t === 'compute-rejected' && typeof d.jobId === 'string') {
+    mesh.computeQueue.requeue(d.jobId, d.reason === 'agent-restarting' ? `${m.name} 正在重启，重连后自动派发` : d.reason);
+    return;
+  }
   if (d.t === 'compute-heartbeat' && typeof d.jobId === 'string') { mesh.computeQueue.heartbeat(d.jobId, { ...d, machine: m.name }); return; }
   if (d.t === 'compute-done' && typeof d.jobId === 'string') { mesh.onComputeDone(m.name, d); return; }
   if (d.t === 'local-quota' && d.quota && typeof d.quota === 'object') { mesh.onLocalQuota(m.name, d.quota); return; }
