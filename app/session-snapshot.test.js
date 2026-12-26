@@ -229,6 +229,28 @@ describe('session-snapshot: persistence, shutdown storm protection, and deduplic
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(createSnapshotStore({ file: snapFile }).loadBoot().length, 0);
   });
+
+  it('snapshotPreview and freezeNow exclude sessions that were just closed and are only in drop grace', () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store = createSnapshotStore({ file: snapFile, dropGraceMs: 15000 });
+
+    const s1 = { id: 's1', provider: 'claude', cwd: cwdA, title: '保留', state: 'idle', terminal: true };
+    const s2 = { id: 's2', provider: 'agy', cwd: cwdA, title: '刚关掉的', state: 'idle', terminal: true };
+    store.syncLive(new Map([['s1', s1], ['s2', s2]]));
+    // User closes s2 right before clicking rose dome
+    store.syncLive(new Map([['s1', s1]]));
+
+    // Background disk still keeps s2 for 15s shutdown fallback,
+    // but rose dome preview & freezeNow must ONLY show and lock s1!
+    const preview = store.snapshotPreview(new Map([['s1', s1]]));
+    assert.deepEqual(preview.map((x) => x.id), ['s1']);
+    const locked = store.freezeNow(new Map([['s1', s1]]));
+    assert.deepEqual(locked.map((x) => x.id), ['s1']);
+    assert.deepEqual(createSnapshotStore({ file: snapFile }).loadBoot().map((x) => x.id), ['s1']);
+  });
 });
 
 describe('main-gestures: free bubble panel drag above pet without moving pet', () => {

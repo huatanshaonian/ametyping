@@ -104,13 +104,14 @@ function createPanelAndGestures({
     const win = getWin();
     if (!win || win.isDestroyed()) return;
     const all = [...getSessions().values()];
-    const recent = all.filter((s) => s.state !== 'ended').sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 3);
+    const live = all.filter((s) => s.state !== 'ended');
+    const recent = live.sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 3);
     const rest = getRestorableCount() || { primary: 0, total: 0 };
     win.webContents.send('panel', {
       collapsed: folded(),
-      unread: all.length ? panelUnread : 0,
-      waiting: all.some((s) => s.state === 'waiting'),
-      n: all.length,
+      unread: live.length ? panelUnread : 0,
+      waiting: live.some((s) => s.state === 'waiting'),
+      n: live.length,
       restorable: Math.max(0, Number(rest.primary) || 0),
       restorableTotal: Math.max(0, Number(rest.total) || 0),
       slots: recent.map((s) => ({ id: s.id, label: getSessionLabel(s) || s.title || s.project || s.provider || 'AI', state: s.state })),
