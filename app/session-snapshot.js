@@ -112,21 +112,29 @@ function createSnapshotStore({
   file,
   maxAgeMs = DEFAULT_MAX_AGE_MS,
   emptyGraceMs = DEFAULT_EMPTY_GRACE_MS,
+  dropGraceMs = emptyGraceMs,
   existsSync = fs.existsSync,
   now = () => Date.now(),
 } = {}) {
   let pending = new Map(); // id -> serialized item from previous boot
+  const retained = new Map(); // id -> serialized item currently held on disk (live + within dropGraceMs)
+  const dropTimers = new Map(); // id -> Timeout waiting to drop a vanished session
   let bootSavedAt = 0;
   let hadLiveSinceBoot = false;
   let frozen = false;
-  let emptyTimer = null;
   let lastDiskSig = '';
 
-  function clearEmptyTimer() {
-    if (emptyTimer) {
-      clearTimeout(emptyTimer);
-      emptyTimer = null;
+  function clearDropTimer(id) {
+    const t = dropTimers.get(id);
+    if (t) {
+      clearTimeout(t);
+      dropTimers.delete(id);
     }
+  }
+
+  function clearAllDropTimers() {
+    for (const t of dropTimers.values()) clearTimeout(t);
+    dropTimers.clear();
   }
 
   function writeDisk(sessionsList, dismissedAt = 0) {
@@ -144,6 +152,23 @@ function createSnapshotStore({
       atomicWriteJson(file, payload);
       lastDiskSig = sig;
     } catch {}
+  }
+
+  function flushRetained() {
+    const list = [...retained.values()].sort((a, b) => a.id.localeCompare(b.id));
+    if (list.length > 0) writeDisk(list, 0);
+    else writeDisk([], now());
+  }
+
+  function scheduleDrop(id) {
+    if (dropTimers.has(id) || frozen) return;
+    const t = setTimeout(() => {
+      dropTimers.delete(id);
+      if (frozen) return;
+      if (retained.delete(id)) flushRetained();
+    }, dropGraceMs);
+    if (t.unref) t.unref();
+    dropTimers.set(id, t);
   }
 
   function loadBoot() {
@@ -172,41 +197,37 @@ function createSnapshotStore({
 
   function syncLive(sessions, { parked = null } = {}) {
     if (frozen) return;
-    const liveList = [];
+    const liveMap = new Map();
     const iter = sessions instanceof Map ? sessions.values() : (Array.isArray(sessions) ? sessions : []);
     for (const s of iter) {
       if (s && s.id && s.state !== 'ended' && pending.has(s.id)) {
         pending.delete(s.id);
       }
       if (isRestorableSession(s, parked)) {
-        liveList.push(serializeSession(s));
+        const clean = serializeSession(s);
+        liveMap.set(clean.id, clean);
       }
     }
-    liveList.sort((a, b) => a.id.localeCompare(b.id));
 
-    if (liveList.length > 0) {
+    if (liveMap.size > 0) {
       hadLiveSinceBoot = true;
-      clearEmptyTimer();
-      // Preserve still-unrestored pending sessions on disk too until user dismisses or restores them,
-      // while saving the active sessions for the next shutdown.
-      const merged = new Map();
-      for (const item of liveList) merged.set(item.id, item);
-      writeDisk([...merged.values()], 0);
-      return;
+      for (const [id, item] of liveMap) {
+        clearDropTimer(id);
+        retained.set(id, item);
+      }
     }
 
-    // No live terminal sessions right now:
-    // - If we never saw any live sessions since boot, keep the boot snapshot untouched on disk.
-    // - If we did see live sessions, wait emptyGraceMs before clearing disk so a Windows shutdown
-    //   storm (killing terminals right before the pet exits) cannot wipe the snapshot.
-    if (hadLiveSinceBoot && !emptyTimer) {
-      emptyTimer = setTimeout(() => {
-        emptyTimer = null;
-        if (frozen) return;
-        writeDisk([], now());
-      }, emptyGraceMs);
-      if (emptyTimer.unref) emptyTimer.unref();
+    // Never touch disk before we have observed any live session since boot.
+    if (!hadLiveSinceBoot) return;
+
+    // Any previously retained session missing from liveMap stays on disk for dropGraceMs
+    // so sequential terminal teardown during Windows shutdown (e.g. 9 -> 8 -> ... -> 1 -> 0)
+    // preserves every single session, while manual closes during normal use expire cleanly.
+    for (const id of retained.keys()) {
+      if (!liveMap.has(id)) scheduleDrop(id);
     }
+
+    if (retained.size > 0) flushRetained();
   }
 
   function applyMeshRoles(rolesList) {
@@ -216,23 +237,30 @@ function createSnapshotStore({
       if (!r || !r.sessionId) continue;
       byId.set(String(r.sessionId), r);
     }
-    let changed = false;
-    for (const [id, item] of pending) {
-      const hit = byId.get(id) || byId.get(item.rawSession);
-      if (!hit) continue;
-      const nextMesh = cleanMesh({
-        projectId: hit.projectId,
-        nodeId: hit.nodeId,
-        role: hit.role,
-        alias: hit.alias,
-        projectName: hit.projectName,
-      });
-      if (JSON.stringify(item.mesh || null) !== JSON.stringify(nextMesh || null)) {
-        item.mesh = nextMesh;
-        changed = true;
+    let pendingChanged = false;
+    let retainedChanged = false;
+    for (const [targetMap, onChange] of [
+      [pending, () => { pendingChanged = true; }],
+      [retained, () => { retainedChanged = true; }],
+    ]) {
+      for (const [id, item] of targetMap) {
+        const hit = byId.get(id) || byId.get(item.rawSession);
+        if (!hit) continue;
+        const nextMesh = cleanMesh({
+          projectId: hit.projectId,
+          nodeId: hit.nodeId,
+          role: hit.role,
+          alias: hit.alias,
+          projectName: hit.projectName,
+        });
+        if (JSON.stringify(item.mesh || null) !== JSON.stringify(nextMesh || null)) {
+          item.mesh = nextMesh;
+          onChange();
+        }
       }
     }
-    return changed;
+    if (retainedChanged && hadLiveSinceBoot && !frozen) flushRetained();
+    return pendingChanged || retainedChanged;
   }
 
   function listPending(liveSessions = null) {
@@ -284,7 +312,7 @@ function createSnapshotStore({
 
   function freeze() {
     frozen = true;
-    clearEmptyTimer();
+    clearAllDropTimers();
   }
 
   return {

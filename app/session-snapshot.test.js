@@ -143,6 +143,43 @@ describe('session-snapshot: persistence, shutdown storm protection, and deduplic
     assert.equal(nextBoot.loadBoot().length, 0);
   });
 
+  it('preserves ALL sessions during sequential shutdown teardown (3 -> 2 -> 1 -> 0) and drops manually closed ones after grace', async () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store = createSnapshotStore({ file: snapFile, dropGraceMs: 80 });
+
+    const s1 = { id: 's1', provider: 'claude', cwd: cwdA, state: 'idle', terminal: true };
+    const s2 = { id: 's2', provider: 'codex', cwd: cwdA, state: 'idle', terminal: true };
+    const s3 = { id: 's3', provider: 'agy', cwd: cwdA, state: 'idle', terminal: true };
+
+    store.syncLive(new Map([['s1', s1], ['s2', s2], ['s3', s3]]));
+    // Simulate Windows killing terminals one by one before shutdown freeze arrives
+    store.syncLive(new Map([['s2', s2], ['s3', s3]]));
+    await new Promise((r) => setTimeout(r, 15));
+    store.syncLive(new Map([['s3', s3]]));
+    await new Promise((r) => setTimeout(r, 15));
+    store.syncLive(new Map());
+    store.freeze();
+    await new Promise((r) => setTimeout(r, 100));
+
+    // All 3 sessions must survive on disk!
+    const nextBoot = createSnapshotStore({ file: snapFile });
+    assert.deepEqual(nextBoot.loadBoot().map((x) => x.id).sort(), ['s1', 's2', 's3']);
+
+    // During normal use (not frozen), closing only s2 drops s2 after dropGraceMs while keeping s1 & s3
+    const snapFile2 = path.join(dir, 'session-snapshot-2.json');
+    const storeNormal = createSnapshotStore({ file: snapFile2, dropGraceMs: 40 });
+    storeNormal.syncLive(new Map([['s1', s1], ['s2', s2], ['s3', s3]]));
+    storeNormal.syncLive(new Map([['s1', s1], ['s3', s3]]));
+    // Immediately still has all 3
+    assert.equal(createSnapshotStore({ file: snapFile2 }).loadBoot().length, 3);
+    await new Promise((r) => setTimeout(r, 75));
+    // After grace expires, s2 is cleanly removed
+    assert.deepEqual(createSnapshotStore({ file: snapFile2 }).loadBoot().map((x) => x.id).sort(), ['s1', 's3']);
+  });
+
   it('enriches pending snapshot items via applyMeshRoles', () => {
     const dir = tmpDir();
     const cwdA = path.join(dir, 'proj-a');
