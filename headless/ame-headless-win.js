@@ -45,23 +45,60 @@ const desktopHelpers = createDesktopBridgeRegistry({
   },
 });
 const bridge = createRoutedBridge(baseBridge, desktopHelpers);
+const watchedSessionPids = new Set();
+let syncExitWatches = () => {};
 
-const { locate, procAlive } = createLocator({ bridge });
+const { locate, procAlive } = createLocator({ bridge, onChange: () => syncExitWatches() });
 const permissions = createPermissions((sid, end) => {
   const s = sessions.map.get(sid), say = end && PERM_END[end.why];
   if (say && s && s.state === 'waiting' && !permissions.list(sid).length) sessions.event('thinking', { session: sid, text: `${say(end)}：${end.tool}` });
 });
 const sessions = createWinSessions({
   procAlive, cards: (id) => permissions.list(id),
-  onGone: (id) => { permissions.advance({ session: id, hookEvent: 'SessionEnd' }); sessions.event('quit', { session: id }); },
+  onGone: (id) => { permissions.advance({ session: id, hookEvent: 'SessionEnd' }); sessions.event('quit', { session: id }); syncExitWatches(); },
 });
+
+syncExitWatches = () => {
+  if (!bridge || typeof bridge.watchExit !== 'function') return;
+  const activePids = new Set();
+  for (const s of sessions.map.values()) {
+    if (!s || !s.claudePid || s.headless || s.state === 'ended' || s.provider === 'opencode') continue;
+    const pid = s.claudePid | 0;
+    if (pid <= 0) continue;
+    activePids.add(pid);
+    if (!watchedSessionPids.has(pid)) {
+      watchedSessionPids.add(pid);
+      bridge.watchExit(pid).catch(() => { watchedSessionPids.delete(pid); });
+    }
+  }
+  for (const pid of [...watchedSessionPids]) {
+    if (!activePids.has(pid)) {
+      watchedSessionPids.delete(pid);
+      if (typeof bridge.unwatchExit === 'function') bridge.unwatchExit(pid).catch(() => {});
+    }
+  }
+};
+
+if (bridge && typeof bridge.onExit === 'function') {
+  bridge.onExit((pid) => {
+    watchedSessionPids.delete(pid);
+    for (const [id, s] of sessions.map) {
+      if (s && s.claudePid === pid && !s.headless && s.state !== 'ended' && s.provider !== 'opencode') {
+        permissions.advance({ session: id, hookEvent: 'SessionEnd' });
+        sessions.event('quit', { session: id });
+      }
+    }
+    syncExitWatches();
+  });
+}
+
 const cliUpdates = createCliUpdateTracker();
 const rc = createRemoteControl({
   sessions: sessions.map,
   permissions,
   bridge,
   procAlive,
-  pushBubble: () => {},
+  pushBubble: () => syncExitWatches(),
   home: () => HOME,
   onCliUpdate: cliUpdates.record,
 });
@@ -150,15 +187,19 @@ const server = http.createServer((req, res) => {
       const s = sessions.ensure(d.session || 'unknown', d);
       sessions.event(m[1], d);
       await Promise.race([locate(s, d.pid).catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
-    } else sessions.event(m[1], d);
+      syncExitWatches();
+    } else {
+      sessions.event(m[1], d);
+      if (m[1] === 'quit') syncExitWatches();
+    }
     res.writeHead(200); res.end();
   });
 });
 
 setInterval(() => sessions.expire(), 5000).unref();
 server.on('error', (e) => { log(`监听 127.0.0.1:${PORT} 失败：${e.message}（糖糖桌宠还开着？两者只能开一个）`); process.exit(1); });
-runAdopt = () => adoptRunning({ sessions: sessions.map, bridge, home: HOME, isClaude: (n) => CLAUDE_EXE.test(n), isTerminal: (n) => TERM_HOSTS.test(n), onChange: () => {} })
-  .then((n) => { if (n) log(`接回了 ${n} 个已在运行的会话`); }, (e) => log('adopt: ' + e.message));
+runAdopt = () => adoptRunning({ sessions: sessions.map, bridge, home: HOME, isClaude: (n) => CLAUDE_EXE.test(n), isTerminal: (n) => TERM_HOSTS.test(n), onChange: () => syncExitWatches() })
+  .then((n) => { syncExitWatches(); if (n) log(`接回了 ${n} 个已在运行的会话`); }, (e) => log('adopt: ' + e.message));
 server.listen(PORT, '127.0.0.1', () => {
   writeToken();
   log(`无头服务启动，监听 127.0.0.1:${PORT}（pid ${process.pid}）`);

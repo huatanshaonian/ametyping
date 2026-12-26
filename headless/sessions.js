@@ -27,7 +27,7 @@ function syncRecordTitle(s) {
   if (!s || !s.rawSession) return false;
   const recMod = PROVIDER_RECORDS[s.provider];
   if (!recMod || typeof recMod.titleOf !== 'function') return false;
-  if (s.provider !== 'codex' && s.title) return false;
+  if (s.provider !== 'codex' && s.provider !== 'agy' && s.title) return false;
   const now = Date.now();
   if (now - (s.titleCheckedAt || 0) < 3000) return false;
   s.titleCheckedAt = now;
