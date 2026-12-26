@@ -153,16 +153,33 @@ function drawPchan() {
   } else if (pchRestorable() > 0) {
     const label = `↺ 恢复 ${pchRestorable()}`;
     ctx.save();
-    ctx.font = 'bold 24px "Microsoft YaHei UI", sans-serif';
+    ctx.font = '500 24px "Noto Serif SC", "STZhongsong", "Songti SC", serif';
     const tw = ctx.measureText(label).width;
-    const pw = tw + 26, ph = 38;
-    const px = PCH.x - pw / 2, py = PCH.y + dy - r.h - ph - 10;
-    ctx.fillStyle = 'rgba(24,18,25,0.92)';
-    ctx.strokeStyle = '#C9A25B';
-    ctx.lineWidth = 3;
-    ctx.fillRect(px, py, pw, ph);
-    ctx.strokeRect(px, py, pw, ph);
-    ctx.fillStyle = '#F5DFB0';
+    const pw = tw + 36, ph = 40;
+    const px = PCH.x - pw / 2, py = PCH.y + dy - r.h - ph - 8;
+    const bg = ctx.createLinearGradient(px, py, px + pw, py);
+    bg.addColorStop(0, 'rgba(18, 7, 14, 0.76)');
+    bg.addColorStop(0.16, 'rgba(20, 8, 16, 0.93)');
+    bg.addColorStop(0.84, 'rgba(20, 8, 16, 0.93)');
+    bg.addColorStop(1, 'rgba(18, 7, 14, 0.76)');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pw, ph, 10);
+    ctx.fill();
+    for (const ly of [py + 1.5, py + ph - 1.5]) {
+      const lg = ctx.createLinearGradient(px, ly, px + pw, ly);
+      lg.addColorStop(0, 'rgba(201, 162, 91, 0.10)');
+      lg.addColorStop(0.25, 'rgba(201, 162, 91, 0.72)');
+      lg.addColorStop(0.75, 'rgba(201, 162, 91, 0.72)');
+      lg.addColorStop(1, 'rgba(201, 162, 91, 0.10)');
+      ctx.strokeStyle = lg;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px + 6, ly);
+      ctx.lineTo(px + pw - 6, ly);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#F6ECF1';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, px + pw / 2, py + ph / 2 + 1);

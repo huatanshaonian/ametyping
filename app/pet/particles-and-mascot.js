@@ -314,35 +314,40 @@
       if (hasRestore && !alert) {
         const label = `↺ 恢复 ${restoreCount}`;
         ctx.save();
-        ctx.font = 'bold 10px "Microsoft YaHei UI", sans-serif';
+        ctx.font = '500 11px "Noto Serif SC", "STZhongsong", "Songti SC", serif';
         const tw = ctx.measureText(label).width;
-        const pw = Math.ceil(tw + 14);
-        const ph = 19;
-        const px = Math.max(6, Math.min(rightEdge - pw - 8, cx - pw / 2));
-        const floatY = Math.sin(tSec * 3.0) * 1.6;
-        const py = Math.max(4, cy - drawH * 0.56 - ph - 5 + floatY);
-        const r = 4;
-        ctx.fillStyle = 'rgba(24, 18, 25, 0.94)';
-        ctx.strokeStyle = '#C9A25B';
-        ctx.lineWidth = 1.25;
+        const pw = Math.ceil(tw + 20);
+        const ph = 20;
+        const px = Math.round(Math.max(6, Math.min(rightEdge - pw - 6, cx - pw / 2)));
+        const floatY = Math.sin(tSec * 2.8) * 1.4;
+        const py = Math.round(Math.max(4, cy - drawH * 0.54 - ph - 3 + floatY));
+
+        // Same tapered dark-velvet ribbon + faded antique-gold top/bottom serif lines as Femme's dialogue bubble
+        const bg = ctx.createLinearGradient(px, py, px + pw, py);
+        bg.addColorStop(0, 'rgba(18, 7, 14, 0.76)');
+        bg.addColorStop(0.16, 'rgba(20, 8, 16, 0.93)');
+        bg.addColorStop(0.84, 'rgba(20, 8, 16, 0.93)');
+        bg.addColorStop(1, 'rgba(18, 7, 14, 0.76)');
+        ctx.fillStyle = bg;
         ctx.beginPath();
-        ctx.moveTo(px + r, py);
-        ctx.lineTo(px + pw - r, py);
-        ctx.quadraticCurveTo(px + pw, py, px + pw, py + r);
-        ctx.lineTo(px + pw, py + ph - r);
-        ctx.quadraticCurveTo(px + pw, py + ph, px + pw - r, py + ph);
-        const tipX = Math.max(px + 8, Math.min(px + pw - 8, cx));
-        ctx.lineTo(tipX + 4, py + ph);
-        ctx.lineTo(tipX, py + ph + 4.5);
-        ctx.lineTo(tipX - 4, py + ph);
-        ctx.lineTo(px + r, py + ph);
-        ctx.quadraticCurveTo(px, py + ph, px, py + ph - r);
-        ctx.lineTo(px, py + r);
-        ctx.quadraticCurveTo(px, py, px + r, py);
-        ctx.closePath();
+        ctx.roundRect(px, py, pw, ph, 5);
         ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#F5DFB0';
+
+        for (const ly of [py + 0.75, py + ph - 0.75]) {
+          const lg = ctx.createLinearGradient(px, ly, px + pw, ly);
+          lg.addColorStop(0, 'rgba(201, 162, 91, 0.10)');
+          lg.addColorStop(0.25, 'rgba(201, 162, 91, 0.72)');
+          lg.addColorStop(0.75, 'rgba(201, 162, 91, 0.72)');
+          lg.addColorStop(1, 'rgba(201, 162, 91, 0.10)');
+          ctx.strokeStyle = lg;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(px + 3, ly);
+          ctx.lineTo(px + pw - 3, ly);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = '#F6ECF1';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, px + pw / 2, py + ph / 2 + 0.5);
