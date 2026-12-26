@@ -459,10 +459,29 @@ function createSessionRuntime({
     if (text || type === 'done') pushBubble(id);
   }
 
+  // Fast zero-overhead OS PID liveness check so closed agy/Codex terminals drop within seconds
+  // instead of waiting 1-3 minutes for the heavier PowerShell ancestor check.
+  function pruneDeadPids() {
+    const dead = [];
+    for (const [id, s] of sessions) {
+      if (!s || !s.claudePid || s.headless || s.state === 'ended') continue;
+      const alive = s.provider === 'opencode'
+        ? Boolean(opencode.metaOf(s.rawSession, app.getPath('home')))
+        : pidAlive(s.claudePid);
+      if (!alive) dead.push(id);
+    }
+    for (const id of dead) {
+      permissions.advance({ session: id, hookEvent: 'SessionEnd' });
+      onClaudeEvent('quit', { session: id });
+    }
+    return dead.length;
+  }
+
   // Expire stale states and drop long-inactive sessions
   setInterval(() => {
     const win = getWin();
     if (!win || win.isDestroyed()) return;
+    pruneDeadPids();
     const t = Date.now();
     let changed = false;
     let titleChanged = false;
@@ -840,12 +859,18 @@ function createSessionRuntime({
     restoreAll,
     dismissRestorable,
     freezeSnapshot: () => snapshotStore.freeze(),
-    freezeSnapshotNow: () => snapshotStore.freezeNow(sessions, { parked: sessionLineage().parked }),
+    freezeSnapshotNow: () => {
+      pruneDeadPids();
+      return snapshotStore.freezeNow(sessions, { parked: sessionLineage().parked });
+    },
     unfreezeSnapshot: () => snapshotStore.unfreeze(),
-    snapshotPreview: () => snapshotStore.snapshotPreview(sessions, { parked: sessionLineage().parked }).map((item) => ({
-      ...item,
-      title: displayTitleOf(item.provider, item.title) || item.title,
-    })),
+    snapshotPreview: () => {
+      pruneDeadPids();
+      return snapshotStore.snapshotPreview(sessions, { parked: sessionLineage().parked }).map((item) => ({
+        ...item,
+        title: displayTitleOf(item.provider, item.title) || item.title,
+      }));
+    },
   };
 }
 

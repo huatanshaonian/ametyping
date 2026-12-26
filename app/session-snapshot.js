@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
-const DEFAULT_EMPTY_GRACE_MS = 45 * 1000;
+const DEFAULT_EMPTY_GRACE_MS = 15 * 1000;
 const PROVIDERS = new Set(['claude', 'codex', 'agy', 'opencode', 'kiro']);
 
 function cleanStr(v, max = 300) {
@@ -315,9 +315,10 @@ function createSnapshotStore({
     clearAllDropTimers();
   }
 
+  // Explicit preview / lock for the rose dome dialog: ONLY include currently live sessions,
+  // never sessions that were just closed by the user and are sitting in the background drop grace window.
   function snapshotPreview(sessions, { parked = null } = {}) {
     const out = new Map();
-    for (const [id, item] of retained) out.set(id, item);
     const iter = sessions instanceof Map ? sessions.values() : (Array.isArray(sessions) ? sessions : []);
     for (const s of iter) {
       if (isRestorableSession(s, parked)) {
@@ -343,6 +344,7 @@ function createSnapshotStore({
     for (const item of list) retained.set(item.id, item);
     hadLiveSinceBoot = hadLiveSinceBoot || list.length > 0;
     if (list.length > 0) writeDisk(list, 0);
+    else writeDisk([], now());
     frozen = true;
     return list;
   }
