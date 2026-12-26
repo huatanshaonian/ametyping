@@ -146,6 +146,7 @@ const ui = createPanelAndGestures({
   bridge,
   getWin: () => win,
   getSessions: () => (runtime ? runtime.sessions : new Map()),
+  getSessionLabel: (s) => (runtime && runtime.sessionLabel ? runtime.sessionLabel(s) : (s.title || s.project || s.provider || 'AI')),
   getRestorableCount: () => (runtime ? runtime.restorableSummary() : { primary: 0, total: 0 }),
   onPushBubble: (id) => runtime && runtime.pushBubble(id),
 });

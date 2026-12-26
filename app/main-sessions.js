@@ -830,6 +830,7 @@ function createSessionRuntime({
 
   return {
     sessions,
+    sessionLabel,
     pushBubble,
     onClaudeEvent,
     refreshMeshRoles,
