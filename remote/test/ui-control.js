@@ -233,7 +233,7 @@ function login() {
     const uni = await evalJs("(() => { const u=document.querySelector('.ocg-unified'); return u ? { text: u.textContent, inputs: u.querySelectorAll('input[list=ocg-claude-models]').length, opts: document.querySelectorAll('#ocg-claude-models option').length, btns: [...u.querySelectorAll('button')].map(b=>b.textContent+(b.disabled?'(off)':'')) } : null; })()");
     chk('所有电脑统一使用: Claude model mapping, save and write-to-all, says no saved config yet', uni && uni.inputs === 4 && uni.opts > 0 && /还没有保存过统一配置/.test(uni.text) &&
       uni.btns.join() === '保存并写到所有电脑' && /连续 6 小时/.test(uni.text), uni);
-    chk('统一配置提供 Opus 版本锁定和自动核对说明', /每 5 分钟/.test(uni.text) &&
+    chk('统一配置提供 Opus 版本锁定和自动核对说明', /本地文件变化时/.test(uni.text) && !/每 5 分钟/.test(uni.text) &&
       await evalJs("document.querySelector('.ocg-unified input[type=checkbox][data-k=pinOpus]')?.checked && document.querySelector('.ocg-unified input[data-k=opus]')?.value === 'cc-ubuntu/claude/claude-opus-5-5'"));
     await evalJs("document.querySelector('.ocg-unified').scrollIntoView()"); await sleep(150);
     await shot('81-control-opencode-unified.png');

@@ -39,6 +39,8 @@ const KEYED = ['claude', 'opencode'];
 function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
   const keyFile = path.join(home, '.ametyping', 'magpie-key.json');
   const backups = path.join(home, '.ametyping', 'config-backups');
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  const ocDir = env.OPENCODE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
   function backup(file, tag) {
     if (!fs.existsSync(file)) return '';
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
@@ -51,8 +53,8 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
   const keyInfo = () => { const k = storedKey(); return k ? { id: k.id || '', name: k.name || '' } : null; };
   const net = () => readNet(home);
 
-  function claude({ gateway, secret, models = {}, manageModels }) {
-    const file = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json');
+  function claude({ gateway, secret, models = {}, manageModels, checkOnly }) {
+    const file = path.join(claudeDir, 'settings.json');
     let j = {};
     if (fs.existsSync(file)) {
       try { j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { throw new Error('settings.json 不是有效的 JSON，没有改动'); }
@@ -75,14 +77,16 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
       msg = `这里配了代理，网关 ${host} 已加进 NO_PROXY，直连`;
     }
     if (isDeepStrictEqual(j.env, e)) return { file, changed: false };
+    if (checkOnly) return { changed: true };
     const b = backup(file, 'claude-settings');
     atomic(file, JSON.stringify({ ...j, env: e }, null, 2) + '\n');
     return { file, backup: b, msg, changed: true };
   }
-  function opencode({ gateway, secret, template }) {
-    const dir = env.OPENCODE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
+  function opencode({ gateway, secret, template, checkOnly }) {
+    const dir = ocDir;
     const keyPath = path.join(dir, '.secrets', 'magpie-nas.key');
     const keyChanged = !fs.existsSync(keyPath) || fs.readFileSync(keyPath, 'utf8') !== secret + '\n';
+    if (keyChanged && checkOnly) return { changed: true };
     if (keyChanged) atomic(keyPath, secret + '\n');
     const ref = '{file:' + keyPath.replace(/\\/g, '/') + '}';
     const base = gateway.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1';
@@ -109,6 +113,7 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     const mag = object(providers.magpie) ? providers.magpie : (providers.magpie = { name: 'Magpie', package: '@opencode/ai/providers/openai-compatible', models: {} });
     mag.settings = { ...(object(mag.settings) ? mag.settings : {}), baseURL: base, apiKey: ref };
     if (isDeepStrictEqual(previous, j)) return { file, changed: keyChanged };
+    if (checkOnly) return { changed: true };
     const b = backup(file, 'opencode');
     atomic(file, JSON.stringify(j, null, 2) + '\n');
     return { file, backup: b, changed: true };
@@ -157,7 +162,74 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     return { ok: results.every((r) => r.ok), key: key ? { id: key.id, name: key.name } : null, results };
   }
 
-  return { apply, keyInfo, net };
+  // Watch directories so editors can replace a file by rename. Only keep the non-secret
+  // template for this connection. Reuse the writers' comparison before waking the NAS.
+  function watch(notify, { debounceMs = 400, warn = console.error } = {}) {
+    const dirs = new Map(), dirty = new Set(), desired = new Map();
+    let timer;
+    function inspect() {
+      const key = storedKey();
+      const targets = [...dirty];
+      dirty.clear();
+      if (!key) return;
+      for (const target of targets) {
+        const config = desired.get(target);
+        if (!config) continue;
+        try {
+          const result = WRITERS[target]({ ...config, secret: key.secret, checkOnly: true });
+          if (!result.changed && !config.failed && !result.skipped) continue;
+        } catch {
+          // Let the normal server request report invalid JSON, without overwriting it.
+        }
+        notify();
+        break;
+      }
+    }
+    function listen(dir, files, target) {
+      const entry = dirs.get(dir);
+      if (entry) {
+        for (const file of files) entry.targets.set(file, target);
+        return;
+      }
+      const targets = new Map(files.map((file) => [file, target]));
+      try {
+        const watcher = fs.watch(dir, { persistent: false }, (_, file) => {
+          if (file && !targets.has(file.toLowerCase())) return;
+          if (file) dirty.add(targets.get(file.toLowerCase()));
+          else for (const t of targets.values()) dirty.add(t);
+          clearTimeout(timer);
+          timer = setTimeout(inspect, debounceMs);
+          timer.unref();
+        });
+        dirs.set(dir, { watcher, targets });
+        watcher.on('error', (e) => {
+          watcher.close();
+          dirs.delete(dir);
+          warn('客户端配置监听中断：' + e.message);
+        });
+      } catch (e) { warn('客户端配置监听失败：' + e.message); }
+    }
+    function update(d, response) {
+      for (const r of response.results || []) {
+        if (!KEYED.includes(r.target)) continue;
+        desired.set(r.target, { gateway: d.gateway, models: d.models, manageModels: d.manageModels,
+          template: d.template, failed: !r.ok || !!r.skipped });
+        if (r.target === 'claude') listen(claudeDir, ['settings.json'], 'claude');
+        else {
+          listen(ocDir, ['opencode.json', 'opencode.jsonc'], 'opencode');
+          listen(path.join(ocDir, '.secrets'), ['magpie-nas.key'], 'opencode');
+        }
+      }
+    }
+    function close() {
+      clearTimeout(timer);
+      for (const { watcher } of dirs.values()) watcher.close();
+      dirs.clear(); dirty.clear(); desired.clear();
+    }
+    return { update, close };
+  }
+
+  return { apply, keyInfo, net, watch };
 }
 
 module.exports = { createAgentConfig, withBypass, KEYED };

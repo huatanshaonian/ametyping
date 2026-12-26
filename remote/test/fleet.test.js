@@ -450,7 +450,7 @@ function setup({ agentCfg = {}, edited = false, platform = 'linux', env = { INVO
     templateFile: path.join(dataDir, 'none.json') });
   const harnesses = [{ id: 'claude', installed: true, version: '1.0' }, { id: 'codex', installed: true, version: '1.0' },
     { id: 'opencode', installed: false }, { id: 'agy', installed: false }];
-  const hello = async () => fleet.fromAgent(m, { t: 'fleet-version', ...(await agent.version()), control: true, magpieKey: conf.keyInfo(), harnesses }, ws);
+  const hello = async (clientReconcile = false) => fleet.fromAgent(m, { t: 'fleet-version', ...(await agent.version()), control: true, magpieKey: conf.keyInfo(), harnesses, clientReconcile }, ws);
   return { fleet, agent, root, home, ws, hello, guards: () => guards, dataDir, mach: m };
 }
 const until = async (f, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await new Promise((r) => setTimeout(r, 20)); } return false; };
@@ -577,6 +577,42 @@ test('Windose: seed empty mappings once, keep pinned Opus through upgrades and r
   assert.equal(restored.view().settings.pinOpus, false);
 });
 
+test('file events: coalesce edits, ignore own writes and unrelated fields, stop on disconnect', async (t) => {
+  const home = tmp('watch'), c = createAgentConfig({ home, env: {} });
+  const cc = path.join(home, '.claude/settings.json'), oc = path.join(home, '.config/opencode/opencode.json');
+  const d = { gateway: 'https://gw.example', models: { opus: 'cc/opus' }, manageModels: true, targets: ['claude', 'opencode'],
+    template: { model: 'magpie/test', providers: { magpie: { models: { test: {} } } } } };
+  const read = (f) => JSON.parse(fs.readFileSync(f));
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 250));
+  let calls = 0;
+  const watcher = c.watch(() => {
+    calls++;
+    watcher.update(d, c.apply(d));
+  }, { debounceMs: 60 });
+  t.after(() => watcher.close());
+  watcher.update(d, c.apply({ ...d, key: { id: 'test', name: 't', secret: 'sk-watch-test' } }));
+  write(cc, JSON.stringify({ ...read(cc), model: 'opus[1m]' }));
+  write(oc, JSON.stringify({ ...read(oc), mcp: { example: {} } }));
+  await pause();
+  assert.equal(calls, 0);
+  write(cc, '{'); // intermediate state during save
+  write(cc, JSON.stringify({ env: {}, model: 'opus[1m]' }));
+  write(oc + '.new', JSON.stringify({ ...read(oc), model: 'edited' }));
+  fs.renameSync(oc + '.new', oc);
+  assert.ok(await until(() => calls > 0));
+  await pause();
+  assert.equal(calls, 1);
+  assert.equal(read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/opus');
+  assert.equal(read(oc).model, 'magpie/test');
+  assert.deepEqual(read(oc).mcp, { example: {} });
+  write(cc, '{}');
+  watcher.close();
+  write(oc, '{}');
+  await pause();
+  assert.equal(calls, 1);
+  assert.deepEqual(read(cc), {});
+});
+
 test('same revision: repair CC and OC locally, without key reissue, extra backups or changed unrelated fields', async (t) => {
   let time = Date.now(), issued = 0;
   const s = setup({ now: () => time, magpieKeys: { available: () => ({ ok: true }), usable: async () => true,
@@ -598,10 +634,11 @@ test('same revision: repair CC and OC locally, without key reissue, extra backup
   o.model = 'local'; o.mcp = { kept: {} }; o.providers.mine = {}; o.agents = {};
   write(cc, JSON.stringify(c)); write(oc, JSON.stringify(o)); write(key, 'different');
   const attempts = () => s.ws.sent.filter((d) => d.reconcile);
-  await s.fleet.checkClients(); // old agent
+  const changed = () => s.fleet.fromAgent(s.mach, { t: 'fleet-client-changed' }, s.ws);
+  changed(); // old agent
   assert.equal(attempts().length, 0);
-  s.ws.fleet.clientReconcile = true;
-  await s.fleet.checkClients();
+  await s.hello(true);
+  assert.ok(await until(() => read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/opus'));
   assert.equal(attempts().length, 1);
   assert.equal(attempts()[0].key, undefined);
   assert.equal(read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'cc/opus');
@@ -614,12 +651,16 @@ test('same revision: repair CC and OC locally, without key reissue, extra backup
   const files = [cc, oc, key], before = backups();
   assert.equal(before.length, 2);
   for (const f of files) fs.utimesSync(f, 123456789, 123456789);
-  await s.fleet.checkClients(); assert.equal(attempts().length, 1);
-  time += 300000; await s.fleet.checkClients(); assert.equal(attempts().length, 2);
+  time += 24 * 3600e3;
+  await s.hello(true); // repeated inventory report on the same connection
+  assert.equal(attempts().length, 1);
+  changed();
+  assert.ok(await until(() => attempts().length === 2));
   assert.deepEqual(backups(), before);
   for (const f of files) assert.equal(fs.statSync(f).mtimeMs, 123456789000);
   write(cc, '{ broken'); write(oc, JSON.stringify({ ...read(oc), model: 'local' }));
-  time += 300000; await s.fleet.checkClients();
+  changed();
+  assert.ok(await until(() => s.fleet.view().client.behind.includes('dell97')));
   assert.equal(fs.readFileSync(cc, 'utf8'), '{ broken'); assert.equal(read(oc).model, opencode.model);
   assert.deepEqual(s.fleet.view().client.behind, ['dell97']);
   write(cc, JSON.stringify(c));
@@ -630,7 +671,7 @@ test('same revision: repair CC and OC locally, without key reissue, extra backup
   assert.equal(s.fleet.view().client.rev, rev);
   assert.equal(issued, 1);
   s.ws.fleet.control = false;
-  time += 300000; await s.fleet.checkClients();
+  changed();
   assert.equal(attempts().length, 4);
 });
 

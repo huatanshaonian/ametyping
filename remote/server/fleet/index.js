@@ -309,7 +309,6 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   const timer = setInterval(() => {
     const b = bundle();
     if (b && b.commit !== lastCommit) { lastCommit = b.commit; log('更新包换成了 ' + b.commit.slice(0, 7)); onChange(); for (const name of machines.keys()) maybeAuto(name); }
-    checkClients();
   }, tickMs);
   if (timer.unref) timer.unref();
 
@@ -345,7 +344,16 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       }
       onChange();
       setTimeout(() => maybeAuto(m.name), 3000).unref?.();
-      setTimeout(() => catchUpClient(m.name), 8000).unref?.();
+      // A fresh socket or a newly enrolled key gets one check, independent of the stored revision.
+      if (dueClient(m.name)) checkClients();
+      return true;
+    }
+    if (d.t === 'fleet-client-changed') {
+      // Only the authenticated machine can request its own current template.
+      if (ws === socketOf(m.name) && ws.fleet?.clientReconcile) {
+        checkedRevision.delete(ws);
+        if (dueClient(m.name)) checkClients();
+      }
       return true;
     }
     if (d.t === 'fleet-sync-pull') {
@@ -406,18 +414,17 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     onChange();
     pushClient().catch((e) => log('客户端配置下发失败：' + e.message));
   }
-  // Check again on a new connection and every five minutes, even if the revision is unchanged.
-  // Only new agents can compare locally without rewriting files. Old agents still get revision pushes.
-  const lastCheck = new WeakMap();
+  // Multiple inventory reports on one connection must not re-trigger a push.
+  // A new revision, a new connection or an explicit drift notification re-arms it.
+  const checkedRevision = new WeakMap();
   function dueClient(name) {
     const ws = socketOf(name), v = ws && ws.fleet;
     if (!control || !state.settings.gateway || !v?.control || !v.magpieKey?.id) return false;
-    const last = lastCheck.get(ws);
-    if (last && last.rev === client().rev && now() - last.at < 5 * 60e3) return false;
+    if (checkedRevision.get(ws) === client().rev) return false;
     return v.clientReconcile || behindClient(name);
   }
   function checkClients() {
-    if (control && [...machines.keys()].some(dueClient)) return pushClient().catch((e) => log('客户端配置核对失败：' + e.message));
+    if (control) return pushClient().catch((e) => log('客户端配置核对失败：' + e.message));
   }
   let pushing = null, pushAgain = false;
   function pushClient() {
@@ -437,7 +444,6 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     const ws = socketOf(name), v = ws && ws.fleet, c = client();
     return !!(c.rev && v && v.control && v.magpieKey && v.magpieKey.id && (c.applied[name] || 0) < c.rev);
   }
-  function catchUpClient(name) { if (dueClient(name)) checkClients(); }
 
   // every online computer that allows it, with its own key (kept, or one issued when it has none)
   async function configureAll(targets, ip = '') {
@@ -470,7 +476,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       try { key = await magpieKeys.issue('windose-' + name); }
       catch (e) { if (reissue || !have) return { ok: false, msg: e.message }; }
     }
-    if (reconcile) lastCheck.set(ws, { rev, at: now() });
+    if (reconcile) checkedRevision.set(ws, rev);
     const r = await ask(ws, key ? { ...msg, key } : msg, 'agent-config-result');
     const results = Array.isArray(r.results) ? r.results.filter((x) => x && list.includes(x.target)) : [];
     const complete = KEYED.every((t) => list.includes(t) && results.some((x) => x.target === t && x.ok && !x.skipped));
@@ -1002,7 +1008,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       if (clientChanged) changedClient([], 'manual');
       else if (manage || d.opencode !== undefined) {
         // "Save and push" also repairs local edits immediately when the template itself did not change.
-        for (const name of machines.keys()) lastCheck.delete(socketOf(name));
+        for (const name of machines.keys()) checkedRevision.delete(socketOf(name));
         checkClients();
       }
       if (s.auto || (s.permissions && s.permissions.autoSync)) for (const name of machines.keys()) maybeAuto(name);
@@ -1076,7 +1082,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
     json(res, 200, await configure(name, { targets: d.targets, reissue: d.reissue === true, proxy: typeof d.proxy === 'string' ? d.proxy : undefined }, ip)); return true;
   }
 
-  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, checkClients, syncClientModels, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, inspectPermissions, importTemplate, autoSyncMachine, bundle,
+  return { fromAgent, dropSocket, handle, handleAgent, view, update, configure, configureAll, syncClientModels, harnessRun, harnessAll, dailyCheck, dailyDue, digest, netProbe, syncHooks, syncSkills, syncPermissions, exportReviewPolicy, inspectPermissions, importTemplate, autoSyncMachine, bundle,
     close: () => { clearInterval(timer); clearInterval(dailyTimer); } };
 }
 

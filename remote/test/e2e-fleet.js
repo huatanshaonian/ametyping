@@ -116,7 +116,7 @@ function start(file, extra = {}) {
     ok('the agent now reports the key id (no secret)', await until(async () => { const b = await box(); return b.version.magpieKey && b.version.magpieKey.id === 'g0'; }));
     const again = (await request('POST', '/api/fleet/configure', { machine: 'box', targets: ['claude'] }, cookie)).value;
     ok('a second 一键配置 keeps the computer\'s key', again.ok && again.key.issued === false && magpieKeys.length === 1, again);
-    ok('agent supports repeat checks', (await box()).version.clientReconcile === true);
+    ok('agent supports event-driven checks', (await box()).version.clientReconcile === true);
     const ccFile = path.join(HOME, '.claude/settings.json'), ocFile = path.join(HOME, '.config/opencode/opencode.json');
     const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
     const oc = read(ocFile), cc = read(ccFile);
@@ -128,6 +128,22 @@ function start(file, extra = {}) {
       await until(() => read(ccFile).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/claude-opus-5-5' && read(ocFile).model === template.model));
     ok('old mapping cleared, plugins and local key kept', !read(ccFile).env.ANTHROPIC_DEFAULT_SONNET_MODEL &&
       read(ocFile).plugins[0] === 'keep-me' && read(ccFile).env.ANTHROPIC_AUTH_TOKEN === s.env.ANTHROPIC_AUTH_TOKEN && magpieKeys.length === 1);
+    const revision = (await view()).client.rev;
+    // Real fs events: an editor's atomic rename, an in-place write and a changed key file.
+    const edited = read(ccFile);
+    edited.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'changed-locally';
+    edited.model = 'opus[1m]';
+    fs.writeFileSync(ccFile + '.tmp', JSON.stringify(edited));
+    fs.renameSync(ccFile + '.tmp', ccFile);
+    fs.writeFileSync(ocFile, JSON.stringify({ ...read(ocFile), model: 'changed-locally' }));
+    const keyFile = path.join(HOME, '.config/opencode/.secrets/magpie-nas.key');
+    fs.writeFileSync(keyFile, 'edited');
+    ok('file events repair both clients without a new revision', await until(() =>
+      read(ccFile).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/claude-opus-5-5' && read(ocFile).model === template.model &&
+      fs.readFileSync(keyFile, 'utf8').trim() === 'sk-e2e-machine-key') && (await view()).client.rev === revision);
+    ok('local model selector and plugins survive repair', read(ccFile).model === 'opus[1m]' && read(ocFile).plugins[0] === 'keep-me');
+    fs.writeFileSync(ccFile, JSON.stringify(edited));
+    ok('watch still sees the next edit after atomic repair', await until(() => read(ccFile).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/claude-opus-5-5'));
     const anon = await request('POST', '/api/fleet/configure', { machine: 'box', targets: ['claude'] });
     ok('not without a login', anon.status === 401 || anon.value.ok !== true);
   } catch (e) { ok('script ' + e.stack, false); }

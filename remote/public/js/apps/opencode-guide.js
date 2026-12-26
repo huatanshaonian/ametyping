@@ -150,7 +150,7 @@ function createGenerator(urls) {
       h('h3', { text: '所有电脑统一使用' }), head, list, ...inputs.map((x) => x[2]),
       h('label', {}, pin, ' 锁定 Claude Code 的 Opus 映射和 OpenCode 中指定版本的 Opus，保留到手动修改为止。模型组仍由 Magpie 路由。'),
       h('div', { class: 'ocg-code-head' }, btnPush, note),
-      h('p', { class: 'ghint', text: '已配置密钥并允许远程控制的新版客户端会在重连时和在线期间每 5 分钟核对配置。受管字段的本地修改会被还原。清空 Claude 映射后，对应项恢复使用 Claude Code 自带的模型名。' }),
+      h('p', { class: 'ghint', text: '已配置密钥并允许远程控制的新版客户端会在连接时核对配置。保存模板后自动下发。本地文件变化时，只还原受管字段。清空 Claude 映射后，对应项恢复使用 Claude Code 自带的模型名。' }),
       h('p', { class: 'ghint', text: '写入时每台电脑用自己的 Magpie 密钥；OpenCode 的 Magpie 模型、主模型和子 Agent 模型整段换成这一份（各电脑单独加的模型不保留），MCP 和插件不动；Claude Code 只改网关、密钥和上面的模型映射。单台电脑的密钥和代理在「设备与算力 › Agent 与 Harness」里配。' }),
       h('p', { class: 'ghint', text: '未锁定的模型会跟随 Magpie 升级。如果 Magpie 连续 6 小时不再提供某个模型，就换成同系列现有的最新版。没有可用版本时移出该模型，同时更新主模型和子 Agent 模型。' }),
       recent);

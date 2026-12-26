@@ -151,6 +151,7 @@ const artifacts = createArtifacts({ sessionFile: (id) => sessionScanner.sessionF
 const quotaNotices = createQuotaNotices({ deliver: (n) => petClient.petCall('POST', '/control/quota', n) });
 const fleet = createFleet({ cfg, log: console.error });
 const agentConfig = createAgentConfig();
+const clientWatch = CONTROL ? agentConfig.watch(() => sendJSON({ t: 'fleet-client-changed' })) : null;
 const harness = createHarness();
 const modelCatalog = createModelCatalog({ send: sendJSON, harness, log: console.error });
 const memoryVerifier = createAgentMemoryVerifier({ harness, control: CONTROL });
@@ -302,6 +303,7 @@ function onFleetMessage(d) {
   if (d.t === 'agent-config') {
     let r;
     try { r = agentConfig.apply(d); } catch (e) { r = { ok: false, msg: e.message }; }
+    clientWatch?.update(d, r);
     reply('agent-config-result', r);
     if (!d.reconcile) sendFleetVersion();
   }
@@ -530,10 +532,12 @@ function onSocketOpen(socket) {
 }
 
 function attachSocket(socket) {
+  clientWatch?.close();
   ws = socket;
   socket.on('message', (raw, isBinary) => handleServerMessage(socket, raw, isBinary));
   socket.on('close', () => {
     if (socket !== ws) return;
+    clientWatch?.close();
     ws = null;
     wsIsLan = false;
     meshBridge.onDisconnect();
@@ -591,6 +595,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clientWatch?.close();
     sendJSON({ t: 'agent-draining', signal: sig });
     Promise.resolve(computeDispatcher.shutdownColabJobs(15000))
       .catch(() => {})
