@@ -203,6 +203,7 @@ function sendFleetVersion({ pull = false } = {}) {
         ...v,
         control: CONTROL,
         magpieKey: agentConfig.keyInfo() || undefined,
+        clientReconcile: true,
         harnesses: harnessList || undefined,
         hooks: fleet.hookStatus(),
         proxy: agentConfig.net().proxy || undefined,
@@ -302,7 +303,7 @@ function onFleetMessage(d) {
     let r;
     try { r = agentConfig.apply(d); } catch (e) { r = { ok: false, msg: e.message }; }
     reply('agent-config-result', r);
-    sendFleetVersion();
+    if (!d.reconcile) sendFleetVersion();
   }
 }
 

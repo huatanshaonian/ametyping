@@ -17,6 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { readNet, writeNet, PROXY_URL } = require('./harness');
 
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -50,7 +51,7 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
   const keyInfo = () => { const k = storedKey(); return k ? { id: k.id || '', name: k.name || '' } : null; };
   const net = () => readNet(home);
 
-  function claude({ gateway, secret, models = {} }) {
+  function claude({ gateway, secret, models = {}, manageModels }) {
     const file = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json');
     let j = {};
     if (fs.existsSync(file)) {
@@ -62,32 +63,39 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     e.ANTHROPIC_BASE_URL = base;
     e.ANTHROPIC_AUTH_TOKEN = secret;
     delete e.ANTHROPIC_API_KEY;
-    for (const [k, name] of [['opus', 'OPUS'], ['sonnet', 'SONNET'], ['haiku', 'HAIKU'], ['fable', 'FABLE']])
-      if (typeof models[k] === 'string' && models[k]) e[`ANTHROPIC_DEFAULT_${name}_MODEL`] = models[k];
+    for (const k of ['opus', 'sonnet', 'haiku', 'fable']) {
+      const field = `ANTHROPIC_DEFAULT_${k.toUpperCase()}_MODEL`;
+      if (typeof models[k] === 'string' && models[k]) e[field] = models[k];
+      else if (manageModels) delete e[field]; // Explicitly cleared in the panel. Older senders only patch.
+    }
     let msg = '';
     if (PROXY_VARS.some((k) => e[k])) {
       const host = new URL(base).hostname;
       for (const k of ['NO_PROXY', 'no_proxy']) if (k === 'NO_PROXY' || e[k] !== undefined) e[k] = withBypass(e[k] || e.NO_PROXY, host);
       msg = `这里配了代理，网关 ${host} 已加进 NO_PROXY，直连`;
     }
+    if (isDeepStrictEqual(j.env, e)) return { file, changed: false };
     const b = backup(file, 'claude-settings');
     atomic(file, JSON.stringify({ ...j, env: e }, null, 2) + '\n');
-    return { file, backup: b, msg };
+    return { file, backup: b, msg, changed: true };
   }
   function opencode({ gateway, secret, template }) {
     const dir = env.OPENCODE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
     const keyPath = path.join(dir, '.secrets', 'magpie-nas.key');
-    atomic(keyPath, secret + '\n');
+    const keyChanged = !fs.existsSync(keyPath) || fs.readFileSync(keyPath, 'utf8') !== secret + '\n';
+    if (keyChanged) atomic(keyPath, secret + '\n');
     const ref = '{file:' + keyPath.replace(/\\/g, '/') + '}';
     const base = gateway.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1';
     if (fs.existsSync(path.join(dir, 'opencode.jsonc')) && !fs.existsSync(path.join(dir, 'opencode.json')))
-      return { file: keyPath, msg: '只写了密钥文件：这台电脑用的是 opencode.jsonc（带注释），请把其中 magpie 的 apiKey 改成 ' + ref };
+      return { file: keyPath, changed: keyChanged, skipped: true, msg: '这台电脑用的是 opencode.jsonc（带注释），请把其中 magpie 的 apiKey 改成 ' + ref };
     const file = path.join(dir, 'opencode.json');
-    let j;
+    let j, previous = null;
     if (fs.existsSync(file)) {
       try { j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { throw new Error('opencode.json 不是有效的 JSON，只写了密钥文件'); }
+      if (!object(j)) throw new Error('opencode.json 的格式不对，没有改动');
+      previous = structuredClone(j);
     } else if (object(template)) j = JSON.parse(JSON.stringify(template));
-    else return { file: keyPath, msg: '只写了密钥文件：这台电脑还没有 opencode.json（到控制面板的 OpenCode 配置指南生成一份）' };
+    else return { file: keyPath, changed: keyChanged, skipped: true, msg: '这台电脑还没有 opencode.json（到控制面板的 OpenCode 配置指南生成一份）' };
     const providers = object(j.providers) ? j.providers : (j.providers = {});
     const tpl = object(template) && object(template.providers) && object(template.providers.magpie) && template.providers.magpie;
     // the server's configuration is the one for every computer: the Magpie provider, the default model and the
@@ -100,9 +108,10 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     }
     const mag = object(providers.magpie) ? providers.magpie : (providers.magpie = { name: 'Magpie', package: '@opencode/ai/providers/openai-compatible', models: {} });
     mag.settings = { ...(object(mag.settings) ? mag.settings : {}), baseURL: base, apiKey: ref };
+    if (isDeepStrictEqual(previous, j)) return { file, changed: keyChanged };
     const b = backup(file, 'opencode');
     atomic(file, JSON.stringify(j, null, 2) + '\n');
-    return { file, backup: b };
+    return { file, backup: b, changed: true };
   }
   // Codex: its own sign-in, this computer's proxy (config.toml is not touched)
   // (proxy: set for this computer; else the one the agent found works here; else the panel's default)
@@ -141,7 +150,8 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
       if (!WRITERS[t]) { results.push({ target: t, ok: false, msg: '不支持' }); continue; }
       try {
         results.push({ target: t, ok: true, ...WRITERS[t]({ gateway, secret: key && key.secret, proxy: proxy || net().proxy, fallback,
-          models: object(d.models) ? d.models : {}, template: object(d.template) ? d.template : null }) });
+          models: object(d.models) ? d.models : {}, manageModels: d.manageModels === true && object(d.models),
+          template: object(d.template) ? d.template : null }) });
       } catch (e) { results.push({ target: t, ok: false, msg: e.message }); }
     }
     return { ok: results.every((r) => r.ok), key: key ? { id: key.id, name: key.name } : null, results };

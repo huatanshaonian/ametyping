@@ -129,14 +129,18 @@ function createGenerator(urls) {
   function unified() {
     const KEYS = [['opus', 'opus'], ['sonnet', 'sonnet'], ['haiku', 'haiku'], ['fable', 'fable']];
     const list = h('datalist', { id: 'ocg-claude-models' });
+    const pin = h('input', { type: 'checkbox', dataset: { k: 'pinOpus' } });
     const inputs = KEYS.map(([k, label]) => { const i = h('input', { class: 'field', type: 'text', size: 32, list: 'ocg-claude-models', placeholder: '不填：用 Claude Code 自带的模型名', dataset: { k } }); return [k, i, h('label', { class: 'ocg-claude-row' }, h('span', { text: 'Claude ' + label + ' ' }), i)]; });
     const note = h('span', { class: 'ocg-copy-note', 'aria-live': 'polite' });
     const save = async () => {
       const models = {}; for (const [k, i] of inputs) if (i.value.trim()) models[k] = i.value.trim();
       note.textContent = '正在保存…';
-      const r = await net.post('/api/fleet/settings', { opencode: config(), models });
+      const r = await net.post('/api/fleet/settings', { opencode: config(), models, pinOpus: pin.checked });
       if (!r.ok) { note.textContent = r.msg || '保存失败'; return; }
+      fleet.models = models; fleet.pinOpus = pin.checked;
       fleet.saved = true; base = config(); baseModels = base.providers.magpie.models;
+      if (r.client) { fleet.rev = r.client.rev; fleet.log = r.client.log; }
+      unified.render();
       note.textContent = '已保存，正在写到所有配置过的在线电脑（离线的上线后补上）。已经开着的 Claude Code / OpenCode 重开后生效。';
     };
     const btnPush = h('button', { class: 'btn go', type: 'button', text: '保存并写到所有电脑', onclick: save });
@@ -144,17 +148,20 @@ function createGenerator(urls) {
     const recent = h('ul', { class: 'ocg-recent' });
     const box = h('section', { class: 'ocg-unified' },
       h('h3', { text: '所有电脑统一使用' }), head, list, ...inputs.map((x) => x[2]),
+      h('label', {}, pin, ' 锁定 Claude Code 的 Opus 映射和 OpenCode 中指定版本的 Opus，保留到手动修改为止。模型组仍由 Magpie 路由。'),
       h('div', { class: 'ocg-code-head' }, btnPush, note),
+      h('p', { class: 'ghint', text: '已配置密钥并允许远程控制的新版客户端会在重连时和在线期间每 5 分钟核对配置。受管字段的本地修改会被还原。清空 Claude 映射后，对应项恢复使用 Claude Code 自带的模型名。' }),
       h('p', { class: 'ghint', text: '写入时每台电脑用自己的 Magpie 密钥；OpenCode 的 Magpie 模型、主模型和子 Agent 模型整段换成这一份（各电脑单独加的模型不保留），MCP 和插件不动；Claude Code 只改网关、密钥和上面的模型映射。单台电脑的密钥和代理在「设备与算力 › Agent 与 Harness」里配。' }),
-      h('p', { class: 'ghint', text: '自动跟随 Magpie：同系列出了新版本立刻换上；某个模型 Magpie 连续 6 小时不再提供，就换成同系列现有的最新版，没有就移出（主模型、子 Agent 模型跟着改）。每次改动都会写到所有电脑，AmeMesh 模型池按同一规则调整。' }),
+      h('p', { class: 'ghint', text: '未锁定的模型会跟随 Magpie 升级。如果 Magpie 连续 6 小时不再提供某个模型，就换成同系列现有的最新版。没有可用版本时移出该模型，同时更新主模型和子 Agent 模型。' }),
       recent);
     unified.render = () => {
       for (const [k, i] of inputs) i.value = fleet.models[k] || '';
       list.replaceChildren(...state.gateway.filter((m) => m.anthropic).map((m) => h('option', { value: m.id, label: m.name || m.id })));
-      btnPush.disabled = !fleet.control;
-      head.textContent = !fleet.control ? '看板处于只读模式，只能看。' : fleet.saved ? `上面的模型选择就是所有电脑现在用的那份（第 ${fleet.rev || 0} 版）；改完点保存。`
-        : '还没有保存过统一配置：现在用的是内置默认模板。';
-      recent.replaceChildren(...(fleet.log || []).map((e) => h('li', {}, h('small', { text: `${new Date(e.at).toLocaleString()} · ${e.by === 'auto' ? '跟随 Magpie' : '手动保存'}：${(e.changes || []).join('；') || '模型选择有改动'}` }))));
+      pin.checked = !!fleet.pinOpus;
+      pin.disabled = btnPush.disabled = !fleet.control;
+      head.textContent = !fleet.control ? '看板处于只读模式，只能看。' : fleet.saved ? `当前统一配置为第 ${fleet.rev || 0} 版。保存后会自动下发。`
+        : 'OpenCode 还没有保存过统一配置，当前使用内置模板。';
+      recent.replaceChildren(...(fleet.log || []).map((e) => h('li', {}, h('small', { text: `${new Date(e.at).toLocaleString()} · ${e.by === 'auto' ? '跟随 Magpie' : e.by === 'init' ? '初始配置' : '手动保存'}：${(e.changes || []).join('；') || '模型选择有改动'}` }))));
     };
     return box;
   }
@@ -204,6 +211,7 @@ function createGenerator(urls) {
       const f = await net.getJson('/api/fleet');
       const saved = f && f.settings && f.settings.opencode;
       fleet.control = !!(f && f.control); fleet.models = (f && f.settings && f.settings.models) || {};
+      fleet.pinOpus = !!f?.settings?.pinOpus;
       fleet.rev = (f && f.client && f.client.rev) || 0; fleet.log = (f && f.client && f.client.log) || [];
       if (saved && saved.providers && saved.providers.magpie && saved.providers.magpie.models) { fleet.saved = true; base = saved; baseModels = saved.providers.magpie.models; reset(); }
     } catch {}

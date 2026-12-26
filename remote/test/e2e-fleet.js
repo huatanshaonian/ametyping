@@ -116,6 +116,18 @@ function start(file, extra = {}) {
     ok('the agent now reports the key id (no secret)', await until(async () => { const b = await box(); return b.version.magpieKey && b.version.magpieKey.id === 'g0'; }));
     const again = (await request('POST', '/api/fleet/configure', { machine: 'box', targets: ['claude'] }, cookie)).value;
     ok('a second 一键配置 keeps the computer\'s key', again.ok && again.key.issued === false && magpieKeys.length === 1, again);
+    ok('agent supports repeat checks', (await box()).version.clientReconcile === true);
+    const ccFile = path.join(HOME, '.claude/settings.json'), ocFile = path.join(HOME, '.config/opencode/opencode.json');
+    const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const oc = read(ocFile), cc = read(ccFile);
+    oc.model = 'edited'; oc.plugins = ['keep-me']; cc.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'stale';
+    fs.writeFileSync(ocFile, JSON.stringify(oc)); fs.writeFileSync(ccFile, JSON.stringify(cc));
+    const template = { model: 'magpie/group/main', providers: { magpie: { models: { 'group/main': {} } } } };
+    const change = (await request('POST', '/api/fleet/settings', { opencode: template, models: { opus: 'cc/claude-opus-5-5' }, pinOpus: true }, cookie)).value;
+    ok('saving the template pushes both clients without a configure request', change.ok && change.settings.pinOpus &&
+      await until(() => read(ccFile).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/claude-opus-5-5' && read(ocFile).model === template.model));
+    ok('old mapping cleared, plugins and local key kept', !read(ccFile).env.ANTHROPIC_DEFAULT_SONNET_MODEL &&
+      read(ocFile).plugins[0] === 'keep-me' && read(ccFile).env.ANTHROPIC_AUTH_TOKEN === s.env.ANTHROPIC_AUTH_TOKEN && magpieKeys.length === 1);
     const anon = await request('POST', '/api/fleet/configure', { machine: 'box', targets: ['claude'] });
     ok('not without a login', anon.status === 401 || anon.value.ok !== true);
   } catch (e) { ok('script ' + e.stack, false); }
