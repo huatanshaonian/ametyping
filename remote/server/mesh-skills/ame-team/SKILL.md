@@ -1,9 +1,10 @@
 ﻿---
 name: ame-team
 description: >
-  Lead-architect playbook for orchestrating local subagents and cross-machine
-  AmeMesh Swarm nodes across Claude Code, Antigravity, Codex, OpenCode, and Kiro.
-  Activate automatically whenever the user wants to start a large/multi-file/cross-machine
+  Lead-architect playbook and lightweight Cowork dispatcher for orchestrating local subagents
+  and cross-machine AmeMesh Swarm nodes across Claude Code, Antigravity, Codex, OpenCode, and Kiro.
+  Activate automatically whenever the user mentions "cowork" / "轻量协同" / "拉个搭档" to spin up a
+  peer collaborator (zero-ceremony auto-worktree path), OR wants to start a large/multi-file/cross-machine
   project, coordinate multiple agents, or execute a design plan (.md).
 ---
 
