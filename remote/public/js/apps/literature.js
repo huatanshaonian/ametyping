@@ -14,6 +14,7 @@ import * as wm from '../wm.js';
 import { get, post, onLit } from './lit-api.js';
 import * as feedTab from './lit-feed.js';
 import * as poolTab from './lit-pool.js';
+import * as gapsTab from './lit-gaps.js';
 import * as libTab from './lit-library.js';
 import * as cardsTab from './lit-cards.js';
 import * as streamTab from './lit-stream.js';
@@ -53,7 +54,7 @@ export function openCitekey(citekey, page) {
 }
 
 function mount(first) {
-  const TABS = [['feed', '今日', feedTab], ['stream', '速览流', streamTab], ['pool', '候选', poolTab], ['library', '文献库', libTab], ['cards', '卡片库', cardsTab], ['kb', '知识库', kbTab], ['evidence', '证据表', evTab], ['profile', '画像', profTab], ['review', '回顾', reviewTab], ['stats', '产出', profTab]];
+  const TABS = [['feed', '今日', feedTab], ['stream', '速览流', streamTab], ['pool', '候选', poolTab], ['library', '文献库', libTab], ['gaps', '待补全文', gapsTab], ['cards', '卡片库', cardsTab], ['kb', '知识库', kbTab], ['evidence', '证据表', evTab], ['profile', '画像', profTab], ['review', '回顾', reviewTab], ['stats', '产出', profTab]];
   const status = h('span', { class: 'lit-st' });
   const authBtn = h('button', { class: 'btn go', type: 'button', text: '授权写入 Zotero', hidden: true, title: '收下文献、写回卡片需要 Zotero 的写入授权：点了之后到 Zotero 的网页桌面里点「始终允许」' });
   const authNote = h('span', { class: 'lit-auth', hidden: true });
@@ -107,12 +108,16 @@ function mount(first) {
     const s = await get('/api/lit');
     if (!s) { status.textContent = '文献模块没有开启（config.json 里加 "literature"）'; status.classList.add('bad'); return; }
     const z = s.zotero;
+    const gapTab = tabBtns.find(b => b.dataset.tab === 'gaps');
+    gapTab.classList.toggle('lg-alert', !!s.gaps?.alert);
+    gapTab.textContent = s.gaps?.alert ? '待补全文 ⚠' : '待补全文';
+    gapTab.title = s.gaps?.alert ? s.gaps.alert + ' 个附件超过 30 分钟未见 WebDAV 副本' : '查看缺失原因和补齐进度';
     status.classList.toggle('bad', !!z.error);
     status.textContent = z.error ? `Zotero：${z.error}` : `Zotero ${z.items} 篇 · ${z.annotations} 条批注${s.proposals ? ` · ${s.proposals} 条待确认的修改` : ''}`;
     // the authorization: waiting for the click in Zotero's window, or why it did not work
     authNote.hidden = !z.authorizing && !z.authError;
     authNote.classList.toggle('bad', !z.authorizing && !!z.authError);
-    authNote.textContent = z.authorizing ? '等你在 Zotero 的网页桌面（群晖的 3921 端口）里点「始终允许」…' : z.authError ? '授权没成：' + z.authError : '';
+    authNote.textContent = z.authorizing ? '等你在 Zotero 的网页桌面（zotero.huatan.org）里点「始终允许」…' : z.authError ? '授权没成：' + z.authError : '';
     authBtn.hidden = !!z.canWrite || !!z.authorizing;
     if (z.authorizing) { clearTimeout(authT); authT = setTimeout(refreshStatus, 3000); }
     for (const b of tabBtns) if (b.dataset.tab === 'kb') b.textContent = s.proposals ? `知识库（${s.proposals}）` : '知识库';
@@ -128,7 +133,7 @@ function mount(first) {
   });
 
   const off = onLit((what) => {
-    if (/^(zotero|library|proposals|kb|review|pdfq)$/.test(what)) refreshStatus();
+    if (/^(zotero|library|proposals|kb|review|pdfq|gaps)$/.test(what)) refreshStatus();
     for (const v of mounted.values()) if (v.onLit) v.onLit(what);
   });
   const ro = new ResizeObserver(() => root.classList.toggle('narrow', root.clientWidth < 700));

@@ -187,7 +187,7 @@ function createAgentRoutes({ downloads, kb = null, projects = null, tagger = nul
   return { route };
 }
 
-function createAgentSocket({ socket, downloads, kb, projects = null, tagger = null, log = () => {}, audit = () => {} }) {
+function createAgentSocket({ socket, downloads, gaps = null, kb, projects = null, tagger = null, log = () => {}, audit = () => {} }) {
   const routes = createAgentRoutes({ downloads, kb, projects, tagger, audit });
   const json = (res, code, o) => { const b = JSON.stringify(o); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(b) }); res.end(b); };
   const server = http.createServer(async (req, res) => {
@@ -196,6 +196,14 @@ function createAgentSocket({ socket, downloads, kb, projects = null, tagger = nu
       if (req.method === 'POST') {
         const raw = await readBody(req);
         try { body = JSON.parse(raw); } catch {}
+      }
+      // Local maintenance only. A batch is bound to the reviewed Zotero keys and DOIs.
+      if (gaps && req.url === '/v1/pdf-gaps') {
+        if (req.method === 'GET') return json(res, 200, gaps.list());
+        if (req.method !== 'POST' || !['batch', 'skip', 'restore'].includes(body?.action)) return json(res, 400, { ok: false });
+        const result = await gaps.act(body);
+        audit('lit-pdf-gaps', 'socket', body.action, String(result.results?.filter(x => x.ok).length || 0));
+        return json(res, 200, result);
       }
       // (the caller's name: what the downloads' body says, as before)
       const r = await routes.route(req.method, req.url, body, { by: body && body.by, via: 'socket' });

@@ -45,9 +45,9 @@ function out(a) {
   return o;
 }
 
-function createAnnots({ api, mirror, log = () => {}, onChange = () => {}, now = () => Date.now() }) {
+function createAnnots({ api, mirror, fulltext, log = () => {}, onChange = () => {}, now = () => Date.now() }) {
   // the stored PDF the 深读 window shows (fulltext.pdfBytes reads the same one)
-  const attOf = (key) => { const a = mirror.pdfOf(key); return a && (a.linkMode === 'imported_file' || a.linkMode === 'imported_url') ? a : null; };
+  const attOf = (key) => { const a = fulltext ? fulltext.preferred(key) : mirror.pdfOf(key); return a && (a.linkMode === 'imported_file' || a.linkMode === 'imported_url') ? a : null; };
   // changes made here that the copy of the library may not have yet: id -> { key, a (null: deleted), at }
   const recent = new Map();
   const need = { ok: false, need: 'authorize', msg: '还没有 Zotero 写入授权（控制面板 › 文献 里授权一次）' };

@@ -43,7 +43,7 @@ function pdfName(it, fallback = 'paper.pdf') {
 
 // lookups: [(doi) -> paper | null] (OpenAlex, then Crossref); fetchPdf: intake.fetchPdf
 // projects: projects.js (none: a request naming a project is refused); tagger: tags.js (none: labels refused)
-function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
+function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, ignored = () => false, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
   const file = path.join(dir, 'downloads.json');
   const loaded = readJsonSafe(file);
   let st = { jobs: {}, ...(loaded && typeof loaded === 'object' ? loaded : {}) };
@@ -68,12 +68,21 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
   let dirty = false;
   function view(j) {
     let state = j.state, msg = j.msg || '', needsUser = false;
+    let key = j.key || '';
+    if (!key || !fulltext.hasPdf(key)) {
+      const found = mirror.sameDoi?.(j.doi).find(p => fulltext.hasPdf(p.key));
+      if (found || !key || !mirror.item?.(key)) key = found?.key || mirror.findDoi?.(j.doi)?.key || key;
+    }
+    const file = key ? (fulltext.state ? fulltext.state(key) : { pdf: fulltext.hasPdf(key) }) : { pdf: false };
     if (j.state === 'library') {
       const q = pdfq.info(j.key);
-      if (j.key && fulltext.hasPdf(j.key)) { Object.assign(j, { state: 'done', msg: '', at: now() }); dirty = true; state = 'done'; msg = ''; }
+      if (file.pdf) { Object.assign(j, { state: 'done', msg: '', at: now() }); dirty = true; state = 'done'; msg = ''; }
       else if (!q) { Object.assign(j, { state: 'failed', msg: '图书馆通道里没有这篇了（被拿掉了）', at: now() }); dirty = true; state = 'failed'; msg = j.msg; }
-      else if (q.state === 'failed') { Object.assign(j, { state: 'failed', msg: '图书馆通道没拿到：' + q.why, at: now() }); dirty = true; state = 'failed'; msg = j.msg; }
-      else if (q.state === 'done') { state = 'waiting'; msg = 'PDF 已交给 Zotero，等同步过来'; }
+      else if (q.state === 'failed') { Object.assign(j, { state: 'failed', msg: '图书馆通道没拿到：' + q.why, at: q.at || now() }); dirty = true; state = 'failed'; msg = j.msg; }
+      else if (q.state === 'done') {
+        if (now() - (q.at || j.at) < PDF_WAIT_MS) { state = 'waiting'; msg = 'PDF 已交给 Zotero，等同步过来'; }
+        else { Object.assign(j, { state: 'done', at: q.at || j.at }); dirty = true; state = 'done'; }
+      }
       else if (q.state === 'running') { state = 'downloading'; msg = '正在通过图书馆通道下载'; }
       else if (q.block) { state = 'blocked'; needsUser = true; msg = `${q.block.name}：${q.block.msg}`; }
       else if (q.paused) { state = 'paused'; needsUser = true; msg = '图书馆通道暂停：' + q.paused; }
@@ -81,7 +90,15 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
       else { state = 'waiting'; msg = q.ahead ? `图书馆通道排队，前面还有 ${q.ahead} 篇` : '图书馆通道排队，下一篇就是它'; }
     }
     if (state === 'queued' && j.needAuth) needsUser = true;
-    return { id: j.id, doi: j.doi, state, msg, needsUser, key: j.key || '', title: j.title || '', by: j.by || '', source: j.source || '', created: j.created, updated: j.at, pdf: state === 'done',
+    // Retain the job outcome for diagnosis, but never promise bytes solely
+    // because the task once completed, or hide a later manual recovery.
+    const outcome = state;
+    if (file.pdf && state === 'failed') { state = 'done'; msg = '已补齐 PDF'; }
+    if (!file.pdf && state === 'done') {
+      state = 'unavailable';
+      msg = file.attachment ? '附件已登记，文件暂不可读' : '原任务完成，现未找到 PDF 附件';
+    }
+    return { id: j.id, doi: j.doi, state, msg, needsUser, key, title: j.title || '', by: j.by || '', source: j.source || '', created: j.created, updated: j.at, pdf: file.pdf, file, outcome, ...(outcome !== state ? { previousMsg: j.msg || '' } : {}),
       projects: j.projects || [], ...(j.fileErr ? { projectMsg: j.fileErr } : {}), tags: j.tags || [] };
   }
   const flush = () => { if (dirty) { dirty = false; save(); } };
@@ -118,10 +135,13 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
       if (newTags.length) { old.tags = [...(old.tags || []), ...newTags]; grew = true; }         // (or with other labels)
       if (grew) { more = true; if (old.key) setImmediate(() => fileJob(old)); }
       if (old) {
-        if (old.state === 'failed' && (force || now() - old.at >= AGAIN_MS)) {
+        const current = view(old);
+        if (old.state === 'failed' && !current.pdf && (force || now() - old.at >= AGAIN_MS)) {
+          if (active() >= MAX_ACTIVE) { results.push({ doi, ok: false, msg: '队列已满' }); continue; }
+          old.lastFailure = { msg: old.msg, at: old.at };
           Object.assign(old, { state: 'queued', msg: '', at: now(), by: String(by).slice(0, 80), needAuth: false }); added++;
           results.push({ ok: true, ...view(old), duplicate: true, again: true });
-        } else results.push({ ok: true, ...view(old), duplicate: true, ...(old.state === 'failed' ? { note: `刚失败过，${AGAIN_MS / 60e3} 分钟内不再重试` } : {}) });
+        } else results.push({ ok: true, ...current, duplicate: true, ...(old.state === 'failed' && !current.pdf ? { note: `刚失败过，${AGAIN_MS / 60e3} 分钟内不再重试` } : {}) });
         continue;
       }
       if (active() >= MAX_ACTIVE) { results.push({ doi, ok: false, msg: `排队的任务已经有 ${MAX_ACTIVE} 个，等前面的完成再提交` }); continue; }
@@ -147,10 +167,10 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
     const j = st.jobs[id];
     if (!j) return { msg: '没有这个任务' };
     const v = view(j); flush();
-    if (v.state !== 'done') return { msg: '还没下好（' + (v.msg || v.state) + '）' };
-    const f = fulltext.pdfBytes(j.key);
-    if (!f) return { msg: 'PDF 还没同步到群晖，过一会儿再取' };
-    return { buf: f.buf, name: pdfName(mirror.item(j.key), f.name), job: v };
+    if (!v.pdf) return { msg: '还没下好（' + (v.msg || v.state) + '）' };
+    const f = fulltext.pdfBytes(v.key);
+    if (!f) return { msg: '附件暂不可读，请检查 Zotero 存储和 WebDAV' };
+    return { buf: f.buf, name: pdfName(mirror.item(v.key), f.name), job: v };
   }
 
   // ---- the worker ----
@@ -204,7 +224,10 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
     if (!api.canWrite()) { if (!j.needAuth) { Object.assign(j, { msg: '等 Zotero 写入授权（文献窗口上方「授权写入 Zotero」）', needAuth: true, at: now() }); changed(); } return false; }
     Object.assign(j, { state: 'working', msg: '查找文献信息…', needAuth: false, at: now() }); changed();
     try {
-      let it = mirror.findDoi(j.doi);
+      let it = j.targetKey ? mirror.item(j.targetKey) : mirror.findDoi(j.doi);
+      if (j.targetKey && (!it || (it.doi && it.doi !== j.doi))) throw new Error('原条目已变更，请刷新待补全文');
+      const matched = mirror.sameDoi?.(j.doi).find(p => fulltext.hasPdf(p.key));
+      if (matched) it = matched;
       if (!it) { await mirror.refresh(true).catch(() => {}); it = mirror.findDoi(j.doi); }
       let p = null;
       if (!it) {
@@ -235,19 +258,21 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
         await mirror.refresh(true).catch(() => {});
       } else { j.key = it.key; j.title = it.title; }
       await fileJob(j);
+      if (ignored(j.key) && !fulltext.hasPdf(j.key)) { end(j, 'failed', '已永久跳过，未下载全文'); return true; }
       if (fulltext.hasPdf(j.key)) { end(j, 'done', it ? '库里本来就有 PDF' : ''); return true; }
+      const blocked = fulltext.blocked?.(j.key, j.doi);
+      if (blocked) { end(j, 'failed', blocked); return true; }
       j.msg = '找开放获取的 PDF…'; changed();
       if (!p) p = await meta(j.doi).catch(() => null);                    // (for an item of the library: its open link)
       const got = await fetchPdf({ ...(p || {}), doi: j.doi, title: j.title });
       if (got) {
-        const att = await api.attachPdf(j.key, got.buf, { filename: j.doi.replace(/[^\w.-]+/g, '_').slice(0, 80) + '.pdf', url: got.url });
-        fulltext.remember(att, got.buf);
+        await api.attachPdf(j.key, got.buf, { filename: j.doi.replace(/[^\w.-]+/g, '_').slice(0, 80) + '.pdf', url: got.url });
         pdfq.got(j.key, '开放获取');
-        await mirror.refresh(true).catch(() => {});
         j.source = 'open';
         end(j, 'done');
         return true;
       }
+      if (fulltext.hasPdf(j.key)) { end(j, 'done'); return true; }
       const q = pdfq.add(j.key, { doi: j.doi, title: j.title });
       if (!q) { end(j, 'failed', pdfq.status().enabled ? '没能排进图书馆通道' : '没有开放获取的版本，图书馆通道也没有开启（控制面板 › 文献）'); return true; }
       j.source = 'library';
@@ -270,11 +295,38 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
     })().catch((e) => log('文献：下载任务出错：' + e.message)).finally(() => { working = null; });
     return working;
   }
-  const tick = () => { kick(); refile().catch((e) => log('文献：项目归类出错：' + e.message)); };
+  // Free completed queue slots even when nobody polls the job list.
+  function reconcile() {
+    for (const j of jobs()) if (j.state === 'library') view(j);
+    if (dirty) { flush(); onChange(); }
+  }
+  const tick = () => { reconcile(); kick(); refile().catch((e) => log('文献：项目归类出错：' + e.message)); };
   const start = () => { if (!timer) { timer = setInterval(tick, tickMs); if (timer.unref) timer.unref(); tick(); } };
   const stop = () => { clearInterval(timer); timer = null; };
 
-  return { submit, list, pdf, limits, start, stop, kick, refile, pending, idle: () => !working, TAG };
+  // Explicit repair never creates a new Zotero parent. It uses the same
+  // serial worker, metadata lookups, quota and library queue as DOI jobs.
+  function repair(key, doi) {
+    const it = mirror.item(key);
+    if (ignored(key)) return { ok: false, msg: '已永久跳过' };
+    if (!it || !DOI.test(doi) || (it.doi && it.doi !== doi)) return { ok: false, msg: '请先核对 DOI' };
+    const prev = byDoi(doi);
+    if (prev) view(prev);
+    if ((prev && !FINAL.has(prev.state)) || pdfq.info(key)?.state === 'running' || pdfq.info(key)?.state === 'waiting') return { ok: false, msg: '已在队列中' };
+    if (active() >= MAX_ACTIVE) return { ok: false, msg: '队列已满' };
+    const blocked = fulltext.blocked(key, doi);
+    if (blocked) return { ok: false, msg: blocked };
+    if (prev?.key && prev.key !== key && mirror.item(prev.key)) return { ok: false, msg: '同 DOI 的任务已关联其他条目，请先核对' };
+    const j = prev || { id: 'dl' + crypto.randomBytes(5).toString('hex'), created: now(), doi };
+    if (prev?.state === 'failed' && prev.msg) j.lastFailure = { msg: prev.msg, at: prev.at };
+    pdfq.drop(key);
+    Object.assign(j, { state: 'queued', key, targetKey: key, title: it.title, needAuth: false,
+      source: '', msg: '', at: now(), by: 'windose' });
+    st.jobs[j.id] = j;
+    changed(); kick();
+    return { ok: true, id: j.id };
+  }
+  return { submit, repair, reconcile, jobs, list, pdf, limits, start, stop, kick, refile, pending, idle: () => !working, TAG };
 }
 
-module.exports = { createDownloads, doisIn, pdfName };
+module.exports = { createDownloads, doisIn, pdfName, validDoi: doi => DOI.test(doi) };

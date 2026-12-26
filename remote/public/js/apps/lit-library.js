@@ -99,17 +99,18 @@ export function mount(el, ctx) {
         const body = `来源文献 [[${d.citekey || d.key}]]：\n标题：${d.title || ''}${d.doi ? `\nDOI：${d.doi}` : ''}\n\n核实结论：\n`;
         import('./knowledge.js').then((m) => m.open({ tab: 'memory', compose: { scope: 'project', name: (d.title || d.citekey || '文献结论').slice(0, 60), body } })).catch(() => {});
       }),
-      !d.pdf && d.pdfVia ? btn('走图书馆通道下载', '用网页桌面里登录着图书馆的浏览器下载这篇的 PDF（排队，一次一篇）', async (e) => { const r = await post('/api/lit/pdfq/add', { key }); if (r.ok) show(key, true); else e.target.textContent = r.msg || '没排上'; }) : null,
-      !d.pdf ? upBtn : null, !d.pdf ? pick : null);
+      !d.pdf && !d.pdfBlocked && d.pdfVia ? btn('走图书馆通道下载', '用网页桌面里登录着图书馆的浏览器下载这篇的 PDF（排队，一次一篇）', async (e) => { const r = await post('/api/lit/pdfq/add', { key }); if (r.ok) show(key, true); else e.target.textContent = r.msg || '没排上'; }) : null,
+      !d.pdf && !d.pdfBlocked ? upBtn : null, !d.pdf && !d.pdfBlocked ? pick : null);
     if (vbox && (vbox.key !== key || !quiet)) { vbox.destroy(); vbox = null; }
     if (!vbox) { vbox = visionBox(key); vbox.key = key; }
     view.replaceChildren(...[h('div', { class: 'lb-head' },
       h('h3', { text: d.title }),
       h('div', { class: 'lf-m', text: [d.creators.join('; '), d.venue, d.year, d.number].filter(Boolean).join(' · ') }),
       h('div', { class: 'lf-m' }, h('code', { text: d.citekey }), d.doi ? h('a', { href: 'https://doi.org/' + d.doi, target: '_blank', rel: 'noopener noreferrer', text: ' doi:' + d.doi }) : null,
-        d.collectionNames.length ? ' · ' + d.collectionNames.join('、') : '', d.pdf ? ' · 有 PDF' : ' · 没有 PDF'),
+        d.collectionNames.length ? ' · ' + d.collectionNames.join('、') : '', d.pdf ? ' · 有 PDF（' + ({ storage: 'Zotero 存储', webdav: 'WebDAV', memory: '临时缓存' }[d.pdfFile?.source] || '可读') + '）' : ' · 没有可读 PDF'),
       acts, jobLine),
     vbox.el,
+    !d.pdf && d.pdfBlocked ? h('div', { class: 'lb-tip', text: d.pdfBlocked }) : null,
     !d.pdf && d.pdfNote ? h('div', { class: 'lb-tip', text: d.pdfNote }) : null,
     d.card && d.card.meta.getpdf ? h('div', { class: 'lb-tip', text: '建议找全文：' + d.card.meta.getpdf }) : null,
     d.actions.length ? h('div', { class: 'lb-sec' }, h('h4', { text: '可以采取的行动' }), ...d.actions.map((a) => h('div', { class: 'lb-act' + (a.done ? ' done' : '') },

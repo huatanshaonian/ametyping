@@ -1,4 +1,4 @@
-// A paper's text, page by page, for the cards and the deep reading: the PDF from Zotero's WebDAV folder (webdav.js) run
+// A paper's text, page by page, for the cards and the deep reading: the PDF resolved by pdf-files.js is run
 // through pdftotext (poppler; on the NAS at /usr/bin/pdftotext -- literature config "pdftotext" to point elsewhere).
 // Kept per file content: <dataDir>/literature/text/<md5>.json { pages: [text], chars, scanned }. A scan without a text
 // layer comes out (almost) empty: `scanned` says so, and the card is then made from the abstract and the user's notes.
@@ -25,7 +25,9 @@ function pdftotext(bin, buf) {
 }
 
 // http / ntrsBase: for a scanned NASA report, NTRS's own OCR text (through the proxy, like the rest of NTRS)
-function createFulltext({ dir, mirror, webdav, bin = 'pdftotext', http = null, ntrsBase = 'https://ntrs.nasa.gov', iaBase = 'https://archive.org', log = () => {} }) {
+const { createPdfFiles } = require('./pdf-files');
+
+function createFulltext({ dir, mirror, webdav, storageDir, bin = 'pdftotext', http = null, ntrsBase = 'https://ntrs.nasa.gov', iaBase = 'https://archive.org', log = () => {} }) {
   const tdir = path.join(dir, 'text');
   fs.mkdirSync(tdir, { recursive: true });
   const inflight = new Map();
@@ -48,27 +50,8 @@ function createFulltext({ dir, mirror, webdav, bin = 'pdftotext', http = null, n
     return p;
   }
 
-  // PDFs this module just gave Zotero (intake.js): read from here until Zotero's sync has put them on WebDAV
-  const recent = new Map();                            // attachment key -> { buf, md5, at }
-  function remember(attKey, buf) {
-    const md5 = crypto.createHash('md5').update(buf).digest('hex');
-    recent.set(attKey, { buf, md5, at: Date.now() });
-    for (const [k, v] of recent) if (Date.now() - v.at > 3600e3) recent.delete(k);
-  }
-
-  // the item's PDF file { buf, md5, attachment }, or { missing: why } -- 'nopdf' (no PDF attachment), 'nofile' (not
-  // synced to WebDAV yet), 'linked' (only a link to the PDF), or an error
-  function fileOf(key) {
-    const att = mirror.pdfOf(key);
-    if (!att) return { missing: 'nopdf' };
-    if (att.linkMode === 'linked_url' || att.linkMode === 'linked_file') return { missing: 'linked', attachment: att };
-    try { const f = webdav.read(att.key, att.filename); return { buf: f.buf, md5: f.md5, attachment: att }; }
-    catch (e) {
-      const r = recent.get(att.key);
-      if (r) return { buf: r.buf, md5: r.md5, attachment: att };
-      return { missing: e.code === 'ENOFILE' ? 'nofile' : 'error', error: e.message, attachment: att };
-    }
-  }
+  const files = createPdfFiles({ mirror, storageDir, webdav });
+  const { fileOf } = files;
   let overlay = (doc) => doc;
   // the item's PDF text (with the pages read as images in their place unless raw), or { missing } as fileOf
   async function forItem(key, { raw = false } = {}) {
@@ -106,15 +89,7 @@ function createFulltext({ dir, mirror, webdav, bin = 'pdftotext', http = null, n
     log(`文献：扫描版报告 ${what} 改用现成的 OCR 文本`);
     return doc;
   }
-  const hasPdf = (key) => { const a = mirror.pdfOf(key); return !!(a && (a.linkMode === 'imported_file' || a.linkMode === 'imported_url') && (webdav.has(a.key) || recent.has(a.key))); };
-  // the PDF's bytes for the reader window
-  function pdfBytes(key) {
-    const a = mirror.pdfOf(key);
-    if (!a || !(a.linkMode === 'imported_file' || a.linkMode === 'imported_url')) return null;
-    try { return { name: a.filename || 'paper.pdf', buf: webdav.read(a.key, a.filename).buf }; }
-    catch { const r = recent.get(a.key); return r ? { name: a.filename || 'paper.pdf', buf: r.buf } : null; }
-  }
-  return { forItem, fileOf, fromBuffer, hasPdf, remember, pdfBytes, useOverlay: (fn) => { overlay = fn; } };
+  return { forItem, fromBuffer, ...files, useOverlay: (fn) => { overlay = fn; } };
 }
 
 // the pages most about `words` (case-insensitive counts), in page order, within `budget` characters; always the first page

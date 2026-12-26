@@ -288,6 +288,11 @@ export function render(r) {
     h('p', { class: 'rp-head' }, ...renderCiteNodes(r.headline || '')),
     // a harness with major changes is shown right under the headline, otherwise after the day's work
     hxMajor ? hxBox : null,
-    overview, ...sections, doneBox, openBox, plans, artBox, hxMajor ? null : hxBox, kw,
+    overview, ...sections, doneBox, openBox, plans, artBox, hxMajor ? null : hxBox,
+    r.pdf ? h('section', { class: 'rp-sec' }, h('h3', { text: '文献全文' }),
+      h('p', {}, '新增失败 ' + r.pdf.failed + ' 篇 · 补齐 ' + r.pdf.recovered + ' 篇 · 待核对 ' + r.pdf.manual + ' 条',
+        r.pdf.alert ? ' · WebDAV 积压 ' + r.pdf.alert + ' 份' : '',
+        ' ', h('button', { class: 'btn', text: '查看待补全文', onclick: () => import('./literature.js').then(m => m.open('gaps')) }))) : null,
+    kw,
     !sections.length && !openBox ? h('p', { class: 'rp-empty', text: '这段时间没有记录。' }) : null);
 }

@@ -10,7 +10,7 @@ const path = require('path');
 
 const TOP_SKIP = new Set(['attachment', 'note', 'annotation']);
 // what the copy keeps changed (2: every annotation's position): a copy made before is read again once
-const FMT = 2;
+const FMT = 3;
 const strip = (html) => String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h\d|li)>/gi, '\n').replace(/<[^>]+>/g, '')
   .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim();
 const normDoi = (d) => String(d || '').trim().toLowerCase().replace(/^https?:\/\/(dx\.)?doi\.org\//, '').replace(/^doi:\s*/, '');
@@ -32,7 +32,7 @@ function slim(d) {
   const it = {
     key: d.key, type: d.itemType, title: String(d.title || '').trim(), creators: (d.creators || []).filter((c) => c.creatorType !== 'editor').map(creatorName).filter(Boolean),
     date: d.date || '', year: yearOf(d.date), venue: d.publicationTitle || d.proceedingsTitle || d.conferenceName || d.bookTitle || d.institution || d.publisher || d.university || '',
-    doi: normDoi(d.DOI || (/^DOI:\s*(\S+)/im.exec(d.extra || '') || [])[1]), url: d.url || '', abstract: String(d.abstractNote || '').trim(),
+    doi: normDoi(d.DOI || (/^DOI:\s*(\S+)/im.exec(d.extra || '') || [])[1] || (/^https?:\/\/(?:dx\.)?doi\.org\/10\./i.test(d.url) ? d.url.split(/[?#]/)[0] : '')), url: d.url || '', abstract: String(d.abstractNote || '').trim(),
     tags: (d.tags || []).map((t) => t.tag), collections: d.collections || [], citekey: d.citationKey || (/^Citation Key:\s*(\S+)/im.exec(d.extra || '') || [])[1] || '',
     added: Date.parse(d.dateAdded) || 0, modified: Date.parse(d.dateModified) || 0, number: d.reportNumber || d.number || '', version: d.version || 0,
     // a NASA report's NTRS id ("NTRS: 19700001" in Extra, as 收下 writes it; or its ntrs.nasa.gov link)
@@ -61,7 +61,13 @@ function createMirror({ api, dir, log = () => {}, everyMs = 60e3, onChange = () 
     for (const a of Object.values(st.attachments)) { if (!byParent.has(a.parent)) byParent.set(a.parent, { att: [], notes: [] }); byParent.get(a.parent).att.push(a); }
     for (const n of Object.values(st.notes)) { if (!byParent.has(n.parent)) byParent.set(n.parent, { att: [], notes: [] }); byParent.get(n.parent).notes.push(n); }
     for (const a of Object.values(st.annotations)) { if (!annByAtt.has(a.parent)) annByAtt.set(a.parent, []); annByAtt.get(a.parent).push(a); }
-    for (const it of Object.values(st.items)) { if (it.doi) byDoi.set(it.doi, it.key); const t = normTitle(it.title); if (t.length > 12) byTitle.set(t, it.key); }
+    for (const it of Object.values(st.items)) {
+      if (it.doi) {
+        if (!byDoi.has(it.doi)) byDoi.set(it.doi, []);
+        byDoi.get(it.doi).push(it);
+      }
+      const t = normTitle(it.title); if (t.length > 12) byTitle.set(t, it.key);
+    }
   }
   reindex();
 
@@ -133,12 +139,13 @@ function createMirror({ api, dir, log = () => {}, everyMs = 60e3, onChange = () 
     return keys;
   }
   const inCollection = (colKey, deep = true) => { const ks = deep ? subtree(colKey) : new Set([colKey]); return items().filter((it) => it.collections.some((c) => ks.has(c))); };
-  const findDoi = (doi) => st.items[byDoi.get(normDoi(doi))] || null;
+  const sameDoi = doi => byDoi.get(normDoi(doi)) || [];
+  const findDoi = (doi) => sameDoi(doi).at(-1) || null;
   const findTitle = (t) => { const n = normTitle(t); return n.length > 12 ? st.items[byTitle.get(n)] || null : null; };
   const collections = () => Object.values(st.collections);
   const status = () => ({ version: st.version, at: st.at, items: Object.keys(st.items).length, attachments: Object.keys(st.attachments).length, annotations: Object.keys(st.annotations).length, error: lastError });
 
-  return { start, refresh, stop: () => timer && clearInterval(timer), item, items, childrenOf, pdfOf, annotationsOf, collectionByName, subtree, inCollection, findDoi, findTitle, collections, status,
+  return { start, refresh, stop: () => timer && clearInterval(timer), item, items, childrenOf, pdfOf, annotationsOf, collectionByName, subtree, inCollection, sameDoi, findDoi, findTitle, collections, status,
     annotationCount: (key) => annotationsOf(key).length };
 }
 

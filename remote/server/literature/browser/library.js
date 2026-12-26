@@ -240,7 +240,7 @@ function createLibrary({ port = () => 0, account = () => '', idp = () => '', acc
       // (the link to the PDF is written into some pages a little after they have loaded: looked at a few more times)
       for (let i = 0; !v.pdf && !v.challenge && i < 3; i++) { await sleep(checkMs); v = await c.evaluate(sid, LOOK).catch(() => v); }
       if (v.challenge) { v = await verify(c, sid, v); if (v.challenge) throw check(); }
-      if (!v.pdf) throw stop(`${at.site.name} 的页面上没有 PDF 入口（多半是没有订购这篇）`, { final: true, ...at });
+      if (!v.pdf) throw stop(`${at.site.name} 的页面上没有 PDF 入口`, { final: true, ...at });
 
       const paper = v.url;
       const download = async (url, referrer) => {
@@ -272,7 +272,7 @@ function createLibrary({ port = () => 0, account = () => '', idp = () => '', acc
       if (r.html) {
         v = await look(c, sid).catch(() => v);
         if (v.challenge) throw check();
-        throw stop(site.signin && !account() ? `${at.site.name} 没有给出 PDF：没有登录机构账号（在设置里填上机构登录的账号，或在网页桌面里登录一次）` : `${at.site.name} 没有给出 PDF（没有权限，多半是没有订购这篇）`,
+        throw stop(site.signin && !account() ? `${at.site.name} 没有给出 PDF：没有登录机构账号（在设置里填上机构登录的账号，或在网页桌面里登录一次）` : `${at.site.name} 没有给出 PDF（请检查登录和全文访问权限）`,
           site.signin && !account() ? { need: 'signin', ...at } : { final: true, ...at });
       }
       if (r.buf.subarray(0, 5).toString('latin1') !== '%PDF-') throw stop(`${at.site.name} 给的不是 PDF`, { final: true, ...at });

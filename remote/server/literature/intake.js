@@ -109,9 +109,8 @@ function createIntake({ cfg = {}, api, mirror, fulltext, cards, feed, http, unpa
       const got = await fetchPdf(p);
       if (got) {
         const name = (p.arxiv ? `arXiv-${p.arxiv}` : p.ntrs ? `NTRS-${p.ntrs}` : p.dtic ? `DTIC-${p.dtic}` : (p.doi || 'paper').replace(/[^\w.-]+/g, '_')).slice(0, 80) + '.pdf';
-        try { const att = await api.attachPdf(key, got.buf, { filename: name, url: got.url }); fulltext.remember(att, got.buf); log(`文献：PDF 已交给 Zotero（${att}）`); }
+        try { const att = await api.attachPdf(key, got.buf, { filename: name, url: got.url }); log(`文献：PDF 已交给 Zotero（${att}）`); }
         catch (err) { log('文献：把 PDF 交给 Zotero 失败：' + err.message); }
-        await mirror.refresh(true).catch(() => {});
       }
     }
     // wait for a PDF to be there, whatever brings it (the library access, when no open copy was found)

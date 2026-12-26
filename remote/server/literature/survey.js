@@ -81,7 +81,7 @@ function createSurvey({ cfg = () => ({}), api, mirror, profile, openalex = null,
           if (!key || !(p.pdf || p.doi)) continue;
           try {
             const f = await fetchPdf(p);
-            if (f) { const att = await api.attachPdf(key, f.buf, { filename: ((p.doi || 'paper').replace(/[^\w.-]+/g, '_')).slice(0, 80) + '.pdf', url: f.url }); if (fulltext) fulltext.remember(att, f.buf); got++; }
+            if (f) { await api.attachPdf(key, f.buf, { filename: ((p.doi || 'paper').replace(/[^\w.-]+/g, '_')).slice(0, 80) + '.pdf', url: f.url }); got++; }
             else if (pdfq && pdfq.add(key, p)) queued++;
           } catch (e) { log('文献：调研文献的 PDF 没拿到：' + e.message); }
           onChange();
