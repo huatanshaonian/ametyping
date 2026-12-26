@@ -64,6 +64,32 @@ function buildColabEnv(extraEnv = {}, proxyUrl = '') {
   return out;
 }
 
+function parseControlFallbackProxies(input, primaryProxy = '') {
+  const raw = input !== undefined && input !== null
+    ? input
+    : (process.env.COLAB_CONTROL_FALLBACK_PROXIES || '');
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[\s,;]+/);
+  const primary = cleanStr(primaryProxy || process.env.COLAB_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '', 300);
+  const out = [];
+  for (const item of list) {
+    const p = cleanStr(String(item || ''), 300);
+    if (!p || p === primary || out.includes(p)) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+function formatProxyHost(proxyUrl) {
+  try {
+    const u = new URL(proxyUrl);
+    return u.host || proxyUrl;
+  } catch {
+    return cleanStr(proxyUrl, 60);
+  }
+}
+
 function findColabBin({
   env = process.env,
   homedir = os.homedir(),
@@ -411,20 +437,25 @@ async function stopColabSession(sessionId, opts = {}) {
   const stopDelayMs = Number.isFinite(Number(opts.stopRetryDelayMs)) && Number(opts.stopRetryDelayMs) >= 0
     ? Number(opts.stopRetryDelayMs)
     : STOP_RETRY_DELAY_MS;
-  const env = buildColabEnv({}, opts.proxy || '');
+  const primaryProxy = opts.proxy || '';
+  const fallbacks = parseControlFallbackProxies(opts.controlFallbackProxies, primaryProxy);
+  const proxyChain = [primaryProxy, ...fallbacks];
 
   let lastStopErr = '';
   for (let attempt = 1; attempt <= STOP_MAX_RETRIES; attempt++) {
-    try {
-      const stopRes = await run(bin, ['stop', ...sessionFlagArgs(sid)], { timeoutMs: 30000, env });
-      const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
-      if (stopCode === 0) return { stopped: true, stopError: '' };
-      lastStopErr = cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180);
-      if (isSessionAlreadyGone(lastStopErr)) {
-        return { stopped: false, stopError: lastStopErr };
+    for (let pi = 0; pi < proxyChain.length; pi++) {
+      const env = buildColabEnv({}, proxyChain[pi]);
+      try {
+        const stopRes = await run(bin, ['stop', ...sessionFlagArgs(sid)], { timeoutMs: 30000, env });
+        const stopCode = stopRes && typeof stopRes.code === 'number' ? stopRes.code : (stopRes && stopRes.ok ? 0 : 1);
+        if (stopCode === 0) return { stopped: true, stopError: '' };
+        lastStopErr = cleanStr(stripUpdateBanner((stopRes && (stopRes.stderr || stopRes.stdout)) || `colab stop exit ${stopCode}`), 180);
+        if (isSessionAlreadyGone(lastStopErr)) {
+          return { stopped: false, stopError: lastStopErr };
+        }
+      } catch (e) {
+        lastStopErr = cleanStr((e && e.message) || 'colab stop 异常', 180);
       }
-    } catch (e) {
-      lastStopErr = cleanStr((e && e.message) || 'colab stop 异常', 180);
     }
     if (attempt < STOP_MAX_RETRIES && stopDelayMs > 0) {
       await doSleep(stopDelayMs);
@@ -451,61 +482,73 @@ async function probeColabUsage(execFn = null, opts = {}) {
   const doSleep = typeof opts.sleepFn === 'function' ? opts.sleepFn : sleepWithSignal;
   const maxAttempts = Number.isFinite(Number(opts.retries)) ? Math.max(1, Math.trunc(Number(opts.retries)) + 1) : 3;
   const retryDelayMs = Number.isFinite(Number(opts.retryDelayMs)) ? Math.max(0, Number(opts.retryDelayMs)) : 1500;
-  const env = buildColabEnv({}, opts.proxy || '');
+  const primaryProxy = opts.proxy || '';
+  const fallbacks = parseControlFallbackProxies(opts.controlFallbackProxies, primaryProxy);
+  const proxyChain = [primaryProxy, ...fallbacks];
 
   let lastResult = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const res = await run(bin, ['usage'], { timeoutMs: opts.timeoutMs || 20000, env, signal: opts.signal });
-      const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
-      const stdout = (res && res.stdout) || '';
-      const stderr = (res && res.stderr) || '';
-      if (code === 0) {
-        const parsed = parseColabUsage(stdout, now);
-        if (parsed.available) return parsed;
-        const combined = stripUpdateBanner(`${stderr}\n${stdout}`);
+    let transient = false;
+    for (let pi = 0; pi < proxyChain.length; pi++) {
+      if (opts.signal && opts.signal.aborted) break;
+      const env = buildColabEnv({}, proxyChain[pi]);
+      try {
+        const res = await run(bin, ['usage'], { timeoutMs: opts.timeoutMs || 20000, env, signal: opts.signal });
+        const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+        const stdout = (res && res.stdout) || '';
+        const stderr = (res && res.stderr) || '';
+        if (code === 0) {
+          const parsed = parseColabUsage(stdout, now);
+          if (parsed.available) return parsed;
+          const combined = stripUpdateBanner(`${stderr}\n${stdout}`);
+          lastResult = {
+            ...parsed,
+            error: cleanStr(combined || '无法解析 colab usage 的 CCU 余额', 200),
+          };
+          if (isTransientNetError(combined)) {
+            transient = true;
+            continue;
+          }
+          return lastResult;
+        }
+        const errText = cleanStr(stripUpdateBanner(stderr || stdout) || `colab usage exit ${code}`, 200);
         lastResult = {
-          ...parsed,
-          error: cleanStr(combined || '无法解析 colab usage 的 CCU 余额', 200),
+          available: false,
+          balanceCcu: null,
+          burnRatePerHour: null,
+          activeRuntimes: 0,
+          error: errText,
+          raw: cleanStr(stripUpdateBanner(stdout || stderr), 1000),
+          at: now(),
         };
-        if (attempt < maxAttempts && isTransientNetError(combined)) {
-          await doSleep(retryDelayMs, opts.signal);
+        if (isTransientNetError(errText)) {
+          transient = true;
+          continue;
+        }
+        return lastResult;
+      } catch (e) {
+        const errText = cleanStr((e && e.message) || 'colab usage 调用异常', 200);
+        lastResult = {
+          available: false,
+          balanceCcu: null,
+          burnRatePerHour: null,
+          activeRuntimes: 0,
+          error: errText,
+          raw: '',
+          at: now(),
+        };
+        if (isTransientNetError(errText)) {
+          transient = true;
           continue;
         }
         return lastResult;
       }
-      const errText = cleanStr(stripUpdateBanner(stderr || stdout) || `colab usage exit ${code}`, 200);
-      lastResult = {
-        available: false,
-        balanceCcu: null,
-        burnRatePerHour: null,
-        activeRuntimes: 0,
-        error: errText,
-        raw: cleanStr(stripUpdateBanner(stdout || stderr), 1000),
-        at: now(),
-      };
-      if (attempt < maxAttempts && isTransientNetError(errText)) {
-        await doSleep(retryDelayMs, opts.signal);
-        continue;
-      }
-      return lastResult;
-    } catch (e) {
-      const errText = cleanStr((e && e.message) || 'colab usage 调用异常', 200);
-      lastResult = {
-        available: false,
-        balanceCcu: null,
-        burnRatePerHour: null,
-        activeRuntimes: 0,
-        error: errText,
-        raw: '',
-        at: now(),
-      };
-      if (attempt < maxAttempts && isTransientNetError(errText)) {
-        await doSleep(retryDelayMs, opts.signal);
-        continue;
-      }
-      return lastResult;
     }
+    if (attempt < maxAttempts && transient && !(opts.signal && opts.signal.aborted)) {
+      await doSleep(retryDelayMs, opts.signal);
+      continue;
+    }
+    return lastResult;
   }
   return lastResult;
 }
@@ -608,6 +651,7 @@ async function runColabJob({
   syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS,
   stopRetryDelayMs = STOP_RETRY_DELAY_MS,
   proxy = '',
+  controlFallbackProxies = undefined,
   signal = null,
   execFn = null,
   sleepFn = null,
@@ -675,7 +719,7 @@ async function runColabJob({
   const stopDelayMs = Number.isFinite(Number(stopRetryDelayMs)) && Number(stopRetryDelayMs) >= 0
     ? Number(stopRetryDelayMs)
     : STOP_RETRY_DELAY_MS;
-  const proxyEnv = buildColabEnv({}, proxy);
+  const ctrlFallbacks = parseControlFallbackProxies(controlFallbackProxies, proxy);
 
   const hbState = {
     phase: 'probing',
@@ -726,11 +770,12 @@ async function runColabJob({
     sleepFn: doSleep,
     stopRetryDelayMs: stopDelayMs,
     proxy,
+    controlFallbackProxies: ctrlFallbacks,
   });
 
   try {
     // 1) Pre-flight CCU balance red-line check
-    const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal, proxy });
+    const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal, proxy, controlFallbackProxies: ctrlFallbacks });
     if (signal && signal.aborted) {
       return {
         ok: false,
@@ -1040,7 +1085,8 @@ async function runColabJob({
 
     const runLogged = async (args, extraOpts = {}) => {
       let streamed = false;
-      const env = buildColabEnv(extraOpts.env || {}, proxy);
+      const useProxy = extraOpts.proxyOverride !== undefined ? extraOpts.proxyOverride : proxy;
+      const env = buildColabEnv(extraOpts.env || {}, useProxy);
       const res = await run(colabBin, args, {
         cwd,
         signal: extraOpts.signal !== undefined ? extraOpts.signal : execController.signal,
@@ -1056,6 +1102,36 @@ async function runColabJob({
         pushLines(res && res.stderr);
       }
       return res;
+    };
+
+    // Lightweight control-plane failover (launch/poll only; NEVER used for bulk upload/download to avoid metered proxy traffic).
+    const runControlExecWithFallback = async (args, extraOpts = {}, parseFn = null) => {
+      const sig = extraOpts.signal !== undefined ? extraOpts.signal : execController.signal;
+      const chain = [proxy, ...ctrlFallbacks];
+      let lastRes = null;
+      let lastCode = 1;
+      let lastParsed = null;
+      for (let pi = 0; pi < chain.length; pi++) {
+        if (sig && sig.aborted) break;
+        const res = await runLogged(args, { ...extraOpts, proxyOverride: chain[pi] });
+        const cliCode = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
+        const parsed = (cliCode === 0 && typeof parseFn === 'function') ? parseFn(res && res.stdout) : null;
+        lastRes = res;
+        lastCode = cliCode;
+        lastParsed = parsed;
+        const okCheck = cliCode === 0 && (typeof parseFn !== 'function' || Boolean(parsed));
+        if (okCheck) {
+          if (pi > 0) {
+            const fbNote = `[colab-runner] 主代理连接异常，已立即切换控制兜底代理 (${formatProxyHost(chain[pi])}) 查询成功`;
+            pushLines(fbNote);
+            appendJobLog(fbNote + '\n');
+          }
+          return { res, cliCode, parsed, fellBack: pi > 0, usedProxy: chain[pi] };
+        }
+        const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || '');
+        if (isSessionGoneError(rawErr)) break;
+      }
+      return { res: lastRes, cliCode: lastCode, parsed: lastParsed, fellBack: false, usedProxy: proxy };
     };
 
     const runTransferWithRetry = async (args, label, extraOpts = {}) => {
@@ -1308,13 +1384,11 @@ async function runColabJob({
         if (!localTempFiles.includes(pollPath)) localTempFiles.push(pollPath);
         const sig = allowOnTimeout ? (signal || undefined) : execController.signal;
         const cliTimeoutSec = String(Math.max(30, Math.round(pollToMs / 1000)));
-        const res = await runLogged(
+        return runControlExecWithFallback(
           ['exec', ...sessArgs, '--timeout', cliTimeoutSec, '-f', pollPath],
-          { signal: sig, timeoutMs: pollToMs + 15000, maxStdoutBytes: 256 * 1024, quietLog: true }
+          { signal: sig, timeoutMs: pollToMs + 15000, maxStdoutBytes: 256 * 1024, quietLog: true },
+          (out) => parsePollMarker(out, runNonce)
         );
-        const cliCode = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
-        const parsed = cliCode === 0 ? parsePollMarker(res && res.stdout, runNonce) : null;
-        return { res, cliCode, parsed };
       };
 
       if (!execController.signal.aborted) {
@@ -1331,13 +1405,15 @@ async function runColabJob({
         let lastLaunchErr = '';
         for (let attempt = 1; attempt <= LAUNCH_MAX_RETRIES; attempt++) {
           if (execController.signal.aborted) break;
-          const launchRes = await runLogged(
+          const { res: launchRes, cliCode, parsed } = await runControlExecWithFallback(
             ['exec', ...sessArgs, '--timeout', '120', '-f', launchPath],
-            { timeoutMs: LAUNCH_TIMEOUT_MS + 15000, quietLog: true }
+            { timeoutMs: LAUNCH_TIMEOUT_MS + 15000, quietLog: true },
+            (out) => {
+              const p = parseLaunchMarker(out, runNonce);
+              return p.launched ? p : null;
+            }
           );
-          const cliCode = launchRes && typeof launchRes.code === 'number' ? launchRes.code : (launchRes && launchRes.ok ? 0 : 1);
-          const parsed = cliCode === 0 ? parseLaunchMarker(launchRes && launchRes.stdout, runNonce) : { launched: false };
-          if (cliCode === 0 && parsed.launched) {
+          if (cliCode === 0 && parsed && parsed.launched) {
             launched = true;
             break;
           }
@@ -1638,6 +1714,7 @@ async function runColabJob({
 module.exports = {
   findColabBin,
   buildColabEnv,
+  parseControlFallbackProxies,
   stripUpdateBanner,
   parseColabUsage,
   parseSessionId,

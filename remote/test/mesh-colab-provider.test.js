@@ -1210,6 +1210,85 @@ describe('mesh-compute-queue Colab provider integration', () => {
     assert.match(rFail.error, /连续失联 15 分钟/);
   });
 
+  it('immediately fails over control queries (poll/stop/usage) to controlFallbackProxies without ever using them for upload or download', async () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-fbproxy-'));
+    try {
+      const nonce = 'fbprx01';
+      const usedProxies = [];
+      let execStep = 0;
+
+      const res = await runColabJob({
+        jobId: 'qjob_fbproxy',
+        gpu: 'T4',
+        fallbackGpus: [],
+        command: 'echo ok',
+        uploadPaths: ['solve.py'],
+        downloadPath: '/content/out.npz',
+        outputDir: outDir,
+        proxy: 'http://192.168.114.1:7890',
+        controlFallbackProxies: ['http://192.168.114.1:7891', 'http://192.168.114.1:7896'],
+        pollIntervalMs: 0,
+        pollRetryDelayMs: 0,
+        stopRetryDelayMs: 0,
+        sleepFn: async () => {},
+        nonce,
+        execFn: async (bin, args, opts = {}) => {
+          const p = (opts.env && opts.env.HTTPS_PROXY) || '';
+          usedProxies.push({ cmd: args[0], proxy: p });
+          if (args[0] === 'usage') {
+            if (p.endsWith(':7890')) return { ok: false, code: 1, stdout: '', stderr: 'ConnectionResetError: reset' };
+            return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          }
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'upload') return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+          if (args[0] === 'exec') {
+            execStep++;
+            if (execStep === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce}=111\n`, stderr: '' };
+            // First poll fails on 7890 and 7891, immediately succeeds on 7896 (GCP) with zero retry sleep!
+            if (p.endsWith(':7890') || p.endsWith(':7891')) {
+              return { ok: false, code: 1, stdout: '', stderr: 'RuntimeError: Connection was lost.' };
+            }
+            return {
+              ok: true,
+              code: 0,
+              stdout: pollStdout(nonce, {
+                state: 'done',
+                done: { exitCode: 0, memTotalMiB: 12978, peakHostMemMiB: 3000, peakProcRssMiB: 2000 },
+                stat: null, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '',
+                dl: { mode: 'file', remotePath: '/content/out.npz', isArchive: false, fileName: 'out.npz', totalBytes: 8, changedCount: 1 },
+              }),
+              stderr: '',
+            };
+          }
+          if (args[0] === 'download') {
+            // Even if download fails once on 7890, retry MUST stay on 7890 and NEVER use 7891/7896!
+            if (usedProxies.filter((x) => x.cmd === 'download').length === 1) {
+              return { ok: false, code: 1, stdout: '', stderr: '408 Client Error: Request Timeout' };
+            }
+            fs.writeFileSync(args[4], 'DATA1234');
+            return { ok: true, code: 0, stdout: 'downloaded\n', stderr: '' };
+          }
+          if (args[0] === 'stop') {
+            if (p.endsWith(':7890')) return { ok: false, code: 1, stdout: '', stderr: 'ConnectionResetError' };
+            return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+          }
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.stopped, true);
+      assert.equal(fs.readFileSync(path.join(outDir, 'out.npz'), 'utf8'), 'DATA1234');
+      assert.ok(usedProxies.some((x) => x.cmd === 'exec' && x.proxy.endsWith(':7896')), 'poll must fail over immediately to 7896');
+      assert.ok(usedProxies.some((x) => x.cmd === 'stop' && x.proxy.endsWith(':7891')), 'stop must fail over immediately when 7890 fails');
+      assert.equal(usedProxies.filter((x) => x.cmd === 'upload' && !x.proxy.endsWith(':7890')).length, 0, 'upload must NEVER use fallback proxies');
+      assert.equal(usedProxies.filter((x) => x.cmd === 'download' && !x.proxy.endsWith(':7890')).length, 0, 'download must NEVER use fallback proxies (esp. metered GCP)');
+      assert.ok(fs.readFileSync(path.join(outDir, 'job.log'), 'utf8').includes('192.168.114.1:7896'));
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
   it('unconditionally rescues artifacts on OOM (-9/137/247), writes _INCOMPLETE.json, and reports clear OOM/RAM diagnostics', async () => {
     assert.equal(isOomExitCode(-9), true);
     assert.equal(isOomExitCode(137), true);
