@@ -51,6 +51,7 @@ function createCloudJobManager({
   execFile = child_process.execFile,
   spawn = child_process.spawn,
   now = () => Date.now(),
+  env = process.env,
   tickMs = 2000,
   heartbeatMs = 60000,
   winKillGraceMs = DEFAULT_WIN_KILL_GRACE_MS,
@@ -108,7 +109,9 @@ function createCloudJobManager({
     }
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeJsonAtomic(path.join(dir, 'spec.json'), { provider: prov, jobId, opts });
+      // Transient systemd units do not inherit ame-agent.service.d/*.conf (e.g. COLAB_PROXY / HTTPS_PROXY / PATH);
+      // mirror qjob-manager.js by passing the agent's env via spec.json (removed immediately by the runner).
+      writeJsonAtomic(path.join(dir, 'spec.json'), { provider: prov, jobId, opts, env: { ...(env || {}) } });
     } catch (e) {
       return { ok: false, error: '写云作业目录失败：' + (e && e.message) };
     }

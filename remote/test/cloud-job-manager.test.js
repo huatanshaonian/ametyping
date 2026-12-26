@@ -70,7 +70,7 @@ runCloudJob(dir, {
       reusedSession: Boolean(reuseSessionId), sessionKept: Boolean(keepSessionOnSuccess),
       stopped: !keepSessionOnSuccess, memPeakGiB: 3.1, durationMs: 250,
       acquireEvents: [{ at: Date.now(), gpu: 'T4', outcome: 'ok', latencyMs: 100 }],
-      tail: 'DONE:' + jobId,
+      tail: 'DONE:' + jobId + '|proxy=' + (process.env.COLAB_PROXY || '') + '|fb=' + (process.env.COLAB_CONTROL_FALLBACK_PROXIES || ''),
     };
   },
   runSugonFn: async ({ jobId, command, signal, onHeartbeat }) => {
@@ -148,7 +148,7 @@ describe('cloud-job-manager & detached Colab/Sugon survival across agent restart
     const doneMsgs = sentB.filter((m) => m.t === 'compute-done' && m.jobId === 'qjob_survive1');
     assert.equal(doneMsgs.length, 1);
     assert.equal(doneMsgs[0].exitCode, 0);
-    assert.equal(doneMsgs[0].tail, 'DONE:qjob_survive1');
+    assert.match(doneMsgs[0].tail, /^DONE:qjob_survive1\|/);
     assert.equal(doneMsgs[0].colab.reusable, true);
     assert.equal(doneMsgs[0].colab.sessionId, 'sess_qjob_survive1');
     assert.equal(Array.isArray(doneMsgs[0].acquireEvents), true);
@@ -292,6 +292,44 @@ describe('cloud-job-manager & detached Colab/Sugon survival across agent restart
     const done = sent.find((m) => m.t === 'compute-done');
     assert.equal(done.exitCode, 1);
     assert.match(done.error, /意外退出.*已自动释放残留运行时/);
+  });
+
+  it('propagates agent env (COLAB_PROXY / fallback proxies) into detached transient runner even when child starts with clean env', async () => {
+    const base = tmpDir();
+    const root = path.join(base, 'cloud-jobs');
+    const runnerPath = writeFakeCloudRunner(base);
+    const { spawn: realSpawn } = require('child_process');
+    const sent = [];
+
+    const mgr = createCloudJobManager({
+      root,
+      runnerPath,
+      useSystemd: false,
+      autoTimers: false,
+      sendJSON: (m) => sent.push(m),
+      isOnline: () => true,
+      env: {
+        ...process.env,
+        COLAB_PROXY: 'http://192.168.114.1:7891',
+        COLAB_CONTROL_FALLBACK_PROXIES: 'http://192.168.114.1:7890,http://192.168.114.1:7896',
+      },
+      // Simulate `systemd-run --user` starting the transient unit WITHOUT ame-agent.service.d/proxy.conf
+      spawn: (cmd, args, opts) => {
+        const cleanEnv = { ...process.env };
+        delete cleanEnv.COLAB_PROXY;
+        delete cleanEnv.COLAB_CONTROL_FALLBACK_PROXIES;
+        return realSpawn(cmd, args, { ...opts, env: cleanEnv });
+      },
+    });
+
+    const r = mgr.start({ provider: 'colab', jobId: 'qjob_env1', opts: { command: 'fast' } });
+    assert.equal(r.ok, true);
+    assert.ok(await waitFor(() => fs.existsSync(path.join(root, 'qjob_env1', 'exit.json'))));
+    assert.equal(fs.existsSync(path.join(root, 'qjob_env1', 'spec.json')), false, 'spec.json removed after restoring env');
+    mgr.tick();
+    const done = sent.find((m) => m.t === 'compute-done' && m.jobId === 'qjob_env1');
+    assert.equal(done.exitCode, 0);
+    assert.equal(done.tail, 'DONE:qjob_env1|proxy=http://192.168.114.1:7891|fb=http://192.168.114.1:7890,http://192.168.114.1:7896');
   });
 });
 
