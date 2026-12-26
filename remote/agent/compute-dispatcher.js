@@ -3,7 +3,8 @@
 
 const { probeCompute, createXidWatcher } = require('./compute-probe');
 const { createQjobManager } = require('./qjob-manager');
-const { findColabBin, probeColabUsage, runColabJob, stopColabSession } = require('./colab-runner');
+const { createCloudJobManager } = require('./cloud-job-manager');
+const { findColabBin, probeColabUsage, stopColabSession } = require('./colab-runner');
 const {
   loadSugonConfig,
   probeSugonStatus,
@@ -11,7 +12,6 @@ const {
   querySugonHistory,
   readSugonJobLogs,
   updateSugonProfileKey,
-  runSugonJob,
 } = require('./sugon-runner');
 const { readCodexRateLimits } = require('./codex-quota');
 const { readAgyQuota } = require('./agy-quota');
@@ -21,7 +21,8 @@ const AGY_QUOTA_INTERVAL_MS = 5 * 60 * 1000; // `agy usage` is a ~8 s network ca
 const DEFAULT_IDLE_REUSE_STOP_MS = 45 * 1000;
 
 function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota,
-  createQjobs = (o) => createQjobManager(o), runColab = runColabJob, stopColab = stopColabSession,
+  createQjobs = (o) => createQjobManager(o), createCloudJobs = (o) => createCloudJobManager(o),
+  runColab = null, runSugon = null, stopColab = stopColabSession,
   idleReuseStopMs = DEFAULT_IDLE_REUSE_STOP_MS }) {
   let lastProbeAt = 0;
   let lastProbeSig = '';
@@ -38,13 +39,75 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   let sugonScanBusy = false;
   const seenSugonFailures = new Set();
 
-  // local queue jobs run apart from this process and are picked up again after an agent restart (qjob-manager.js)
+  // local queue jobs and cloud gateway jobs (Colab/Sugon) run apart from this process and are adopted after an agent restart
   const qjobs = createQjobs({ sendJSON, isOnline });
   const xidWatcher = createXidWatcher();
-  const activeColabJobs = new Map();    // jobId -> { ac, promise, stopping }
-  const activeSugonJobs = new Map();    // jobId -> AbortController
-  let idleReusableColab = null;         // { sessionId, gpu, timer }
+  const activeColabJobs = new Map();       // legacy in-process mock path (only when caller injects runColab)
+  const pendingDetachedColab = new Map();  // jobId -> AbortController while waiting for prior stop before spawn
+  const activeSugonJobs = new Map();       // legacy in-process mock path (only when caller injects runSugon)
+  let idleReusableColab = null;            // { sessionId, gpu, timer }
   let idleStopPromise = null;
+
+  function emitColabDone(jobId, res) {
+    if (res && res.sessionKept && res.sessionId) {
+      holdReusableColabSession(res.sessionId, res.gpu || '');
+    }
+    sendJSON({
+      t: 'compute-done',
+      jobId,
+      exitCode: res && typeof res.exitCode === 'number' ? res.exitCode : 1,
+      durationMs: (res && res.durationMs) || 0,
+      tail: (res && res.tail) || '',
+      ...(res && res.memPeakGiB != null ? { memPeakGiB: res.memPeakGiB } : {}),
+      ...(res && Array.isArray(res.acquireEvents) && res.acquireEvents.length ? { acquireEvents: res.acquireEvents } : {}),
+      ...(res && res.error ? { error: res.error } : {}),
+      colab: res ? {
+        gpu: res.gpu || '',
+        sessionId: res.sessionId || '',
+        stopped: Boolean(res.stopped),
+        reusable: Boolean(res.sessionKept),
+        reusedSession: Boolean(res.reusedSession),
+        timedOut: Boolean(res.timedOut),
+        cancelled: Boolean(res.cancelled),
+        oomSuspected: Boolean(res.oomSuspected),
+        memTotalMiB: Number(res.memTotalMiB) || 0,
+        peakHostMemMiB: Number(res.peakHostMemMiB) || 0,
+        peakProcRssMiB: Number(res.peakProcRssMiB) || 0,
+        downloadedFiles: Number(res.downloadedFiles) || 0,
+        logPath: res.logPath || '',
+        incompleteMarkerPath: res.incompleteMarkerPath || '',
+      } : undefined,
+    });
+    maybeReportColabStatus(Date.now(), true);
+  }
+
+  function emitSugonDone(jobId, res) {
+    sendJSON({
+      t: 'compute-done',
+      jobId,
+      exitCode: res && typeof res.exitCode === 'number' ? res.exitCode : 1,
+      durationMs: (res && res.durationMs) || 0,
+      tail: (res && res.tail) || '',
+      ...(res && res.slurmJobId ? { slurmJobId: res.slurmJobId } : {}),
+      ...(res && res.profileId ? { profileId: res.profileId } : {}),
+      ...(res && res.transferMethod ? { transferMethod: res.transferMethod } : {}),
+      ...(res && res.transferWarning ? { transferWarning: res.transferWarning } : {}),
+      ...(res && res.error ? { error: res.error } : {}),
+    });
+    maybeReportSugonStatus(Date.now(), true);
+  }
+
+  const cloudJobs = (!runColab || !runSugon)
+    ? createCloudJobs({
+      sendJSON,
+      isOnline,
+      stopColab,
+      onJobDone: (j, ex) => {
+        if (j.provider === 'colab') emitColabDone(j.jobId, ex);
+        else emitSugonDone(j.jobId, ex);
+      },
+    })
+    : null;
 
   function clearIdleReusableTimer() {
     if (idleReusableColab && idleReusableColab.timer) {
@@ -132,7 +195,15 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     lastAgyQuotaSig = '';
     pushLocalQuota(Date.now(), true);
     pushAgyQuota(Date.now(), true);
-    // Re-sync active Colab leases immediately on reconnect so still-running jobs renew and reclaimed orphans get killed.
+    // Re-sync active leases and flush any completions produced while disconnected/restarting.
+    if (qjobs) {
+      if (typeof qjobs.heartbeat === 'function') qjobs.heartbeat();
+      if (typeof qjobs.tick === 'function') qjobs.tick();
+    }
+    if (cloudJobs) {
+      if (typeof cloudJobs.heartbeat === 'function') cloudJobs.heartbeat();
+      if (typeof cloudJobs.tick === 'function') cloudJobs.tick();
+    }
     for (const [jobId, entry] of activeColabJobs) {
       if (!entry.stopping) sendJSON({ t: 'compute-heartbeat', jobId, providerType: 'colab' });
     }
@@ -231,8 +302,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     const jobId = String(d.jobId || '').trim();
     const cmdStr = String(d.command || '').trim();
     if (!jobId || !cmdStr) return;
-    if (activeColabJobs.has(jobId)) return;
-    const ac = new AbortController();
+
     const requestedReuseSid = typeof d.reuseSessionId === 'string' ? d.reuseSessionId.trim() : '';
     let reuseGpu = typeof d.reuseGpu === 'string' ? d.reuseGpu.trim() : '';
     let waitForIdleStop = null;
@@ -245,6 +315,73 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         waitForIdleStop = stopIdleColabSession();
       }
     }
+
+    const colabOpts = {
+      gpu: d.gpu || 'A100',
+      fallbackGpus: Array.isArray(d.fallbackGpus) ? d.fallbackGpus : ['L4', 'T4'],
+      highMem: Boolean(d.highMem),
+      acquireRetries: Number.isFinite(Number(d.acquireRetries)) ? Number(d.acquireRetries) : 0,
+      acquireWaitSec: Number.isFinite(Number(d.acquireWaitSec)) ? Number(d.acquireWaitSec) : 30,
+      acquireTimeoutMin: Number.isFinite(Number(d.acquireTimeoutMin)) ? Number(d.acquireTimeoutMin) : 0,
+      reuseSessionId: requestedReuseSid,
+      reuseGpu,
+      keepSessionOnSuccess: Boolean(d.reuseSession),
+      command: cmdStr,
+      cwd: typeof d.cwd === 'string' ? d.cwd : '',
+      uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
+      downloadPath: typeof d.downloadPath === 'string' ? d.downloadPath : '',
+      outputDir: typeof d.outputDir === 'string' ? d.outputDir : '',
+      maxDurationMin: Number(d.maxDurationMin) || 120,
+      minBalanceCcu: d.minBalanceCcu != null ? Number(d.minBalanceCcu) : 15,
+    };
+
+    // Default production path: detached runner (survives agent restarts / fleet updates).
+    if (typeof runColab !== 'function' && cloudJobs) {
+      if (cloudJobs.has(jobId) || pendingDetachedColab.has(jobId)) return;
+      const launchNow = () => {
+        const r = cloudJobs.start({ provider: 'colab', jobId, opts: colabOpts, label: d.label || '' });
+        if (!r.ok) sendJSON({ t: 'compute-done', jobId, exitCode: 1, durationMs: 0, error: r.error || '启动 Colab 托管作业失败' });
+      };
+      const needWait = Boolean(waitForIdleStop || idleStopPromise || (typeof cloudJobs.hasStopping === 'function' && cloudJobs.hasStopping('colab')));
+      if (!needWait) {
+        launchNow();
+        return;
+      }
+      const ac = new AbortController();
+      pendingDetachedColab.set(jobId, ac);
+      (async () => {
+        const waits = [
+          ...(waitForIdleStop ? [waitForIdleStop] : []),
+          ...(idleStopPromise ? [idleStopPromise] : []),
+          ...(typeof cloudJobs.waitStopping === 'function' ? [cloudJobs.waitStopping('colab', 40000)] : []),
+        ];
+        await Promise.allSettled(waits);
+        pendingDetachedColab.delete(jobId);
+        if (ac.signal.aborted) {
+          emitColabDone(jobId, {
+            ok: false,
+            exitCode: 130,
+            durationMs: 0,
+            tail: '',
+            error: ac.signal.reason === 'agent-shutdown'
+              ? 'Colab 作业在等待前一运行时停止期间因网关 Agent 重启被中止'
+              : 'Colab 作业在等待前一运行时停止期间已被取消',
+            cancelled: true,
+            stopped: false,
+          });
+          return;
+        }
+        launchNow();
+      })().catch((err) => {
+        pendingDetachedColab.delete(jobId);
+        sendJSON({ t: 'compute-done', jobId, exitCode: 1, durationMs: 0, error: (err && err.message) || '启动 Colab 作业异常' });
+      });
+      return;
+    }
+
+    // Legacy in-process path (when caller/test explicitly injects `runColab`).
+    if (activeColabJobs.has(jobId)) return;
+    const ac = new AbortController();
     const stoppingPromises = [
       ...[...activeColabJobs.values()].filter((x) => x.stopping && x.promise).map((x) => x.promise),
       ...(waitForIdleStop ? [waitForIdleStop] : []),
@@ -269,22 +406,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       }
       return runColab({
         jobId,
-        gpu: d.gpu || 'A100',
-        fallbackGpus: Array.isArray(d.fallbackGpus) ? d.fallbackGpus : ['L4', 'T4'],
-        highMem: Boolean(d.highMem),
-        acquireRetries: Number.isFinite(Number(d.acquireRetries)) ? Number(d.acquireRetries) : 0,
-        acquireWaitSec: Number.isFinite(Number(d.acquireWaitSec)) ? Number(d.acquireWaitSec) : 30,
-        acquireTimeoutMin: Number.isFinite(Number(d.acquireTimeoutMin)) ? Number(d.acquireTimeoutMin) : 0,
-        reuseSessionId: requestedReuseSid,
-        reuseGpu,
-        keepSessionOnSuccess: Boolean(d.reuseSession),
-        command: cmdStr,
-        cwd: typeof d.cwd === 'string' ? d.cwd : '',
-        uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
-        downloadPath: typeof d.downloadPath === 'string' ? d.downloadPath : '',
-        outputDir: typeof d.outputDir === 'string' ? d.outputDir : '',
-        maxDurationMin: Number(d.maxDurationMin) || 120,
-        minBalanceCcu: d.minBalanceCcu != null ? Number(d.minBalanceCcu) : 15,
+        ...colabOpts,
         signal: ac.signal,
         onHeartbeat: (info = {}) => sendJSON({
           t: 'compute-heartbeat',
@@ -300,36 +422,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     })()
       .then((res) => {
         activeColabJobs.delete(jobId);
-        if (res && res.sessionKept && res.sessionId) {
-          holdReusableColabSession(res.sessionId, res.gpu || '');
-        }
-        sendJSON({
-          t: 'compute-done',
-          jobId,
-          exitCode: res && typeof res.exitCode === 'number' ? res.exitCode : 1,
-          durationMs: (res && res.durationMs) || 0,
-          tail: (res && res.tail) || '',
-          ...(res && res.memPeakGiB != null ? { memPeakGiB: res.memPeakGiB } : {}),
-          ...(res && Array.isArray(res.acquireEvents) && res.acquireEvents.length ? { acquireEvents: res.acquireEvents } : {}),
-          ...(res && res.error ? { error: res.error } : {}),
-          colab: res ? {
-            gpu: res.gpu || '',
-            sessionId: res.sessionId || '',
-            stopped: Boolean(res.stopped),
-            reusable: Boolean(res.sessionKept),
-            reusedSession: Boolean(res.reusedSession),
-            timedOut: Boolean(res.timedOut),
-            cancelled: Boolean(res.cancelled),
-            oomSuspected: Boolean(res.oomSuspected),
-            memTotalMiB: Number(res.memTotalMiB) || 0,
-            peakHostMemMiB: Number(res.peakHostMemMiB) || 0,
-            peakProcRssMiB: Number(res.peakProcRssMiB) || 0,
-            downloadedFiles: Number(res.downloadedFiles) || 0,
-            logPath: res.logPath || '',
-            incompleteMarkerPath: res.incompleteMarkerPath || '',
-          } : undefined,
-        });
-        maybeReportColabStatus(Date.now(), true);
+        emitColabDone(jobId, res);
       })
       .catch((err) => {
         activeColabJobs.delete(jobId);
@@ -339,19 +432,33 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   }
 
   function killRemoteColab(jobId) {
-    const entry = activeColabJobs.get(String(jobId || ''));
+    const id = String(jobId || '');
+    const pendingAc = pendingDetachedColab.get(id);
+    if (pendingAc) {
+      try { pendingAc.abort('cancelled'); } catch {}
+    }
+    if (cloudJobs && cloudJobs.has(id)) {
+      cloudJobs.kill(id, 'cancelled');
+    }
+    const entry = activeColabJobs.get(id);
     if (entry) {
       entry.stopping = true;
-      try { entry.ac.abort(); } catch {}
+      try { entry.ac.abort('cancelled'); } catch {}
     }
   }
 
   async function shutdownColabJobs(timeoutMs = 15000) {
+    // Stop agent-side polling timers ONLY; detached Colab/Sugon/local jobs keep running across agent restarts.
+    if (cloudJobs && typeof cloudJobs.stopTimers === 'function') cloudJobs.stopTimers();
+    if (qjobs && typeof qjobs.stopTimers === 'function') qjobs.stopTimers();
+    for (const ac of pendingDetachedColab.values()) {
+      try { ac.abort('agent-shutdown'); } catch {}
+    }
     const entries = [...activeColabJobs.values()];
     const tasks = entries.map((e) => e.promise);
     for (const entry of entries) {
       entry.stopping = true;
-      try { entry.ac.abort(); } catch {}
+      try { entry.ac.abort('agent-shutdown'); } catch {}
     }
     if (idleReusableColab || idleStopPromise) {
       tasks.push(stopIdleColabSession());
@@ -376,10 +483,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     const jobId = String(d.jobId || '').trim();
     const cmdStr = String(d.command || '').trim();
     if (!jobId || !cmdStr) return;
-    const ac = new AbortController();
-    activeSugonJobs.set(jobId, ac);
-    runSugonJob({
-      jobId,
+    const sugonOpts = {
       profile: d.sugonProfile || d.profile || '',
       label: d.label || '',
       partition: d.partition || '',
@@ -392,24 +496,23 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
       downloadPath: typeof d.downloadPath === 'string' ? d.downloadPath : '',
       outputDir: typeof d.outputDir === 'string' ? d.outputDir : '',
+    };
+    if (typeof runSugon !== 'function' && cloudJobs) {
+      const r = cloudJobs.start({ provider: 'sugon', jobId, opts: sugonOpts, label: d.label || '' });
+      if (!r.ok) sendJSON({ t: 'compute-done', jobId, exitCode: 1, durationMs: 0, error: r.error || '启动曙光托管作业失败' });
+      return;
+    }
+    const ac = new AbortController();
+    activeSugonJobs.set(jobId, ac);
+    runSugon({
+      jobId,
+      ...sugonOpts,
       signal: ac.signal,
       onHeartbeat: ({ slurmJobId, profileId } = {}) => sendJSON({ t: 'compute-heartbeat', jobId, slurmJobId, profileId }),
     })
       .then((res) => {
         activeSugonJobs.delete(jobId);
-        sendJSON({
-          t: 'compute-done',
-          jobId,
-          exitCode: res && typeof res.exitCode === 'number' ? res.exitCode : 1,
-          durationMs: (res && res.durationMs) || 0,
-          tail: (res && res.tail) || '',
-          ...(res && res.slurmJobId ? { slurmJobId: res.slurmJobId } : {}),
-          ...(res && res.profileId ? { profileId: res.profileId } : {}),
-          ...(res && res.transferMethod ? { transferMethod: res.transferMethod } : {}),
-          ...(res && res.transferWarning ? { transferWarning: res.transferWarning } : {}),
-          ...(res && res.error ? { error: res.error } : {}),
-        });
-        maybeReportSugonStatus(Date.now(), true);
+        emitSugonDone(jobId, res);
       })
       .catch((err) => {
         activeSugonJobs.delete(jobId);
@@ -418,8 +521,12 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   }
 
   function killRemoteSugon(jobId) {
-    const ac = activeSugonJobs.get(String(jobId || ''));
-    if (ac) { try { ac.abort(); } catch {} }
+    const id = String(jobId || '');
+    if (cloudJobs && cloudJobs.has(id)) {
+      cloudJobs.kill(id, 'cancelled');
+    }
+    const ac = activeSugonJobs.get(id);
+    if (ac) { try { ac.abort('cancelled'); } catch {} }
   }
 
   function handleSugonQuery(d) {

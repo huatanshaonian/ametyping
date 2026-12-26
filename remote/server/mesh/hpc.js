@@ -44,12 +44,15 @@ function createMeshHpc(ctx) {
     const prov = computeQueue.getProvider(providerId);
     const gw = (prov && prov.meta && prov.meta.machine) || '';
     const candidates = [preferredMachine, gw].filter(Boolean);
+    let sawDraining = false;
     for (const name of candidates) {
       const m = machines && machines.get(name);
-      const sock = m && m.sockets && [...m.sockets].reverse().find((s) => s.readyState === 1 && s.remoteControlAllowed === true);
-      if (sock) return { machine: name, sock };
+      const socks = m && m.sockets ? [...m.sockets].reverse() : [];
+      const sock = socks.find((s) => s.readyState === 1 && s.remoteControlAllowed === true && !s.draining);
+      if (sock) return { machine: name, sock, draining: false };
+      if (socks.some((s) => s.readyState === 1 && s.remoteControlAllowed === true && s.draining)) sawDraining = true;
     }
-    return { machine: candidates[0] || '', sock: null };
+    return { machine: candidates[0] || '', sock: null, draining: sawDraining };
   }
 
   const resolveColabGateway = (preferredMachine = '') => resolveGateway('colab', preferredMachine);
@@ -158,8 +161,9 @@ function createMeshHpc(ctx) {
   function dispatchRemoteComputeJob(job) {
     if (!job || !job.command) return;
     if (job.providerType === 'sugon') {
-      const { machine: gwMachine, sock } = resolveSugonGateway(job.machine);
+      const { machine: gwMachine, sock, draining } = resolveSugonGateway(job.machine);
       if (!sock) {
+        if (draining) { computeQueue.requeue(job.id, `曙光网关机 ${gwMachine} 正在重启，重连后自动派发`); return; }
         return dispatchFailed(job, `曙光超算网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法提交曙光作业`);
       }
       if (gwMachine && job.machine !== gwMachine) job.machine = gwMachine;
@@ -186,8 +190,9 @@ function createMeshHpc(ctx) {
       return;
     }
     if (job.providerType === 'colab') {
-      const { machine: gwMachine, sock } = resolveColabGateway(job.machine);
+      const { machine: gwMachine, sock, draining } = resolveColabGateway(job.machine);
       if (!sock) {
+        if (draining) { computeQueue.requeue(job.id, `Colab 网关机 ${gwMachine} 正在重启，重连后自动派发`); return; }
         return dispatchFailed(job, `Google Colab 网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法执行 Colab 作业`);
       }
       if (gwMachine && job.machine !== gwMachine) job.machine = gwMachine;
@@ -220,8 +225,13 @@ function createMeshHpc(ctx) {
     }
     if (!job.machine) return;
     const m = machines && machines.get(job.machine);
-    const sock = m && m.sockets && [...m.sockets].reverse().find((s) => s.readyState === 1 && s.remoteControlAllowed === true);
+    const socks = m && m.sockets ? [...m.sockets].reverse() : [];
+    const sock = socks.find((s) => s.readyState === 1 && s.remoteControlAllowed === true && !s.draining);
     if (!sock) {
+      if (socks.some((s) => s.readyState === 1 && s.remoteControlAllowed === true && s.draining)) {
+        computeQueue.requeue(job.id, `算力机 ${job.machine} 正在重启，重连后自动派发`);
+        return;
+      }
       return dispatchFailed(job, `机器 ${job.machine} 不在线或未开启远程控制，无法执行远程算例`);
     }
     const env = buildRemoteComputeEnv(job);

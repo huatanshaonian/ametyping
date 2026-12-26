@@ -758,6 +758,18 @@ function createComputeQueue({
     return { ok: true, job };
   }
 
+  function requeue(jobId, waitReason = '') {
+    const job = state.jobs.find((j) => j.id === jobId);
+    if (!job || job.status !== 'running') return { ok: false, msg: '仅运行中的作业可放回排队' };
+    job.status = 'queued';
+    job.startedAt = 0; job.heartbeatAt = 0; job.assignedGpus = []; job.assignedNuma = [];
+    job.assignedCpus = ''; job.assignedCpuCount = 0; job.assignedPhysicalCpus = 0;
+    job.waitReason = cleanStr(waitReason, 200) || '网关机正在重启，重连后自动派发';
+    save();
+    if (typeof onChange === 'function') { try { onChange(); } catch {} }
+    return { ok: true, job };
+  }
+
   function clearDone() {
     state.jobs = state.jobs.filter((j) => j.status === 'queued' || j.status === 'running');
     save();
@@ -779,7 +791,7 @@ function createComputeQueue({
   }
 
   return {
-    enqueue, poll, heartbeat, findSugonJob, complete, cancel, setPriority, clearDone, setSlots, list, reconcile,
+    enqueue, poll, heartbeat, findSugonJob, complete, cancel, requeue, setPriority, clearDone, setSlots, list, reconcile,
     slotsFor, defaultCpusFor, topologyFor, observeProbe, healthFor, registerProvider, getProvider, listProviders,
   };
 }
