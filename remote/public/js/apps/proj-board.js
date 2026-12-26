@@ -473,6 +473,12 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
 
   function renderTasks(p) {
     const tasks = p.tasks || [];
+    if (p.mode === 'cowork' && !tasks.length) {
+      taskStripEl.hidden = true;
+      taskStripEl.replaceChildren();
+      return;
+    }
+    taskStripEl.hidden = false;
     const nodes = p.nodes || [];
     const counts = { pending: 0, in_progress: 0, review: 0, done: 0, blocked: 0 };
     for (const t of tasks) {

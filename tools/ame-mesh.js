@@ -472,12 +472,13 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_spawn',
-    description: '在目标电脑的指定文件夹启动一个新的 Worker 协同会话（或传入 resumeSessionId 直接挂载/恢复本机既有历史对话并弹出原窗口续做；支持 claude / codex / opencode / agy / kiro），自动加入当前项目拓扑与糖糖看板分组，并下发包含「执行目标 Goal」与「停机检视条件 Stop Gate」的任务契约。选型：按任务难度传 pool（fast-coder / flagship / heavy-reasoner），由路由按额度挑 Agent 与模型；只有确需某个 Agent 时才加 tool，agy / opencode 还必须带 pool 或 model。',
+    description: '在目标电脑的指定文件夹启动一个新的协同会话（支持重型 Team Worker 或轻量 Cowork 搭档，也可传入 resumeSessionId 挂载/恢复本机既有历史对话并弹出原窗口续做；支持 claude / codex / opencode / agy / kiro），自动加入当前项目拓扑与糖糖看板分组。轻量搭档请传 mode="cowork"（默认 role="peer"、自动切 git worktree 独立分支防编辑冲突、非 Git 目录平滑回落、免 mesh_report 交卷催促、关窗自动归档，发起方照常自由工作）。选型：按任务难度传 pool（fast-coder / flagship / heavy-reasoner），由路由按额度挑 Agent 与模型；只有确需某个 Agent 时才加 tool，agy / opencode 还必须带 pool 或 model。',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，所属项目 ID' },
         projectName: { type: 'string', description: '若尚未创建项目，自动新建的项目名' },
+        mode: { type: 'string', enum: ['team', 'cowork'], description: '可选，自动建项目时的协同模式：team=主控编排（默认），cowork=轻量平级搭档（默认 role=peer、自动 git worktree 防冲突、免交卷催促、保留最后回复自动转交与点名防丢、关窗自动归档）' },
         asMission: { type: 'boolean', description: '由父课题 Master 创建子局并启动 Sub-Master' },
         missionName: { type: 'string', description: '子局名称' },
         mentionAlias: { type: 'string', description: '子局在父黑板的可选别名' },

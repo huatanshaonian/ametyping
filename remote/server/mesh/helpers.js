@@ -14,13 +14,16 @@ const TOOLS = ['claude', 'codex', 'opencode', 'agy', 'kiro']; // coding agents a
 const NOISE_CWD_RE = /^(?:\/tmp(?:\/|$)|\/var\/tmp|[a-z]:\/windows\/system32|[a-z]:\/users\/[^/]+(?:\/desktop|\/downloads|\/documents\/codex|\/appdata\/local\/temp|\/appdata\/roaming\/claude\/scratch-workspaces|\/\.claude\/projects)(?:\/|$)|.*\/\.claude\/worktrees\/|.*\/\.ame-worktrees\/|.*\/ame-(?:launch|mode|key|perm)test)/i;
 
 const SPAWN_ALLOWED_KEYS = new Set([
-  'projectId', 'projectName', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'api',
+  'projectId', 'projectName', 'mode', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'api',
   'alias', 'goal', 'stopCondition', 'prompt', 'boundaries', 'doneWhen', 'checks',
   'workspaceMode', 'branch', 'resumeSessionId',
   'verifierNodeId', 'maxRejects', 'asMission', 'missionName', 'mentionAlias', 'missionWorkspaces', 'parentTaskId',
   // Internal RPC / caller identity fields
   't', 'rid', 'op', 'sessionId', 'nodeId', 'fromNodeId', 'fromMachine', 'fromSessionId', 'callerCwd',
 ]);
+
+const isCoworkProject = (proj) => Boolean(proj && proj.mode === 'cowork');
+const isAutoArchiveOnExit = (proj, node) => Boolean(node && (node.role === 'discuss' || (isCoworkProject(proj) && node.role !== 'master')));
 
 const cleanStr = (v, n) => (typeof v === 'string' ? v.replace(/\r\n/g, '\n').trim().slice(0, n) : '');
 const normalizeStrArray = (arr, maxLen, itemMax) =>
@@ -274,6 +277,7 @@ function compactProjectForRpc(proj) {
   return {
     id: proj.id,
     name: proj.name,
+    mode: proj.mode === 'cowork' ? 'cowork' : 'team',
     parentId: proj.parentId || '',
     parentName: proj.parentName || '',
     ...(proj.independentMissions ? { independentMissions: true } : {}),
@@ -594,11 +598,17 @@ function sessionModelString(modelField, sessionId = '') {
   return cleanStr(raw, 120);
 }
 
-function meshNodeProtocolLines(isReadOnly = false, isDiscuss = false) {
+function meshNodeProtocolLines(isReadOnly = false, isDiscuss = false, isCowork = false) {
   if (isDiscuss) {
     return [
       '- 黑板与转达：可用 mesh_board_read 按 #楼层号 查阅项目历史背景；日常与用户讨论无需发帖、也无需调用 mesh_report 交卷；当用户明确要求将新想法或定稿结论转达主控时，调用 mesh_board_post 简要发帖并 at+主控别名（如 @master）。',
       '- 退出与归档：讨论结束由用户在终端输入原生 /exit 或直接关闭窗口，系统会自动将本节点归档保留痕迹。长耗时计算可用 mesh_run，跨机传文件直接调 mesh_transfer。',
+    ];
+  }
+  if (isCowork) {
+    return [
+      '- 轻量平级协同（Cowork）：进展、提问或结论直接用 mesh_send 发给搭档，或在共享黑板用 mesh_board_post 发帖并用 at+对方别名 点名（用 #楼层号 引用历史，勿复制粘贴长文）；无需调用 mesh_report 交卷。',
+      '- 隔离工作树与退出：如已自动切出独立 git worktree 分支，请在本目录内自由开发避免互相覆盖，严禁擅自 git push；长耗时计算用 mesh_run，跨机传文件用 mesh_transfer。协作结束由用户关闭窗口或敲 /exit，系统会自动归档本节点。',
     ];
   }
   return [
@@ -608,24 +618,29 @@ function meshNodeProtocolLines(isReadOnly = false, isDiscuss = false) {
   ].filter(Boolean);
 }
 
-// Auto-archive a `discuss` node once the user exits its interactive session (`/exit` or closing the terminal window).
+// Auto-archive a `discuss` or `cowork` peer node once its interactive session exits (`/exit` or window closed).
 function autoArchiveDiscussNode(proj, node, recordEvent, now = Date.now()) {
-  if (!proj || !node || node.archived || node.role !== 'discuss') return false;
+  if (!proj || !node || node.archived || !isAutoArchiveOnExit(proj, node)) return false;
+  const isDiscuss = node.role === 'discuss';
   node.archived = true;
   node.autoResumeClosed = false;
   node.discussSeenAlive = false;
   node.terminalCloseFailed = false;
   node.reviewStatus = 'done';
   node.watchdogAlert = null;
-  node.lastAct = '用户已退出讨论窗口，节点自动归档（保留黑板与拓扑痕迹）';
+  node.lastAct = isDiscuss
+    ? '用户已退出讨论窗口，节点自动归档（保留黑板与拓扑痕迹）'
+    : '协同窗口已关闭，搭档节点自动归档（保留黑板、拓扑与工作树痕迹）';
   node.updatedAt = now;
   if (typeof recordEvent === 'function') {
     recordEvent(proj, {
       source: 'mesh',
-      kind: 'DISCUSS_AUTO_ARCHIVE',
+      kind: isDiscuss ? 'DISCUSS_AUTO_ARCHIVE' : 'COWORK_AUTO_ARCHIVE',
       machine: node.machine || '',
       nodeId: node.id,
-      summary: `讨论节点「${node.alias || node.id}」会话已关闭，自动归档退役`,
+      summary: isDiscuss
+        ? `讨论节点「${node.alias || node.id}」会话已关闭，自动归档退役`
+        : `协同搭档「${node.alias || node.id}」会话已关闭，自动归档退役`,
     });
   }
   return true;
@@ -666,6 +681,8 @@ function advanceReadCursorOnOwnPost(node, seq, readKey = 'lastReadSeq') {
 }
 
 module.exports = {
+  isCoworkProject,
+  isAutoArchiveOnExit,
   autoArchiveDiscussNode,
   isStaleReadInboxItem,
   advanceReadCursorOnOwnPost,

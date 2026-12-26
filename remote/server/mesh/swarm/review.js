@@ -43,7 +43,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     const cleanNote = cleanStr(note, 2000);
     const act = String(action || 'approve').trim().toLowerCase();
     const callerNode = (resolved && resolved.node) || null;
-    if (['archive', 'unarchive', 'restore', 'handoff'].includes(act) && _origin !== 'ui' && callerNode && callerNode.role !== 'master') {
+    if (['archive', 'unarchive', 'restore', 'handoff'].includes(act) && _origin !== 'ui' && callerNode && callerNode.role !== 'master' && proj.mode !== 'cowork') {
       return { ok: false, forbidden: true, msg: '仅 Master 主控节点或 Web 管理面板可执行节点的归档、恢复与交接操作' };
     }
     if (callerNode) callerNode.lastActAt = Date.now();   // approving / rejecting a hand-in answers its @ (watchdog W7)
@@ -451,7 +451,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     let autoUnarchived = false;
     if (toNode.archived) {
       const isUiOrigin = _origin === 'ui';
-      const canUnarchive = Boolean(unarchive === true || isUiOrigin || (fromNode && fromNode.role === 'master'));
+      const canUnarchive = Boolean(unarchive === true || isUiOrigin || proj.mode === 'cowork' || (fromNode && fromNode.role === 'master'));
       if (!canUnarchive) {
         return {
           ok: false,
@@ -464,7 +464,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
         return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不恢复归档节点。` };
       }
       toNode.archived = false;
-      toNode.autoResumeClosed = toNode.role !== 'discuss';
+      toNode.autoResumeClosed = toNode.role !== 'discuss' && proj.mode !== 'cowork';
       toNode.discussSeenAlive = false;
       toNode.terminalCloseFailed = false;
       toNode.watchdogAlert = null;

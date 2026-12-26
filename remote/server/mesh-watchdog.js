@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString, autoArchiveDiscussNode } = require('./mesh/helpers');
+const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString, autoArchiveDiscussNode, isCoworkProject, isAutoArchiveOnExit } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 const { createSwarmStall } = require('./mesh/watchdog-stall');
 
@@ -282,6 +282,7 @@ function createWatchdog({
         clearProjectTracking(proj.id);
         continue;
       }
+      const isCowork = isCoworkProject(proj);
       for (const node of proj.nodes || []) {
         if (guards.resumeWaiting(node, curTime)) save(); // [waiting …] ran out or the node is working again
         if (node.reviewStatus !== 'running' || !node.sessionId) continue;
@@ -403,9 +404,9 @@ function createWatchdog({
           continue; // Machine is offline, skip online session rules
         }
 
-        // W5: 会话意外退出（discuss 讨论节点由用户关窗或 /exit 时直接自动归档，不触发重拉与告警）
+        // W5: 会话意外退出（discuss / cowork 搭档节点由用户关窗或 /exit 时直接自动归档，不触发重拉与告警）
         if (['history', 'ended'].includes(liveState)) {
-          if (node.role === 'discuss') {
+          if (isAutoArchiveOnExit(proj, node)) {
             if (node.discussSeenAlive || track.seenActive) autoArchiveDiscussNode(proj, node, recordEvent, curTime);
             continue;
           }
@@ -637,19 +638,19 @@ function createWatchdog({
               });
               save();
             };
-            // Its last reply goes to the Master instead (mesh/last-reply.js); the nudge only when there is none.
-            if (typeof onIdleReply !== 'function') nudge();
+            // Its last reply goes to the Master/peer instead (mesh/last-reply.js); cowork only forwards, never nudges mesh_report.
+            if (typeof onIdleReply !== 'function') { if (!isCowork) nudge(); }
             else {
               Promise.resolve(onIdleReply(proj, node)).catch(() => null).then((r) => {
-                if (!(r && r.ok)) return nudge();
+                if (!(r && r.ok)) { if (!isCowork) nudge(); return; }
                 track.replyForwarded = true;
                 recordEvent(proj, { source: 'watchdog', kind: 'W1_FORWARD', machine: node.machine, nodeId: node.id,
-                  summary: `节点停下未汇报，已把最后回复转交 Master${r.seq ? '（#' + r.seq + '）' : ''}`, payload: { seq: r.seq || 0 } });
+                  summary: `节点停下未汇报，已把最后回复转交${isCowork ? '搭档' : ' Master'}${r.seq ? '（#' + r.seq + '）' : ''}`, payload: { seq: r.seq || 0 } });
                 save();
               });
             }
           }
-          if (idleDuration >= (cfg.idleNudgeMin + cfg.idleAlertMin) * 60e3 && !track.replyForwarded && !track.activeAlerts.has('W1_IDLE')) {
+          if (!isCowork && idleDuration >= (cfg.idleNudgeMin + cfg.idleAlertMin) * 60e3 && !track.replyForwarded && !track.activeAlerts.has('W1_IDLE')) {
             track.activeAlerts.add('W1_IDLE');
             node.watchdogAlert = { code: 'W1_IDLE', label: '干完未汇报', at: curTime };
             recordEvent(proj, {
@@ -674,9 +675,9 @@ function createWatchdog({
           }
         }
 
-        // W3: 长时间工作不汇报 (仅适用于非主控执行节点，排除人机自由讨论的 discuss 节点)
+        // W3: 长时间工作不汇报 (仅适用于非主控执行节点，排除人机自由讨论与轻量协同)
         const isWorking = ['working', 'thinking', 'reading', 'message'].includes(liveState);
-        if (node.role !== 'master' && node.role !== 'discuss' && isWorking) {
+        if (!isCowork && node.role !== 'master' && node.role !== 'discuss' && isWorking) {
           const silentMaxMin = node.maxSilentMin || cfg.silentAlertMin;
           const workSilentDuration = curTime - (track.lastProgressAt || curTime);
           if (workSilentDuration >= silentMaxMin * 60e3 && !track.activeAlerts.has('W3_SILENT')) {
@@ -707,7 +708,7 @@ function createWatchdog({
         pt = { stallSince: 0, stallAlerted: false };
         projTrack.set(proj.id, pt);
       }
-      stall.check(proj, projects, curTime, cfg, pt);
+      if (!isCowork) stall.check(proj, projects, curTime, cfg, pt);
 
       // L3 Auto-Mode Judge: when deliveryGate==='L3' and Master + all active Workers are idle, invoke pure-API judge
       if (typeof onL3Idle === 'function' && proj.deliveryGate === 'L3' && proj.autoJudgeDone !== true) {

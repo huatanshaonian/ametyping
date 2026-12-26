@@ -174,17 +174,18 @@ export function openSpawnDialog(proj, { say }) {
     ...(proj.workspaces || []).map((w) => h('option', { value: `${w.machine}|${w.path}`, text: `${w.machine} : ${w.path} (${w.tagLabel || w.mode})` }))
   ) : null;
 
+  const isCowork = proj && proj.mode === 'cowork';
   const DEFAULT_STOP_BY_ROLE = {
     worker: '产出结果图表与误差数据后立即停下汇报，等待主控会话 Review',
     discuss: '与用户自由讨论推敲；用户拍板要求同步时发黑板 @master，敲 /exit 或关窗即自动归档',
     verifier: '只读核查代码/测试/产物，通过则静默批准，不达标则打回返工',
-    peer: '围绕共享黑板平级协同联调，阶段达成即停',
+    peer: '平级搭档协作，结论用 mesh_send 或黑板同步，无需交卷；关窗或 /exit 自动归档',
   };
-  const roleSel = h('select', { class: 'field', style: 'flex:1.25', title: '节点职责角色：Discuss 专供与用户自由推敲方案（免看门狗催交卷、关窗自动归档）' },
-    h('option', { value: 'worker', text: 'Worker 执行节点 (领契约交卷)' }),
+  const roleSel = h('select', { class: 'field', style: 'flex:1.25', title: '节点职责角色：Cowork 搭档默认独立 worktree 防冲突、免交卷催促、关窗自动归档' },
+    h('option', { value: 'worker', text: 'Worker 执行节点 (领契约交卷)', selected: !isCowork }),
     h('option', { value: 'discuss', text: 'Discuss 人机讨论 (关窗自动归档)' }),
     h('option', { value: 'verifier', text: 'Verifier 只读验收 (独立复核)' }),
-    h('option', { value: 'peer', text: 'Cowork 平级协作 (联合调试)' })
+    h('option', { value: 'peer', text: 'Cowork 平级搭档 (默认 worktree)', selected: isCowork })
   );
   const poolSel = h('select', { class: 'field', style: 'flex:1.15', title: '模型能力池：由服务端路由按实时额度健康度自动选模型并故障回落' },
     h('option', { value: 'fast-coder', text: 'fast-coder (日常开发/跑批)' }),
@@ -212,23 +213,25 @@ export function openSpawnDialog(proj, { say }) {
     h('option', { value: 'kiro', text: '限定 Kiro CLI（已归档）' })
   );
   const wsModeSel = h('select', { class: 'field', style: 'flex:1' },
-    h('option', { value: 'inherit', text: 'inherit (共用目录)' }),
-    h('option', { value: 'worktree', text: 'worktree (独立分支工作树)' })
+    isCowork ? h('option', { value: '', text: 'auto-worktree (默认防冲突)', selected: true }) : null,
+    h('option', { value: 'inherit', text: 'inherit (共用目录)', selected: !isCowork }),
+    h('option', { value: 'worktree', text: 'worktree (强制独立分支工作树)' })
   );
   const branchIn = h('input', {
     class: 'field',
     type: 'text',
     placeholder: '独立工作树分支名（可选，留空自动生成）',
-    hidden: true,
+    hidden: !isCowork,
   });
   wsModeSel.addEventListener('change', () => {
-    branchIn.hidden = wsModeSel.value !== 'worktree';
+    branchIn.hidden = wsModeSel.value === 'inherit';
     if (branchIn.hidden) branchIn.value = '';
   });
-  const aliasIn = h('input', { class: 'field', style: 'flex:0 0 145px', type: 'text', placeholder: '别名: worker-feko' });
-  const goalIn = h('input', { class: 'field', style: 'flex:1', type: 'text', placeholder: '阶段目标，如：完成乘波体双站 RCS 误差对比' });
-  const stopIn = h('input', { class: 'field', type: 'text', value: DEFAULT_STOP_BY_ROLE.worker });
-  let lastAutoStop = DEFAULT_STOP_BY_ROLE.worker;
+  const aliasIn = h('input', { class: 'field', style: 'flex:0 0 145px', type: 'text', placeholder: isCowork ? '别名: cowork-a' : '别名: worker-feko' });
+  const goalIn = h('input', { class: 'field', style: 'flex:1', type: 'text', placeholder: isCowork ? '协作目标，如：并行排查并修复前端状态同步' : '阶段目标，如：完成乘波体双站 RCS 误差对比' });
+  const initStop = isCowork ? DEFAULT_STOP_BY_ROLE.peer : DEFAULT_STOP_BY_ROLE.worker;
+  const stopIn = h('input', { class: 'field', type: 'text', value: initStop });
+  let lastAutoStop = initStop;
   roleSel.addEventListener('change', () => {
     const r = roleSel.value;
     const nextPool = (r === 'discuss' || r === 'verifier') ? 'flagship' : 'fast-coder';
@@ -244,7 +247,7 @@ export function openSpawnDialog(proj, { say }) {
 
   const done = () => wrap.remove();
   const form = h('form', { class: 'dlgbox xnote-dlg', style: 'width:min(496px,92vw)', autocomplete: 'off' },
-    h('div', { class: 'dlgt' }, h('span', { text: '在远程电脑派生新协同节点 (Spawn Worker)' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
+    h('div', { class: 'dlgt' }, h('span', { text: isCowork ? '拉起轻量协同搭档 (Cowork)' : '在远程电脑派生新协同节点 (Spawn Worker)' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
     h('div', { class: 'dlgb' },
       wsQuick ? h('label', { class: 'xnote-lbl', text: '从项目工作区快选：' }) : null,
       wsQuick,
@@ -289,8 +292,8 @@ export function openSpawnDialog(proj, { say }) {
       role: roleSel.value || 'worker',
       pool: poolSel.value || 'fast-coder',
       ...(toolSel.value ? { tool: toolSel.value } : {}),
-      workspaceMode: wsModeSel.value,
-      branch: wsModeSel.value === 'worktree' ? branchIn.value.trim() : '',
+      ...(wsModeSel.value ? { workspaceMode: wsModeSel.value } : {}),
+      branch: wsModeSel.value !== 'inherit' ? branchIn.value.trim() : '',
       alias: aliasIn.value.trim(),
       goal: goalIn.value.trim(),
       stopCondition: stopIn.value.trim(),

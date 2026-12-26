@@ -140,6 +140,7 @@ function createPetClient({
     }
     let r;
     let wtMeta = null;
+    let wtFallbackMsg = '';
     let gitBaseline = null;
 
     if (d.t === 'send' && typeof d.id === 'string' && typeof d.text === 'string' && d.text.trim() && d.text.length <= 8000) {
@@ -154,13 +155,20 @@ function createPetClient({
       try { cwd = await browse.folder(d.cwd); } catch (e) { return { ok: false, msg: e.message }; }
       if (d.workspaceMode === 'worktree') {
         const wt = createGitWorktree(cwd, d.worktreeAlias || 'worker', d.worktreeBranch || '');
-        if (!wt.ok) return { ok: false, msg: wt.msg };
-        cwd = wt.worktreePath;
-        wtMeta = {
-          worktreePath: wt.worktreePath,
-          worktreeBranch: wt.worktreeBranch,
-          worktreeParentRepo: wt.worktreeParentRepo,
-        };
+        if (!wt.ok) {
+          if (d.worktreeFallback === true && /不是 Git 仓库/.test(String(wt.msg || ''))) {
+            wtFallbackMsg = wt.msg;
+          } else {
+            return { ok: false, msg: wt.msg };
+          }
+        } else {
+          cwd = wt.worktreePath;
+          wtMeta = {
+            worktreePath: wt.worktreePath,
+            worktreeBranch: wt.worktreeBranch,
+            worktreeParentRepo: wt.worktreeParentRepo,
+          };
+        }
       }
       gitBaseline = collectGitAudit(cwd);
       const meshEnv = cleanMeshEnv(d.meshEnv);
@@ -221,6 +229,7 @@ function createPetClient({
       ...(typeof r.output === 'string' && r.output ? { output: r.output.slice(0, 12000) } : {}),
       ...(r.picker && typeof r.picker === 'object' ? { picker: r.picker } : {}),
       ...(r.ok && wtMeta ? wtMeta : {}),
+      ...(r.ok && wtFallbackMsg ? { worktreeFallback: true, worktreeFallbackReason: wtFallbackMsg } : {}),
       ...(r.ok && d.t === 'launch' && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
       ...(r.ok && gitBaseline && gitBaseline.isGit ? { gitBaseline } : {}),
     };

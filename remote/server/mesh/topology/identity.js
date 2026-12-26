@@ -17,7 +17,7 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
   } = ctx;
 
   function unboundMasterWarning(proj) {
-    if (!proj) return '';
+    if (!proj || proj.mode === 'cowork') return '';
     const hasBoundMaster = (proj.nodes || []).some((n) => !n.archived && n.role === 'master' && Boolean(n.sessionId));
     if (hasBoundMaster) return '';
     return `当前项目（${proj.id}）尚未绑定 Master 会话，@master 黑板通知与作业回调无法自动回推；请调用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID或agy:<UUID>>") 补绑（不受围栏锁定限制）。`;
@@ -270,7 +270,7 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
       machine: cleanMach,
       sessionId: normSid,
       role: 'master',
-      alias: '主控会话',
+      alias: proj.mode === 'cowork' ? '发起会话' : '主控会话',
       cwd: callerCwd || '',
       ...(meta.model ? { model: meta.model } : {}),
       ...(meta.api ? { api: meta.api } : {}),
