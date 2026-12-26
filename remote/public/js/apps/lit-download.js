@@ -7,7 +7,7 @@
 import { h } from '../util.js';
 import { get, post } from './lit-api.js';
 
-const LABEL = { queued: '排队', working: '处理中', waiting: '等下载', downloading: '下载中', blocked: '等你处理', paused: '暂停', done: '拿到', failed: '没拿到' };
+const LABEL = { queued: '排队', working: '处理中', waiting: '等下载', downloading: '下载中', blocked: '等你处理', paused: '暂停', done: '拿到', unavailable: '暂不可读', failed: '没拿到' };
 const ACTIVE = new Set(['queued', 'working', 'waiting', 'downloading', 'blocked', 'paused']);
 
 export function downloadBox(ctx) {

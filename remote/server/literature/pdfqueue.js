@@ -29,7 +29,8 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
 
   // add(key, { doi, url, title }, { front }): a paper without a PDF; -> the item, or null (off, has one, nothing to go by)
   function add(key, p, { front = false, quiet = false } = {}) {
-    if (!library.enabled() || !key || !(p.doi || p.url) || fulltext.hasPdf(key)) return null;
+    if (!library.enabled() || !key || !(p.doi || p.url) || fulltext.blocked(key, p.doi)) return null;
+    if (p.doi && Object.values(st.items).some(x => x.key !== key && x.doi === p.doi && x.state === 'waiting')) return null;
     const old = st.items[key];
     if (old && (old.state === 'waiting' || old.state === 'done')) return old;
     st.items[key] = { key, doi: p.doi || '', url: p.doi ? '' : p.url || '', title: String(p.title || '').slice(0, 200), site: byDoi(p.doi).id, state: 'waiting', why: '', tries: 0, added: front ? 0 : now(), at: now() };
@@ -37,10 +38,10 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
     return st.items[key];
   }
   // every paper of the given collections without a PDF (the user's own request)
-  function fill(collectionKeys) {
+  function fill(collectionKeys, skip = () => false) {
     let n = 0;
     for (const ck of collectionKeys) for (const it of mirror.inCollection(ck)) {
-      if (!it.doi || fulltext.hasPdf(it.key) || (st.items[it.key] && st.items[it.key].state !== 'failed')) continue;
+      if (!it.doi || skip(it) || mirror.sameDoi(it.doi).length > 1 || fulltext.blocked(it.key) || (st.items[it.key] && st.items[it.key].state !== 'failed')) continue;
       delete st.items[it.key];
       if (add(it.key, { doi: it.doi, title: it.title }, { quiet: true })) n++;
     }
@@ -50,6 +51,8 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
   function retry(key) {
     const it = st.items[key];
     if (!it || it.state === 'done') return { ok: false, msg: '这篇不在等下载' };
+    const msg = fulltext.blocked(key, it.doi);
+    if (msg || key === running) return { ok: false, msg: msg || '正在下载' };
     Object.assign(it, { state: 'waiting', why: '', tries: 0, at: now() }); nextAt = 0; changed();
     return { ok: true };
   }
@@ -78,16 +81,17 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
     running = it.key; it.at = now(); onChange();
     try {
       if (fulltext.hasPdf(it.key)) { Object.assign(it, { state: 'done', why: '已经有 PDF 了' }); return; }
+      const reason = fulltext.blocked(it.key, it.doi);
+      if (reason) { Object.assign(it, { state: 'failed', why: reason }); return; }
       if (!api.canWrite()) { browser = '要先授权写入 Zotero（文献 › 推送页上方）'; nextAt = now() + 5 * 60e3; return; }
       st.count = today() + 1;
       const got = await library.fetch({ doi: it.doi, url: it.url, title: it.title });
+      if (fulltext.hasPdf(it.key)) { Object.assign(it, { state: 'done', why: '已由其他途径补齐' }); return; }
       it.site = got.site.id;
       const name = ((it.doi || 'paper').replace(/[^\w.-]+/g, '_')).slice(0, 80) + '.pdf';
-      const att = await api.attachPdf(it.key, got.buf, { filename: name, url: it.doi ? 'https://doi.org/' + it.doi : it.url });
-      fulltext.remember(att, got.buf);
+      await api.attachPdf(it.key, got.buf, { filename: name, url: it.doi ? 'https://doi.org/' + it.doi : it.url });
       Object.assign(it, { state: 'done', why: `${got.site.name}，${(got.buf.length / 1048576).toFixed(1)} MB`, at: now() });
       log(`文献：通过图书馆通道拿到了「${it.title.slice(0, 40)}」的 PDF（${got.site.name}，${(got.buf.length / 1048576).toFixed(1)} MB）`);
-      await mirror.refresh(true).catch(() => {});
     } catch (e) {
       if (e.site) it.site = e.site.id;
       if (e.need === 'browser') { st.count = Math.max(0, st.count - 1); browser = e.message; nextAt = now() + 5 * 60e3; log('文献：图书馆通道暂停：' + e.message); return; }
@@ -147,7 +151,7 @@ function createPdfQueue({ dir, cfg = () => ({}), library, api, mirror, fulltext,
     if (!it) return null;
     const b = st.blocks[it.site];
     const ahead = it.state === 'waiting' ? Object.values(st.items).filter((x) => x.state === 'waiting' && x.key !== key && x.added < it.added).length : 0;
-    return { state: key === running ? 'running' : it.state, why: it.why, site: byId(it.site).name, block: b ? { need: b.need, msg: b.msg, name: b.name } : null,
+    return { at: it.at, tries: it.tries, state: key === running ? 'running' : it.state, why: it.why, site: byId(it.site).name, block: b ? { need: b.need, msg: b.msg, name: b.name } : null,
       paused: browser, limit: perDay() >= 0 && today() >= perDay(), ahead };
   }
   return { add, fill, retry, drop, got, resume, status, note, info, tick, start, stop, has: (key) => !!st.items[key] };

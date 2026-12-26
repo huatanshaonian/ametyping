@@ -60,7 +60,25 @@ function createWebdav({ dir }) {
     if (p && p.md5 && p.md5 !== md5 && es.length === 1) throw Object.assign(new Error('文件和 Zotero 记录的校验值不一致（可能还在同步）'), { code: 'EMD5' });
     return { name: path.basename(e.name), buf, md5: p && p.md5 ? p.md5 : md5, mtime: p ? p.mtime : st.mtimeMs };
   }
-  return { has, read, prop, configured: () => !!dir && fs.existsSync(dir) };
+  // Validate a WebDAV-only attachment once per file revision, not once per list row.
+  const checked = new Map();
+  function probe(key, want) {
+    if (!has(key)) return false;
+    const s = fs.statSync(zipOf(key));
+    const propStat = fs.statSync(path.join(dir, key + '.prop'), { throwIfNoEntry: false });
+    const sig = [want, s.size, s.ctimeMs, s.mtimeMs, propStat?.ctimeMs].join('|');
+    const prev = checked.get(key);
+    if (prev?.sig === sig) return prev.ok;
+    try {
+      const ok = read(key, want).buf.subarray(0, 1024).includes('%PDF-');
+      checked.set(key, { sig, ok });
+      return ok;
+    } catch (e) {
+      if (e.code !== 'EACCES') checked.set(key, { sig, ok: false });
+      throw e;
+    }
+  }
+  return { has, read, probe, prop, enabled: () => !!dir, configured: () => !!dir && fs.existsSync(dir) };
 }
 
 module.exports = { createWebdav, entries };

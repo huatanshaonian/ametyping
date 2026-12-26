@@ -127,7 +127,7 @@ const TOOLS = [
       tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 30 }, minItems: 1, maxItems: 3, description: '可选，1～3 个标签（辅助分类；先用 list_tags 复用已有标签），写进 Zotero 时加前缀 #' },
       sessionId: { type: 'string', maxLength: 120, description: '可选。只有 Antigravity 等拿得到自身会话 ID 的主控会话才传，格式同 mesh_spawn（如 agy:<Conversation ID>）；用来查 ame-team 绑定的项目' } }, required: ['dois'], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } },
-  { name: 'download_status', description: '查询下载任务。给 ids 查这些任务；不给则列出最近 30 个。state：queued 排队 / working 处理中 / waiting 等图书馆通道 / downloading 下载中 / blocked 或 paused 需要用户处理 / done 已下好 / failed 没拿到。查询间隔请不短于 1 分钟。',
+  { name: 'download_status', description: '查询下载任务。给 ids 查这些任务；不给则列出最近 30 个。state：queued 排队 / working 处理中 / waiting 等图书馆通道 / downloading 下载中 / blocked 或 paused 需要用户处理 / done 可读取 / unavailable 原任务完成但文件暂不可读 / failed 没拿到。pdf 表示当前可读，outcome 保留原任务状态。查询间隔请不短于 1 分钟。',
     inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string', maxLength: 40 }, maxItems: 50 } }, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
   { name: 'save_pdf', description: '把已完成（state=done）任务的 PDF 存到运行这个 MCP 的电脑上。path 是绝对路径，以 .pdf 结尾，所在目录必须已存在；已有同名文件时默认不覆盖。',

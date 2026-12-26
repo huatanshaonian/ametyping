@@ -29,7 +29,7 @@ const { readBody } = require('../lib/http-util');
 // calendar(from, to): Google Calendar events for a report's window (google/index.js forReport), or null
 // harness(from, to): the harnesses' new versions and updates in the window (fleet/index.js digest), or null
 // mesh: { listProjects(), readBoard(projectId) } of AmeMesh (collaboration projects in the report), or null
-function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, mesh = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, beforeWeekly = null, log = console.log, audit = () => {} }) {
+function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todos = null, notes = null, calendar = null, harness = null, pdfDigest = null, mesh = null, searchIndex = null, embed = null, mail = () => null, claudeApis = null, magpie = null, onNote = () => {}, onDailyGenerated = null, beforeWeekly = null, log = console.log, audit = () => {} }) {
   if (cfg.enabled === false) return null;
   const reports = createReports(dir);
   const linux = process.platform === 'linux';
@@ -52,7 +52,7 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
   const ai = createAi({ dataDir: path.dirname(dir), codex, claude, egress, fallbackModel: codex.model, codexHome: cfg.codexHome, claudeHome: cfg.claudeHome, apiBase: cfg.claudeApiBase, claudeApis, magpie, embed, machine: 'nas', log, audit });
   const meshDigest = mesh && typeof mesh.listProjects === 'function' ? createMeshDigest(mesh) : null;
   const gen = createGenerator({ store, reports, classify: createClassifier(cfg.categories), ask: ai.ask, resumeCmd, log,
-    artifacts, todos, calendar, harness, mesh: meshDigest, backupBytes: (cfg.backupMaxMB != null ? +cfg.backupMaxMB : 5) * 1e6 });
+    artifacts, todos, calendar, harness, pdfDigest, mesh: meshDigest, backupBytes: (cfg.backupMaxMB != null ? +cfg.backupMaxMB : 5) * 1e6 });
   // the user's own last activity: sessions that are not AmeMesh nodes (those may work through the night)
   function userLastActivity() {
     if (!meshDigest) return store.lastActivity();

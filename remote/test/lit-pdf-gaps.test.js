@@ -1,0 +1,216 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createPdfFiles, createPdfWriter } = require('../server/literature/pdf-files');
+const { createMirror } = require('../server/literature/zotero/mirror');
+const { createWebdav } = require('../server/literature/zotero/webdav');
+const { createPdfGaps, explain } = require('../server/literature/pdf-gaps');
+const { createDownloads } = require('../server/literature/downloads');
+const { toZotero } = require('../server/literature/sources/normalize');
+const { toWebdav } = require('./fake-zotero');
+
+const pdf = Buffer.from('%PDF-1.7\nexample\n%%EOF');
+const id = 'PAPER001', doi = '10.1234/test';
+const paper = (key, DOI) => ({ key, DOI, title: 'A paper ' + key, itemType: 'journalArticle' });
+const att = (key, parentItem = id, filename = 'file.pdf') =>
+  ({ key, parentItem, linkMode: 'imported_file', contentType: 'application/pdf', itemType: 'attachment', filename });
+
+async function setup(t, extra = [], initial = []) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-pdf-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storageDir = path.join(dir, 'storage');
+  const rows = [paper(id, doi), ...extra], writes = [];
+  let clock = Date.now(), version = 1;
+  const now = () => clock;
+  const api = {
+    canWrite: () => true, version: async () => version, serverId: () => 'test',
+    get: async p => ({ data: p.startsWith('items') ? rows : [], version }),
+    attachPdf: async key => {
+      writes.push(key);
+      const k = 'PDF0000' + writes.length;
+      rows.push(att(k, key)); version++; return k;
+    },
+  };
+  const mirror = createMirror({ api, dir });
+  await mirror.refresh();
+  const webdav = createWebdav({ dir });
+  const files = () => createPdfFiles({ mirror, storageDir, webdav, now });
+  const fulltext = files();
+  function store(k, buf = pdf) {
+    fs.mkdirSync(path.join(storageDir, k), { recursive: true });
+    fs.writeFileSync(path.join(storageDir, k, 'file.pdf'), buf);
+  }
+  const q = new Map();
+  const pdfq = { info: k => q.get(k), drop: k => q.delete(k), got() {}, note: () => '', status: () => ({ enabled: true }),
+    add: (k, p) => { q.set(k, { ...p, state: 'waiting' }); return true; } };
+  const writer = createPdfWriter({ api, mirror, fulltext });
+  const jobs = initial.map(x => ({ id: 'dl1', key: id, doi, at: now(), created: now(), ...x }));
+  fs.writeFileSync(path.join(dir, 'downloads.json'), JSON.stringify({ jobs: Object.fromEntries(jobs.map(j => [j.id,j])) }));
+  const downloads = createDownloads({ dir, api: { ...api, attachPdf: writer }, mirror, fulltext, pdfq, now,
+    fetchPdf: async p => p.doi === doi ? { buf: pdf } : null });
+  const audit = () => createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, now,
+    projects: { namesOf: () => ['RCS'] }, search: async title => [{ title, doi: '10.1234/other', authors: ['Smith'] }] });
+  const gaps = audit();
+  t.after(() => gaps.stop());
+  return { gaps, audit, mirror, fulltext, dir, store, files, downloads, writer, writes, q, now, advance: n => clock += n };
+}
+
+test('a second local file survives restart and wins over a missing or corrupt first attachment', async t => {
+  const w = await setup(t, [att('ATT00001'), att('ATT00002')]);
+  fs.writeFileSync(path.join(w.dir, 'ATT00001.zip'), 'not a zip');
+  w.store('ATT00001', Buffer.from('<html>login'));
+  w.store('ATT00002');
+  const f = w.files();
+  assert.equal(f.preferred(id).key, 'ATT00002');
+  assert.equal(f.state(id).source, 'storage');
+  assert.deepEqual(f.pdfBytes(id).buf, pdf);
+  assert.equal(f.fileOf(id).attachment.key, 'ATT00002');
+  toWebdav(w.dir, 'ATT00001', 'file.pdf', pdf);
+  assert.equal(f.state(id).source, 'webdav');
+});
+
+test('path traversal, linked files and non-PDF ZIP data are never served; memory expires without a new write', async t => {
+  const w = await setup(t, [att('ATT00001', id, '../ATT00002/file.pdf'), { ...att('ATT00002'), linkMode: 'linked_file' }]);
+  w.store('ATT00001'); w.store('ATT00002');
+  toWebdav(w.dir, 'ATT00001', 'file.pdf', Buffer.from('not PDF'));
+  assert.equal(w.fulltext.pdfBytes(id), null);
+  assert.equal(w.fulltext.hasPdf(id), false);
+  w.fulltext.remember('ATT00001', pdf);
+  assert.equal(w.fulltext.state(id).source, 'memory');
+  w.advance(3600e3);
+  assert.equal(w.fulltext.pdfBytes(id), null);
+  assert.equal(w.fulltext.hasPdf(id), false);
+});
+
+test('availability is checked independently of past outcomes, including save_pdf', async t => {
+  const w = await setup(t, [att('ATT00001')], [{ state: 'done' }, { id: 'dl2', state: 'failed', msg: 'timeout' }]);
+  const view = () => w.downloads.list({ ids: ['dl1','dl2'] });
+  assert.equal(view()[0].state, 'unavailable');
+  assert.equal(view()[0].pdf, false);
+  assert.equal(w.downloads.pdf('dl1').buf, undefined);
+  w.store('ATT00001');
+  assert.equal(view()[1].state, 'done');
+  assert.equal(view()[1].outcome, 'failed');
+  assert.equal(view()[1].previousMsg, 'timeout');
+  assert.deepEqual(w.downloads.pdf('dl2').buf, pdf);
+  assert.equal(w.downloads.submit([doi], { force: true }).results[0].again, undefined);
+});
+
+test('gap scan: failure survives expiry, ignore persists, recovery counted once, stale WebDAV warning clears', async t => {
+  const w = await setup(t, [att('ATT00001'), { ...paper('BOOK0001'), itemType: 'book' }]);
+  w.q.set(id, { at: w.now(), state: 'failed', why: '没有 PDF 入口（多半是没有订购这篇）' });
+  w.gaps.scan();
+  assert.equal(w.gaps.list().items[0].code, 'storage');
+  assert.equal(w.gaps.list().items[0].canRetry, false);
+  assert.equal(w.gaps.list().total, 1);
+  await w.gaps.act({ action: 'skip', keys: [id] });
+  w.q.clear();
+  const g = w.audit();
+  assert.equal(g.list().items[0].ignored, true);
+  assert.equal(g.list().items[0].last, '没有 PDF 入口');
+  w.advance(31 * 60000);
+  w.store('ATT00001'); g.scan(); g.scan();
+  assert.deepEqual(g.daily(0, w.now()+1), { failed: 1, recovered: 1, manual: 0, alert: 1 });
+  toWebdav(w.dir, 'ATT00001', 'file.pdf', pdf); g.scan();
+  assert.equal(g.summary().alert, 0);
+  assert.equal(g.list().items.length, 0);
+  assert.equal(explain('', '').code, 'unknown');
+});
+
+test('older reports match DOI URL and new reports keep DOI alongside DTIC', async t => {
+  const report = toZotero({ type: 'report', doi, title: 'DTIC', dtic: 'AD0011434' });
+  assert.match(report.extra, /DTIC: AD0011434\nDOI: 10\.1234\/test/);
+  const w = await setup(t, [{ ...report, key: 'OLDREP01', extra: '', url: 'https://doi.org/10.1234/TEST' }, att('ATT00001')]);
+  w.store('ATT00001');
+  assert.equal(w.mirror.sameDoi(doi).length, 2);
+  const x = w.gaps.list().items[0];
+  assert.equal(x.peer, id); assert.equal(x.canRetry, false);
+  assert.equal((await w.gaps.act({ action: 'retry', keys: [x.key] })).ok, false);
+});
+
+test('batch uses original parent and shared worker, no duplicate write, unresolved DOI requires confirmation', async t => {
+  const w = await setup(t, [paper('PAPER002')], [{ state: 'failed', key: '', msg: '127.0.0.1 没有回应' }]);
+  assert.equal(w.gaps.list().items.find(x => x.key === id).code, 'timeout');
+  const retry = (keys, doi) => w.gaps.act({ keys, doi, action: 'retry' });
+  assert.equal((await retry(Array(21).fill(id))).ok, false);
+  assert.equal((await retry([id,id])).results.length, 1);
+  await w.downloads.kick();
+  assert.deepEqual(w.writes, [id]);
+  assert.equal(w.downloads.list()[0].id, 'dl1');
+  assert.equal(w.fulltext.hasPdf(id), true);
+  assert.equal((await retry([id])).ok, false);
+  const k = 'PAPER002';
+  assert.equal((await retry([k], '10.1234/other')).ok, false);
+  const { matches } = await w.gaps.lookup(k);
+  assert.equal((await retry([k], matches[0].doi)).ok, true);
+  await w.downloads.kick();
+  assert.equal(w.q.get(k).doi, '10.1234/other');
+  assert.equal((await retry([k], matches[0].doi)).ok, false);
+});
+
+test('concurrent writers cannot double-attach', async t => {
+  const w = await setup(t);
+  const result = await Promise.allSettled([w.writer(id, pdf), w.writer(id, pdf)]);
+  assert.equal(result.filter(r => r.status === 'fulfilled').length, 1);
+  assert.deepEqual(w.writes, [id]);
+  await assert.rejects(w.writer(id, pdf), /已有可读/);
+});
+
+test('an orphan attachment never satisfies an unbound job, while a merged item resolves by DOI', async t => {
+  const w = await setup(t, [att('ATT00001', ''), att('ATT00002')], [
+    { state: 'failed', key: '', doi: '10.1234/missing', msg: 'missing' },
+    { state: 'failed', key: 'DELETED1', id: 'dl2' },
+  ]);
+  w.store('ATT00001'); w.store('ATT00002');
+  assert.equal(w.fulltext.hasPdf(''), false);
+  assert.equal(w.downloads.list({ ids: ['dl1'] })[0].pdf, false);
+  assert.equal(w.downloads.list({ ids: ['dl2'] })[0].key, id);
+  assert.deepEqual(w.downloads.pdf('dl2').buf, pdf);
+  w.gaps.scan(); w.gaps.scan();
+  assert.equal(w.gaps.list().unmatched.length, 1);
+  assert.equal(w.gaps.daily(0, w.now()+1).failed, 1);
+});
+
+test('a completed library job without bytes has bounded sync grace and releases its slot without polling', async t => {
+  const w = await setup(t, [], [{ state: 'library' }]);
+  w.q.set(id, { state: 'done', at: w.now() });
+  assert.equal(w.downloads.list()[0].state, 'waiting');
+  assert.equal(w.gaps.list().items[0].canRetry, false);
+  w.advance(11 * 60000);
+  w.downloads.reconcile();
+  assert.equal(w.downloads.jobs()[0].state, 'done');
+  assert.equal(w.downloads.list()[0].state, 'unavailable');
+  assert.equal(w.gaps.list().items[0].canRetry, true);
+});
+
+test('the collection queue skips ignored items, storage gaps and ambiguous DOI groups', async t => {
+  const w = await setup(t, [paper('PAPER002', doi), paper('PAPER003','10.1234/skip'), paper('PAPER004','10.1234/read'),
+    att('ATT00001','PAPER004'), paper('PAPER005','10.1234/keep')]);
+  const { createPdfQueue } = require('../server/literature/pdfqueue');
+  const q = createPdfQueue({ dir: w.dir, mirror: { ...w.mirror, inCollection: w.mirror.items },
+    fulltext: w.fulltext, library: { enabled: () => true } });
+  await w.gaps.act({ action: 'skip', keys: ['PAPER003'] });
+  assert.equal(q.fill(['C'], it => w.gaps.ignored(it.key)), 1);
+  assert.equal(q.status().items[0].key, 'PAPER005');
+  assert.equal(q.add('PAPER004', { doi: '10.1234/read' }), null);
+  w.store('ATT00001');
+  assert.equal(q.add('PAPER004', { doi: '10.1234/read' }), null);
+});
+
+test('daily report includes failures and recoveries in its half-open time window', async t => {
+  const w = await setup(t);
+  const { createGenerator } = require('../server/summary/generate');
+  const from = w.now();
+  w.q.set(id, { at: from, state: 'failed', why: 'timeout' });
+  w.gaps.scan(); w.advance(500);
+  await w.writer(id, pdf); w.gaps.scan();
+  const gen = createGenerator({ store: { sessions: () => ({}) }, reports: { save() {} }, pdfDigest: w.gaps.daily });
+  const job = { from, to: w.now() + 1, date: new Date(from).toISOString().slice(0,10) };
+  const report = await gen.generate(job);
+  assert.deepEqual(report.pdf, { failed: 1, recovered: 1, manual: 0, alert: 0 });
+  const beforeRecovery = await gen.generate({ ...job, to: w.now() });
+  assert.deepEqual(beforeRecovery.pdf, { failed: 1, recovered: 0, manual: 0, alert: 0 });
+});

@@ -94,7 +94,7 @@ const br = createFakeBrowser({ pdf: PDF });
     ok('补齐: the four without a PDF in the two collections (not the one elsewhere, not the one without a DOI)', fl.ok && fl.n === 4, fl);
     s = await quiet();
     const st = Object.fromEntries(s.items.map((x) => [x.key, x]));
-    ok('no PDF link on the page, and a PDF link that answers with a page: not subscribed -- failed, said so', st.PAPERNON.state === 'failed' && /没有 PDF 入口/.test(st.PAPERNON.why) && st.PAPERDEN.state === 'failed' && /没有权限/.test(st.PAPERDEN.why) && /AIAA/.test(st.PAPERDEN.site), st);
+    ok('no PDF link on the page, and a PDF link that answers with a page: no PDF returned, no subscription inference', st.PAPERNON.state === 'failed' && /没有 PDF 入口/.test(st.PAPERNON.why) && st.PAPERDEN.state === 'failed' && /没有给出 PDF/.test(st.PAPERDEN.why) && !/多半|没有权限/.test(st.PAPERDEN.why) && /AIAA/.test(st.PAPERDEN.site), st);
     const bSd = s.blocks.find((b) => b.site === 'sciencedirect'), bIe = s.blocks.find((b) => b.site === 'ieee');
     ok('"are you a robot": ScienceDirect stops for the user, the paper keeps waiting, the tab stays open for them', bSd && bSd.need === 'verify' && /人机验证/.test(bSd.msg) && bSd.waiting === 1 && st.PAPERCHK.state === 'waiting' && br.opened - br.closed === 1, { bSd, o: br.opened, c: br.closed });
     ok('IEEE without access and no account set: a sign-in the user has to do', bIe && bIe.need === 'signin' && /机构/.test(bIe.msg) && st.PAPERIE1.state === 'waiting' && br.logins === 0, bIe);

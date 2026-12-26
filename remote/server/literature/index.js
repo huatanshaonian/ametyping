@@ -2,6 +2,7 @@
 // (the Zotero 10 running in the NAS's container: deploy/nas/zotero/). Settings are config.json "literature" (all
 // optional except that the section must be there):
 //   zotero           the local API (default http://127.0.0.1:23119)
+//   zoteroStorageDir read-only local Zotero storage/ directory (empty string disables local reads)
 //   webdavDir        Zotero's WebDAV folder on the NAS (e.g. /volume1/zotero): PDFs are read from there, never written
 //   kbDir            the knowledge base folder (default <dataDir>/literature/kb; a shared folder lets Obsidian open it)
 //   pdftotext        poppler's pdftotext (default "pdftotext")
@@ -68,21 +69,29 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   const E = cfg.endpoints || {};                                     // (tests point the sources at fakes)
   const px = Array.isArray(cfg.proxies) ? cfg.proxies : proxies;
   const http = createHttp({ egress: px.length ? createEgress({ proxies: px, log }) : null, viaProxy: cfg.viaProxy || ['ntrs.nasa.gov', 'archive.org', 'dtic.mil'] });
-  const changed = (what) => { try { onChange(what); } catch {} };
+  let gaps;
+  const changed = (what) => {
+    if (gaps && ['library','pdfq','downloads'].includes(what)) gaps.schedule();
+    try { onChange(what); } catch {}
+  };
   // two jobs in 控制面板 › AI 模型, each with its own model / effort: the many small calls of the push, and the reading
   const askFeed = (p, s) => ask(p, s, 'litFeed'), askRead = (p, s) => ask(p, s, 'litRead');
   const askVision = (p, s, o) => ask(p, s, 'litVision', o);                         // (reading pages as images)
 
-  const api = createLocalApi({ base: cfg.zotero || 'http://127.0.0.1:23119', http, dir, log });
+  const localApi = createLocalApi({ base: cfg.zotero || 'http://127.0.0.1:23119', http, dir, log });
   const kb = createKb({ dir: path.resolve(cfg.kbDir || path.join(dir, 'kb')), log, onChange: () => changed('kb') });
   let intake = null, projectLib = null;
   let scheduleAutoEvidence = () => {};
-  const mirror = createMirror({ api, dir, log, everyMs: cfg.refreshMs != null ? +cfg.refreshMs : 60e3, onChange: () => { changed('library'); if (intake) intake.onLibrary().catch(() => {}); if (projectLib) projectLib.onLibrary().catch((e) => log('文献：项目文献的卡片出错：' + e.message));
+  const mirror = createMirror({ api: localApi, dir, log, everyMs: cfg.refreshMs != null ? +cfg.refreshMs : 60e3, onChange: () => { changed('library'); if (intake) intake.onLibrary().catch(() => {}); if (projectLib) projectLib.onLibrary().catch((e) => log('文献：项目文献的卡片出错：' + e.message));
     // (the library's vectors follow it: only the new and changed abstracts / notes are embedded)
     if (embed && embed.job && typeof embed.job.syncLitOnce === 'function') setImmediate(() => { Promise.resolve().then(() => embed.job.syncLitOnce()).catch(() => {}); });
     setImmediate(() => scheduleAutoEvidence()); } });
   const webdav = createWebdav({ dir: cfg.webdavDir || '' });
-  const fulltext = createFulltext({ dir, mirror, webdav, bin: cfg.pdftotext || 'pdftotext', http, ntrsBase: E.ntrs || undefined, iaBase: E.dtic || undefined, log });
+  // The DSM container mounts this directory as /config. Override or disable with zoteroStorageDir.
+  const storageDir = cfg.zoteroStorageDir ?? (cfg.webdavDir === '/volume1/zotero' && (!cfg.zotero || cfg.zotero === 'http://127.0.0.1:23119')
+    ? '/volume2/docker/zotero/config/Zotero/storage' : '');
+  const fulltext = createFulltext({ dir, mirror, webdav, storageDir, bin: cfg.pdftotext || 'pdftotext', http, ntrsBase: E.ntrs || undefined, iaBase: E.dtic || undefined, log });
+  const api = { ...localApi, attachPdf: require('./pdf-files').createPdfWriter({ api: localApi, mirror, fulltext }) };
   const kbStruct = openKbStruct({ dir, log });
   const evidence = kbStruct && createEvidence({ kbStruct, mirror, fulltext, ask: askRead, log });
   const benchmark = kbStruct && createBenchmark({ kbStruct, dir, log });
@@ -176,7 +185,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     onEdit: (before, after, by) => { if (!history.count()) history.seed({ ...before, organizedAt: Date.now() }); history.track(before, after, by); } });
   // 笔记: what the user writes beside a paper in 深读 (typed or by hand), in the knowledge base beside its card
   // 批注: highlights / underlines / notes made on the 深读 PDF, kept in Zotero
-  const annots = createAnnots({ api, mirror, log, onChange: (k) => changed('annots:' + k) });
+  const annots = createAnnots({ api, mirror, fulltext, log, onChange: (k) => changed('annots:' + k) });
   const notes = createNotes({ dir, kbDir: kb.dir, mirror, ask: askVision, todos, log, onChange: (k) => changed('notes:' + k),
     citekeyOf: (it) => { const c = cards.find(it.key); return c ? path.basename(c.path, '.md') : kb.fileName(it.citekey); } });
   // 长报告: a text too long for the deep card is summed up part by part first
@@ -239,6 +248,8 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   const tagger = createTags({ api, mirror, log, onChange: () => changed('tags') });
   downloads = createDownloads({ dir, cfg: conf, api, mirror, fulltext, pdfq, fetchPdf: intake.fetchPdf, projects: projectLib, tagger, log, onChange: () => changed('downloads'),
     lookups: [sources.openalex && ((d) => sources.openalex.byDoi(d)), sources.crossref && ((d) => sources.crossref.byDoi(d))].filter(Boolean), ...(cfg.downloadsOpts || {}) });
+  gaps = require('./pdf-gaps').createPdfGaps({ dir, mirror, fulltext, downloads, pdfq, projects: projectLib,
+    search: sources.openalex?.search, log, onChange: () => changed('gaps') });
   const agentKb = { mirror, fulltext, kbStruct, evidence, paradigm, embed, librarySearch: libraryHybrid };
   const agentRoutes = createAgentRoutes({ downloads, kb: agentKb, projects: projectLib, tagger, audit });
   const agentSock = cfg.agentSocket === false ? null : createAgentSocket({ socket: cfg.agentSocket || defaultSocket(dir), downloads, log, audit, projects: projectLib, tagger, kb: agentKb });
@@ -250,6 +261,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   if (cfg.review !== false) review.startTimer();
 
   mirror.start();
+  gaps.start();
   intake.start();
   pdfq.start();
   downloads.start();
@@ -303,6 +315,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     return { ...itemOut(it), abstract: it.abstract, abstractTr: translate.get(it.abstract), abstractForeign: translate.foreign(it.abstract), url: it.url, tags: it.tags, number: it.number,
       annotations: mirror.annotationsOf(key).map((a) => ({ type: a.type, text: a.text, comment: a.comment, page: a.page, color: a.color })),
       card: card ? { path: card.path, text: card.text, hash: card.hash, meta: card.meta } : null, job: cards.state(key), actions: cards.actions(key), entry,
+      pdfFile: fulltext.state(key), pdfBlocked: fulltext.blocked(key),
       pdfNote: pdfq.note(key), pdfVia: pdfq.status().enabled && !!it.doi,
       collectionNames: it.collections.map((c) => (mirror.collections().find((x) => x.key === c) || {}).name).filter(Boolean) };
   }
@@ -328,7 +341,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
   async function handle(req, res, url, ip, json, readBody) {
     const p = url.pathname, G = req.method === 'GET', qs = (k) => String(url.searchParams.get(k) || '');
     if (G && p === '/api/lit') {
-      json(res, 200, { zotero: { ...mirror.status(), canWrite: api.canWrite(), authorizing: api.authorizing(), authError }, webdav: webdav.configured(), kbDir: kb.dir,
+      json(res, 200, { zotero: { ...mirror.status(), canWrite: api.canWrite(), authorizing: api.authorizing(), authError }, gaps: gaps.summary(), webdav: webdav.configured(), kbDir: kb.dir,
         profile: { ...profile.state(), has: !!profile.get(), confirmed: !!(profile.get() || {}).confirmed }, feed: feed.status(), proposals: kb.proposals().length, morning: morning(),
         vision: vision.pending().length, reviews: review.drafts(), pdfq: (({ enabled, waiting, blocks, browser }) => ({ enabled, waiting, blocks: blocks.length, browser: !!browser }))(pdfq.status()) });
       return true;
@@ -426,6 +439,7 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     if (G && p === '/api/lit/vision/pending') { json(res, 200, { items: vision.pending() }); return true; }
     if (G && p === '/api/lit/reviews') { history.seed(profile.get()); json(res, 200, { items: review.list(), job: review.state(), graph: history.graph(), has: !!(profile.get() && (profile.get().questions || []).length) }); return true; }
     if (G && p === '/api/lit/review') { const r = review.get(qs('id')); json(res, r ? 200 : 404, r || { error: 'not found' }); return true; }
+    if (G && p === '/api/lit/gaps') { json(res, 200, gaps.list()); return true; }
     if (G && p === '/api/lit/pdfq') { json(res, 200, pdfq.status()); return true; }
     if (G && p === '/api/lit/downloads') { json(res, 200, { items: downloads.list(), limits: downloads.limits() }); return true; }
     if (G && p === '/api/lit/stats') { json(res, 200, stats.range(Math.min(90, Math.max(1, +qs('days') || 7)))); return true; }
@@ -443,7 +457,12 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     const what = p.slice('/api/lit/'.length);
     const key = String(d.key || '');
     let r;
-    if (what === 'zotero/authorize') {
+    if (what === 'gaps') r = await gaps.act(d);
+    else if (what === 'gaps/lookup') {
+      try { r = await gaps.lookup(key); }
+      catch { r = { ok: false, msg: '题名检索暂不可用，请稍后再试' }; }
+    }
+    else if (what === 'zotero/authorize') {
       authError = '';
       api.authorize().then((x) => { authError = x.ok ? '' : x.msg; changed('zotero'); if (x.ok) audit('lit-authorize', ip); });
       r = { ok: true, msg: '请到 Zotero 的网页桌面里点「始终允许」' };
@@ -550,10 +569,12 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     // 图书馆通道: a paper of the library into the queue; every one without a PDF in 每日文献 and 调研工作; 继续 after the
     // user did what a site waited for
     else if (what === 'pdfq/add') { const it = KEY.test(key) ? mirror.item(key) : null; r = !it ? { ok: false, msg: '找不到这篇' } : !it.doi ? { ok: false, msg: '这篇没有 DOI' } : fulltext.hasPdf(key) ? { ok: false, msg: '已经有 PDF 了' }
-      : !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : (pdfq.drop(key), pdfq.add(key, { doi: it.doi, title: it.title }, { front: true })) ? { ok: true } : { ok: false, msg: '没能排上' }; }
+      : !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : (downloads.pending(key) || ['waiting','running'].includes(pdfq.info(key)?.state)) ? { ok: false, msg: '已在队列中' }
+      : fulltext.blocked(key) ? { ok: false, msg: fulltext.blocked(key) }
+      : (pdfq.drop(key), pdfq.add(key, { doi: it.doi, title: it.title }, { front: true })) ? { ok: true } : { ok: false, msg: '没能排上' }; }
     else if (what === 'pdfq/fill') {
       const cols = [conf().inboxCollection, conf().surveyCollection].map((n) => mirror.collectionByName(n)).filter(Boolean).map((c) => c.key);
-      r = !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : { ok: true, n: pdfq.fill(cols) };
+      r = !pdfq.status().enabled ? { ok: false, msg: '图书馆通道没有开启（控制面板 › 文献）' } : { ok: true, n: pdfq.fill(cols, it => gaps.ignored(it.key) || downloads.pending(it.key)) };
     }
     // 下载: the DOIs in what was typed (several at once), a failed one tried again at once
     else if (what === 'download') {
@@ -580,8 +601,8 @@ function createLiterature({ dataDir, cfg = {}, proxies = [], ask, todos = null, 
     return true;
   }
 
-  return { handle, morning, mirror, feed, cards, notes, kb, kbStruct, evidence, paradigm, benchmark, profile, intake, reader, api, vision, survey, review, history, pdfq, downloads, projects: projectLib, tags: tagger, agentRoutes,
-    stop: () => { mirror.stop(); intake.stop(); feed.stop(); review.stop(); pdfq.stop(); absjob.stop(); downloads.stop(); projectLib.stop(); if (agentSock) agentSock.stop(); if (kbStruct) kbStruct.close(); } };
+  return { handle, morning, gaps, mirror, feed, cards, notes, kb, kbStruct, evidence, paradigm, benchmark, profile, intake, reader, api, vision, survey, review, history, pdfq, downloads, projects: projectLib, tags: tagger, agentRoutes,
+    stop: () => { gaps.stop(); mirror.stop(); intake.stop(); feed.stop(); review.stop(); pdfq.stop(); absjob.stop(); downloads.stop(); projectLib.stop(); if (agentSock) agentSock.stop(); if (kbStruct) kbStruct.close(); } };
 }
 
 module.exports = { createLiterature };

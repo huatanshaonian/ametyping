@@ -23,7 +23,7 @@ const MAX_ARTIFACTS = 80;
 // harness(from, to): new versions of the coding agents and what each computer updated in the window (fleet/index.js
 // digest): shown in the report as it is, the major changes the release notes have first
 // mesh: summary/mesh-digest.js (AmeMesh collaboration projects: which sessions are their nodes, what they did)
-function createGenerator({ store, reports, classify, ask, resumeCmd, log = () => {}, artifacts = null, todos = null, calendar = null, harness = null, mesh = null, backupBytes = 5e6 }) {
+function createGenerator({ store, reports, classify, ask, resumeCmd, log = () => {}, artifacts = null, todos = null, calendar = null, harness = null, pdfDigest = null, mesh = null, backupBytes = 5e6 }) {
   // files the sessions wrote that git does not keep (no repository with a remote, or not committed): each machine's
   // agent checks them (only files that session wrote, not secrets) and sends copies of small ones. A machine that is
   // offline: its files are listed unchecked.
@@ -117,6 +117,10 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
     const report = assemble(job, items, ans, arts, important, meshProjects);
     if (events.length) report.events = events;
     if (harness && !job.brief) { try { const hx = harness(from, to); if (hx) report.harness = hx; } catch (e) { log('日报：harness 更新没能写进去：' + e.message); } }
+    if (pdfDigest && !job.brief) {
+      try { const pdf = pdfDigest(from, to); if (pdf) report.pdf = pdf; }
+      catch (e) { log('日报：未能统计文献附件：' + e.message); }
+    }
     // what the model found done is ticked off the list, with its reason
     for (const t of report.todosDone) todos.complete(t.id, date, t.evidence);
     reports.save(report);

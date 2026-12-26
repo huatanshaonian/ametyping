@@ -401,9 +401,36 @@ async function until(fn, ms = 20000, step = 250) { const end = Date.now() + ms; 
     chk('a key saved from the page shows as set, its end only', await waitFor("/已填写（末 4 位 9999/.test(document.querySelectorAll('.lset input[type=password]')[0].placeholder)"), await evalJs("document.querySelectorAll('.lset input[type=password]')[0].placeholder"));
     await shot('89-lit-settings.png');
     await evalJs("[...document.querySelectorAll('.win')].forEach(w => { const t = w.querySelector('.title'); if (t && t.textContent.startsWith('控制面板')) w.querySelector('.tbtn.close').click(); })");
+    // Include a mix of missing DOI, a duplicate and two actionable papers.
+    for (const [key, title, DOI, date] of [
+      ['GAPTEST1', 'Non-equilibrium plasma distribution in the wake of a slender blunted-nose cone in hypersonic flight and its effect on the radar cross section', '10.1016/j.ast.2024.109699', '2024'],
+      ['GAPTEST2', 'New expressions for equivalent edge currents', '10.1109/isape.2000.894790', '2000'],
+      ['GAPTEST3', 'New expressions for equivalent edge currents', '10.1109/isape.2000.894790', '2000'],
+      ['GAPTEST4', '基于拉氏变换原理的三维磁化等离子体电磁散射 FDTD 分析', '', '2013'],
+      ['GAPTEST5', 'Compact 0.5–18 GHz double-ridged guide horn antenna', '10.1049/mia2.12058', '2021'],
+    ]) zot.objs.set(key, { key, title, DOI, date, version: 1, itemType: 'journalArticle', collections: ['QPUW2W6R'], dateAdded: '2026-12-25T03:00:00Z' });
+    zot.addPdf('GAPTEST3', 'edges.pdf', makePdf(['edge currents']));
+    await api('POST', '/api/lit/zotero/refresh');
+    await evalJs("document.querySelector('[data-tab=gaps]').click()");
+    const gap = key => ".lg-row[data-key=" + key + "]";
+    chk('待补全文: duplicates and papers without DOI cannot be bulk queued', await waitFor("!!document.querySelector('.lg-row[data-key=GAPTEST2] input:disabled') && !!document.querySelector('.lg-row[data-key=GAPTEST4] input:disabled')"), 0);
+    await evalJs("(() => {const c=document.querySelector('.lg-filters select[aria-label=分类]');c.value='QPUW2W6R';c.dispatchEvent(new Event('change'))})()");
+    await evalJs("document.querySelector('.lg-actions button').click()");
+    chk('待补全文: bulk chooses only resolvable DOIs', await evalJs("!!document.querySelector('.lg-row[data-key=GAPTEST1] input:checked')"), 0);
+    await shot('82d-lit-gaps.png');
+    const skip = "document.querySelector('" + gap('GAPTEST4') + " .lg-ops button:last-child').click()";
+    await evalJs(skip);
+    chk('待补全文: ignore hides the record', await waitFor("!document.querySelector('.lg-row[data-key=GAPTEST4]')"), 0);
+    const scope = v => evalJs("(() => {const s=document.querySelector('.lg-filters select');s.value='" + v + "';s.dispatchEvent(new Event('change'))})()");
+    await scope('ignored');
+    await evalJs(skip);
+    chk('待补全文: restore clears ignored list', await waitFor("!document.querySelector('.lg-row[data-key=GAPTEST4]')"), 0);
+    await scope('');
     // phone
     await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 780, deviceScaleFactor: 2, mobile: true });
     await sleep(800);
+    await shot('82e-lit-gaps-phone.png');
+    chk('待补全文: phone rows fit the viewport', await evalJs("document.querySelector('.lg-list').scrollWidth <= document.querySelector('.lg-list').clientWidth"), 0);
     await evalJs("[...document.querySelectorAll('.lit-tab')].find(b => b.textContent === '文献库').click()"); await sleep(600);
     chk('phone: the list first, a paper replaces it with a way back', await evalJs("document.querySelector('.lit').classList.contains('narrow')") &&
       (await evalJs("[...document.querySelectorAll('.lb-i')][0].click(), true")) && await waitFor("getComputedStyle(document.querySelector('.lit-pane:not([hidden]) .lb-back')).display !== 'none'"), 0);

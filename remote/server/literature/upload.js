@@ -18,12 +18,10 @@ function createUpload({ api, mirror, fulltext, pdfq, log = () => {}, maxBytes = 
     if (!api.canWrite()) return { ok: false, msg: '要先授权写入 Zotero（文献窗口上方）' };
     const base = String(name || '').replace(/\.pdf$/i, '').replace(/[^\p{L}\p{N} ._()-]+/gu, '_').trim().slice(0, 80) || (it.doi || 'paper').replace(/[^\w.-]+/g, '_').slice(0, 80);
     try {
-      const att = await api.attachPdf(key, buf, { filename: base + '.pdf' });
-      fulltext.remember(att, buf);
+      await api.attachPdf(key, buf, { filename: base + '.pdf' });
     } catch (e) { return { ok: false, msg: '交给 Zotero 时出错：' + e.message }; }
     pdfq.got(key, `手动上传，${(buf.length / 1048576).toFixed(1)} MB`);
     log(`文献：收到手动上传的 PDF「${String(it.title || '').slice(0, 40)}」（${(buf.length / 1048576).toFixed(1)} MB），已交给 Zotero`);
-    await mirror.refresh(true).catch(() => {});
     return { ok: true, bytes: buf.length };
   }
   return { take };
