@@ -229,7 +229,7 @@ function classifyProvisionError(errText) {
   if (/not have quota or entitlement|backend rejected accelerator|invalid\s+--gpu|unsupported.*accelerator|\b400\b.*bad\s*request/i.test(s)) {
     return 'entitlement';
   }
-  if (/too many requests|\b429\b|rate\s*limit|usage\s+limits?\s+reached|cannot\s+currently\s+connect\s+to\s+a\s+gpu\s+due\s+to\s+usage\s+limits|cooldown/i.test(s)) {
+  if (/too many requests|\b429\b|rate\s*limit|usage\s+limits?\s+reached|cannot\s+currently\s+connect\s+to\s+a\s+gpu\s+due\s+to\s+usage\s+limits|cooldown|["']?outcome["']?\s*[:=]\s*5\b|denylist|suspected\s+abusive|abusive\s+activity/i.test(s)) {
     return 'cooldown';
   }
   return 'capacity';
@@ -879,7 +879,11 @@ async function runColabJob({
               cwd,
               timeoutMs: COLAB_NEW_TIMEOUT_MS,
               signal,
-              env: buildColabEnv({ COLAB_CLI_REQUEST_TIMEOUT: COLAB_CLI_REQUEST_TIMEOUT_SEC }, proxy),
+              env: buildColabEnv({
+                COLAB_CLI_REQUEST_TIMEOUT: COLAB_CLI_REQUEST_TIMEOUT_SEC,
+                // Disable inner 3x CLI retry loop so outer backoff controls exact POST /tun/m/assign pacing.
+                COLAB_CLI_ASSIGN_RETRIES: '0',
+              }, proxy),
             });
             const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
             const latencyMs = Math.max(0, now() - tTry);
@@ -982,7 +986,7 @@ async function runColabJob({
         await stopSessionBestEffort(desiredSession);
       }
       const reasonTag = cooldownHit
-        ? '触发账号限流/使用配额冷却，已立即停止重试保护账号'
+        ? '触发账号限流/使用配额冷却或风控提示（请到 Colab 网页端核查），已立即停止重试保护账号'
         : (activeCandidates.length === 0 && droppedGpus.length
           ? `候选 GPU（${droppedGpus.join(', ')}）均被后端拒绝（无资格或配额）`
           : `无可用库存（已尝试 ${acquireAttempts} 次：${triedGpus.join(' -> ')}）`);

@@ -343,14 +343,17 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     assert.match(rDead.error, /异常消失|OOM/);
   });
 
-  it('implements classified GPU acquire retries: retries 412, drops 400 entitlement errors, and aborts on 429 cooldown', async () => {
+  it('implements classified GPU acquire retries: retries 412, drops 400 entitlement errors, and aborts on 429 / outcome:5 cooldown', async () => {
     assert.equal(classifyProvisionError("Backend rejected accelerator 'H100'. You may not have quota or entitlement"), 'entitlement');
     assert.equal(classifyProvisionError('HTTP 429 Too Many Requests: usage limits reached'), 'cooldown');
+    assert.equal(classifyProvisionError('503 Service Unavailable: {"outcome": 5, "reason": "denylisted"}'), 'cooldown');
+    assert.equal(classifyProvisionError('Suspected abusive activity detected'), 'cooldown');
     assert.equal(classifyProvisionError('Allocation refused (precondition failed)'), 'capacity');
 
-    // 1) H100 rejected by 400 (dropped), A100 gets 412 on round 0 then succeeds on round 1
+    // 1) H100 rejected by 400 (dropped), A100 gets 412 on round 0 then succeeds on round 1; also verifies COLAB_CLI_ASSIGN_RETRIES=0
     const sleepWaits = [];
     const newCalls = [];
+    const newEnvs = [];
     const nonce = 'retry01';
     const detachedRetry = makeSimpleDetachedExec(nonce, { exitCode: 0, logText: 'hi\n' });
     let a100Tries = 0;
@@ -365,11 +368,12 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       pollIntervalMs: 5,
       rng: () => 0.5,
       sleepFn: async (ms) => { sleepWaits.push(ms); },
-      execFn: async (bin, args) => {
+      execFn: async (bin, args, opts = {}) => {
         if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
         if (args[0] === 'new') {
           const g = args[args.indexOf('--gpu') + 1];
           newCalls.push(g);
+          newEnvs.push(opts.env || {});
           if (g === 'H100') {
             return { ok: false, code: 1, stdout: '', stderr: "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement" };
           }
@@ -387,6 +391,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     assert.equal(rRetry.ok, true);
     assert.equal(rRetry.gpu, 'A100');
     assert.deepEqual(newCalls, ['H100', 'A100', 'A100']); // H100 was NOT retried on round 1
+    assert.ok(newEnvs.every((e) => e.COLAB_CLI_ASSIGN_RETRIES === '0'), 'colab new must set COLAB_CLI_ASSIGN_RETRIES=0');
     assert.deepEqual(rRetry.droppedGpus, ['H100']);
     assert.equal(sleepWaits.length, 1);
     assert.equal(sleepWaits[0], 20000);
