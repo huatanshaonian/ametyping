@@ -56,18 +56,89 @@ function createSessionRuntime({
   mailNotice,
   quotaNotice,
   queryMeshRoles = null,
+  translateTitles = null,
   onRestoreChanged = () => {},
 }) {
   const sessions = new Map();
   const chats = new Map();
   const pendingMeshLaunches = [];
   const meshRoleCache = new Map(); // sessionId -> { projectId, projectName, nodeId, role, alias }
+  const titleZhCache = new Map(); // English title -> Chinese title
+  const titleFailAt = new Map(); // English title -> ts
+  const titleQueue = new Set();
+  let titleQueueTimer = null;
+  let titleTranslating = false;
   let chatSel = null;
   let hideTimer = null;
   let cachedMachine = '';
   let cachedMachineAt = 0;
   let restoringBatch = false;
   let roleSyncRunning = false;
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const normTitle = (v) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  function needsTitleZh(raw) {
+    const s = normTitle(raw);
+    if (s.length < 4 || /[\u4e00-\u9fff]/.test(s) || UUID_RE.test(s) || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(s)) return false;
+    return (s.match(/[A-Za-z]{2,}/g) || []).length >= 2;
+  }
+
+  async function flushTitleQueue() {
+    if (titleTranslating || typeof translateTitles !== 'function' || !titleQueue.size) return;
+    const batch = [...titleQueue].slice(0, 24);
+    for (const k of batch) titleQueue.delete(k);
+    titleTranslating = true;
+    try {
+      const r = await translateTitles(batch);
+      const map = r && r.ok && r.map && typeof r.map === 'object' ? r.map : null;
+      let changed = false;
+      const nowTs = Date.now();
+      for (const k of batch) {
+        const zh = map && typeof map[k] === 'string' ? normTitle(map[k]).slice(0, 60) : '';
+        if (zh) {
+          if (titleZhCache.get(k) !== zh) {
+            titleZhCache.set(k, zh);
+            changed = true;
+          }
+          titleFailAt.delete(k);
+        } else {
+          titleFailAt.set(k, nowTs);
+        }
+      }
+      if (changed) {
+        pushBubble(null);
+        onRestoreChanged();
+      }
+    } catch {
+      const nowTs = Date.now();
+      for (const k of batch) titleFailAt.set(k, nowTs);
+    } finally {
+      titleTranslating = false;
+      if (titleQueue.size) {
+        titleQueueTimer = setTimeout(() => { titleQueueTimer = null; flushTitleQueue(); }, 400);
+        if (titleQueueTimer.unref) titleQueueTimer.unref();
+      }
+    }
+  }
+
+  function displayTitleOf(provider, rawTitle) {
+    const k = normTitle(rawTitle);
+    if (!k) return '';
+    if (provider !== 'agy' || !needsTitleZh(k)) return k;
+    const hit = titleZhCache.get(k);
+    if (hit) return hit;
+    if (typeof translateTitles === 'function' && !titleQueue.has(k)) {
+      const fAt = titleFailAt.get(k) || 0;
+      if (!fAt || Date.now() - fAt >= 60000) {
+        titleQueue.add(k);
+        if (!titleQueueTimer) {
+          titleQueueTimer = setTimeout(() => { titleQueueTimer = null; flushTitleQueue(); }, 250);
+          if (titleQueueTimer.unref) titleQueueTimer.unref();
+        }
+      }
+    }
+    return k;
+  }
 
   const snapshotStore = createSnapshotStore({
     file: path.join(app.getPath('home'), '.ametyping', 'session-snapshot.json'),
@@ -77,7 +148,7 @@ function createSessionRuntime({
   function restorableList() {
     return snapshotStore.listPending(sessions).map((item) => ({
       ...item,
-      label: item.title || item.project || (item.provider === 'codex' ? 'Codex' : item.provider === 'opencode' ? 'OpenCode' : item.provider === 'agy' ? 'Antigravity' : item.provider === 'kiro' ? 'Kiro' : 'Claude'),
+      label: displayTitleOf(item.provider, item.title) || item.project || (item.provider === 'codex' ? 'Codex' : item.provider === 'opencode' ? 'OpenCode' : item.provider === 'agy' ? 'Antigravity' : item.provider === 'kiro' ? 'Kiro' : 'Claude'),
     }));
   }
 
@@ -196,7 +267,7 @@ function createSessionRuntime({
 
   function sessionLabel(s) {
     syncRecordTitle(s);
-    if (s.title) return s.title;
+    if (s.title) return displayTitleOf(s.provider, s.title);
     const same = [...sessions.values()].filter((o) => o.provider === s.provider && o.project === s.project && !o.title);
     const base = s.project || (s.provider === 'codex' ? 'Codex' : s.provider === 'opencode' ? 'OpenCode' : s.provider === 'agy' ? 'Antigravity' : s.provider === 'kiro' ? 'Kiro' : 'Claude');
     return same.length > 1 ? `${base} #${String(s.rawSession || s.id).slice(0, 4)}` : base;
@@ -770,7 +841,10 @@ function createSessionRuntime({
     freezeSnapshot: () => snapshotStore.freeze(),
     freezeSnapshotNow: () => snapshotStore.freezeNow(sessions, { parked: sessionLineage().parked }),
     unfreezeSnapshot: () => snapshotStore.unfreeze(),
-    snapshotPreview: () => snapshotStore.snapshotPreview(sessions, { parked: sessionLineage().parked }),
+    snapshotPreview: () => snapshotStore.snapshotPreview(sessions, { parked: sessionLineage().parked }).map((item) => ({
+      ...item,
+      title: displayTitleOf(item.provider, item.title) || item.title,
+    })),
   };
 }
 

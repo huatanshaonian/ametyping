@@ -170,6 +170,7 @@ runtime = createSessionRuntime({
   mailNotice: () => mailNotice,
   quotaNotice: () => quotaNotice,
   queryMeshRoles: (machine) => callLocalBridge('/mesh/rpc', { op: 'session_roles', machine }, 10000),
+  translateTitles: (titles) => callLocalBridge('/clippy/voice', { op: 'translate_titles', titles }, 20000),
   onRestoreChanged: () => buildMenu(),
 });
 

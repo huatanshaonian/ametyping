@@ -9,6 +9,7 @@ const {createDirectories}=require('./directories');
 const {createClippyConversations,isConversationId}=require('./clippy-conversations');
 const {createClippyReminders}=require('./clippy-reminders');
 const {createClippyVoice}=require('./clippy-voice');
+const {createTitleTranslator}=require('./title-translator');
 const {createGoogleAiKey}=require('../ai/google-ai-api');
 const { writeJsonAtomic } = require('../lib/json-store');
 
@@ -17,7 +18,7 @@ const VALID_SCOPES = new Set(['project', 'all', 'lit', 'reports', 'omni']);
 function createResearch({ vault, dataDir = '', config = {}, getProject = () => null, listProjects=()=>[],saveProject=null,control = false, fresh = () => false,
   audit = () => {}, log = () => {}, call = runDeepseek, resolve = null, getMagpie = () => null, egress = null, getEmbed = () => null, getLit = () => null,
   getSummary = () => null, getMail = () => null, getMachines = () => null, getComputeQueue = () => null, getTodos = () => null, assistantCall = null,
-  onMemoryChange = () => {}, onReminderFire = () => {}, googleKey = null, voiceAiCall = null }) {
+  onMemoryChange = () => {}, onReminderFire = () => {}, onTitleTranslated = () => {}, googleKey = null, voiceAiCall = null }) {
   const store = createResearchStore(vault), db = vault.db;
   const resolvedDataDir = dataDir || path.dirname(vault.file);
   const pilots=createPilots(path.dirname(vault.file));
@@ -27,7 +28,8 @@ function createResearch({ vault, dataDir = '', config = {}, getProject = () => n
   const conversations=createClippyConversations({dir:path.join(path.dirname(vault.file),'clippy-conversations')});
   const reminders=createClippyReminders({dataDir:resolvedDataDir,onFire:onReminderFire,autoStart:control});
   const gKey=googleKey||createGoogleAiKey({dataDir:resolvedDataDir});
-  const voice=createClippyVoice({dataDir:resolvedDataDir,googleKey:gKey,egress,directories,conversations,reminders,...(voiceAiCall?{runAi:voiceAiCall}:{})});
+  const titleTranslator=createTitleTranslator({dataDir:resolvedDataDir,googleKey:gKey,egress,onUpdate:onTitleTranslated,...(voiceAiCall?{runAi:voiceAiCall}:{})});
+  const voice=createClippyVoice({dataDir:resolvedDataDir,googleKey:gKey,egress,directories,conversations,reminders,titleTranslator,...(voiceAiCall?{runAi:voiceAiCall}:{})});
   const settingsFile = path.join(path.dirname(vault.file),'research-api.json');
   const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile,'utf8')); } catch(e) { if(e.code==='ENOENT')return {};throw Error('NAS DeepSeek 专用配置无法读取'); } };
   const credentials = resolve || (() => resolveDeepseek({...config,...readSettings()}));
@@ -257,7 +259,7 @@ function createResearch({ vault, dataDir = '', config = {}, getProject = () => n
     } catch (e) { if(res.headersSent)res.destroy();else json(res,200,{ok:false,msg:e.message}); }
     return true;
   }
-  return { store, review,directories,reminders,handleVoice:voice.handleVoice,tick, enqueue, retry, handle, publicConfig, saveSettings, idle:()=>!active,
+  return { store, review,directories,reminders,titleTranslator,handleVoice:voice.handleVoice,tick, enqueue, retry, handle, publicConfig, saveSettings, idle:()=>!active,
     close() { closed=true; clearInterval(timer); reminders.close(); if(abort)abort.abort(); } };
 }
 module.exports = { createResearch };
