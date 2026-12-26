@@ -842,7 +842,7 @@ function startMcpStdio(opts = {}) {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
             serverInfo: { name: 'ame-mesh', version: '1.0.0' },
-            instructions: 'ame-mesh 用于跨机协同派活、黑板协同（#seq 引用历史帖子）、跨机大文件直传（mesh_transfer）与后台长计算托管（mesh_run）。调用前先读 ame-team skill；未经契约或主控指令授权不执行 git commit，严禁擅自 git push。',
+            instructions: 'ame-mesh 用于跨机协同派活（含轻量 Cowork 搭档直拉 mode="cowork" 与重型 Team 编排）、黑板协同（#seq 引用历史帖子）、跨机大文件直传（mesh_transfer）与后台长计算托管（mesh_run）。用户提 cowork / 轻量协同 / 拉个搭档或大项目协同前先读 ame-team skill；未经契约或主控指令授权不执行 git commit，严禁擅自 git push。',
           },
         }) + '\n');
       } else if (msg.method === 'tools/list') {
