@@ -8,6 +8,8 @@ const fs = require('fs');
 const path = require('path');
 
 let ps = null, buf = '', queue = [], ready = null;
+const watchedPids = new Set();
+const exitListeners = new Set();
 
 function start() {
   if (ps) return ready;
@@ -24,12 +26,30 @@ function start() {
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (line.startsWith('evt ')) {
+        const m = /^evt exit (\d+)$/.exec(line);
+        if (m) {
+          const pid = +m[1];
+          watchedPids.delete(pid);
+          for (const fn of [...exitListeners]) {
+            try { fn(pid); } catch {}
+          }
+        }
+        continue;
+      }
       const w = queue.shift(); if (w) w.res(line);
     }
   });
   ps.stderr.on('data', () => {});
   const dead = () => { ps = null; buf = ''; for (const w of queue.splice(0)) w.res('err bridge exited'); };
   ps.on('exit', dead); ps.on('error', dead);
+  if (watchedPids.size) {
+    ready.then(() => {
+      for (const pid of [...watchedPids]) {
+        call(`watch ${pid | 0}`, 3000).catch(() => {});
+      }
+    }).catch(() => {});
+  }
   return ready;
 }
 
@@ -70,5 +90,24 @@ module.exports = {
   // (typed without Enter: tests)
   type: (pid, text) => call(`type ${pid | 0} ${b64(text)}`, 15000),
   key: (pid, name) => (/^(up|down|left|right|enter|esc|tab|btab|bksp|ctrlxs|ctrl[abe-y]|clear)$/.test(name) ? call(`key ${pid | 0} ${name}`, 5000) : Promise.resolve({ ok: false, err: 'unknown key' })),
-  stop: () => { try { ps && ps.stdin.end(); ps && ps.kill(); } catch {} ps = null; },
+  // Event-driven OS kernel Process.Exited watch (zero polling)
+  watchExit: async (pid) => {
+    const p = pid | 0;
+    if (p <= 0) return false;
+    watchedPids.add(p);
+    const r = await call(`watch ${p}`, 3000);
+    return Boolean(r && r.ok);
+  },
+  unwatchExit: (pid) => {
+    const p = pid | 0;
+    watchedPids.delete(p);
+    if (!ps || p <= 0) return Promise.resolve(false);
+    return call(`unwatch ${p}`, 3000).then((r) => Boolean(r && r.ok)).catch(() => false);
+  },
+  onExit: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    exitListeners.add(fn);
+    return () => { exitListeners.delete(fn); };
+  },
+  stop: () => { watchedPids.clear(); try { ps && ps.stdin.end(); ps && ps.kill(); } catch {} ps = null; },
 };
