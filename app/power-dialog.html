@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">
+<link rel="stylesheet" href="pet/dialog-theme.css">
+<style>
+  #box { padding: 0; }
+  #title { cursor: grab; }
+  #title:active { cursor: grabbing; }
+  #tname { flex: 1; display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; }
+  #body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 11px 14px 11px; gap: 8px; background: var(--bg-window); }
+  #lead { font-size: var(--fs-body); color: var(--pd-text); line-height: 1.4; }
+  #sub { font-size: var(--fs-meta); color: var(--pd-text-muted); line-height: 1.4; margin-top: 3px; }
+  #list-wrap { flex: 1; min-height: 0; overflow-y: auto; background: var(--bg-well); border: 1px solid var(--pd-border); padding: 2px 0; }
+  .item { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-ui); }
+  .item:last-child { border-bottom: 0; }
+  .item .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--pd-text); }
+  .item .sub { flex: none; font-size: var(--fs-xs); color: var(--faint); max-width: 92px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prov { flex: none; display: inline-block; width: 12px; height: 12px; background: currentColor;
+    -webkit-mask: url(assets/provider/openai.svg) center / contain no-repeat; mask: url(assets/provider/openai.svg) center / contain no-repeat; }
+  .prov.cla { background: #d97757; -webkit-mask-image: url(assets/provider/claude.svg); mask-image: url(assets/provider/claude.svg); }
+  .prov.opn { -webkit-mask-image: url(assets/provider/opencode.svg); mask-image: url(assets/provider/opencode.svg); }
+  .prov.agy { background: transparent url(assets/provider/agy.svg) center / contain no-repeat; -webkit-mask: none; mask: none; }
+  .prov.kiro { background: transparent url(assets/provider/kiro.svg) center / contain no-repeat; -webkit-mask: none; mask: none; }
+  .rtag { flex: none; padding: 0 4px; font-size: 10px; line-height: 14px; color: #F5DFB0; border: 1px solid var(--pd-gold); background: rgba(201, 162, 91, 0.16); }
+  .empty { padding: 24px 12px; text-align: center; color: var(--faint); font-size: var(--fs-meta); line-height: 1.6; }
+  #worker-note { font-size: var(--fs-xs); color: var(--pd-spirit); line-height: 1.35; }
+  #worker-note[hidden] { display: none; }
+  #status { font-size: var(--fs-meta); color: var(--warn-fg); min-height: 0; line-height: 16px; }
+  #status:empty { display: none; }
+  #status.err { color: var(--bad-fg); }
+  #status.ok { color: var(--ok-fg); }
+  #actions { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .pbtn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 13px; font: inherit; font-size: var(--fs-ui); cursor: pointer;
+    color: var(--pd-text); background: var(--pd-elevated); border: 1px solid #57434D; border-radius: 0; transition: background 0.1s, border-color 0.1s; }
+  .pbtn svg { width: 12px; height: 12px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .pbtn:hover:not(:disabled) { border-color: var(--pd-gold); background: #2E242D; }
+  .pbtn:active:not(:disabled) { transform: translate(1px, 1px); }
+  .pbtn:disabled { opacity: 0.48; cursor: default; }
+  .pbtn.reboot { color: #F5DFB0; background: #261C24; border-color: var(--pd-gold); }
+  .pbtn.reboot:hover:not(:disabled) { background: #382532; color: #FFF; }
+  .pbtn.shutdown { color: #FFF5F8; background: var(--fill); border-color: var(--pd-gold); font-weight: 600; }
+  .pbtn.shutdown:hover:not(:disabled) { background: #8E3D58; color: #FFF; }
+</style>
+</head>
+<body>
+<div id="box" class="pd-frame">
+  <div id="title" class="pd-titlebar">
+    <span id="tname">封存今夜对话 · 关机 / 重启</span>
+    <span id="close" class="pd-winbtn" title="取消 (Esc)">×</span>
+  </div>
+  <div id="body">
+    <div>
+      <div id="lead">确认锁定当前 Agent 会话快照，并执行关机或重启？</div>
+      <div id="sub">锁定后不受终端退出影响，下次开机点小兔子即可恢复。</div>
+    </div>
+    <div id="list-wrap"></div>
+    <div id="worker-note" hidden></div>
+    <div id="status"></div>
+    <div id="actions">
+      <button id="btn-cancel" class="pbtn" type="button">取消</button>
+      <button id="btn-reboot" class="pbtn reboot" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5"/><path d="M13.5 2.6v2.7h-2.7"/></svg><span>锁定并重启</span></button>
+      <button id="btn-shutdown" class="pbtn shutdown" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2v5.4"/><path d="M4.5 4.4a5.2 5.2 0 1 0 7 0"/></svg><span>锁定并关机</span></button>
+    </div>
+  </div>
+</div>
+<script src="power-dialog-page.js"></script>
+</body>
+</html>
