@@ -143,6 +143,10 @@ function createRoutedBridge(baseBridge, registry, callHelper = null) {
       }
       return baseBridge.launch(exe, args, cwd);
     },
+
+    watchExit: (pid) => (typeof baseBridge.watchExit === 'function' ? baseBridge.watchExit(pid) : Promise.resolve(false)),
+    unwatchExit: (pid) => (typeof baseBridge.unwatchExit === 'function' ? baseBridge.unwatchExit(pid) : Promise.resolve(false)),
+    onExit: (fn) => (typeof baseBridge.onExit === 'function' ? baseBridge.onExit(fn) : () => {}),
   };
 }
 
