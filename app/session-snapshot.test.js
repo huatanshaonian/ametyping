@@ -201,6 +201,34 @@ describe('session-snapshot: persistence, shutdown storm protection, and deduplic
     assert.equal(pending[0].roleCategory, 'master');
     assert.equal(pending[0].mesh.projectName, 'Alpha');
   });
+
+  it('freezeNow writes immediately, locks against later empty syncs, and unfreeze restores normal tracking', async () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store = createSnapshotStore({ file: snapFile, dropGraceMs: 30 });
+
+    const live = new Map([
+      ['s1', { id: 's1', provider: 'claude', cwd: cwdA, title: '主控', state: 'idle', terminal: true, mesh: { projectId: 'p1', nodeId: 'n1', role: 'master' } }],
+      ['s2', { id: 's2', provider: 'codex', cwd: cwdA, title: '独立', state: 'idle', terminal: true }],
+    ]);
+    const locked = store.freezeNow(live);
+    assert.equal(locked.length, 2);
+    assert.equal(store.isFrozen(), true);
+
+    // Subsequent empty syncs must NOT alter the frozen snapshot even after dropGraceMs
+    store.syncLive(new Map());
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(createSnapshotStore({ file: snapFile }).loadBoot().map((x) => x.id).sort(), ['s1', 's2']);
+
+    // Unfreezing (e.g. if shutdown command failed) resumes normal expiration
+    store.unfreeze();
+    assert.equal(store.isFrozen(), false);
+    store.syncLive(new Map());
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(createSnapshotStore({ file: snapFile }).loadBoot().length, 0);
+  });
 });
 
 describe('main-gestures: free bubble panel drag above pet without moving pet', () => {

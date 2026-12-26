@@ -768,6 +768,9 @@ function createSessionRuntime({
     restoreAll,
     dismissRestorable,
     freezeSnapshot: () => snapshotStore.freeze(),
+    freezeSnapshotNow: () => snapshotStore.freezeNow(sessions, { parked: sessionLineage().parked }),
+    unfreezeSnapshot: () => snapshotStore.unfreeze(),
+    snapshotPreview: () => snapshotStore.snapshotPreview(sessions, { parked: sessionLineage().parked }),
   };
 }
 
