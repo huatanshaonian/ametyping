@@ -11,17 +11,80 @@
 #   screen <pid> [hl]     -> "ok <base64>" | "err <reason>"   the visible text of that console window (UTF-8);
 #                                                   hl: what is highlighted (a menu's current tab) between U+E000 / U+E001
 #   launch <base64 json>  -> "ok <pid>" | "err <reason>"   {exe, args, cwd}: start a program in a new console window
+#   watch <pid>           -> "ok" | "err <reason>"   subscribe to OS kernel Process.Exited (emits async "evt exit <pid>")
+#   unwatch <pid>         -> "ok"
 # Input goes through WriteConsoleInput, i.e. the terminal's own input buffer: Claude Code reads it exactly like
 # keystrokes. Nothing global is simulated (no SendInput), so whatever window has the focus is never touched.
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
 public static class AmeCon {
+  static readonly object OutLock = new object();
+  static readonly Dictionary<int, Process> Watched = new Dictionary<int, Process>();
+
+  public static void WriteLine(string s) {
+    lock (OutLock) {
+      Console.Out.WriteLine(s);
+      Console.Out.Flush();
+    }
+  }
+
+  public static string WatchExit(int pid) {
+    if (pid <= 0) return "!bad pid";
+    bool alreadyDead = false;
+    lock (Watched) {
+      if (Watched.ContainsKey(pid)) return null;
+      Process p;
+      try { p = Process.GetProcessById(pid); }
+      catch { alreadyDead = true; p = null; }
+      if (p != null) {
+        try {
+          Watched[pid] = p;
+          p.EnableRaisingEvents = true;
+          p.Exited += (sender, args) => {
+            bool emit = false;
+            lock (Watched) {
+              Process cur;
+              if (Watched.TryGetValue(pid, out cur) && cur == p) {
+                Watched.Remove(pid);
+                emit = true;
+              }
+            }
+            try { p.Dispose(); } catch {}
+            if (emit) WriteLine("evt exit " + pid);
+          };
+          if (p.HasExited) {
+            Process cur;
+            if (Watched.TryGetValue(pid, out cur) && cur == p) {
+              Watched.Remove(pid);
+              alreadyDead = true;
+            }
+            try { p.Dispose(); } catch {}
+          }
+        } catch {
+          Watched.Remove(pid);
+          try { p.Dispose(); } catch {}
+          alreadyDead = true;
+        }
+      }
+    }
+    if (alreadyDead) WriteLine("evt exit " + pid);
+    return null;
+  }
+
+  public static void UnwatchExit(int pid) {
+    Process p = null;
+    lock (Watched) {
+      if (Watched.TryGetValue(pid, out p)) Watched.Remove(pid);
+    }
+    if (p != null) { try { p.Dispose(); } catch {} }
+  }
   [StructLayout(LayoutKind.Explicit)]
   public struct INPUT_RECORD {
     [FieldOffset(0)] public ushort EventType;
@@ -217,9 +280,8 @@ public static class AmeCon {
 }
 '@
 
-$out = [Console]::Out
 $res = { param($e) if ($e) { 'err ' + $e.TrimStart('!') } else { 'ok' } }
-$out.WriteLine('ready'); $out.Flush()
+[AmeCon]::WriteLine('ready')
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $p = $line.Split(' ')
   try {
@@ -235,11 +297,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $si.FileName = $j.exe; $si.Arguments = $j.args; $si.WorkingDirectory = $j.cwd; $si.UseShellExecute = $true   # its own console window
         $r = 'ok ' + [Diagnostics.Process]::Start($si).Id
       }
+      'watch'   { $r = & $res ([AmeCon]::WatchExit([int]$p[1])) }
+      'unwatch' { [AmeCon]::UnwatchExit([int]$p[1]); $r = 'ok' }
       'key'    { $r = & $res ([AmeCon]::KeyPress([uint32]$p[1], [string]$p[2])) }
       'send'   { $r = & $res ([AmeCon]::Send([uint32]$p[1], [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[2])), $true)) }
       'type'   { $r = & $res ([AmeCon]::Send([uint32]$p[1], [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[2])), $false)) }
       default  { $r = 'err unknown' }
     }
   } catch { $r = 'err ' + ($_.Exception.Message -replace '\s+', ' ') }
-  $out.WriteLine($r); $out.Flush()
+  [AmeCon]::WriteLine($r)
 }

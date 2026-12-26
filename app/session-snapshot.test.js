@@ -365,3 +365,40 @@ describe('mesh helpers: collectSessionRoles', () => {
     assert.deepEqual(roles.map((r) => [r.sessionId, r.role]), [['s1', 'master'], ['codex:w1', 'worker']]);
   });
 });
+
+if (process.platform === 'win32') {
+  describe('bridge: OS kernel Process.Exited event-driven notification', () => {
+    it('pushes exit event immediately when a watched process dies without disturbing sync calls', async () => {
+      const { spawn } = require('child_process');
+      const bridge = require('./bridge');
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { windowsHide: true });
+      try {
+        const exited = new Promise((resolve) => {
+          const off = bridge.onExit((pid) => {
+            if (pid === child.pid) {
+              off();
+              resolve(Date.now());
+            }
+          });
+        });
+        const ok = await bridge.watchExit(child.pid);
+        assert.equal(ok, true);
+        assert.equal(await bridge.alive(child.pid), true);
+
+        const killedAt = Date.now();
+        child.kill();
+        const notifiedAt = await Promise.race([
+          exited,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('exit event timed out')), 3000)),
+        ]);
+        const latencyMs = notifiedAt - killedAt;
+        assert.ok(latencyMs < 1500, `expected fast kernel exit event, got ${latencyMs}ms`);
+        // Sync bridge calls still work cleanly afterwards
+        assert.equal(await bridge.alive(child.pid), false);
+      } finally {
+        try { child.kill(); } catch {}
+        bridge.stop();
+      }
+    });
+  });
+}

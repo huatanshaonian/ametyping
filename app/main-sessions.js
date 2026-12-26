@@ -63,6 +63,7 @@ function createSessionRuntime({
   const chats = new Map();
   const pendingMeshLaunches = [];
   const meshRoleCache = new Map(); // sessionId -> { projectId, projectName, nodeId, role, alias }
+  const watchedSessionPids = new Set(); // PIDs subscribed to OS kernel Process.Exited events via bridge
   const titleZhCache = new Map(); // English title -> Chinese title
   const titleFailAt = new Map(); // English title -> ts
   const titleQueue = new Set();
@@ -319,7 +320,45 @@ function createSessionRuntime({
     permissions.clear();
   });
 
+  function syncExitWatches() {
+    if (!bridge || typeof bridge.watchExit !== 'function') return;
+    const activePids = new Set();
+    for (const s of sessions.values()) {
+      if (!s || !s.claudePid || s.headless || s.state === 'ended' || s.provider === 'opencode') continue;
+      const pid = s.claudePid | 0;
+      if (pid <= 0) continue;
+      activePids.add(pid);
+      if (!watchedSessionPids.has(pid)) {
+        watchedSessionPids.add(pid);
+        bridge.watchExit(pid).catch(() => { watchedSessionPids.delete(pid); });
+      }
+    }
+    for (const pid of [...watchedSessionPids]) {
+      if (!activePids.has(pid)) {
+        watchedSessionPids.delete(pid);
+        if (typeof bridge.unwatchExit === 'function') bridge.unwatchExit(pid).catch(() => {});
+      }
+    }
+  }
+
+  if (bridge && typeof bridge.onExit === 'function') {
+    bridge.onExit((pid) => {
+      watchedSessionPids.delete(pid);
+      const gone = [];
+      for (const [id, s] of sessions) {
+        if (s && s.claudePid === pid && !s.headless && s.state !== 'ended' && s.provider !== 'opencode') {
+          gone.push(id);
+        }
+      }
+      for (const id of gone) {
+        permissions.advance({ session: id, hookEvent: 'SessionEnd' });
+        onClaudeEvent('quit', { session: id });
+      }
+    });
+  }
+
   function pushBubble(changedId) {
+    syncExitWatches();
     const { bg, parked } = sessionLineage();
     snapshotStore.syncLive(sessions, { parked });
     const bubbleWin = getBubbleWin();
@@ -459,8 +498,7 @@ function createSessionRuntime({
     if (text || type === 'done') pushBubble(id);
   }
 
-  // Fast zero-overhead OS PID liveness check so closed agy/Codex terminals drop within seconds
-  // instead of waiting 1-3 minutes for the heavier PowerShell ancestor check.
+  // Point-in-time dead PID sweep (used only on-demand before rose dome preview/lock; normal teardown is event-driven via bridge.onExit)
   function pruneDeadPids() {
     const dead = [];
     for (const [id, s] of sessions) {
@@ -481,7 +519,6 @@ function createSessionRuntime({
   setInterval(() => {
     const win = getWin();
     if (!win || win.isDestroyed()) return;
-    pruneDeadPids();
     const t = Date.now();
     let changed = false;
     let titleChanged = false;
