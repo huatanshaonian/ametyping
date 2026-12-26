@@ -44,10 +44,11 @@ describe('Antigravity Support Module Tests', () => {
     ];
     fs.writeFileSync(rootTransFile, lines.join('\n') + '\n');
 
-    // 2. Setup history.jsonl
+    // 2. Setup history.jsonl (second shorter turn must NOT overwrite first turn as fallback title)
     fs.writeFileSync(
       path.join(tmpHome, 'history.jsonl'),
-      JSON.stringify({ conversationId: ROOT_ID, workspace: CWD, display: '历史记录中的标题' }) + '\n'
+      JSON.stringify({ conversationId: ROOT_ID, workspace: CWD, display: '历史记录中的标题' }) + '\n' +
+      JSON.stringify({ conversationId: ROOT_ID, workspace: CWD, display: '做' }) + '\n'
     );
 
     // 3. Setup subagent descriptor brain/<ROOT_ID>/.system_generated/subagents/<SUB_ID>.json

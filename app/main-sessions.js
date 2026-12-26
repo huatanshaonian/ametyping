@@ -179,9 +179,9 @@ function createSessionRuntime({
     if (!s || !s.rawSession) return false;
     const recMod = PROVIDER_RECORDS[s.provider];
     if (!recMod || typeof recMod.titleOf !== 'function') return false;
-    // Codex caches session_index.jsonl by mtimeMs so re-checking is cheap and picks up /rename;
-    // other providers only retry while untitled.
-    if (s.provider !== 'codex' && s.title) return false;
+    // Codex caches session_index.jsonl by mtimeMs and agy caches conversation_summaries.db by mtime+wal,
+    // so re-checking is cheap and picks up /rename or newly generated official agy titles.
+    if (s.provider !== 'codex' && s.provider !== 'agy' && s.title) return false;
     const now = Date.now();
     if (!force && now - (s.titleCheckedAt || 0) < 3000) return false;
     s.titleCheckedAt = now;
