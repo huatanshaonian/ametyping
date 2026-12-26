@@ -28,6 +28,7 @@ const { createSessionRuntime } = require('./main-sessions');
 const { createDemoRunner } = require('./main-demo');
 const { createBgmWindow } = require('./bgm-window');
 const { createTodoWindow } = require('./todo-window');
+const { createPowerDialog } = require('./power-dialog');
 const { createSystemContext } = require('./system-context');
 const { createNcmBridge } = require('./ncm-bridge');
 const { createNcmPanelApi } = require('./ncm-panel-api');
@@ -129,7 +130,7 @@ const cfg = () => ({
 });
 
 let runtime = null;
-let morning = null, mailNotice = null, quotaNotice = null, bgmWindow = null, todoWindow = null;
+let morning = null, mailNotice = null, quotaNotice = null, bgmWindow = null, todoWindow = null, powerDialog = null;
 
 const ui = createPanelAndGestures({
   app,
@@ -220,6 +221,13 @@ todoWindow = createTodoWindow({
     const label = text ? `「${text.slice(0, 18)}${text.length > 18 ? '…' : ''}」` : '一条重要计划';
     pushPetBubble(`✦ 刚勾掉${label}呢，今晚的酒更甜了♪`, 4600);
   },
+});
+powerDialog = createPowerDialog({
+  screen,
+  ipcMain,
+  getPetWin: () => win,
+  settings,
+  onExecute: (action) => executeLockedPowerAction(action),
 });
 
 const touchOn = () => !!settings.touchMode && !settings.clickThrough;
@@ -463,6 +471,7 @@ function applyAlwaysOnTop(bringFront = false) {
   }
   if (bgmWindow) bgmWindow.applyZOrder();
   if (todoWindow) todoWindow.applyZOrder();
+  if (powerDialog) powerDialog.applyZOrder();
   raiseNotices();
 }
 
@@ -486,6 +495,7 @@ function bringPetToFront() {
   }
   if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
   if (todoWindow && todoWindow.isVisible()) todoWindow.applyZOrder();
+  if (powerDialog && powerDialog.isVisible()) powerDialog.applyZOrder();
   raiseNotices();
 }
 
@@ -681,74 +691,48 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
   return res;
 }
 
-let powerDialogOpen = false;
+async function executeLockedPowerAction(action) {
+  if (!runtime || (action !== 'shutdown' && action !== 'reboot')) return { ok: false, msg: '无效操作' };
+  const isReboot = action === 'reboot';
+  const locked = runtime.freezeSnapshotNow();
+  const actionLabel = isReboot ? '重启' : '关机';
+  pushPetBubble(`🌹 已封存 ${locked.length} 个对话，即将${actionLabel}，晚安 Darling♪`, 4000);
+
+  const args = isWin
+    ? [isReboot ? '/r' : '/s', '/t', '3', '/c', `AmeTyping 已锁定 ${locked.length} 个 AI 会话快照，3 秒后${actionLabel}`]
+    : [isReboot ? '-r' : '-h', 'now'];
+  const exe = isWin ? 'shutdown.exe' : 'shutdown';
+  return await new Promise((resolve) => {
+    execFile(exe, args, { windowsHide: true }, (err) => {
+      if (err) {
+        runtime.unfreezeSnapshot();
+        return resolve({ ok: false, msg: `未能执行${actionLabel}：${String(err.message || err)}` });
+      }
+      resolve({ ok: true, action, locked: locked.length });
+    });
+  });
+}
+
 async function runPowerActionDialog() {
-  if (powerDialogOpen || !runtime) return { ok: false, busy: true };
-  powerDialogOpen = true;
-  try {
-    await Promise.race([
-      runtime.refreshMeshRoles().catch(() => {}),
-      new Promise((r) => setTimeout(r, 800)),
-    ]);
-    const items = runtime.snapshotPreview();
-    const primary = items.filter((x) => x.roleCategory !== 'worker');
-    const workers = items.length - primary.length;
-    const lines = primary.slice(0, 12).map((x) => {
-      const tag = x.roleCategory === 'master' ? '[Master] ' : '';
-      const label = x.title || x.project || x.provider || x.id;
-      return `• ${tag}${label}（${x.provider}）`;
-    });
-    if (primary.length > 12) lines.push(`…等共 ${primary.length} 个主控与独立会话`);
-    if (workers > 0) lines.push(`\n（另 ${workers} 个 AmeMesh Worker 会话将按需由主控自动拉起）`);
-    const detail = primary.length
-      ? `即将锁定保存以下 ${primary.length} 个会话，下次开机可从小兔子一键恢复：\n\n${lines.join('\n')}`
-      : (workers > 0
-        ? `当前有 ${workers} 个 AmeMesh Worker 会话（无独立/主控会话），仍会一并写入快照。`
-        : '当前没有活跃的终端 Agent 会话，确认后将直接执行关机或重启。');
-
-    const parent = win && !win.isDestroyed() ? win : undefined;
-    const { response } = await dialog.showMessageBox(parent, {
-      type: 'question',
-      title: 'Windose 桌宠 · 封存对话并关机 / 重启',
-      message: primary.length
-        ? `确定锁定当前 ${primary.length} 个 Agent 会话并执行关机或重启吗？`
-        : '确定执行关机或重启吗？',
-      detail,
-      buttons: ['取消', '锁定并关机', '锁定并重启'],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    if (response !== 1 && response !== 2) return { ok: false, cancelled: true };
-
-    const isReboot = response === 2;
-    const locked = runtime.freezeSnapshotNow();
-    const actionLabel = isReboot ? '重启' : '关机';
-    pushPetBubble(`🌹 已封存 ${locked.length} 个对话，即将${actionLabel}，晚安 Darling♪`, 4000);
-
-    const args = isWin
-      ? [isReboot ? '/r' : '/s', '/t', '3', '/c', `AmeTyping 已锁定 ${locked.length} 个 AI 会话快照，3 秒后${actionLabel}`]
-      : [isReboot ? '-r' : '-h', 'now'];
-    const exe = isWin ? 'shutdown.exe' : 'shutdown';
-    return await new Promise((resolve) => {
-      execFile(exe, args, { windowsHide: true }, (err) => {
-        if (err) {
-          runtime.unfreezeSnapshot();
-          dialog.showMessageBox(parent, {
-            type: 'warning',
-            title: 'Windose 桌宠 · 关机失败',
-            message: `未能执行${actionLabel}命令（已解除快照锁定）`,
-            detail: String(err.message || err),
-            buttons: ['好'],
-          }).catch(() => {});
-          return resolve({ ok: false, msg: String(err.message || err) });
-        }
-        resolve({ ok: true, action: isReboot ? 'reboot' : 'shutdown', locked: locked.length });
-      });
-    });
-  } finally {
-    powerDialogOpen = false;
-  }
+  if (!runtime || !powerDialog) return { ok: false };
+  await Promise.race([
+    runtime.refreshMeshRoles().catch(() => {}),
+    new Promise((r) => setTimeout(r, 600)),
+  ]);
+  const items = runtime.snapshotPreview();
+  const primary = items
+    .filter((x) => x.roleCategory !== 'worker')
+    .map((x) => ({
+      id: x.id,
+      provider: x.provider,
+      label: x.title || x.project || x.provider || x.id,
+      project: x.project || '',
+      cwd: x.cwd || '',
+      roleCategory: x.roleCategory,
+    }));
+  const workerCount = items.length - primary.length;
+  powerDialog.show({ primary, workerCount });
+  return { ok: true, primary: primary.length, workerCount };
 }
 ipcMain.handle('pet-power-action', () => runPowerActionDialog());
 
@@ -1154,6 +1138,7 @@ app.whenReady().then(() => {
       }
       if (bgmWindow && bgmWindow.isVisible()) bgmWindow.applyZOrder();
       if (todoWindow && todoWindow.isVisible()) todoWindow.applyZOrder();
+      if (powerDialog && powerDialog.isVisible()) powerDialog.applyZOrder();
     }
     raiseNotices();
   }, 6000);
