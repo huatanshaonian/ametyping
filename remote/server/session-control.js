@@ -68,6 +68,7 @@ function createSessionControl({
   isFresh = (sess) => auth.isFresh(sess),
   audit = () => {},
   machineProfiles = () => ({ aliases: [] }),
+  translateLabel = null,
 }) {
   const pending = new Map(); // rid -> { c, crid, machine, timer }
   const closeNodePending = new Map(); // id -> { machine, resolve, timer }
@@ -151,6 +152,19 @@ function createSessionControl({
     m.upload = sockets.some((s) => s.filesAllowed === true && s.uploadAllowed === true);
   }
 
+  const RECENT_TRANSLATE_MS = 14 * 24 * 3600 * 1000;
+
+  function maybeTranslateLabel(id, label, lastTs = 0, isLive = false) {
+    if (typeof translateLabel !== 'function' || !label || !String(id || '').startsWith('agy:')) return label;
+    const recent = isLive || (lastTs > 0 && Date.now() - lastTs <= RECENT_TRANSLATE_MS);
+    try {
+      const zh = translateLabel(label, { recent });
+      return zh || label;
+    } catch {
+      return label;
+    }
+  }
+
   function snapshot() {
     const stored = store.sessions();
     const names = new Set([...machines.keys(), ...Object.keys(stored)]);
@@ -161,14 +175,15 @@ function createSessionControl({
       const saved = new Map((stored[name] || []).map((e) => [e.id, e]));
       const list = [...m.sessions.values()].map((s) => {
         const e = saved.get(s.id);
+        const last = Math.max(s.last, e ? e.last : 0);
         return {
           id: s.id,
-          label: s.label,
+          label: maybeTranslateLabel(s.id, s.label, last, true),
           project: s.project,
           state: s.state,
           steps: s.steps,
           t0: s.t0,
-          last: Math.max(s.last, e ? e.last : 0),
+          last,
           lines: s.lines.slice(-8),
           bg: s.bg || undefined,
           via: ctl ? s.via : 'off',
@@ -186,15 +201,16 @@ function createSessionControl({
       });
       for (const e of saved.values()) {
         if (m.sessions.has(e.id)) continue;
+        const rawLabel = e.title || e.project || (
+          e.id.startsWith('codex:') ? 'Codex'
+          : e.id.startsWith('opencode:') ? 'OpenCode'
+          : e.id.startsWith('agy:') ? 'Antigravity'
+          : e.id.startsWith('kiro:') ? 'Kiro'
+          : 'Claude'
+        );
         list.push({
           id: e.id,
-          label: e.title || e.project || (
-            e.id.startsWith('codex:') ? 'Codex'
-            : e.id.startsWith('opencode:') ? 'OpenCode'
-            : e.id.startsWith('agy:') ? 'Antigravity'
-            : e.id.startsWith('kiro:') ? 'Kiro'
-            : 'Claude'
-          ),
+          label: maybeTranslateLabel(e.id, rawLabel, e.last, false),
           project: e.project,
           state: 'history',
           steps: 0,

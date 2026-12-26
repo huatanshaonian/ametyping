@@ -144,6 +144,7 @@ const authRoutes = createAuthRoutes({
 });
 const isClientTrusted = (c) => !!(c && c.trustToken && authDevices.matchTrustedDevice(c.trustToken));
 const isFreshSession = (s, c) => auth.isFresh(s) || !!(s && s._reqTrusted) || isClientTrusted(c);
+let researchRef = null;
 const {
   machine,
   updateMachineCapabilities,
@@ -160,6 +161,14 @@ const {
   isFresh: isFreshSession,
   audit: (...a) => audit(...a),
   machineProfiles: (m) => machineProfiles(m),
+  translateLabel: (label, { recent = false } = {}) => {
+    const tr = researchRef && researchRef.titleTranslator;
+    if (!tr) return label;
+    const hit = tr.cachedOf(label);
+    if (hit) return hit;
+    if (recent) tr.enqueue(label);
+    return label;
+  },
 });
 
 // ---------- browser websocket clients ----------
@@ -252,7 +261,9 @@ const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,c
   getTodos:()=>todos,
   onMemoryChange:()=>broadcast({t:'knowledge'}),
   onReminderFire:reminderAlert,
+  onTitleTranslated:()=>broadcastSoon(),
   control:CONTROL,fresh:isFreshSession,audit,log:console.error});
+researchRef = research;
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
 let mail = null;

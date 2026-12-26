@@ -251,6 +251,7 @@ function createMeshBridge({
         machine: name,
         op: typeof d.op === 'string' ? d.op : '',
         classify: d.classify && typeof d.classify === 'object' ? d.classify : null,
+        ...(Array.isArray(d.titles) ? { titles: d.titles.slice(0, 32) } : {}),
         audioBase64: typeof d.audioBase64 === 'string' ? d.audioBase64 : '',
         mimeType: typeof d.mimeType === 'string' ? d.mimeType : 'audio/webm',
         text: typeof d.text === 'string' ? d.text : '',

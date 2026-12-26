@@ -228,12 +228,14 @@ function createClippyVoice({
   directories,
   conversations,
   reminders,
+  titleTranslator = null,
   runAi = runGoogleAi,
   now = () => Date.now(),
 } = {}) {
   async function handleVoice({
     op = '',
     classify = null,
+    titles = null,
     audioBase64 = '',
     mimeType = 'audio/webm',
     text = '',
@@ -242,6 +244,11 @@ function createClippyVoice({
     machine = '',
     petState = {},
   } = {}) {
+    if (String(op || '').trim() === 'translate_titles') {
+      if (!titleTranslator) return { ok: true, op: 'translate_titles', map: {} };
+      const r = await titleTranslator.translateMany(Array.isArray(titles) ? titles : []);
+      return { ok: true, op: 'translate_titles', map: (r && r.map) || {} };
+    }
     if (String(op || '').trim() === 'classify_activity') {
       const apiKey = googleKey && typeof googleKey.get === 'function' ? googleKey.get() : '';
       if (!apiKey) {
