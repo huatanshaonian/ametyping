@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { fileURLToPath } = require('url');
 const { aiOf } = require('./ai-providers');
 const { parseArgs, cleanUserRequest, describeTool } = require('../agy-hook');
@@ -145,45 +146,111 @@ function fileUriToPath(uri) {
 }
 
 const dbCache = new Map();
-function summaryFromDb(root, id) {
-  if (!root || !id || !sqlite || !sqlite.DatabaseSync) return null;
-  const dbFile = path.join(root, 'conversation_summaries.db');
+const DB_QUERY_SQL = 'SELECT conversation_id, title, workspace_uris, status, parent_conversation_id, agent_name, last_modified_time FROM conversation_summaries';
+const EXTERNAL_DB_SCRIPT = `
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(process.env.AME_AGY_DB, { readOnly: true });
+  try {
+    const rows = db.prepare(${JSON.stringify(DB_QUERY_SQL)}).all();
+    process.stdout.write(JSON.stringify(rows));
+  } finally {
+    db.close();
+  }
+`;
+
+function dbSignature(dbFile) {
   let st;
-  try { st = fs.statSync(dbFile); } catch { return null; }
+  try { st = fs.statSync(dbFile); } catch { return ''; }
+  let walMtime = 0, walSize = 0;
+  try {
+    const wst = fs.statSync(dbFile + '-wal');
+    walMtime = wst.mtimeMs;
+    walSize = wst.size;
+  } catch {}
+  return `${st.mtimeMs}:${st.size}:${walMtime}:${walSize}`;
+}
+
+function parseSummaryRows(list) {
+  const rows = new Map();
+  for (const row of list || []) {
+    if (!row || !row.conversation_id) continue;
+    let cwd = '';
+    if (row.workspace_uris) {
+      try {
+        const uris = JSON.parse(row.workspace_uris);
+        if (Array.isArray(uris) && uris[0]) cwd = fileUriToPath(uris[0]);
+      } catch {}
+    }
+    rows.set(row.conversation_id, {
+      title: row.title || '',
+      cwd: cwd || '',
+      status: row.status || '',
+      parentConversationId: row.parent_conversation_id || '',
+      agentName: row.agent_name || '',
+      lastModifiedTime: row.last_modified_time || '',
+    });
+  }
+  return rows;
+}
+
+function readSummaryRowsExternal(dbFile) {
+  try {
+    const raw = execFileSync('node', ['-e', EXTERNAL_DB_SCRIPT], {
+      windowsHide: true,
+      timeout: 4000,
+      maxBuffer: 8 * 1024 * 1024,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, AME_AGY_DB: dbFile },
+    });
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function summaryFromDb(root, id) {
+  if (!root || !id) return null;
+  const dbFile = path.join(root, 'conversation_summaries.db');
+  const sig = dbSignature(dbFile);
+  if (!sig) return null;
   let cached = dbCache.get(root);
-  if (!cached || cached.mtime !== st.mtimeMs) {
-    const rows = new Map();
+  if (cached && cached.sig === sig) {
+    return cached.rows.get(id) || null;
+  }
+  // Avoid spawning external node repeatedly if it recently failed on the same DB signature
+  if (cached && cached.failedSig === sig && Date.now() - cached.failedAt < 15000) {
+    return cached.rows ? (cached.rows.get(id) || null) : null;
+  }
+
+  let list = null;
+  if (sqlite && sqlite.DatabaseSync) {
     let db = null;
     try {
       db = new sqlite.DatabaseSync(dbFile, { readOnly: true });
-      const list = db.prepare('SELECT conversation_id, title, workspace_uris, status, parent_conversation_id, agent_name, last_modified_time FROM conversation_summaries').all();
-      for (const row of list) {
-        if (!row || !row.conversation_id) continue;
-        let cwd = '';
-        if (row.workspace_uris) {
-          try {
-            const uris = JSON.parse(row.workspace_uris);
-            if (Array.isArray(uris) && uris[0]) cwd = fileUriToPath(uris[0]);
-          } catch {}
-        }
-        rows.set(row.conversation_id, {
-          title: row.title || '',
-          cwd: cwd || '',
-          status: row.status || '',
-          parentConversationId: row.parent_conversation_id || '',
-          agentName: row.agent_name || '',
-          lastModifiedTime: row.last_modified_time || '',
-        });
-      }
-      cached = { mtime: st.mtimeMs, rows };
-      dbCache.set(root, cached);
+      list = db.prepare(DB_QUERY_SQL).all();
     } catch {
-      return cached ? (cached.rows.get(id) || null) : null;
+      list = null;
     } finally {
       if (db) { try { db.close(); } catch {} }
     }
+  } else {
+    list = readSummaryRowsExternal(dbFile);
   }
-  return cached.rows.get(id) || null;
+
+  if (list) {
+    cached = { sig, rows: parseSummaryRows(list) };
+    dbCache.set(root, cached);
+    return cached.rows.get(id) || null;
+  }
+  dbCache.set(root, {
+    sig: cached ? cached.sig : '',
+    rows: cached ? cached.rows : new Map(),
+    failedSig: sig,
+    failedAt: Date.now(),
+  });
+  return cached && cached.rows ? (cached.rows.get(id) || null) : null;
 }
 
 const historyCache = new Map();
@@ -203,7 +270,16 @@ function historyMeta(root, id) {
         try {
           const entry = JSON.parse(line);
           if (entry && entry.conversationId) {
-            map.set(entry.conversationId, { cwd: entry.workspace || '', title: entry.display || '' });
+            const prev = map.get(entry.conversationId);
+            const disp = typeof entry.display === 'string' ? entry.display.trim() : '';
+            const ws = typeof entry.workspace === 'string' ? entry.workspace : '';
+            if (!prev) {
+              map.set(entry.conversationId, { cwd: ws, title: disp });
+            } else {
+              // Keep the first user message as fallback title instead of overwriting with later short replies.
+              if (!prev.title && disp) prev.title = disp;
+              if (ws) prev.cwd = ws;
+            }
           }
         } catch {}
       }
