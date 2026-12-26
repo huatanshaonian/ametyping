@@ -52,6 +52,14 @@ async function runCloudJob(dir, {
   }
   try { fs.rmSync(specFile, { force: true }); } catch {}
 
+  // Restore the agent's environment (e.g. COLAB_PROXY, COLAB_CONTROL_FALLBACK_PROXIES, HTTP(S)_PROXY, PATH from
+  // ame-agent.service.d/proxy.conf) since `systemd-run --user` transient units start with a clean systemd env.
+  if (spec && spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) {
+    for (const [k, v] of Object.entries(spec.env)) {
+      if (typeof v === 'string') process.env[k] = v;
+    }
+  }
+
   const provider = spec && spec.provider === 'sugon' ? 'sugon' : (spec && spec.provider === 'colab' ? 'colab' : '');
   const jobId = String((spec && spec.jobId) || '').trim();
   const opts = (spec && spec.opts && typeof spec.opts === 'object') ? spec.opts : {};
