@@ -1241,7 +1241,9 @@ describe('mesh-compute-queue Colab provider integration', () => {
           const p = (opts.env && opts.env.HTTPS_PROXY) || '';
           usedProxies.push({ cmd: args[0], proxy: p });
           if (args[0] === 'usage') {
-            if (p.endsWith(':7890')) return { ok: false, code: 1, stdout: '', stderr: 'ConnectionResetError: reset' };
+            if (p.endsWith(':7890')) {
+              return { ok: true, code: 0, stdout: "[colab] Warning: failed to fetch compute-unit info: HTTPSConnectionPool(host='colab.research.google.com', port=443): Max retries exceeded with url: /tun/m/ccu-info\n", stderr: '' };
+            }
             return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
           }
           if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };

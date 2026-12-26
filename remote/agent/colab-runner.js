@@ -379,7 +379,7 @@ function defaultExecFn(bin, args, opts = {}) {
 }
 
 function isTransientNetError(text) {
-  return /408\s+client\s+error|request\s+timeout|connection\s+aborted|connection\s+was\s+lost|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|bad\s+gateway|502|503|504|\beof\b/i.test(String(text || ''));
+  return /408\s+client\s+error|request\s+timeout|connection\s+aborted|connection\s+was\s+lost|connectionreseterror|connection\s+reset|econnreset|etimedout|timed\s*out|temporarily\s+unavailable|remote\s+end\s+closed|ssl.*eof|sslerror|proxyerror|newconnectionerror|httpsconnectionpool|httpconnectionpool|max\s+retries\s+exceeded|tunnel\s+connection\s+failed|failed\s+to\s+establish\s+a\s+new\s+connection|bad\s+gateway|502|503|504|\beof\b/i.test(String(text || ''));
 }
 
 function isSessionAlreadyGone(text) {
