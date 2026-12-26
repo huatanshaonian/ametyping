@@ -36,12 +36,17 @@ function createLastReply(ctx) {
       text = src ? lastReplyText(readTailEvents(vault, src)) : '';
     } catch { return { ok: false, why: 'read-failed' }; }
     if (text.length < MIN_CHARS || ACK_RE.test(text)) return { ok: false, why: 'too-short' };
-    const master = (proj.nodes || []).find((n) => n && !n.archived && n.role === 'master' && n.id !== node.id);
+    const isCowork = proj.mode === 'cowork';
+    const target = (proj.nodes || []).find((n) => n && !n.archived && n.role === 'master' && n.id !== node.id)
+      || (isCowork ? (proj.nodes || []).find((n) => n && !n.archived && n.id !== node.id) : null);
+    const bodyText = isCowork
+      ? `${target ? mentionTokenOf(target) + ' ' : ''}[自动转交] 搭档 ${node.alias || node.id} 停下了，这一轮没有发帖，以下是它停下时的最后回复：\n\n${clip(text, MAX_CHARS)}`
+      : `${target ? mentionTokenOf(target) + ' ' : ''}[自动转交] 节点 ${node.alias || node.id} 停下了，这一轮没有发帖或交卷，以下是它停下时的最后回复（不算交卷）：\n\n${clip(text, MAX_CHARS)}`;
     const r = await ctx.postBoard({
       projectId: proj.id,
       agent: `${node.alias || node.id}（自动转交）`,
       kind: 'post',
-      text: `${master ? mentionTokenOf(master) + ' ' : ''}[自动转交] 节点 ${node.alias || node.id} 停下了，这一轮没有发帖或交卷，以下是它停下时的最后回复（不算交卷）：\n\n${clip(text, MAX_CHARS)}`,
+      text: bodyText,
     });
     return r && r.ok !== false ? { ok: true, seq: r.entry && r.entry.seq } : { ok: false, why: 'post-failed' };
   }

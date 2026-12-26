@@ -1,0 +1,312 @@
+'use strict';
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { createMesh } = require('../server/mesh');
+const { createWatchdog } = require('../server/mesh-watchdog');
+const { createPetClient } = require('../agent/pet-client');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+describe('mesh cowork mode', () => {
+  let dir;
+  let mesh;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cowork-'));
+  });
+
+  afterEach(() => {
+    try { mesh && mesh.watchdog.stop(); } catch {}
+    mesh = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function setupMesh({ launchHandler } = {}) {
+    const dispatched = [];
+    const machines = new Map([['pc-a', {
+      name: 'pc-a',
+      online: true,
+      control: true,
+      files: true,
+      mcpStatus: { clients: [{ id: 'codex', present: true }, { id: 'claude', present: true }, { id: 'agy', present: true }] },
+      sessions: new Map([
+        ['agy:host1', { id: 'agy:host1', state: 'idle', lines: [], perms: [], online: true }],
+      ]),
+    }]]);
+    const accounts = [{ provider: 'claude', status: 'ok', windows: [{ name: '5h', remaining: 90, limit: 100, display: '90%' }] }];
+    mesh = createMesh({
+      dataDir: dir,
+      machines,
+      getMagpie: () => ({ status: () => ({ accounts }) }),
+      dispatchControl: async (machine, payload) => {
+        dispatched.push({ machine, payload });
+        if (payload.t === 'launch' && typeof launchHandler === 'function') {
+          return launchHandler(machine, payload);
+        }
+        if (payload.t === 'launch') {
+          return {
+            ok: true,
+            ...(payload.workspaceMode === 'worktree'
+              ? {
+                  worktreePath: path.join(payload.cwd, '.ame-worktrees', payload.worktreeAlias || 'peer-wt'),
+                  worktreeBranch: payload.worktreeBranch || 'mesh/peer-wt',
+                  worktreeParentRepo: payload.cwd,
+                }
+              : {}),
+          };
+        }
+        if (payload.t === 'mesh-close-node') return { ok: true, closed: true };
+        return { ok: true };
+      },
+    });
+    mesh.modelRouter.savePools({
+      'fast-coder': [{ harness: 'codex', model: 'gpt-6.1-terra' }, { harness: 'claude', model: 'sonnet', magpieProvider: 'claude' }],
+    });
+    return { dispatched, machines };
+  }
+
+  it('spawns a cowork project with peer default, auto-worktree, strictMaster=false and no unboundMasterWarning', async () => {
+    const { dispatched } = setupMesh();
+    const parent = mesh.saveProject({ name: 'BigRepo', workspaces: [{ machine: 'pc-a', path: 'D:\\repo', mode: 'rw' }] }).project;
+    assert.equal(parent.mode, 'team');
+
+    const sp = await mesh.spawnWorker({
+      mode: 'cowork',
+      fromMachine: 'pc-a',
+      fromSessionId: 'agy:host1',
+      callerCwd: 'D:\\repo',
+      machine: 'pc-a',
+      cwd: 'D:\\repo',
+      pool: 'fast-coder',
+      alias: 'buddy-a',
+      goal: '并行排查并修复前端状态同步',
+      prompt: '请先看 remote/public/js/apps/projects.js',
+    });
+    assert.equal(sp.ok, true);
+    assert.equal(sp.warning, undefined);
+    assert.equal(sp.project.mode, 'cowork');
+    assert.equal(sp.project.parentId, parent.id);
+    assert.equal(sp.project.strictMaster, false, 'cowork under parent must NOT lock initiator with strictMaster');
+
+    const host = sp.project.nodes.find((n) => n.role === 'master');
+    assert.ok(host);
+    assert.equal(host.alias, '发起会话');
+    assert.equal(sp.node.role, 'peer');
+    assert.equal(sp.node.workspaceMode, 'worktree');
+    assert.ok(sp.node.worktreeBranch);
+    assert.ok(sp.project.edges.some((e) => e.from === host.id && e.to === sp.node.id && e.type === 'cowork'));
+
+    const launch = dispatched.find((x) => x.payload.t === 'launch');
+    assert.ok(launch);
+    assert.equal(launch.payload.workspaceMode, 'worktree');
+    assert.equal(launch.payload.worktreeFallback, true);
+    assert.match(launch.payload.prompt, /AmeMesh 轻量协同会话 \(Cowork\)/);
+    assert.match(launch.payload.prompt, /无需调 mesh_report 交卷/);
+    assert.doesNotMatch(launch.payload.prompt, /等待主控会话 Review/);
+  });
+
+  it('auto-falls back to inherit when cowork target is non-Git, and respects explicit workspaceMode', async () => {
+    const { dispatched } = setupMesh({
+      launchHandler: (_m, payload) => {
+        if (payload.worktreeFallback) {
+          return { ok: true, worktreeFallback: true, worktreeFallbackReason: '目标目录不是 Git 仓库，无法创建 worktree' };
+        }
+        return { ok: true };
+      },
+    });
+    const sp = await mesh.spawnWorker({
+      mode: 'cowork',
+      machine: 'pc-a',
+      cwd: 'D:\\docs-only',
+      pool: 'fast-coder',
+      alias: 'buddy-doc',
+      goal: '整理文档',
+      prompt: '一起梳理文档',
+    });
+    assert.equal(sp.ok, true);
+    assert.equal(sp.warning, undefined);
+    assert.equal(sp.worktreeFallback, true);
+    assert.equal(sp.node.workspaceMode, 'inherit');
+    assert.match(sp.msg, /非 Git 仓库/);
+
+    const spInherit = await mesh.spawnWorker({
+      projectId: sp.project.id,
+      machine: 'pc-a',
+      cwd: 'D:\\docs-only',
+      pool: 'fast-coder',
+      workspaceMode: 'inherit',
+      alias: 'buddy-read',
+      goal: '共用目录',
+      prompt: '只读查日志',
+    });
+    assert.equal(spInherit.ok, true);
+    const launchInherit = dispatched.filter((x) => x.payload.t === 'launch')[1];
+    assert.equal(launchInherit.payload.workspaceMode, undefined);
+    assert.equal(launchInherit.payload.worktreeFallback, undefined);
+  });
+
+  it('pet-client gracefully falls back on non-Git dir only when worktreeFallback=true', async () => {
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-nongit-'));
+    try {
+      const launched = [];
+      const http = require('http');
+      const fakePet = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          launched.push(JSON.parse(body || '{}'));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, pid: 12345 }));
+        });
+      });
+      await new Promise((r) => fakePet.listen(0, '127.0.0.1', r));
+      const petPort = fakePet.address().port;
+      const tokenFile = path.join(nonGitDir, 'pet.token');
+      fs.writeFileSync(tokenFile, 'test-token', 'utf8');
+      try {
+        const client = createPetClient({
+          controlEnabled: true,
+          petPort,
+          petTokenFile: tokenFile,
+          browse: { enabled: true, folder: async (p) => p },
+          sessionFile: () => null,
+          sendJSON: () => {},
+          isOnline: () => true,
+          onAfterControl: () => {},
+        });
+        const strictRes = await client.control({ t: 'launch', cwd: nonGitDir, prompt: 'hi', tool: 'claude', workspaceMode: 'worktree' });
+        assert.equal(strictRes.ok, false);
+        assert.match(strictRes.msg, /不是 Git 仓库/);
+
+        const autoRes = await client.control({ t: 'launch', cwd: nonGitDir, prompt: 'hi', tool: 'claude', workspaceMode: 'worktree', worktreeFallback: true });
+        assert.equal(autoRes.ok, true);
+        assert.equal(autoRes.worktreeFallback, true);
+        assert.equal(launched.length, 1);
+        assert.equal(launched[0].cwd, nonGitDir);
+      } finally {
+        fakePet.close();
+      }
+    } finally {
+      fs.rmSync(nonGitDir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows peer nodes in cowork projects to archive/unarchive each other and auto-archive on window exit', async () => {
+    const { machines } = setupMesh();
+    const proj = mesh.saveProject({ name: 'PeerOps', mode: 'cowork', workspaces: [{ machine: 'pc-a', path: 'D:\\repo', mode: 'rw' }] }).project;
+    const p1 = mesh.upsertNode(proj.id, { machine: 'pc-a', sessionId: 'codex:p1', role: 'peer', alias: 'peer1', tool: 'codex', cwd: 'D:\\repo' }).node;
+    const p2 = mesh.upsertNode(proj.id, { machine: 'pc-a', sessionId: 'claude:p2', role: 'peer', alias: 'peer2', tool: 'claude', cwd: 'D:\\repo' }).node;
+
+    const arch = await mesh.reviewNode({ projectId: proj.id, nodeId: p2.id, action: 'archive', fromNodeId: p1.id, _origin: 'rpc', closeTerminal: false });
+    assert.equal(arch.ok, true);
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === p2.id).archived, true);
+
+    // peer1 can auto-unarchive peer2 via mesh_send without being master
+    const sendRes = await mesh.sendMessage({ projectId: proj.id, fromNodeId: p1.id, toNodeId: p2.id, text: '回来一起看个问题' });
+    assert.equal(sendRes.ok, true);
+    assert.equal(sendRes.unarchived, true);
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === p2.id).archived, false);
+
+    // Once seen alive, closing peer1's window auto-archives it without W5 relaunch
+    machines.get('pc-a').sessions.set('codex:p1', { id: 'codex:p1', state: 'idle', cwd: 'D:\\repo' });
+    mesh.onMachineState('pc-a', [{ id: 'codex:p1', state: 'idle', cwd: 'D:\\repo' }]);
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === p1.id).archived, false);
+
+    machines.get('pc-a').sessions.set('codex:p1', { id: 'codex:p1', state: 'ended', cwd: 'D:\\repo' });
+    mesh.onMachineState('pc-a', [{ id: 'codex:p1', state: 'ended', cwd: 'D:\\repo' }]);
+    const afterExit = mesh.getProject(proj.id).nodes.find((n) => n.id === p1.id);
+    assert.equal(afterExit.archived, true);
+    assert.ok(mesh.getProject(proj.id).events.some((e) => e.kind === 'COWORK_AUTO_ARCHIVE' && e.nodeId === p1.id));
+  });
+
+  it('watchdog in cowork mode: keeps W1_FORWARD and W7, skips W1_NUDGE/W1_IDLE/W3/W8, auto-archives on W5', async () => {
+    let curTime = 1000000;
+    const sent = [];
+    const notices = [];
+    const posts = [];
+    let forwardReplyResult = { ok: false, why: 'too-short' };
+
+    const proj = {
+      id: 'proj_cw',
+      name: 'CoworkWD',
+      mode: 'cowork',
+      status: 'active',
+      nodes: [
+        { id: 'node_host', machine: 'pc-a', sessionId: 'agy:host', role: 'master', alias: '发起会话', reviewStatus: 'running' },
+        { id: 'node_peer', machine: 'pc-a', sessionId: 'codex:peer', role: 'peer', alias: '搭档A', reviewStatus: 'running', lastMentionedSeq: 0, lastMentionedAt: 0, lastPostSeq: 0 },
+      ],
+      tasks: [{ id: 'T1', title: 'open task', status: 'in_progress' }],
+      events: [],
+      timers: [],
+    };
+    const live = new Map([
+      ['pc-a|agy:host', { online: true, state: 'idle', asking: false, lastAct: '' }],
+      ['pc-a|codex:peer', { online: true, state: 'working', asking: false, lastAct: '' }],
+    ]);
+
+    const wd = createWatchdog({
+      dataDir: dir,
+      getProjects: () => [proj],
+      getMachines: () => new Map([['pc-a', { name: 'pc-a', online: true }]]),
+      liveSessionOf: (m, sid) => live.get(`${m}|${sid}`) || null,
+      sendToAgent: (m, p) => { sent.push({ m, p }); return Promise.resolve({ ok: true }); },
+      deliverToNode: () => {},
+      postBoard: (p) => { posts.push(p); return Promise.resolve({ ok: true, entry: { seq: posts.length } }); },
+      notify: (n) => notices.push(n),
+      recordEvent: (p, ev) => p.events.push(ev),
+      save: () => {},
+      now: () => curTime,
+      startupGraceMs: 0,
+      reconnectGraceMs: 0,
+      onIdleReply: async () => forwardReplyResult,
+    });
+    wd.updateConfig({ idleNudgeMin: 2, idleAlertMin: 3, silentAlertMin: 5, mentionTimeoutMin: 2, swarmStallMin: 2, exitConfirmSec: 0 });
+
+    // 1) W3 skipped while peer works for 10 min (> silentAlertMin=5)
+    wd.tick();
+    curTime += 10 * 60e3;
+    wd.tick();
+    assert.equal(proj.events.some((e) => e.kind === 'W3_SILENT'), false);
+
+    // 2) Transition to idle with nothing worth forwarding: NO W1_NUDGE, NO W1_IDLE, NO W8
+    live.set('pc-a|codex:peer', { online: true, state: 'idle', asking: false, lastAct: '' });
+    wd.tick();
+    curTime += 10 * 60e3;
+    wd.tick();
+    await sleep(20);
+    assert.equal(sent.some((x) => String(x.p.text || '').includes('W1') || String(x.p.text || '').includes('mesh_report')), false);
+    assert.equal(proj.events.some((e) => e.kind === 'W1_NUDGE' || e.kind === 'W1_IDLE' || e.kind === 'W8_SWARM_STALL'), false);
+
+    // 3) New work round -> idle with substantive last reply -> W1_FORWARD DOES fire
+    live.set('pc-a|codex:peer', { online: true, state: 'working', asking: false, lastAct: '' });
+    wd.tick();
+    curTime += 60e3;
+    forwardReplyResult = { ok: true, seq: 12 };
+    live.set('pc-a|codex:peer', { online: true, state: 'idle', asking: false, lastAct: '' });
+    wd.tick();
+    curTime += 3 * 60e3;
+    wd.tick();
+    await sleep(20);
+    assert.equal(proj.events.some((e) => e.kind === 'W1_FORWARD'), true);
+
+    // 4) W7 mention nudge STILL fires when mentioned and idle past mentionTimeoutMin
+    proj.nodes[1].lastMentionedSeq = 20;
+    proj.nodes[1].lastMentionedAt = curTime;
+    curTime += 3 * 60e3;
+    wd.tick();
+    assert.equal(proj.events.some((e) => e.kind === 'W7_NUDGE'), true);
+    assert.equal(sent.some((x) => String(x.p.text || '').includes('Watchdog 催醒')), true);
+
+    // 5) W5 session ended -> auto-archived, no relaunch / W5_EXIT
+    live.set('pc-a|codex:peer', { online: true, state: 'ended', asking: false, lastAct: '' });
+    curTime += 60e3;
+    wd.tick();
+    assert.equal(proj.nodes[1].archived, true);
+    assert.equal(proj.events.some((e) => e.kind === 'COWORK_AUTO_ARCHIVE'), true);
+    assert.equal(proj.events.some((e) => e.kind === 'W5_RESTARTED' || e.kind === 'W5_EXIT'), false);
+  });
+});

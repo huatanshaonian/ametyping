@@ -116,9 +116,10 @@ function mount(initialProjectId, initialOpts = {}) {
   const mainBody = h('div', { class: 'pm-main-body' });
   const statusLine = h('div', { class: 'pm-status', text: '就绪' });
 
-  const newProjBtn = h('button', { class: 'btn go', type: 'button', text: '＋ 新建项目', onclick: createNewProject });
+  const newProjBtn = h('button', { class: 'btn go', type: 'button', text: '＋ 项目', title: '新建重型协同项目（Team 主控编排）', onclick: createNewProject });
+  const newCoworkBtn = h('button', { class: 'btn', type: 'button', text: '＋ 协同', title: '新建轻量协同项目（Cowork：默认 worktree 隔离、免交卷催促、关窗自动归档）', onclick: createNewCowork });
   const side = h('aside', { class: 'pm-side' },
-    h('div', { class: 'pm-side-bar' }, h('b', { text: '项目目录' }), newProjBtn),
+    h('div', { class: 'pm-side-bar' }, h('b', { text: '项目目录' }), h('span', { style: 'display:flex;gap:4px' }, newCoworkBtn, newProjBtn)),
     sideList
   );
   const main = h('section', { class: 'pm-main' }, mainHead, tabBar, mainBody, statusLine);
@@ -135,11 +136,22 @@ function mount(initialProjectId, initialOpts = {}) {
   async function createNewProject() {
     const name = await askText({ title: '新建协同项目', label: '项目名称（将自动在糖糖看板创建同名会话分组）：', max: 50 });
     if (!name) return;
-    const r = await mesh.saveProject({ name });
+    const r = await mesh.saveProject({ name, mode: 'team' });
     if (!r.ok) return say(r.msg || '创建失败');
     selId = r.project.id;
     render();
     say(`已创建项目「${name}」并同步看板分组`);
+  }
+
+  async function createNewCowork() {
+    const name = await askText({ title: '新建轻量协同 (Cowork)', label: '协同名称（轻量模式：默认 git worktree 防冲突、免交卷催促、关窗自动归档）：', max: 50 });
+    if (!name) return;
+    const r = await mesh.saveProject({ name, mode: 'cowork' });
+    if (!r.ok) return say(r.msg || '创建失败');
+    selId = r.project.id;
+    activeTab = 'board';
+    render();
+    say(`已创建轻量协同「${name}」并同步看板分组`);
   }
 
   function currentProject() {
@@ -159,7 +171,9 @@ function mount(initialProjectId, initialOpts = {}) {
     const prevId = selId;
     selId = p.id;
     if (prevId !== p.id) {
-      if (p.parentId) {
+      if (p.mode === 'cowork') {
+        if (['research', 'roadmap'].includes(activeTab) && !(p.tasks || []).length) activeTab = 'board';
+      } else if (p.parentId) {
         if (activeTab === 'research') activeTab = 'roadmap';
       } else {
         const hasOwnWork = (p.nodes || []).length > 0 || (p.tasks || []).length > 0;
@@ -325,6 +339,7 @@ function mount(initialProjectId, initialOpts = {}) {
               : `${(p.nodes || []).length} 个会话 · ${(p.workspaces || []).length} 个工作区${subCount ? ` · ${subCount} 协作局` : ''}`,
           }),
           isCompleted ? h('span', { class: 'pm-badge done', text: '已结项' }) : null,
+          p.mode === 'cowork' ? h('span', { class: 'pm-badge cowork', text: '轻量协同', title: 'Cowork 轻量协同：默认 worktree 防冲突、免交卷催促、保留最后回复自动转交与点名防丢、关窗自动归档' }) : null,
           !isCompleted && !isMission && p.independentMissions ? h('span', {
             class: 'pm-badge indep',
             text: '独立模式',
@@ -433,15 +448,24 @@ function mount(initialProjectId, initialOpts = {}) {
     const boardSuffix = openDecCount
       ? ` (待决策 ${openDecCount})`
       : (proj.boardSeq ? ` (#${proj.boardSeq})` : (taskCount ? ` (${taskCount})` : ''));
+    const isCowork = proj.mode === 'cowork';
     const vfsSuffix = ` (${(proj.workspaces || []).length})`;
-    const tabs = [
-      ['research', '研究与计算', icon('magnifying_glass', true), ''],
-      ['roadmap', '推进泳道', icon('tree', true), roadmapSuffix],
-      ['board', '黑板与任务', icon('notepad_file', true), boardSuffix],
-      ['topo', '协同拓扑与契约', icon('projects', true), reviewCount ? ` (${reviewCount})` : ''],
-      ['vfs', '跨机目录与权限', icon('tree', true), vfsSuffix],
-      ['events', '触发器与看门狗', icon('clock', true), (proj.triggers || []).length ? ` (${(proj.triggers || []).length})` : ''],
-    ];
+    const tabs = isCowork && !taskCount
+      ? [
+          ['board', '黑板', icon('notepad_file', true), boardSuffix],
+          ['topo', '协同拓扑', icon('projects', true), reviewCount ? ` (${reviewCount})` : ''],
+          ['vfs', '跨机目录与权限', icon('tree', true), vfsSuffix],
+          ['events', '触发器与看门狗', icon('clock', true), (proj.triggers || []).length ? ` (${(proj.triggers || []).length})` : ''],
+        ]
+      : [
+          ['research', '研究与计算', icon('magnifying_glass', true), ''],
+          ['roadmap', '推进泳道', icon('tree', true), roadmapSuffix],
+          ['board', '黑板与任务', icon('notepad_file', true), boardSuffix],
+          ['topo', '协同拓扑与契约', icon('projects', true), reviewCount ? ` (${reviewCount})` : ''],
+          ['vfs', '跨机目录与权限', icon('tree', true), vfsSuffix],
+          ['events', '触发器与看门狗', icon('clock', true), (proj.triggers || []).length ? ` (${(proj.triggers || []).length})` : ''],
+        ];
+    if (!tabs.some(([k]) => k === activeTab)) activeTab = tabs[0][0];
     tabBar.replaceChildren(...tabs.map(([k, label, ic, suffix]) =>
       h('button', {
         class: 'pm-tab' + (activeTab === k ? ' active' : ''),
@@ -464,10 +488,12 @@ function mount(initialProjectId, initialOpts = {}) {
     const runN = myJobs.filter((j) => /run|exec|active/i.test(String(j.status || j.state || ''))).length;
     const pendN = myJobs.filter((j) => /queue|pend|wait/i.test(String(j.status || j.state || ''))).length;
     const compLabel = (runN || pendN) ? `⚡ 算力作业: 运行 ${runN} / 排队 ${pendN}` : '⚡ 算力作业';
+    const isCowork = proj.mode === 'cowork';
     mainHead.replaceChildren(
       h('div', { class: 'pm-title-row' },
         h('img', { src: icon('projects', true), alt: '' }),
         h('b', { text: proj.name }),
+        isCowork ? h('span', { class: 'pm-badge cowork', text: '轻量协同', title: 'Cowork 轻量模式：发起会话照常工作，拉起搭档默认独立 worktree 分支防冲突，保留最后回复自动转交与点名防丢，关窗自动归档' }) : null,
         proj.parentId && proj.parentName ? h('button', {
           class: 'pm-parent-pill' + (proj.parentIndependentMode ? ' is-indep' : ''),
           type: 'button',
@@ -481,7 +507,7 @@ function mount(initialProjectId, initialOpts = {}) {
             else { selId = proj.parentId; render(); }
           },
         }) : null,
-        !proj.parentId ? h('button', {
+        !proj.parentId && !isCowork ? h('button', {
           class: 'btn go',
           type: 'button',
           title: `在「${proj.name}」下新建独立子协作局（自动继承本课题跨机目录围栏，记忆与复盘自动归口到本课题）`,
@@ -522,9 +548,9 @@ function mount(initialProjectId, initialOpts = {}) {
             class: 'btn' + (isOffline ? ' go' : ''),
             type: 'button',
             title: isOffline
-              ? `在 ${master.machine} 上按需恢复 Master 原交互终端（不会自动拉起其他历史节点）`
-              : `Master 当前在线（${master.liveState}），点击前往糖糖看板查看主控对话`,
-            text: isOffline ? '▶ 拉起主控终端' : '💬 主控在线',
+              ? `在 ${master.machine} 上按需恢复${isCowork ? '发起会话' : ' Master '}原交互终端（不会自动拉起其他历史节点）`
+              : `${isCowork ? '发起会话' : 'Master '}当前在线（${master.liveState}），点击前往糖糖看板查看对话`,
+            text: isOffline ? (isCowork ? '▶ 拉起发起会话' : '▶ 拉起主控终端') : (isCowork ? '💬 发起会话在线' : '💬 主控在线'),
             onclick: async () => {
               if (!isOffline) {
                 dashboard.openSession(master.machine, master.sessionId);
@@ -581,7 +607,7 @@ function mount(initialProjectId, initialOpts = {}) {
           }),
           '自动唤醒主会话'
         ),
-        h('label', {
+        !isCowork ? h('label', {
           class: 'pm-chk',
           title: '开启后通过 PreToolUse Hook 物理硬拦截 Master 亲自干活：放行读写 .md 文档、任意 git 操作、只读查看、ame-mesh 调度与 hpc 只读查询；硬拦修改非 .md 文件、跑测试/脚本命令、调用 hpc_submit/cancel/prioritize（子项目默认开启，1 秒内实时生效）',
         },
@@ -597,8 +623,8 @@ function mount(initialProjectId, initialOpts = {}) {
             },
           }),
           '主控禁动手'
-        ),
-        !proj.parentId ? renderFederationConfig(proj, hasChildren) : null,
+        ) : null,
+        !proj.parentId && !isCowork ? renderFederationConfig(proj, hasChildren) : null,
         !hasChildren && rootCandidates.length ? h('select', {
           class: 'field pm-parent-select',
           title: '可将当前项目挂靠到某个大课题下作为子协作局，或设为独立顶层课题',

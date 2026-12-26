@@ -21,6 +21,8 @@ const {
   deliverPromptFor,
   shortSidLabel,
   pausedBy,
+  isCoworkProject,
+  isAutoArchiveOnExit,
   meshNodeProtocolLines,
   inferToolFromSessionId,
   sessionIdsMatch,
@@ -115,13 +117,14 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const {
       projectId,
       projectName,
+      mode = '',
       fromNodeId,
       fromMachine,
       fromSessionId,
       callerCwd,
       machine,
       cwd,
-      role = 'worker',
+      role = '',
       pool = '',
       tool = '',
       model = '',
@@ -151,6 +154,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       callerCwd,
     });
     if (rawParams.asMission === true) return ctx.federation.spawnMission(rawParams, resolved);
+    const cleanMode = mode === 'cowork' ? 'cowork' : (mode === 'team' ? 'team' : '');
+    const rawRoleStr = cleanStr(role, 60);
     let proj = resolved.project;
     if (!proj) {
       let inferredParentId = typeof rawParams.parentId === 'string' ? rawParams.parentId : '';
@@ -158,7 +163,9 @@ function createSwarmSpawn(ctx, { postBoard }) {
         const inferred = ctx.inferParentProject(fromMachine || machine, callerCwd || cwd);
         if (inferred && inferred.parent) inferredParentId = inferred.parent.id;
       }
-      const r = saveProject({ name: projectName || `协同项目 ${new Date().toISOString().slice(5, 10)}`, parentId: inferredParentId });
+      const autoMode = cleanMode || (rawRoleStr.toLowerCase() === 'peer' ? 'cowork' : 'team');
+      const defName = `${autoMode === 'cowork' ? '轻量协同' : '协同项目'} ${new Date().toISOString().slice(5, 10)}`;
+      const r = saveProject({ name: projectName || defName, parentId: inferredParentId, mode: autoMode });
       if (!r.ok) return r;
       proj = data.projects.find((x) => x.id === r.project.id);
     }
@@ -216,14 +223,16 @@ function createSwarmSpawn(ctx, { postBoard }) {
       proj.workspaces.push({ machine: cleanStr(machine, 60), path: cleanStr(cwd, 500), mode: 'rw', tag: 'worker' });
     }
 
-    const roleAlias = normalizeRoleAlias({ role: cleanStr(role, 60) || 'worker', alias: cleanStr(alias, 60), knownRoles: knownRoles() });
-    const cleanRole = cleanStr(roleAlias.role, 32) || 'worker';
+    const isCowork = isCoworkProject(proj);
+    const roleAlias = normalizeRoleAlias({ role: rawRoleStr || (isCowork ? 'peer' : 'worker'), alias: cleanStr(alias, 60), knownRoles: knownRoles() });
+    const cleanRole = cleanStr(roleAlias.role, 32) || (isCowork ? 'peer' : 'worker');
     const cleanAlias = roleAlias.alias;
     const defaultAlias = `${machine}:${path.win32.basename(String(cwd || '')) || cwd}`;
     const roleDef = roleStore.get(cleanRole);
+    const autoWorktree = isCowork && !workspaceMode && cleanRole !== 'discuss';
     const effectiveWorkspaceMode = (workspaceMode === 'worktree' || workspaceMode === 'inherit')
       ? workspaceMode
-      : (roleDef && roleDef.workspaceMode === 'worktree' ? 'worktree' : 'inherit');
+      : ((autoWorktree || (roleDef && roleDef.workspaceMode === 'worktree')) ? 'worktree' : 'inherit');
     const cleanBranch = cleanStr(branch, 120);
     const cleanTool = cleanStr(tool, 40);
     if (cleanTool && !TOOLS.includes(cleanTool)) {
@@ -281,7 +290,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       let targetNode = existingSame;
       if (targetNode) {
         targetNode.archived = false;
-        targetNode.autoResumeClosed = targetNode.role !== 'discuss';
+        targetNode.autoResumeClosed = !isAutoArchiveOnExit(proj, targetNode);
         targetNode.discussSeenAlive = false;
         targetNode.terminalCloseFailed = false;
         targetNode.watchdogAlert = null;
@@ -315,21 +324,21 @@ function createSwarmSpawn(ctx, { postBoard }) {
           verifierNodeId: cleanStr(verifierNodeId, 60),
           maxRejects,
           fromNodeId: masterNode ? masterNode.id : undefined,
-          edgeType: (cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
+          edgeType: (isCowork || cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
         });
         if (!up.ok) return up;
         targetNode = up.node;
       }
 
       const resumePromptLines = [
-        `[AmeMesh 恢复原会话续做契约 | 项目：${proj.name}]`,
+        `[${isCowork ? 'AmeMesh 轻量协同续聊' : 'AmeMesh 恢复原会话续做契约'} | 项目：${proj.name}]`,
         `- 节点身份标识：projectId="${proj.id}", nodeId="${targetNode.id}", role="${targetNode.role}"`,
         goal ? `- 本阶段目标（Goal）：${goal}` : null,
-        stopCondition ? `- 停机与检视边界（Stop & Review Gate）：${stopCondition}` : null,
+        stopCondition ? `- ${isCowork ? '协作与收尾约定' : '停机与检视边界（Stop & Review Gate）'}：${stopCondition}` : null,
         normBoundariesR.length ? `- 允许修改边界（Boundaries）：${normBoundariesR.join(', ')}` : null,
         normDoneWhenR.length ? `- 验收条件（Done When）：\n${normDoneWhenR.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
         normChecksR.length ? `- 必跑验证命令（Checks）：${normChecksR.join(' ; ')}` : null,
-        ...meshNodeProtocolLines(Boolean(roleDef && roleDef.readOnly), targetNode.role === 'discuss'),
+        ...meshNodeProtocolLines(Boolean(roleDef && roleDef.readOnly), targetNode.role === 'discuss', isCowork),
         prompt ? `\n具体执行指令：\n${prompt}` : null,
       ].filter(Boolean).join('\n').slice(0, 7800);
 
@@ -406,23 +415,25 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const isReadOnlyRole = Boolean(roleDef && roleDef.readOnly);
     const isDiscussRole = cleanRole === 'discuss';
     const baseContextLines = [
-      `[${isDiscussRole ? 'AmeMesh 人机讨论会话背景' : 'AmeMesh 协同任务契约'} | 项目：${proj.name}]`,
-      masterNode ? `- 主控节点：${masterNode.alias || masterNode.id} (${masterNode.machine})` : null,
-      `- 节点身份标识（调用 mesh_board_post / mesh_report / mesh_send / mesh_task / mesh_run 时务必携带，避免同目录多节点并行时身份串台）：projectId="${proj.id}", nodeId="${workerNodeId}", role="${cleanRole}"`,
+      `[${isDiscussRole ? 'AmeMesh 人机讨论会话背景' : (isCowork ? 'AmeMesh 轻量协同会话 (Cowork)' : 'AmeMesh 协同任务契约')} | 项目：${proj.name}]`,
+      masterNode ? `- ${isCowork ? '发起搭档' : '主控节点'}：${masterNode.alias || masterNode.id} (${masterNode.machine})` : null,
+      `- 节点身份标识（调用 mesh_board_post / mesh_send / mesh_run 时务必携带）：projectId="${proj.id}", nodeId="${workerNodeId}", role="${cleanRole}"`,
       `- 工作目录：${cwd}`,
       roleDef && roleDef.body ? `- 角色规范（${roleDef.name}）：\n${roleDef.body}` : null,
       isReadOnlyRole ? '- [只读验收硬约束] 当前角色 readOnly=true：严禁修改、新建或删除任何业务代码与配置文件，仅可读取源码、审阅黑板并运行验证命令。' : null,
       cat && cat.tag ? `- 目录角色标签：${fsCatalog.TAG_LABELS[cat.tag] || cat.tag}` : null,
       cat && cat.userNote ? `- 用户目录备注（请严格遵守）：${cat.userNote}` : null,
       cat && cat.aiNote ? `- AI 历史备注：${cat.aiNote}` : null,
-      goal ? `- ${isDiscussRole ? '讨论主题（Topic）' : '本阶段目标（Goal）'}：${goal}` : null,
+      goal ? `- ${isDiscussRole ? '讨论主题（Topic）' : (isCowork ? '协作目标（Goal）' : '本阶段目标（Goal）')}：${goal}` : null,
       stopCondition ? `- 协作与收尾约定：${stopCondition}` : (isDiscussRole
         ? '- 协作与收尾约定：与用户自由讨论推敲；仅在用户明确要求转达时用 mesh_board_post 发帖 @master，无需调 mesh_report 交卷；讨论结束由用户关窗或输入 /exit 自动归档'
-        : '- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review'),
+        : (isCowork
+          ? '- 协作与收尾约定：平级搭档协作，进展与结论直接用 mesh_send 或黑板 @ 对方同步，无需调 mesh_report 交卷；结束由用户关窗或敲 /exit 自动归档'
+          : '- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review')),
       normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
       normDoneWhen.length ? `- 验收条件（Done When；交卷时用 mesh_report 的 doneWhenStatus 按顺序逐条写「通过/未通过 + 依据」，少一条会被拒收）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
       normChecks.length ? `- 必跑验证命令（Checks）：${normChecks.join(' ; ')}` : null,
-      ...meshNodeProtocolLines(isReadOnlyRole, isDiscussRole),
+      ...meshNodeProtocolLines(isReadOnlyRole, isDiscussRole, isCowork),
     ].filter(Boolean);
 
     const buildFullPrompt = (quirksText) => {
@@ -439,13 +450,18 @@ function createSwarmSpawn(ctx, { postBoard }) {
           workspaceMode: 'worktree',
           worktreeBranch: cleanBranch,
           worktreeAlias: cleanAlias || workerNodeId,
+          ...(autoWorktree ? { worktreeFallback: true } : {}),
         }
       : {};
 
     const finalizeLaunchedWorker = (nr, launchRes, launchPromptText) => {
       nr.node.launchAt = Date.now();
       if (launchRes && Number.isInteger(launchRes.launchPid) && launchRes.launchPid > 0) nr.node.launchPid = launchRes.launchPid;
-      if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreePath) {
+      if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreeFallback) {
+        nr.node.workspaceMode = 'inherit';
+        nr.node.worktreeBranch = '';
+        nr.node.updatedAt = Date.now();
+      } else if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreePath) {
         nr.node.cwd = cleanStr(launchRes.worktreePath, 500);
         nr.node.worktreePath = cleanStr(launchRes.worktreePath, 500);
         nr.node.worktreeBranch = cleanStr(launchRes.worktreeBranch || cleanBranch, 120);
@@ -487,9 +503,9 @@ function createSwarmSpawn(ctx, { postBoard }) {
       const briefEntry = board.append(proj.id, {
         channel: briefChannel,
         kind: 'brief',
-        agent: masterNode ? (masterNode.alias || masterNode.id) : '主控会话',
+        agent: masterNode ? (masterNode.alias || masterNode.id) : (isCowork ? '发起会话' : '主控会话'),
         nodeId: masterNode ? masterNode.id : null,
-        text: `@${nr.node.alias || nr.node.id} 派活契约已下发\n${launchPromptText}`,
+        text: `@${nr.node.alias || nr.node.id} ${isCowork ? '协同搭档已就位' : '派活契约已下发'}\n${launchPromptText}`,
         mentions: [nr.node.alias || nr.node.id],
         skipTextMentionParse: true,
       });
@@ -505,7 +521,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
         node: nr.node,
         project: enrichProject(proj),
         ...(warning ? { warning } : {}),
-        msg: launchRes.msg || '已在目标电脑启动协同会话',
+        ...(launchRes.worktreeFallback ? { worktreeFallback: true } : {}),
+        msg: (launchRes.msg || '已在目标电脑启动协同会话') + (launchRes.worktreeFallback ? '（目标目录非 Git 仓库，已回落共用目录）' : ''),
       };
     };
 
@@ -577,7 +594,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
             verifierNodeId: cleanStr(verifierNodeId, 60),
             maxRejects,
             fromNodeId: masterNode ? masterNode.id : undefined,
-            edgeType: (cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
+            edgeType: (isCowork || cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
           });
           if (!nr.ok) return nr;
         } else {
@@ -699,7 +716,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       verifierNodeId: cleanStr(verifierNodeId, 60),
       maxRejects,
       fromNodeId: masterNode ? masterNode.id : undefined,
-      edgeType: cleanRole === 'peer' ? 'cowork' : 'master-worker',
+      edgeType: (isCowork || cleanRole === 'peer' || cleanRole === 'discuss') ? 'cowork' : 'master-worker',
     });
     if (!nr.ok) return nr;
     nr.node.route = { by: 'explicit', at: Date.now() };

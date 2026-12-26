@@ -12,6 +12,7 @@ const {
   pausedBy,
   sessionModelString,
   isStaleReadInboxItem,
+  isAutoArchiveOnExit,
   autoArchiveDiscussNode,
 } = require('../helpers');
 
@@ -108,7 +109,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
             matched.node.api = cleanStr(s.api, 40);
             dirty = true;
           }
-          if (!matched.node.archived && matched.node.role === 'discuss' && !['history', 'ended', 'offline'].includes(s.state) && !matched.node.discussSeenAlive) {
+          if (!matched.node.archived && isAutoArchiveOnExit(matched.project, matched.node) && !['history', 'ended', 'offline'].includes(s.state) && !matched.node.discussSeenAlive) {
             matched.node.discussSeenAlive = true;
             dirty = true;
           }
@@ -201,12 +202,12 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
         }
       }
     }
-    // Auto-archive `discuss` nodes on this machine once their live session exits (`/exit` or window closed).
+    // Auto-archive `discuss` and `cowork` peer nodes on this machine once their live session exits (`/exit` or window closed).
     const liveById = new Map((sessionsList || []).filter((x) => x && typeof x.id === 'string').map((x) => [x.id, x]));
     for (const proj of data.projects) {
       if (!proj || proj.status === 'completed') continue;
       for (const node of proj.nodes || []) {
-        if (!node || node.archived || node.role !== 'discuss' || node.machine !== machineName || !node.sessionId) continue;
+        if (!node || node.archived || !isAutoArchiveOnExit(proj, node) || node.machine !== machineName || !node.sessionId) continue;
         if (!node.discussSeenAlive || resumingNodes.has(node.id)) continue;
         const cur = liveById.get(node.sessionId);
         if (!cur || cur.state === 'ended' || cur.state === 'history') {

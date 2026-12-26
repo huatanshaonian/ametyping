@@ -175,11 +175,12 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     });
     return {
       ...proj,
+      mode: proj.mode === 'cowork' ? 'cowork' : 'team',
       parentId: parent ? parent.id : '',
       parentName: parent ? parent.name : '',
       independentMissions: Boolean(!parent && proj.independentMissions),
       parentIndependentMode: Boolean(parent && parent.independentMissions),
-      strictMaster: typeof proj.strictMaster === 'boolean' ? proj.strictMaster : Boolean(parent),
+      strictMaster: typeof proj.strictMaster === 'boolean' ? proj.strictMaster : (proj.mode === 'cowork' ? false : Boolean(parent)),
       memoryOwnerId: parent ? parent.id : proj.id,
       memoryOwnerName: parent ? parent.name : proj.name,
       inheritedWorkspaces,
@@ -220,16 +221,18 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (!name) return { ok: false, msg: '项目名称不能为空' };
       if (data.projects.length >= MAX_PROJECTS) return { ok: false, msg: '项目数量已达上限' };
       const normParentId = normalizeParentId(d.parentId, '');
+      const projMode = d.mode === 'cowork' ? 'cowork' : 'team';
       proj = {
         id: idGen('proj'),
         name,
+        mode: projMode,
         desc: cleanStr(d.desc, 500),
         parentId: normParentId,
         mentionAlias: cleanStr(d.mentionAlias, 60).replace(/\s+/g, ''),
         maxSiblingRounds: Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0 ? Math.min(40, Math.max(1, d.maxSiblingRounds)) : 6,
         autoAcceptMission: d.autoAcceptMission === true,
         independentMissions: !normParentId && d.independentMissions === true,
-        strictMaster: typeof d.strictMaster === 'boolean' ? d.strictMaster : Boolean(normParentId),
+        strictMaster: typeof d.strictMaster === 'boolean' ? d.strictMaster : (projMode === 'cowork' ? false : Boolean(normParentId)),
         siblingRoundState: {},
         lastParentReport: null,
         groupId: '',
@@ -261,6 +264,10 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (!Array.isArray(proj.tasks)) proj.tasks = [];
       if (!Array.isArray(proj.decisions)) proj.decisions = [];
       if (name) proj.name = name;
+      if (d.mode === 'cowork' || d.mode === 'team') {
+        proj.mode = d.mode;
+        if (d.mode === 'cowork' && typeof d.strictMaster !== 'boolean') proj.strictMaster = false;
+      }
       if (typeof d.desc === 'string') proj.desc = cleanStr(d.desc, 500);
       if (typeof d.mentionAlias === 'string') proj.mentionAlias = cleanStr(d.mentionAlias, 60).replace(/\s+/g, '');
       if (Number.isInteger(d.maxSiblingRounds) && d.maxSiblingRounds > 0) proj.maxSiblingRounds = Math.min(40, Math.max(1, d.maxSiblingRounds));
@@ -274,7 +281,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
           proj.parentId = nextParent;
           if (nextParent) proj.independentMissions = false;
           if (nextParent && nextParent !== prevParentId) {
-            if (typeof d.strictMaster !== 'boolean') proj.strictMaster = true;
+            if (typeof d.strictMaster !== 'boolean' && proj.mode !== 'cowork') proj.strictMaster = true;
             adoptedChange = { prevParentId };
           }
         }
