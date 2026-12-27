@@ -8,6 +8,7 @@ const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
 const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
+const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
 const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
 
 const short = (s, n = 50) => cut(s, n, true);
@@ -283,6 +284,18 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
       const name = tc.name || d.tool_name || 'tool';
       const args = parseArgs(tc.args || d.tool_input);
       if (ev === 'PreToolUse') {
+        const mem = checkMemoryFileWrite({
+          toolName: name,
+          toolInput: args,
+          cwd: base.cwd || '',
+        });
+        if (!mem.allow) {
+          return ret(
+            '/event/thinking',
+            { ...base, tool: name, text: '记忆文件写入拦截: ' + name },
+            { decision: 'deny', permissionDecision: 'deny', reason: mem.reason, message: mem.reason, permissionDecisionReason: mem.reason }
+          );
+        }
         const guard = checkMasterToolUse({
           sessionId: base.session,
           toolName: name,

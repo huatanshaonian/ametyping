@@ -4,6 +4,7 @@
 const path = require('path');
 const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
+const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
 const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
 
 function mapHook(p, eventAt = Date.now()) {
@@ -81,6 +82,24 @@ function run() {
   runJsonHook({
     fallbackOutput: {},
     onPayload: async (p, ctx) => {
+      if (p && p.hook_event_name === 'PreToolUse') {
+        const mem = checkMemoryFileWrite({
+          toolName: p.tool_name || '',
+          toolInput: p.tool_input || {},
+          cwd: p.cwd || '',
+        });
+        if (!mem.allow) {
+          return ctx.finish({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: mem.reason,
+            },
+            decision: 'block',
+            reason: mem.reason,
+          });
+        }
+      }
       if (p && p.hook_event_name === 'PreToolUse' && !p.agent_id && typeof p.session_id === 'string' && p.session_id) {
         const guard = checkMasterToolUse({
           sessionId: p.session_id,
