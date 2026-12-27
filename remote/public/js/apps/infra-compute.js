@@ -1,7 +1,10 @@
 // Mini-Slurm 算力与作业监控子视图（挂载于「网络与设备」应用内）
 // 展示各算力机逐卡 GPU 显存/利用率、NUMA/CPU 负载、软件基建能力画像、
 // 云算力预留接口（Colab / 云服务器）、运行中/排队中/历史作业列表，支持远程提交、紧急置顶与中止。
-import { h, ago } from '../util.js';
+// 作业按「本地算力 / 云端算力」分开看；点左侧一台机器（或一个云平台）右侧只列它的作业；
+// 历史作业是一张表，点一行展开完整记录（命令、退出码、结果说明、日志尾部、产物目录）。
+// #infra?tab=compute&job=<qjob id>（作业失败通知的链接）直接打开那条作业的记录。
+import { h, ago, mdhm } from '../util.js';
 import * as net from '../net.js';
 import { confirmBox } from '../dialog.js';
 
@@ -12,6 +15,36 @@ function fmtDur(ms) {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${s % 60}s`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+const STATUS_TXT = { running: '运行中', queued: '排队中', done: '完成', failed: '失败', cancelled: '已取消' };
+const PROVIDER_TXT = { colab: 'Google Colab', sugon: '曙光超算', 'local-agent': '本地算力机' };
+const HIST_FILTERS = [['all', '全部'], ['failed', '失败'], ['done', '完成'], ['cancelled', '已取消']];
+const isCloudJob = (j) => j.providerType === 'colab' || j.providerType === 'sugon';
+const isActive = (j) => j.status === 'running' || j.status === 'queued';
+const pad2 = (n) => String(n).padStart(2, '0');
+const shortTime = (t) => { if (!t) return '—'; const d = new Date(t); return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+
+function jobDur(j) {
+  if (j.status === 'running' && j.startedAt) return fmtDur(Date.now() - j.startedAt);
+  if (j.durationMs) return fmtDur(j.durationMs);
+  if (j.endedAt && j.startedAt) return fmtDur(j.endedAt - j.startedAt);
+  return '—';
+}
+
+function slotText(j) {
+  if (j.providerType === 'colab') return `Colab ${j.colabGpu || 'A100'}`;
+  if (j.providerType === 'sugon') return `曙光 ${j.sugonProfile ? j.sugonProfile + ' ' : ''}${j.partition || '默认分区'} (${j.nodes || 1}N/${j.ntasks || 1}T${j.gpus ? `/${j.gpus}G` : ''})`;
+  return j.resource === 'gpu'
+    ? `GPU[${(j.assignedGpus || []).length ? j.assignedGpus.join(',') : (j.gpus || 1)}]`
+    : `NUMA[${(j.assignedNuma || []).length ? j.assignedNuma.join(',') : (j.numa || 1)}]`;
+}
+
+// a click on a card / row that is not a click on one of its buttons, and not the end of a text selection
+function pickCard(e, fn) {
+  if (e.target.closest('button, a, input, select, textarea, .inf-comp-detail')) return;
+  if (String(window.getSelection ? window.getSelection() : '')) return;
+  fn();
 }
 
 function gpuPct(g) {
@@ -25,6 +58,14 @@ export function createComputeView({ say = () => {} } = {}) {
   let projects = [];
   let filterProject = '';
   let focusedMachine = '';
+  let focusedProvider = '';
+  let scope = (() => { try { return localStorage.getItem('ame.hpc.scope') === 'cloud' ? 'cloud' : 'local'; } catch { return 'local'; } })();
+  let histFilter = 'all';
+  let selectedJobId = '';
+  let pendingJobFocus = false;
+  let scrollToJob = false;
+  let missingJob = '';
+  let loaded = false;
   let loading = false;
   let destroyed = false;
   let refreshSeq = 0;
@@ -47,9 +88,10 @@ export function createComputeView({ say = () => {} } = {}) {
         net.getJson('/api/mesh/machine-profiles'),
       ]);
       if (destroyed || seq !== refreshSeq) return;
-      if (qRes && qRes.ok) data = qRes;
+      if (qRes && qRes.ok) { data = qRes; loaded = true; }
       if (pRes && pRes.ok && Array.isArray(pRes.projects)) projects = pRes.projects;
       if (profRes && profRes.ok && Array.isArray(profRes.machines)) profiles = profRes.machines;
+      applyJobFocus();
       render();
     } finally {
       loading = false;
@@ -377,9 +419,10 @@ export function createComputeView({ say = () => {} } = {}) {
     const dirs = Array.isArray(m.computeDirs) ? m.computeDirs.slice(0, 4) : [];
     const isFocused = focusedMachine && m.machine === focusedMachine;
     return h('div', {
-      class: `inf-comp-card${m.online ? '' : ' off'}`,
+      class: `inf-comp-card pick${m.online ? '' : ' off'}${isFocused ? ' sel' : ''}`,
       dataset: { machine: m.machine },
-      style: isFocused ? 'outline:2px solid var(--fill)' : '',
+      title: isFocused ? '再点一次显示全部机器的作业' : '点击只看这台机器上的作业',
+      onclick: (e) => pickCard(e, () => { focusedMachine = isFocused ? '' : m.machine; selectedJobId = ''; missingJob = ''; render(); }),
     },
       h('div', { class: 'inf-comp-card-hd' },
         h('span', { class: `inf-dot ${m.online ? 'on' : ''}` }),
@@ -407,19 +450,93 @@ export function createComputeView({ say = () => {} } = {}) {
     );
   }
 
+  function copyText(txt, what) {
+    const done = () => say(`已复制${what}`);
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(txt).then(done, () => say('复制失败，请直接选中文字复制'));
+    else say('这个页面不能直接写剪贴板，请直接选中文字复制');
+  }
+
+  function toggleJob(id) {
+    selectedJobId = selectedJobId === id ? '' : id;
+    missingJob = '';
+    render();
+  }
+
+  // everything the queue kept about one job (the tail is the last 2000 characters the runner reported)
+  function jobDetail(j) {
+    const kv = (k, v, mono) => (v === undefined || v === null || v === '' ? null : [h('dt', { text: k }), h('dd', { class: mono ? 'mono' : '', text: String(v) })]);
+    const alloc = j.resource === 'gpu' ? (j.assignedGpus || []).join(',') : (j.assignedNuma || []).join(',');
+    const proj = j.projectId ? projects.find((p) => p.id === j.projectId) : null;
+    const rows = [
+      kv('作业 ID', j.id, true),
+      kv('状态', `${STATUS_TXT[j.status] || j.status}${j.exitCode != null ? ` · 退出码 ${j.exitCode}` : ''}${j.heartbeatLost ? ' · 心跳丢失' : ''}`),
+      kv('结果说明', j.reason),
+      kv('等待原因', isActive(j) ? j.waitReason : ''),
+      kv('算力', `${PROVIDER_TXT[j.providerType] || j.providerType || '本地算力机'} · ${slotText(j)}`),
+      kv(isCloudJob(j) ? '网关机' : '机器', j.machine),
+      kv('批次', j.batchId),
+      kv('关联项目', j.projectId ? `${proj ? proj.name + ' ' : ''}(${j.projectId})${j.nodeId ? ' · 节点 ' + j.nodeId : ''}` : ''),
+      kv('提交时间', j.createdAt ? mdhm(j.createdAt) : ''),
+      kv('开始时间', j.startedAt ? mdhm(j.startedAt) : ''),
+      kv('结束时间', j.endedAt ? mdhm(j.endedAt) : ''),
+      kv('耗时', jobDur(j)),
+      kv('Slurm 作业号', j.slurmJobId ? `${j.slurmJobId}${j.sugonProfile ? ' @ ' + j.sugonProfile : ''}` : '', true),
+      kv('资源分配', alloc ? `${j.resource === 'gpu' ? 'GPU' : 'NUMA'} ${alloc}${j.assignedPhysicalCpus ? ` · ${j.assignedPhysicalCpus} 物理核` : ''}` : ''),
+      kv('内存', j.memGiB || j.memPeakGiB ? `申报 ${j.memGiB || '—'} GiB · 峰值 ${j.memPeakGiB || '—'} GiB` : ''),
+      kv('工作目录', j.cwd, true),
+      kv('远端目录', j.remoteWorkDir, true),
+      kv('回传路径', j.downloadPath, true),
+      kv('产物目录', j.outputDir, true),
+      kv('命令', j.command, true),
+    ].filter(Boolean).flat();
+    const btn = (text, onclick, title) => h('button', { class: 'btn', type: 'button', text, title, onclick });
+    return h('div', { class: 'inf-comp-detail' },
+      h('dl', {}, ...rows),
+      h('div', { class: 'inf-comp-detail-hd' },
+        h('b', { text: j.tail ? '日志尾部（队列只保存最后 2000 字）' : '没有记录到日志输出' }),
+        h('span', { class: 'inf-comp-detail-acts' },
+          btn('复制作业 ID', () => copyText(j.id, '作业 ID')),
+          j.tail ? btn('复制日志', () => copyText(j.tail, '日志尾部')) : null,
+          j.projectId ? btn('↗ 项目', () => { location.hash = '#proj=' + encodeURIComponent(j.projectId); }, `打开关联项目 ${j.projectId}（黑板上有负责节点的处置记录）`) : null)),
+      j.tail ? h('pre', { class: 'inf-comp-tail full', text: j.tail }) : null,
+      j.status === 'failed'
+        ? h('div', { class: 'inf-comp-muted', text: j.providerType === 'sugon'
+          ? '更完整的日志：用 hpc_logs（入口 + Slurm 作业号）读取 stdout/stderr。'
+          : j.providerType === 'colab' ? '更完整的日志：产物目录下的 job.log（失败时也会抢救下载并写 _INCOMPLETE.json）。'
+            : '更完整的日志：作业自己写在工作目录下的日志文件。' })
+        : null
+    );
+  }
+
+  function historyTable(list) {
+    if (!list.length) return h('div', { class: 'inf-comp-muted', text: '没有符合条件的历史作业' });
+    const rows = [];
+    for (const j of list) {
+      const sel = j.id === selectedJobId;
+      const where = isCloudJob(j) ? slotText(j) : `${j.machine} · ${slotText(j)}`;
+      rows.push(h('tr', { class: `${j.status}${sel ? ' sel' : ''}`, dataset: { job: j.id }, title: sel ? '再点一次收起' : '点击展开完整记录',
+        onclick: (e) => pickCard(e, () => toggleJob(j.id)) },
+        h('td', { class: 'mono', text: shortTime(j.endedAt || j.createdAt), title: mdhm(j.endedAt || j.createdAt) }),
+        h('td', {}, h('span', { class: `inf-comp-badge ${j.status}`, text: STATUS_TXT[j.status] || j.status })),
+        h('td', { class: 'name', text: j.label || j.id, title: j.label || j.id }),
+        h('td', { class: 'where', text: where, title: where }),
+        h('td', { class: 'mono', text: j.exitCode != null ? String(j.exitCode) : '—' }),
+        h('td', { class: 'mono', text: jobDur(j) }),
+        h('td', { class: 'why', text: j.reason || '', title: j.reason || '' })));
+      if (sel) rows.push(h('tr', { class: 'detail' }, h('td', { colspan: '7' }, jobDetail(j))));
+    }
+    return h('table', { class: 'inf-comp-hist' },
+      h('thead', {}, h('tr', {}, ...['结束时间', '状态', '作业', '机器 / 平台', '退出码', '耗时', '结果说明'].map((t) => h('th', { text: t })))),
+      h('tbody', {}, ...rows));
+  }
+
   function renderJobRow(j, isActive) {
-    const slotTxt = j.providerType === 'colab'
-      ? `Colab ${j.colabGpu || 'A100'}`
-      : j.providerType === 'sugon'
-        ? `Sugon ${j.partition || '默认'} (${j.nodes || 1}N/${j.ntasks || 1}T${j.gpus ? `/${j.gpus}G` : ''})`
-        : (j.resource === 'gpu'
-          ? `GPU[${(j.assignedGpus || []).length ? j.assignedGpus.join(',') : (j.gpus || 1)}]`
-          : `NUMA[${(j.assignedNuma || []).length ? j.assignedNuma.join(',') : (j.numa || 1)}]`);
+    const slotTxt = slotText(j);
     const prioCls = j.priority === 'urgent' ? ' err' : '';
-    const dur = j.status === 'running' && j.startedAt
-      ? fmtDur(Date.now() - j.startedAt)
-      : (j.durationMs ? fmtDur(j.durationMs) : (j.endedAt && j.startedAt ? fmtDur(j.endedAt - j.startedAt) : '—'));
-    return h('div', { class: `inf-comp-job ${j.status}` },
+    const dur = jobDur(j);
+    const sel = j.id === selectedJobId;
+    return h('div', { class: `inf-comp-job ${j.status}${sel ? ' sel' : ''}`, dataset: { job: j.id }, title: sel ? '再点一次收起' : '点击展开完整记录',
+      onclick: (e) => pickCard(e, () => toggleJob(j.id)) },
       h('div', { class: 'inf-comp-job-hd' },
         h('span', { class: `inf-comp-badge ${j.status}`, text: j.status.toUpperCase() }),
         h('span', { class: `inf-comp-badge${prioCls}`, text: j.priority || 'normal' }),
@@ -454,10 +571,11 @@ export function createComputeView({ say = () => {} } = {}) {
             : null
         )
       ),
-      j.command ? h('div', { class: 'inf-comp-cmd', text: `${j.cwd ? `[${j.cwd}] ` : ''}${j.command}` }) : null,
+      j.command && !sel ? h('div', { class: 'inf-comp-cmd', text: `${j.cwd ? `[${j.cwd}] ` : ''}${j.command}` }) : null,
       j.waitReason ? h('div', { class: 'inf-comp-muted', text: `等待原因: ${j.waitReason}` }) : null,
-      j.reason ? h('div', { class: 'inf-comp-muted', text: `结果说明: ${j.reason}${j.exitCode != null ? ` (exit ${j.exitCode})` : ''}` }) : null,
-      j.tail ? h('pre', { class: 'inf-comp-tail', text: j.tail.slice(-400) }) : null
+      j.reason && !sel ? h('div', { class: 'inf-comp-muted', text: `结果说明: ${j.reason}${j.exitCode != null ? ` (exit ${j.exitCode})` : ''}` }) : null,
+      j.tail && !sel ? h('pre', { class: 'inf-comp-tail', text: j.tail.slice(-400) }) : null,
+      sel ? jobDetail(j) : null
     );
   }
 
@@ -973,12 +1091,42 @@ export function createComputeView({ say = () => {} } = {}) {
     document.body.append(wrap);
   }
 
+  // a job asked for by link (#infra?tab=compute&job=...): show its side (local / cloud), its machine or platform, and open it
+  function applyJobFocus() {
+    if (!pendingJobFocus || !loaded) return;
+    pendingJobFocus = false;
+    const j = (data.jobs || []).find((x) => x.id === selectedJobId);
+    if (!j) { missingJob = selectedJobId; selectedJobId = ''; return; }
+    missingJob = '';
+    scope = isCloudJob(j) ? 'cloud' : 'local';
+    if (scope === 'cloud') { focusedProvider = j.providerType; focusedMachine = ''; } else { focusedMachine = j.machine; focusedProvider = ''; }
+    if (filterProject && j.projectId !== filterProject) filterProject = '';
+    if (!isActive(j) && histFilter !== 'all' && histFilter !== j.status) histFilter = 'all';
+    scrollToJob = true;
+  }
+
+  function setScope(next) {
+    if (scope === next) return;
+    scope = next;
+    try { localStorage.setItem('ame.hpc.scope', scope); } catch {}
+    selectedJobId = '';
+    missingJob = '';
+    render();
+  }
+
   function render() {
     const allJobs = Array.isArray(data.jobs) ? data.jobs : [];
-    const jobs = filterProject ? allJobs.filter((j) => j.projectId === filterProject) : allJobs;
+    const projJobs = filterProject ? allJobs.filter((j) => j.projectId === filterProject) : allJobs;
+    const scopeJobs = projJobs.filter((j) => (scope === 'cloud') === isCloudJob(j));
+    const focusLabel = scope === 'local' ? focusedMachine : (focusedProvider ? (PROVIDER_TXT[focusedProvider] || focusedProvider) : '');
+    const jobs = scope === 'local'
+      ? (focusedMachine ? scopeJobs.filter((j) => j.machine === focusedMachine) : scopeJobs)
+      : (focusedProvider ? scopeJobs.filter((j) => j.providerType === focusedProvider) : scopeJobs);
     const running = jobs.filter((j) => j.status === 'running');
     const queued = jobs.filter((j) => j.status === 'queued');
-    const history = jobs.filter((j) => j.status !== 'running' && j.status !== 'queued').slice(-15).reverse();
+    const historyAll = jobs.filter((j) => !isActive(j))
+      .sort((a, b) => (b.endedAt || b.createdAt || 0) - (a.endedAt || a.createdAt || 0));
+    const history = histFilter === 'all' ? historyAll : historyAll.filter((j) => j.status === histFilter);
 
     // Merge /api/mesh/queue machines with /api/mesh/machine-profiles so this is the single authoritative profile hub
     const profMap = new Map(profiles.map((p) => [p.machine, p]));
@@ -1005,17 +1153,27 @@ export function createComputeView({ say = () => {} } = {}) {
     const freeGpus = machs.reduce((s, m) => s + ((m.compute && m.compute.gpus) || []).filter((g) => !g.busy && !g.managedBy).length, 0);
     const filterProjObj = filterProject ? projects.find((p) => p.id === filterProject) : null;
 
+    const scopeCount = (cloud) => {
+      const js = projJobs.filter((j) => isCloudJob(j) === cloud);
+      return { run: js.filter((j) => j.status === 'running').length, q: js.filter((j) => j.status === 'queued').length };
+    };
     headBar.replaceChildren(...[
-      h('span', { class: 'inf-stat-pill ok', text: `空闲 GPU ${freeGpus} / ${totalGpus}` }),
-      h('span', { class: 'inf-stat-pill', text: `运行中 ${running.length}` }),
-      h('span', { class: 'inf-stat-pill', text: `排队中 ${queued.length}` }),
+      h('span', { class: 'inf-comp-scope', role: 'tablist' },
+        ...[['local', '本地算力'], ['cloud', '云端算力']].map(([id, lbl]) => {
+          const c = scopeCount(id === 'cloud');
+          return h('button', {
+            class: `btn${scope === id ? ' go' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(scope === id),
+            dataset: { scope: id }, text: `${lbl} · 运行 ${c.run} / 排队 ${c.q}`, onclick: () => setScope(id),
+          });
+        })),
+      scope === 'local' ? h('span', { class: 'inf-stat-pill ok', text: `空闲 GPU ${freeGpus} / ${totalGpus}` }) : null,
       filterProject ? h('span', { class: 'inf-stat-pill' },
         `筛选项目：${(filterProjObj && filterProjObj.name) || filterProject} `,
         h('button', { class: 'btn', type: 'button', style: 'padding:0 5px;font-size:10px', text: '显示全部', onclick: () => { filterProject = ''; render(); } })
       ) : null,
       h('div', { class: 'inf-bar-right' },
-        h('button', { class: 'btn go', type: 'button', text: '+ 远程提交算例', onclick: () => openSubmitDialog('', { projectId: filterProject }) }),
-        h('button', { class: 'btn', type: 'button', text: '清空历史', onclick: () => postQueue({ op: 'clear_done' }, '已清空已完成作业历史') }),
+        h('button', { class: 'btn go', type: 'button', text: '+ 远程提交算例', onclick: () => openSubmitDialog(scope === 'local' ? focusedMachine : '', { projectId: filterProject, providerType: scope === 'cloud' ? (focusedProvider || 'colab') : '' }) }),
+        h('button', { class: 'btn', type: 'button', text: '清空历史', onclick: async () => { if (await confirmBox('确定清空全部已结束作业的记录吗？（本地和云端都会清掉，失败作业的日志尾部也会一起删除）')) postQueue({ op: 'clear_done' }, '已清空已完成作业历史'); } }),
         h('button', { class: 'btn', type: 'button', text: '刷新队列', onclick: refresh })
       ),
     ].filter(Boolean));
@@ -1026,11 +1184,7 @@ export function createComputeView({ say = () => {} } = {}) {
       String(a.machine).localeCompare(String(b.machine))
     );
 
-    leftCol.replaceChildren(
-      h('div', { class: 'inf-comp-sec-hd', text: '算力节点与能力画像（供 Master 决策）' }),
-      ...(sortedMachines.length ? sortedMachines.map(renderMachineCard) : [h('div', { class: 'inf-comp-muted', text: '暂无在线算力机' })]),
-      h('div', { class: 'inf-comp-sec-hd', style: 'margin-top:10px', text: '云算力与外部超算扩展槽' }),
-      ...providers.filter((p) => p.id !== 'local-agent').map((p) => {
+    function renderProvider(p) {
         const meta = (p && p.meta && typeof p.meta === 'object') ? p.meta : null;
         const statusTxt = p.status === 'active' ? '已接入' : p.status === 'offline' ? '暂不可用' : '已预留接口';
         if (p.id === 'colab' && meta) {
@@ -1150,17 +1304,55 @@ export function createComputeView({ say = () => {} } = {}) {
           h('span', { class: 'inf-comp-tag', text: statusTxt }),
           h('div', { class: 'inf-comp-muted', text: p.note || '' })
         );
-      })
-    );
+    }
 
-    rightCol.replaceChildren(
-      h('div', { class: 'inf-comp-sec-hd', text: `运行中作业 (${running.length})` }),
-      ...(running.length ? running.map((j) => renderJobRow(j, true)) : [h('div', { class: 'inf-comp-muted', text: '当前无运行中作业' })]),
-      h('div', { class: 'inf-comp-sec-hd', style: 'margin-top:10px', text: `排队中作业 (${queued.length})` }),
-      ...(queued.length ? queued.map((j) => renderJobRow(j, true)) : [h('div', { class: 'inf-comp-muted', text: '当前无排队作业' })]),
-      h('div', { class: 'inf-comp-sec-hd', style: 'margin-top:10px', text: `近期历史 (${history.length})` }),
-      ...(history.length ? history.map((j) => renderJobRow(j, false)) : [h('div', { class: 'inf-comp-muted', text: '暂无历史记录' })])
-    );
+    const machineCards = sortedMachines.length ? sortedMachines.map(renderMachineCard) : [h('div', { class: 'inf-comp-muted', text: '暂无在线算力机' })];
+    const providerCards = providers.filter((p) => p.id !== 'local-agent').map((p) => {
+      const card = renderProvider(p);
+      if (p.id !== 'colab' && p.id !== 'sugon') return card; // planned slots: no jobs to show
+      const isFocused = focusedProvider === p.id;
+      card.classList.add('pick');
+      if (isFocused) card.classList.add('sel');
+      card.dataset.provider = p.id;
+      card.title = isFocused ? '再点一次显示全部云端作业' : '点击只看这个平台的作业';
+      card.addEventListener('click', (e) => pickCard(e, () => { focusedProvider = isFocused ? '' : p.id; selectedJobId = ''; missingJob = ''; render(); }));
+      return card;
+    });
+    leftCol.replaceChildren(...(scope === 'local'
+      ? [h('div', { class: 'inf-comp-sec-hd', text: '本地算力机（点一台只看它的作业；画像供 Master 决策）' }), ...machineCards]
+      : [h('div', { class: 'inf-comp-sec-hd', text: '云端算力与外部超算（点一个平台只看它的作业）' }), ...providerCards]));
+
+    const histCount = (f) => (f === 'all' ? historyAll.length : historyAll.filter((j) => j.status === f).length);
+    const emptyActive = (what) => h('div', { class: 'inf-comp-muted', text: `${focusLabel || (scope === 'local' ? '本地算力' : '云端算力')} 当前没有${what}作业` });
+    rightCol.replaceChildren(...[
+      h('div', { class: 'inf-comp-filter' },
+        h('b', { text: focusLabel ? `${focusLabel} 的作业` : (scope === 'local' ? '全部本地算力机的作业' : '全部云端算力的作业') }),
+        focusLabel ? h('button', { class: 'btn', type: 'button', text: '显示全部', onclick: () => { focusedMachine = ''; focusedProvider = ''; selectedJobId = ''; render(); } }) : null),
+      missingJob ? h('div', { class: 'inf-comp-missing' },
+        h('span', { text: `找不到作业 ${missingJob} 的记录：队列只保留最近 120 条已结束的作业，或历史已被清空。有关联项目时，项目黑板上仍有这次失败的事件。` }),
+        h('button', { class: 'btn', type: 'button', text: '知道了', onclick: () => { missingJob = ''; render(); } })) : null,
+      h('div', { class: 'inf-comp-sec-hd', text: `运行中 (${running.length})` }),
+      ...(running.length ? running.map((j) => renderJobRow(j, true)) : [emptyActive('运行中的')]),
+      h('div', { class: 'inf-comp-sec-hd', style: 'margin-top:10px', text: `排队中 (${queued.length})` }),
+      ...(queued.length ? queued.map((j) => renderJobRow(j, true)) : [emptyActive('排队的')]),
+      h('div', { class: 'inf-comp-sec-hd inf-comp-hist-hd', style: 'margin-top:10px' },
+        h('span', { text: `历史作业 (${historyAll.length})` }),
+        h('span', { class: 'inf-comp-hfilters' }, ...HIST_FILTERS.map(([id, lbl]) => h('button', {
+          class: `inf-comp-hf${histFilter === id ? ' on' : ''}${id === 'failed' && histCount('failed') ? ' bad' : ''}`, type: 'button', dataset: { hf: id },
+          text: `${lbl} ${histCount(id)}`, onclick: () => { histFilter = id; render(); },
+        })))),
+      historyTable(history),
+    ].filter(Boolean));
+
+    if (scrollToJob && selectedJobId) {
+      scrollToJob = false;
+      requestAnimationFrame(() => {
+        const el = rightCol.querySelector(`[data-job="${CSS.escape(selectedJobId)}"]`);
+        if (el) el.scrollIntoView({ block: 'nearest' });
+        const card = leftCol.querySelector('.pick.sel');
+        if (card) card.scrollIntoView({ block: 'nearest' });
+      });
+    }
   }
 
   return {
@@ -1172,6 +1364,7 @@ export function createComputeView({ say = () => {} } = {}) {
     },
     focusMachine(machineId) {
       focusedMachine = String(machineId || '').trim();
+      if (focusedMachine) { scope = 'local'; selectedJobId = ''; missingJob = ''; }
       render();
       if (focusedMachine) {
         requestAnimationFrame(() => {
@@ -1179,6 +1372,13 @@ export function createComputeView({ say = () => {} } = {}) {
           if (card) card.scrollIntoView({ block: 'nearest' });
         });
       }
+    },
+    focusJob(jobId) {
+      selectedJobId = String(jobId || '').trim();
+      if (!selectedJobId) return;
+      pendingJobFocus = true;
+      applyJobFocus();
+      render();
     },
     destroy() { destroyed = true; },
   };

@@ -124,7 +124,8 @@ function createHpcAlerts(ctx) {
         try {
           result = await notify({
             title, body: `${proj.name} · ${first.machine} · ${node?.alias || node?.id || '无接收节点'}\n${details}`,
-            tag: 'run-' + first.eventId, url: '/#proj=' + proj.id,
+            // open the job's record (command, exit code, log tail) in 设备与算力; the record links on to the project
+            tag: 'run-' + first.eventId, url: /^qjob_/.test(first.key) ? '/#infra?tab=compute&job=' + encodeURIComponent(first.key) : '/#proj=' + proj.id,
           });
         } catch { result = { sent: 0, of: 1 }; }
         for (const i of open) {

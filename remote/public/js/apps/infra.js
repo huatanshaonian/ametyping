@@ -218,7 +218,8 @@ function mount(initialOpts = {}) {
     if (extra.project !== undefined) computeView.setProject(extra.project);
     if (activeTab === 'compute') {
       computeView.refresh();
-      if (extra.machine || extra.node) computeView.focusMachine(extra.machine || extra.node);
+      if (extra.job) computeView.focusJob(extra.job);
+      else if (extra.machine || extra.node) computeView.focusMachine(extra.machine || extra.node);
     } else if (activeTab === 'fleet') {
       ensureFleet(extra.machine || '');
     } else if (activeTab === 'agents') {
@@ -339,7 +340,7 @@ function mount(initialOpts = {}) {
     root,
     select(id) { switchTab('topo', { node: id }); },
     applyOpts(opts = {}) {
-      if (opts.tab || opts.node || opts.machine || opts.project !== undefined) {
+      if (opts.tab || opts.node || opts.machine || opts.job || opts.project !== undefined) {
         switchTab(opts.tab || activeTab, opts);
       }
     },

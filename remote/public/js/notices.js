@@ -43,6 +43,7 @@ document.body.append(pop, balloon);
 
 let showAll = false, filter = 'all', active = 0, newest = null, balloonTimer = null, loading = 0;
 let lastItems = [];
+const expanded = new Set();   // notices shown in full (a click toggles)
 
 function matchFilter(n, f = filter) {
   if (f === 'all') return true;
@@ -145,10 +146,33 @@ function row(n) {
   if (n.cleared) meta.push(h('span', { class: 'nc-cleared', text: `${CLEARED[n.cleared.by] || '已清除'} · ${ago(n.cleared.at)}`, title: mdhm(n.cleared.at) }));
   const x = n.cleared ? null : h('button', { class: 'nc-x', type: 'button', title: '清除这一条', text: '×',
     onclick: (e) => { e.stopPropagation(); clear({ id: n.id }); } });
-  return h('div', { class: 'nc-item' + (n.cleared ? ' done' : ''), dataset: { kind: n.kind || '', id: n.id }, title: n.url && n.url !== '/' ? '点击打开' : '', onclick: () => open(n) },
+  // a click selects / expands (the text can be selected and copied); only 「打开」 goes to what it is about
+  const canOpen = n.url && n.url !== '/';
+  const go = canOpen ? h('button', { class: 'btn nc-open', type: 'button', text: openLabel(n.url), title: '打开这条通知指向的页面',
+    onclick: (e) => { e.stopPropagation(); open(n); } }) : null;
+  const el = h('div', { class: 'nc-item' + (n.cleared ? ' done' : '') + (expanded.has(n.id) ? ' open' : ''), dataset: { kind: n.kind || '', id: n.id },
+    title: '点击展开 / 收起全文',
+    onclick: (e) => {
+      if (e.target.closest('button, a')) return;
+      if (String(getSelection())) return;              // finishing a text selection is not a click
+      if (expanded.has(n.id)) expanded.delete(n.id); else expanded.add(n.id);
+      el.classList.toggle('open', expanded.has(n.id));
+    } },
     h('div', { class: 'nc-top' }, h('b', { class: 'nc-title', text: n.title || kind }), x),
     n.body ? h('div', { class: 'nc-body', text: n.body }) : null,
-    h('div', { class: 'nc-meta' }, ...meta));
+    h('div', { class: 'nc-meta' }, ...meta, go));
+  return el;
+}
+
+// what 「打开」 leads to, from the link
+function openLabel(url) {
+  const hash = String(url || '').replace(/^[^#]*#/, '');
+  if (/^infra\?.*\bjob=/.test(hash)) return '查看作业记录';
+  if (/^infra/.test(hash)) return '打开设备与算力';
+  if (/^proj/.test(hash)) return '打开项目';
+  if (/^s=/.test(hash)) return '打开会话';
+  if (/^mail/.test(hash)) return '打开邮件';
+  return '打开';
 }
 
 function renderFilters(items) {
@@ -192,8 +216,12 @@ function showBalloon(n) {
     h('div', { class: 'nb-top' }, h('img', { src: icon(isAlarm(n) ? 'msg_warning' : 'msg_information', true), alt: '' }),
       h('b', { text: n.title || KIND[n.kind] || '通知' }),
       h('button', { class: 'nc-x', type: 'button', text: '×', title: '关闭', onclick: (e) => { e.stopPropagation(); balloon.hidden = true; } })),
-    n.body ? h('div', { class: 'nc-body', text: n.body }) : null);
-  balloon.onclick = () => open(n);
+    n.body ? h('div', { class: 'nc-body', text: n.body }) : null,
+    h('div', { class: 'nb-acts' },
+      n.url && n.url !== '/' ? h('button', { class: 'btn', type: 'button', text: openLabel(n.url), onclick: (e) => { e.stopPropagation(); open(n); } }) : null,
+      h('button', { class: 'btn', type: 'button', text: '在通知中心查看', onclick: (e) => { e.stopPropagation(); expanded.add(n.id); show(); } })));
+  // the balloon itself only stops its countdown (so it can be read / selected); the buttons do the rest
+  balloon.onclick = () => { clearTimeout(balloonTimer); };
   balloon.hidden = false;
   clearTimeout(balloonTimer);
   balloonTimer = setTimeout(() => { balloon.hidden = true; }, BALLOON_MS);

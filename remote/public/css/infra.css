@@ -137,3 +137,44 @@
 .inf-comp-cmd { font-family: var(--font-mono); font-size: var(--fs-meta); color:var(--ink); word-break:break-all; }
 .inf-comp-tail { margin:2px 0 0; padding:4px 6px; background:var(--bg-term); color:var(--fg-term); font-family: var(--font-mono); font-size: var(--fs-xs); max-height:90px; overflow:auto; white-space:pre-wrap; }
 .inf-comp-muted { font-size: var(--fs-meta); color:var(--muted); }
+/* 本地 / 云端切换、点卡片筛选、历史作业表与展开的作业记录 */
+.inf-comp-scope { display:inline-flex; gap:0; margin-right:4px; }
+.inf-comp-scope .btn { font-weight:700; }
+.inf-comp-card.pick, .inf-comp-provider.pick { cursor:pointer; }
+.inf-comp-card.pick:hover, .inf-comp-provider.pick:hover { border-color:var(--fill); }
+.inf-comp-card.sel, .inf-comp-provider.sel { outline:2px solid var(--fill); border-color:var(--fill); background:var(--head-bg); }
+.inf-comp-filter { display:flex; align-items:center; gap:6px; padding-bottom:4px; border-bottom:2px solid var(--line); }
+.inf-comp-filter b { font-size: var(--fs-body); color:var(--border); }
+.inf-comp-filter .btn { padding:0 6px; font-size: var(--fs-xs); }
+.inf-comp-missing { display:flex; align-items:center; gap:6px; padding:6px 8px; border:1px solid var(--warn-line); background:var(--warn-bg); color:var(--warn-fg); font-size: var(--fs-meta); }
+.inf-comp-missing span { flex:1; }
+.inf-comp-job { cursor:pointer; }
+.inf-comp-job.sel { outline:2px solid var(--fill); }
+.inf-comp-hist-hd { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.inf-comp-hfilters { display:inline-flex; gap:3px; margin-left:auto; font-weight:normal; }
+.inf-comp-hf { font:inherit; font-size: var(--fs-xs); padding:0 6px; border:1px solid var(--line); background:var(--bg-raised); color:var(--ink); cursor:pointer; }
+.inf-comp-hf.on { background:var(--fill); color:var(--on-fill); border-color:var(--border); font-weight:700; }
+.inf-comp-hf.bad:not(.on) { color:var(--bad-fg); border-color:var(--bad-line); }
+.inf-comp-hist { width:100%; border-collapse:collapse; table-layout:fixed; font-size: var(--fs-meta); background:var(--bg-raised); }
+.inf-comp-hist th { text-align:left; font-weight:700; padding:3px 5px; border-bottom:1px solid var(--line); background:var(--bg-tint); position:sticky; top:-8px; z-index:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.inf-comp-hist th:nth-child(1) { width:84px; } .inf-comp-hist th:nth-child(2) { width:50px; } .inf-comp-hist th:nth-child(5) { width:46px; } .inf-comp-hist th:nth-child(6) { width:62px; } .inf-comp-hist th:nth-child(7) { width:22%; }
+.inf-comp-hist th:nth-child(4) { width:22%; }
+.inf-comp-hist td { padding:3px 5px; border-bottom:1px solid var(--line-soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; vertical-align:top; }
+.inf-comp-hist td.mono { font-family: var(--font-mono); }
+.inf-comp-hist tbody tr:not(.detail) { cursor:pointer; }
+.inf-comp-hist tbody tr:not(.detail):hover { background:var(--hover); }
+.inf-comp-hist tr.failed td:first-child { box-shadow: inset 3px 0 0 var(--bad-line); }
+.inf-comp-hist tr.failed td.why { color:var(--bad-fg); }
+.inf-comp-hist tr.sel { background:var(--head-bg); }
+.inf-comp-hist tr.detail td { white-space:normal; padding:0 0 6px; cursor:auto; }
+.inf-comp-detail { margin-top:4px; padding:6px 8px; border:1px solid var(--line); border-left:3px solid var(--fill); background:var(--surface); cursor:auto; user-select:text; display:flex; flex-direction:column; gap:5px; }
+.inf-comp-detail dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 10px; margin:0; font-size: var(--fs-meta); }
+.inf-comp-detail dt { color:var(--muted); }
+.inf-comp-detail dd { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.inf-comp-detail dd.mono { font-family: var(--font-mono); }
+.inf-comp-detail-hd { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size: var(--fs-meta); }
+.inf-comp-detail-acts { margin-left:auto; display:inline-flex; gap:4px; }
+.inf-comp-detail-acts .btn { padding:1px 6px; font-size: var(--fs-xs); }
+.inf-comp-tail.full { max-height:260px; margin:0; user-select:text; }
+.inf-comp-grid { grid-template-columns:minmax(260px, 0.75fr) minmax(0, 1.45fr); }
+@container infapp (max-width: 860px) { .inf-comp-grid { grid-template-columns:minmax(0, 1fr); grid-template-rows:minmax(160px, 0.6fr) minmax(0, 1.4fr); } }

@@ -320,7 +320,7 @@ function createMeshHpc(ctx) {
           title: diag.header,
           body: `${diag.category}：${diag.rootCause}\n建议：${diag.suggestion}`,
           tag: `sugon-alert-${alert.slurmJobId || nowMs}`,
-          url: knownProject ? `/#proj=${encodeURIComponent(targetPid)}` : '/#infra?tab=compute',
+          url: job ? `/#infra?tab=compute&job=${encodeURIComponent(job.id)}` : knownProject ? `/#proj=${encodeURIComponent(targetPid)}` : '/#infra?tab=compute',
         });
       } catch {}
     }

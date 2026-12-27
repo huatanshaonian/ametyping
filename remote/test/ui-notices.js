@@ -1,4 +1,5 @@
-// UI check (通知中心, js/notices.js): the tray bell's count, the panel (当前 / 历史), a tap opening what it is about, ×
+// UI check (通知中心, js/notices.js): the tray bell's count, the panel (当前 / 历史), a click expanding a notice (text selectable)
+// and its 「打开」 button opening what it is about, ×
 // and 全部清除, a live approval popping a balloon and leaving by itself once answered, an old #app=ai link, a phone tap
 // with no page of its own, a phone-sized screen and the gothic theme. Screenshots in test/out/shots (n*.png).
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), cp = require('child_process');
@@ -128,10 +129,15 @@ fs.writeFileSync(path.join(DATA, 'notices.json'), JSON.stringify({ items: [
     await shot('n2-center-history.png');
     await click('#noticepop .nc-tab:nth-child(1)'); await sleep(700);
 
-    // a tap opens what it is about: the finished session in 糖糖看板
-    await evalJs("[...document.querySelectorAll('#noticepop .nc-item')].find(e => e.textContent.includes('完成 · demo')).click()"); await sleep(1500);
+    // a click only expands it (text can be selected and copied); 「打开会话」 opens what it is about
+    const itemSel = "[...document.querySelectorAll('#noticepop .nc-item')].find(e => e.textContent.includes('完成 · demo'))";
+    await evalJs(`${itemSel}.click()`); await sleep(600);
+    const stay = await evalJs(`(() => { const e = ${itemSel}; return { open: e.classList.contains('open'), sel: getComputedStyle(e).userSelect, pop: !document.querySelector('#noticepop').hidden, dash: [...document.querySelectorAll('.win')].some(x => x.textContent.includes('糖糖看板')) }; })()`);
+    chk('a click expands the notice, stays in the panel, text selectable', stay.open && stay.pop && !stay.dash && stay.sel === 'text', stay);
+    await shot('n1b-center-expanded.png');
+    await evalJs(`${itemSel}.querySelector('.nc-open').click()`); await sleep(1500);
     const opened = await evalJs("(() => { const w = [...document.querySelectorAll('.win')].find(x => x.textContent.includes('糖糖看板')); return w ? (w.querySelector('.dash .head b') || {}).textContent : null; })()");
-    chk('a tap opens that session, the panel closes', opened === 'demo 会话' && !(await popOpen()), [opened, await popOpen()]);
+    chk('「打开会话」 opens that session, the panel closes', opened === 'demo 会话' && !(await popOpen()), [opened, await popOpen()]);
 
     // × clears one, it stays in 历史
     await click('#noticebtn'); await sleep(800);

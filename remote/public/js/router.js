@@ -185,7 +185,7 @@ export function handleHash(rawHash = location.hash) {
     return true;
   }
 
-  // #infra / #infra?tab=<topo|compute|fleet|agents>&node=<id>&machine=<m>&project=<p>
+  // #infra / #infra?tab=<topo|compute|fleet|agents>&node=<id>&machine=<m>&project=<p>&job=<qjob id>
   if (body === 'infra' || body.startsWith('infra?') || body.startsWith('infra=')) {
     let opts = {};
     if (body.startsWith('infra=')) {
@@ -199,6 +199,7 @@ export function handleHash(rawHash = location.hash) {
         node: sp.get('node'),
         machine: sp.get('machine'),
         project: sp.get('project'),
+        job: sp.get('job'),
       });
     }
     clearHash();

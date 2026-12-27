@@ -19,6 +19,20 @@ node([R + '/server/setup.js', 'init'], { AME_USER: 'u', AME_PASSWORD: 'pw-123456
 const cfg = JSON.parse(fs.readFileSync(CFG)); cfg.web.port = PORT; fs.writeFileSync(CFG, JSON.stringify(cfg));
 const tok = node([R + '/server/setup.js', 'add-agent', 'box1']).split('\n').map((s) => s.trim()).find((s) => /^[A-Za-z0-9_-]{30,}$/.test(s));
 const kids = [];
+// queue history the 算力与作业 tab shows: local jobs on two machines, Colab and 曙光 jobs (one each failed)
+const NOW = Date.now();
+const QJ = (id, o) => ({ id, resource: 'gpu', gpus: 1, numa: 0, priority: 'normal', mode: 'remote', providerType: 'local-agent', cwd: '', assignedGpus: [], assignedNuma: [],
+  label: id, projectId: '', nodeId: '', notifyMode: 'each', command: 'python solve.py', status: 'done', waitReason: '', exitCode: 0, durationMs: 60e3, tail: '',
+  createdAt: NOW - 3600e3, startedAt: NOW - 3500e3, heartbeatAt: NOW, endedAt: NOW - 3000e3, ...o });
+const DATA = path.join(path.dirname(CFG), cfg.dataDir || 'data'); fs.mkdirSync(DATA, { recursive: true });
+fs.writeFileSync(path.join(DATA, 'mesh-compute-queue.json'), JSON.stringify({ slots: {}, gpuBaseline: {}, jobs: [
+  QJ('qjob_local01', { machine: 'gpu-box', label: 'MoM 扫频 10GHz', endedAt: NOW - 2000e3 }),
+  QJ('qjob_local02', { machine: 'gpu-box', label: 'FDTD 球体 ka3', status: 'failed', exitCode: 137, reason: 'exit 137', tail: 'Traceback...\nMemoryError: CUDA out of memory', endedAt: NOW - 1000e3 }),
+  QJ('qjob_local03', { machine: 'box1', label: 'box1 上的作业', endedAt: NOW - 1500e3 }),
+  QJ('qjob_colab01', { providerType: 'colab', machine: 'box1', colabGpu: 'T4', label: 'Colab VVD_BARE', status: 'failed', exitCode: 1,
+    reason: '托管进程意外退出', tail: 'colab: runtime disconnected\nExit 1', outputDir: '/mnt/nas/colab-out/vvd', endedAt: NOW - 500e3 }),
+  QJ('qjob_sugon01', { providerType: 'sugon', machine: 'box1', sugonProfile: 'hf-huatan', partition: 'hfacnormal04', slurmJobId: '29317793', label: '曙光 MLFMM 批次', endedAt: NOW - 800e3 }),
+] }));
 const post = (p, body, headers = {}) => new Promise((resolve) => {
   const b = JSON.stringify(body);
   const r = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(b), ...headers } },
@@ -117,6 +131,33 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     ok('card shows 不用于 HPC and no 投作业 button',
       await evalJs(`(() => { const c = document.querySelector('.infra-hub .inf-comp-card[data-machine="${card}"]'); return !!c && !!c.querySelector('.inf-comp-tag.excl') && ![...c.querySelectorAll('.btn')].some(b => b.textContent === '投作业'); })()`));
     await shot('33-infra-compute-hpc-excluded.png');
+
+    // 本地 / 云端 split, a machine card filtering the jobs, the history table and a job link from a failure notice
+    const histRows = () => evalJs("[...document.querySelectorAll('.infra-hub .inf-comp-hist tbody tr:not(.detail)')].map(r => r.dataset.job)");
+    // (the quick-jump from box1's node detail above left box1 picked: show all machines first)
+    await evalJs("(() => { const b = document.querySelector('.infra-hub .inf-comp-filter .btn'); b && b.click(); })()"); await sleep(400);
+    ok('local side by default: only local jobs in the history table', JSON.stringify((await histRows()).slice().sort()) === JSON.stringify(['qjob_local01', 'qjob_local02', 'qjob_local03']), await histRows());
+    await evalJs("[...document.querySelectorAll('.infra-hub .inf-comp-card')].find(c => c.dataset.machine === 'gpu-box').querySelector('.inf-comp-card-hd b').click()"); await sleep(500);
+    ok('a machine card shows only its jobs', JSON.stringify((await histRows()).slice().sort()) === JSON.stringify(['qjob_local01', 'qjob_local02'])
+      && (await evalJs("document.querySelector('.infra-hub .inf-comp-filter b').textContent")) === 'gpu-box 的作业', await histRows());
+    await evalJs("document.querySelector('.infra-hub .inf-comp-hist tr[data-job=qjob_local02]').click()"); await sleep(400);
+    ok('a history row expands into the full record (exit code, tail)', await evalJs("(() => { const d = document.querySelector('.infra-hub .inf-comp-hist tr.detail'); return !!d && /CUDA out of memory/.test(d.textContent) && /退出码 137/.test(d.textContent); })()"));
+    await shot('34-infra-compute-local-machine.png');
+    await evalJs("document.querySelector('.infra-hub .inf-comp-scope [data-scope=cloud]').click()"); await sleep(500);
+    ok('cloud side: Colab and 曙光 jobs, provider cards on the left', JSON.stringify((await histRows()).slice().sort()) === JSON.stringify(['qjob_colab01', 'qjob_sugon01'])
+      && !(await evalJs("!!document.querySelector('.infra-hub .inf-comp-left .inf-comp-card')")), await histRows());
+    await evalJs("document.querySelector('.infra-hub .inf-comp-hf[data-hf=failed]').click()"); await sleep(300);
+    ok('history filter 失败', JSON.stringify(await histRows()) === JSON.stringify(['qjob_colab01']), await histRows());
+    await shot('35-infra-compute-cloud.png');
+    // a failure notice link: back to the local side, that job opened
+    await evalJs("document.querySelector('.infra-hub .inf-comp-hf[data-hf=all]').click()");
+    await evalJs("location.hash = '#infra?tab=compute&job=qjob_colab01'"); await sleep(1500);
+    ok('#infra?tab=compute&job= opens that job (cloud side, Colab, record expanded)', await evalJs("(() => { const d = document.querySelector('.infra-hub .inf-comp-hist tr.detail'); return document.querySelector('.infra-hub .inf-comp-scope [data-scope=cloud]').classList.contains('go') && !!document.querySelector('.infra-hub .inf-comp-provider.sel[data-provider=colab]') && !!d && /托管进程意外退出/.test(d.textContent) && d.textContent.includes('/mnt/nas/colab-out'); })()"));
+    await shot('36-infra-compute-job-link.png');
+    await evalJs("location.hash = '#infra?tab=compute&job=qjob_gone99'"); await sleep(1500);
+    ok('a job no longer kept says so', await evalJs("/qjob_gone99/.test((document.querySelector('.infra-hub .inf-comp-missing') || {}).textContent || '')"));
+    await evalJs("location.hash = '#infra?tab=compute&job=qjob_local02'"); await sleep(1500);
+    ok('a local job link switches back to the local side and its machine', await evalJs("document.querySelector('.infra-hub .inf-comp-scope [data-scope=local]').classList.contains('go') && document.querySelector('.infra-hub .inf-comp-card.sel')?.dataset.machine === 'gpu-box' && !!document.querySelector('.infra-hub .inf-comp-hist tr.sel[data-job=qjob_local02]')"));
     ws.close();
   } catch (e) { errors.push('script: ' + e.stack); }
   finally {
