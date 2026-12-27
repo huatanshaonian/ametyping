@@ -66,17 +66,14 @@ export function createFilter({ onChange, onPermJump, onToggleStarred }) {
   const tbRight = h('div', { class: 'tb-right' }, workBtn, permBtn, roleWrap);
   const topbar = h('div', { class: 'dash-topbar' }, input, h('span', { class: 'tb-sep-v' }), segs, tbRight);
 
-  // ---- Left vertical provider rail (Plan C, without 活动/全部 which live in topbar) ----
-  const provAllBtn = h('button', { class: 'rail-btn', type: 'button', dataset: { p: 'all' }, title: '全部客户端工具', text: '全' });
+  // ---- Left vertical provider rail (Plan C, without 活动/全部 or 全) ----
   const provBtns = PROV_KEYS.map((pk) => {
     const meta = PROV_META[pk];
-    return h('button', { class: 'rail-btn', type: 'button', dataset: { p: pk }, title: `仅看 ${meta.label}（可多选）` },
+    return h('button', { class: 'rail-btn', type: 'button', dataset: { p: pk }, title: `仅看 ${meta.label}（可多选，再点取消）` },
       h('span', { class: 'prov ' + meta.cls }));
   });
   const starBtn = h('button', { class: 'rail-btn star-btn', type: 'button', title: '只看 ★ 星标会话', text: '★' });
   const rail = h('aside', { class: 'dash-rail', 'aria-label': '客户端工具筛选' },
-    provAllBtn,
-    h('span', { class: 'rail-sep' }),
     ...provBtns,
     h('span', { class: 'rail-spacer' }),
     h('span', { class: 'rail-sep' }),
@@ -99,8 +96,6 @@ export function createFilter({ onChange, onPermJump, onToggleStarred }) {
   };
 
   const syncProvUi = () => {
-    const isAll = activeProvs.size === 0 || activeProvs.size === PROV_KEYS.length;
-    provAllBtn.classList.toggle('on', isAll);
     for (const b of provBtns) b.classList.toggle('on', activeProvs.has(b.dataset.p));
   };
 
@@ -181,9 +176,7 @@ export function createFilter({ onChange, onPermJump, onToggleStarred }) {
     }
     const p = b.dataset.p;
     if (!p) return;
-    if (p === 'all') {
-      activeProvs.clear();
-    } else if (activeProvs.has(p)) {
+    if (activeProvs.has(p)) {
       activeProvs.delete(p);
     } else {
       activeProvs.add(p);

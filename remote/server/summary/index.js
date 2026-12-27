@@ -91,7 +91,11 @@ function createSummary({ store, dir, cfg = {}, resumeCmd, artifacts = null, todo
       const scope = url.searchParams.get('scope') === 'sessions' ? 'sessions' : 'all';   // sessions: the dashboard list
       const mode = url.searchParams.get('mode') === 'keyword' ? 'keyword' : 'hybrid';
       const opts = scope === 'sessions' ? { scope, mode, maxSessions: 200, hitsPerSession: 1 } : { mode };
-      json(res, 200, await search.searchHybrid(String(url.searchParams.get('q') || '').slice(0, 200), opts));
+      const resData = await search.searchHybrid(String(url.searchParams.get('q') || '').slice(0, 200), opts);
+      if (resData && Array.isArray(resData.sessions) && typeof store.isInternal === 'function') {
+        resData.sessions = resData.sessions.filter((s) => !store.isInternal(s.machine, s.id));
+      }
+      json(res, 200, resData);
       return true;
     }
     if (req.method === 'GET' && p === '/api/ask') { json(res, 200, { job: qa.state() }); return true; }
