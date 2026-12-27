@@ -116,6 +116,7 @@ sessionScanner = createSessionScanner({
   idleDropMs: IDLE_DROP_MS,
   archiveDays: cfg.archiveDays != null ? +cfg.archiveDays : 30,
   petMap: petClient.pet,
+  isPetUp: petClient.isPetUp,
   sendJSON,
   getBufferedAmount: () => (ws ? ws.bufferedAmount : 0),
   isOnline,

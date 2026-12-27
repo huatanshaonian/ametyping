@@ -1,7 +1,7 @@
 // AmeMesh watchdog guards: per-node tracking state, which ended sessions may be auto-revived (W5), which
 // launched windows never bound a session (spawn timeout), W1's "posted this round", and [waiting …] expiry.
 'use strict';
-const { inferToolFromSessionId, pausedBy } = require('./helpers');
+const { inferToolFromSessionId, pausedBy, idGen, MAX_INBOX } = require('./helpers');
 
 function newNodeTrack(curTime) {
   return {
@@ -87,19 +87,34 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
       && (n.verifierNodeId === node.id || (node.alias && n.verifierNodeId === node.alias)));
   }
 
-  // W5 recovery: the session's window is opened again in the foreground (resume, the same path every other wake
-  // takes) with no message typed into it; the exit is recovered once the session is seen alive again, and reported
-  // as a failure when it is not within RESUME_CHECK_MS.
+  // W5 recovery: reopen the session's interactive window (resume); once reopened, enqueue a concise recovery
+  // self-check for non-master workers (only if their inbox is empty) so they inspect local/remote jobs after a
+  // crash or reboot. Master windows reopen silently.
   const RESUME_CHECK_MS = 120e3;
   function resumeExited(proj, node, track, curTime) {
     track.resumeAt = curTime;
     track.resumeFailed = false;
+    if (node.reviewStatus === 'waiting') { node.reviewStatus = 'running'; node.waitingUntil = 0; }
     node.watchdogAlert = { code: 'W5_RESTARTED', label: '意外退出，已重新打开窗口', at: curTime };
     recordEvent(proj, { source: 'watchdog', kind: 'W5_RESTARTED', machine: node.machine, nodeId: node.id,
       summary: '会话意外退出，看门狗已重新打开它的窗口（1/1）', payload: { restartCount: 1 } });
     save();
     Promise.resolve(onResumeNode(proj, node))
-      .then((r) => { if (!r || r.ok === false) resumeFailed(proj, node, track, Date.now(), (r && r.msg) || '没能重新打开'); })
+      .then((r) => {
+        if (!r || r.ok === false) return resumeFailed(proj, node, track, Date.now(), (r && r.msg) || '没能重新打开');
+        if (node.role !== 'master' && !(node.inbox || []).some((m) => m && !m.needsManualWake)) {
+          node.inbox = node.inbox || [];
+          if (node.inbox.length < MAX_INBOX) {
+            node.inbox.push({
+              id: idGen('msg'),
+              at: Date.now(),
+              projectId: proj.id,
+              text: '[AmeMesh 看门狗] 检测到本会话曾意外退出（或所在机器重启），已重新打开交互窗口。请快速核对之前在跑的本地/远端作业与现场状态：若本地算例中断请评估恢复或汇报，若远端作业仍正常则继续等待或更新定时唤醒。',
+            });
+            save();
+          }
+        }
+      })
       .catch((e) => resumeFailed(proj, node, track, Date.now(), (e && e.message) || '没能重新打开'));
   }
   function resumeFailed(proj, node, track, curTime, why) {

@@ -108,6 +108,7 @@ function createTopologyRelay(ctx) {
     }
     const res = { ok: !!d.ok, msg: cleanStr(d.msg, 200) };
     if (d.busy === true) res.busy = true;
+    if (d.gone === true) res.gone = true;
     if (d.worktreePath !== undefined) res.worktreePath = cleanStr(String(d.worktreePath || ''), 500);
     if (d.worktreeBranch !== undefined) res.worktreeBranch = cleanStr(String(d.worktreeBranch || ''), 120);
     if (d.worktreeParentRepo !== undefined) res.worktreeParentRepo = cleanStr(String(d.worktreeParentRepo || ''), 500);
@@ -171,10 +172,13 @@ function createTopologyRelay(ctx) {
     if (live) {
       const lastLine = [...(live.lines || [])].reverse().find((l) => l && l.text);
       const asking = (live.perms && live.perms.length > 0) || (live.state === 'waiting' && lastLine && /需要确认|等待权限/.test(lastLine.text));
+      // On a machine with active remote control (pet / headless daemon up), an explicit via === 'off' means
+      // the session came only from a disk transcript scan with no live process: treat it as ended.
+      const state = (m.control === true && live.via === 'off') ? 'ended' : (live.state || 'idle');
       return {
         online: !!m.online,
-        state: live.state || 'idle',
-        asking,
+        state,
+        asking: state === 'ended' ? false : asking,
         label: live.label || '',
         model: sessionModelString(live.model, sessionId),
         api: typeof live.api === 'string' ? live.api : '',

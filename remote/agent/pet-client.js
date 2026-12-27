@@ -56,6 +56,7 @@ function createPetClient({
   const sentCliUpdates = new Map();
 
   const controlOn = () => controlEnabled && petUp && petAllows;
+  const isPetUp = () => petUp;
 
   function petCall(method, p, body) {
     let token;
@@ -144,7 +145,12 @@ function createPetClient({
     let gitBaseline = null;
 
     if (d.t === 'send' && typeof d.id === 'string' && typeof d.text === 'string' && d.text.trim() && d.text.length <= 8000) {
-      r = await petCall('POST', '/control/send', { id: d.id, text: d.text, ...(d.deferIfBusy === true ? { deferIfBusy: true } : {}) });
+      r = await petCall('POST', '/control/send', {
+        id: d.id,
+        text: d.text,
+        ...(d.deferIfBusy === true ? { deferIfBusy: true } : {}),
+        ...(d.noHeadless === true ? { noHeadless: true } : {}),
+      });
     } else if (d.t === 'key' && typeof d.id === 'string' && typeof d.key === 'string' && /^(up|down|left|right|enter|esc|tab|btab|bksp|ctrlxs|ctrl[abe-y]|btwfork|c:[^\x00-\x1f\x7f]{1,200})$/.test(d.key)) {
       r = await petCall('POST', '/control/key', { id: d.id, key: d.key, screen: d.screen === true, hl: d.hl === true });
     } else if (d.t === 'screen' && typeof d.id === 'string') {
@@ -223,6 +229,7 @@ function createPetClient({
     return {
       ok: !!r.ok,
       ...(r.busy === true ? { busy: true } : {}),
+      ...(r.gone === true ? { gone: true } : {}),
       msg: typeof r.msg === 'string' ? r.msg.slice(0, 200) : '',
       mode: typeof r.mode === 'string' ? r.mode : undefined,
       screen: typeof r.screen === 'string' ? r.screen.slice(0, 9000) : undefined,
@@ -235,7 +242,7 @@ function createPetClient({
     };
   }
 
-  return { pet, controlOn, petCall, pollPet, control };
+  return { pet, controlOn, isPetUp, petCall, pollPet, control };
 }
 
 module.exports = { createPetClient, apiOf, resolveResumeModel };

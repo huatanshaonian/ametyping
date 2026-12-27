@@ -76,11 +76,13 @@ function asking(s) {
   const last = [...s.lines].reverse()[0];
   return s.state === 'waiting' && !!last && /确认/.test(last.text);
 }
-async function chatSend(id, text) {
+async function chatSend(id, text, opts = {}) {
+  const noHeadless = !!(opts && opts.noHeadless === true);
   // OpenCode: no terminal and no tmux pane; the plugin answers through OpenCode's own session API
   if (String(id).startsWith('opencode:')) {
     const oc = sessions.map.get(id);
     if (oc && oc.state === 'ended') {
+      if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };
       const cwd = oc.cwd && fs.existsSync(oc.cwd) ? oc.cwd : process.cwd();
       const p = opencode.resume(id, cwd, text, oc.env || process.env);
       if (!p) return { ok: false, msg: '找不到 opencode，没法在后台续聊' };
@@ -92,7 +94,7 @@ async function chatSend(id, text) {
     return opencode.control(id, text, { env: (oc && oc.env) || process.env });
   }
   const s = sessions.map.get(id);
-  if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
+  if (!s) return { ok: false, ...(noHeadless ? { gone: true } : {}), msg: '这个会话已经不在列表里了' };
   if (s.headless) return { ok: false, msg: '后台续聊还在跑，等它这一轮完成再发' };
   if (s.codexDaemon && s.state !== 'ended') {
     if (asking(s)) return { ok: false, busy: true, msg: '请先处理当前确认' };
@@ -114,6 +116,7 @@ async function chatSend(id, text) {
     return r.ok ? { ok: true } : { ok: false, msg: '发送失败：' + r.err };
   }
   if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
+  if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };
   const codex = s.provider === 'codex';
   const agy = s.provider === 'agy';
   const kiro = s.provider === 'kiro';
@@ -151,7 +154,7 @@ async function chatKey(id, key, wantScreen = false, hl = false) {
   }
   if (!tmux.KEYS[key] && !tmux.CHAR.test(key) && key !== 'btwfork') return { ok: false, msg: '不支持的按键' };
   const s = sessions.map.get(id);
-  if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
+  if (!s) return { ok: false, ...(noHeadless ? { gone: true } : {}), msg: '这个会话已经不在列表里了' };
   if (s.codexDaemon && s.state !== 'ended') {
     if (key === 'esc') return codexDaemon.control(s.rawSession, '/interrupt');
     return { ok: false, msg: 'Codex 后台会话不需要终端按键；Esc 可中断当前任务' };
@@ -173,7 +176,7 @@ async function chatKey(id, key, wantScreen = false, hl = false) {
 async function chatScreen(id, hl = false) {
   if (String(id).startsWith('opencode:')) return opencode.screen(id);
   const s = sessions.map.get(id);
-  if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
+  if (!s) return { ok: false, ...(noHeadless ? { gone: true } : {}), msg: '这个会话已经不在列表里了' };
   if (!s.claudePid || !proc.alive(s.claudePid, s.claudeComm)) return { ok: false, msg: '这个会话已经不在终端里运行，没有画面' };
   if (!s.target) return { ok: false, msg: '这个会话不在 tmux 里，没法从这里看' };
   const text = await tmux.screen(s.target, hl);
@@ -203,7 +206,7 @@ async function onControl(req, res, body) {
   if (req.method === 'POST' && req.url === '/control/send') {
     const text = typeof d.text === 'string' ? d.text : '';
     if (typeof d.id !== 'string' || !text.trim() || text.length > 8000) return out(400, { ok: false, msg: '内容为空或太长' });
-    return out(200, await chatSend(d.id, text));
+    return out(200, await chatSend(d.id, text, { noHeadless: d.noHeadless === true }));
   }
   if (req.method === 'POST' && req.url === '/control/key') {
     if (typeof d.id !== 'string' || typeof d.key !== 'string') return out(400, { ok: false, msg: '无效请求' });

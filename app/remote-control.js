@@ -130,11 +130,15 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
 
   async function chatSend(id, text, opts = {}) {
     const deferIfBusy = !!(opts && opts.deferIfBusy === true);
+    const noHeadless = !!(opts && opts.noHeadless === true);
     // OpenCode: there is no terminal; the plugin answers through OpenCode's own session API (and it knows the
     // session even when the panel has not seen it yet -- a session reopened from the dashboard's history)
     if (String(id).startsWith('opencode:')) {
       const s = sessions.get(id);
-      if (s && s.state === 'ended') return resumeHeadless(s, text);
+      if (s && s.state === 'ended') {
+        if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };
+        return resumeHeadless(s, text);
+      }
       if (s && asking(s)) return { ok: false, msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
       const r = await opencode.control(id, text);
       if (r.ok && s) { s.last = Date.now(); }
@@ -175,7 +179,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       return result;
     }
     const t = await terminalOf(s);
-    if (t.msg) return { ok: false, msg: t.msg };
+    if (t.msg) return { ok: false, ...(noHeadless && !s ? { gone: true } : {}), msg: t.msg };
     if (t.pid) {
       if (asking(s)) return { ok: false, ...(s.provider === 'codex' ? { busy: true } : {}), msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
       const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
@@ -191,6 +195,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       return r.ok ? { ok: true } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
     }
     if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
+    if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };
     return resumeHeadless(s, text);
   }
 
