@@ -264,7 +264,7 @@ function createWatchdog({
     for (const proj of projects) {
       if (proj.watchdogPaused || proj.status === 'completed') continue;
       for (const node of proj.nodes || []) {
-        if (node.reviewStatus === 'running' && node.machine) {
+        if ((node.reviewStatus === 'running' || node.reviewStatus === 'waiting') && node.machine) {
           runningMachines.add(node.machine);
         }
       }
@@ -296,7 +296,7 @@ function createWatchdog({
       const isCowork = isCoworkProject(proj);
       for (const node of proj.nodes || []) {
         if (guards.resumeWaiting(node, curTime)) save(); // [waiting …] ran out or the node is working again
-        if (node.reviewStatus !== 'running' || !node.sessionId) continue;
+        if ((node.reviewStatus !== 'running' && node.reviewStatus !== 'waiting') || !node.sessionId) continue;
 
         const key = `${proj.id}|${node.id}`;
         let track = nodeTrack.get(key);
@@ -469,6 +469,7 @@ function createWatchdog({
           } else guards.checkResume(proj, node, track, curTime); // still closed after the reopen: report it
           continue;
         }
+        if (node.reviewStatus !== 'running') continue; // healthy [waiting] node: W5 exit watch only, skip W2/W4/W7/W1/W3
 
         // W2: 卡在权限确认
         if (liveAsking) {

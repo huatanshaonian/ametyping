@@ -99,14 +99,12 @@ function createSwarmDelivery(ctx) {
     }
 
     const safeEnvelope = deliverPromptFor(targetNode.tool, envelopeText);
-    if (isClosed && (allowAuto || forceWake)) {
+    const tryInteractiveResume = async () => {
       const now = Date.now();
       const prevResumeTs = resumingNodes.get(targetNode.id) || 0;
       if (now - prevResumeTs < 60e3) {
         targetNode.inbox = targetNode.inbox || [];
-        if (targetNode.inbox.length < MAX_INBOX) {
-          targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
-        }
+        if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
         save();
         return { ok: true, queued: true, resuming: true, msg: '目标会话正在恢复交互终端，消息已合并至收件箱，就绪后自动投递' };
       }
@@ -114,21 +112,29 @@ function createSwarmDelivery(ctx) {
       if (resRes && resRes.ok) {
         resumingNodes.set(targetNode.id, now);
         targetNode.inbox = targetNode.inbox || [];
-        if (targetNode.inbox.length < MAX_INBOX) {
-          targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
-        }
+        if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
         if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
         targetNode.updatedAt = now;
         save();
         return { ok: true, resumed: true, queued: true, msg: '目标会话已关闭，已自动重新拉起原交互终端，就绪后自动投递消息' };
       }
+      return null;
+    };
+
+    if (isClosed && (allowAuto || forceWake)) {
+      const resumed = await tryInteractiveResume();
+      if (resumed) return resumed;
       // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
     }
 
-    const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope, deferIfBusy: true });
+    const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope, deferIfBusy: true, noHeadless: true });
     if (!r.ok) {
       if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
         return { ok: true, skippedRead: true, msg: '目标节点在投递期间已主动读过该黑板楼层，跳过收件箱暂存' };
+      }
+      if (r.gone === true && !isClosed && (allowAuto || forceWake)) {
+        const resumed = await tryInteractiveResume();
+        if (resumed) return resumed;
       }
       targetNode.inbox = targetNode.inbox || [];
       if (targetNode.inbox.length < MAX_INBOX) {

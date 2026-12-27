@@ -60,6 +60,7 @@ function createSessionScanner({
   idleDropMs,
   archiveDays = 30,
   petMap,
+  isPetUp = () => false,
   sendJSON,
   getBufferedAmount,
   isOnline,
@@ -299,6 +300,10 @@ function createSessionScanner({
   }
 
   function stateList() {
+    // When the local pet / headless control daemon is up, petMap is the authoritative live process roster.
+    // Disk-scanned sessions absent from petMap have no live process and must be reported as 'ended' rather
+    // than impersonating idle/done live terminals during the idleDropMs window (e.g. right after a reboot).
+    const petActive = typeof isPetUp === 'function' && Boolean(isPetUp());
     const out = [...sess.entries()].map(([id, c]) => {
       const msgs = c.msgs || [];
       const p = petMap.get(id);
@@ -307,7 +312,7 @@ function createSessionScanner({
         id,
         label: c.title || (p && p.label) || c.project || 'Claude',
         project: c.project || '',
-        state: p ? p.state : deriveState(c),
+        state: p ? p.state : (petActive ? 'ended' : deriveState(c)),
         steps: p && Number.isFinite(p.steps) ? Math.max(p.steps, msgSteps) : msgSteps,
         t0: msgs[0] ? msgs[0].t : c.mtime,
         last: c.mtime,
@@ -346,7 +351,7 @@ function createSessionScanner({
       if (petMap.has(id) || line.parked.has(id)) continue;
       const ts = tailState(c.file, opencode.recordsOf, c.mtime);
       out.push({
-        id, label: c.title || c.project || 'OpenCode', project: c.project || '', state: ts.state, steps: ts.steps || 0,
+        id, label: c.title || c.project || 'OpenCode', project: c.project || '', state: petActive ? 'ended' : ts.state, steps: ts.steps || 0,
         t0: c.mtime, last: ts.last, lines: ts.lines, via: 'off', perms: [],
         agents: opencodeAgentRows.get(id) || [], model: c.model || undefined, ai: c.ai || undefined,
       });
@@ -355,7 +360,7 @@ function createSessionScanner({
       if (petMap.has(id) || line.parked.has(id)) continue;
       const ts = tailState(c.file, agy.recordsOf, c.mtime);
       out.push({
-        id, label: c.title || c.project || 'Antigravity', project: c.project || '', state: ts.state, steps: ts.steps || 0,
+        id, label: c.title || c.project || 'Antigravity', project: c.project || '', state: petActive ? 'ended' : ts.state, steps: ts.steps || 0,
         t0: c.mtime, last: ts.last, lines: ts.lines, via: 'off', perms: [],
         agents: agyAgentRows.get(id) || [], model: c.model || undefined, ai: c.ai || undefined,
       });
@@ -363,7 +368,7 @@ function createSessionScanner({
     for (const [id, c] of kiroSess) {
       if (petMap.has(id) || line.parked.has(id)) continue;
       out.push({
-        id, label: c.title || c.project || 'Kiro', project: c.project || '', state: 'idle', steps: 0,
+        id, label: c.title || c.project || 'Kiro', project: c.project || '', state: petActive ? 'ended' : 'idle', steps: 0,
         t0: c.mtime, last: c.mtime, lines: [], via: 'off', perms: [],
         agents: [], model: c.model || undefined, ai: c.ai || undefined,
       });
