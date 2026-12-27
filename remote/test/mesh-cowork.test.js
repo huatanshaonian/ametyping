@@ -272,16 +272,14 @@ describe('mesh cowork mode', () => {
     assert.equal(sendRes.unarchived, true);
     assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === p2.id).archived, false);
 
-    // Once seen alive, closing peer1's window auto-archives it without W5 relaunch
+    // Transient onMachineState empty/ended frame must NOT immediately auto-archive (prevents restart wipes)
     machines.get('pc-a').sessions.set('codex:p1', { id: 'codex:p1', state: 'idle', cwd: 'D:\\repo' });
     mesh.onMachineState('pc-a', [{ id: 'codex:p1', state: 'idle', cwd: 'D:\\repo' }]);
     assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === p1.id).archived, false);
 
     machines.get('pc-a').sessions.set('codex:p1', { id: 'codex:p1', state: 'ended', cwd: 'D:\\repo' });
     mesh.onMachineState('pc-a', [{ id: 'codex:p1', state: 'ended', cwd: 'D:\\repo' }]);
-    const afterExit = mesh.getProject(proj.id).nodes.find((n) => n.id === p1.id);
-    assert.equal(afterExit.archived, true);
-    assert.ok(mesh.getProject(proj.id).events.some((e) => e.kind === 'COWORK_AUTO_ARCHIVE' && e.nodeId === p1.id));
+    assert.equal(mesh.getProject(proj.id).nodes.find((n) => n.id === p1.id).archived, false, 'single-frame ended must wait for watchdog grace');
   });
 
   it('watchdog in cowork mode: keeps W1_FORWARD and W7, skips W1_NUDGE/W1_IDLE/W3/W8, auto-archives on W5', async () => {
@@ -540,5 +538,153 @@ describe('mesh cowork mode', () => {
     } finally {
       fs.rmSync(fakeHome, { recursive: true, force: true });
     }
+  });
+
+  it('hardens cowork: initiator-only close, completed/archived post warnings, projectName conflict guard, and watchdog grace/timer/waiting-idle protection', async () => {
+    setupMesh();
+    // 1) Spawned buddy cannot unilaterally close an initiator-owned cowork project (even if initiator is archived/offline)
+    const sp = await mesh.spawnWorker({
+      mode: 'cowork',
+      projectName: '曙光 CST 复现',
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:plasma-1',
+      callerCwd: 'D:\\cst',
+      machine: 'pc-a',
+      cwd: 'D:\\cst',
+      pool: 'fast-coder',
+      alias: 'buddy-1',
+      goal: 'run cst',
+      prompt: 'go',
+    });
+    assert.equal(sp.ok, true);
+    const initNode = sp.project.nodes.find((n) => n.sessionId === 'claude:plasma-1');
+    assert.equal(initNode.spawned, false);
+    assert.equal(sp.node.spawned, true);
+
+    // Passing a different projectName without projectId while bound to an active project is explicitly rejected
+    const conflict = await mesh.spawnWorker({
+      mode: 'cowork',
+      projectName: 'MoM 天线模式完善 12-27',
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:plasma-1',
+      callerCwd: 'D:\\cst',
+      machine: 'pc-a',
+      cwd: 'D:\\mom',
+      pool: 'fast-coder',
+      alias: 'mom-vvd',
+      goal: 'mom',
+      prompt: 'mom',
+    });
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.projectConflict, true);
+    assert.match(conflict.msg, /防止两件无关事项混入同一黑板/);
+
+    // Spawned buddy calling project_complete only proposes to initiator (never closes directly)
+    let budComp = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'rc-bud', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: sp.node.id, summary: 'buddy done',
+    }, { send: (s) => { budComp = JSON.parse(s); } });
+    assert.equal(budComp.ok, true);
+    assert.equal(budComp.pending, true);
+    assert.equal(budComp.initiatorOnly, true);
+    assert.equal(mesh.getProject(sp.project.id).status, 'active');
+
+    // Archive buddy -> posting @buddy-1 in active project warns explicitly about skippedArchived
+    await mesh.reviewNode({ projectId: sp.project.id, nodeId: sp.node.id, action: 'archive', closeTerminal: false, _origin: 'ui' });
+    const warnPost = await mesh.postBoard({
+      projectId: sp.project.id,
+      fromNodeId: initNode.id,
+      fromMachine: 'pc-a',
+      text: '@buddy-1 还在吗？',
+    });
+    assert.equal(warnPost.ok, true);
+    assert.equal(warnPost.deliveries.length, 0);
+    assert.equal(warnPost.skippedArchived.length, 1);
+    assert.match(warnPost.warning, /已归档，未收到本帖/);
+
+    // Initiator closes project -> posting or sendMessage to completed project fails explicitly (no silent drop)
+    let initComp = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'rc-init', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: initNode.id, summary: 'all done',
+    }, { send: (s) => { initComp = JSON.parse(s); } });
+    assert.equal(initComp.completed, true);
+
+    const postClosed = await mesh.postBoard({
+      projectId: sp.project.id,
+      fromNodeId: initNode.id,
+      fromMachine: 'pc-a',
+      text: '已结项后再发一条',
+    });
+    assert.equal(postClosed.ok, false);
+    assert.equal(postClosed.completed, true);
+    const sendClosed = await mesh.sendMessage({
+      projectId: sp.project.id,
+      fromNodeId: initNode.id,
+      toNodeId: sp.node.id,
+      text: '已结项后直发',
+    });
+    assert.equal(sendClosed.ok, false);
+    assert.equal(sendClosed.completed, true);
+
+    // 2) Watchdog hardening: respects startupGrace & exitConfirmSec, protects initiator (spawned:false) and timer/job nodes,
+    //    and treats Claude's `waiting` (with asking:false) as idle so W1_FORWARD fires!
+    let tNow = 5000000;
+    let fwdCount = 0;
+    const pWd = {
+      id: 'proj_wd_hard',
+      name: 'WDHard',
+      mode: 'cowork',
+      status: 'active',
+      nodes: [
+        { id: 'n_init', machine: 'pc-a', sessionId: 'claude:init', role: 'peer', spawned: false, alias: 'plasma', reviewStatus: 'running', discussSeenAlive: true },
+        { id: 'n_timer', machine: 'pc-a', sessionId: 'agy:sugon', role: 'peer', spawned: true, alias: 'cst-sugon', reviewStatus: 'running', discussSeenAlive: true },
+        { id: 'n_bud', machine: 'pc-a', sessionId: 'claude:bud', role: 'peer', spawned: true, alias: 'bud', reviewStatus: 'running', discussSeenAlive: true, lastPostAt: 0 },
+      ],
+      timers: [{ id: 'tm1', nodeId: 'n_timer', fireAt: tNow + 120e3 }],
+      events: [],
+    };
+    const liveMap = new Map([
+      ['pc-a|claude:init', { online: true, state: 'ended', asking: false }],
+      ['pc-a|agy:sugon', { online: true, state: 'ended', asking: false }],
+      ['pc-a|claude:bud', { online: true, state: 'working', asking: false }],
+    ]);
+    const wd = createWatchdog({
+      dataDir: dir,
+      getProjects: () => [pWd],
+      getMachines: () => new Map([['pc-a', { name: 'pc-a', online: true }]]),
+      liveSessionOf: (m, sid) => liveMap.get(`${m}|${sid}`) || null,
+      recordEvent: (p, ev) => p.events.push(ev),
+      save: () => {},
+      now: () => tNow,
+      startupGraceMs: 60e3,
+      reconnectGraceMs: 30e3,
+      onIdleReply: async () => { fwdCount += 1; return { ok: true, seq: 12 }; },
+    });
+    wd.updateConfig({ exitConfirmSec: 45, idleNudgeMin: 3 });
+
+    // During startupGrace: NOBODY is archived
+    wd.tick();
+    assert.equal(pWd.nodes.some((n) => n.archived), false);
+
+    // Past startupGrace + exitConfirmSec: initiator (spawned:false) and timer-holding node STILL protected!
+    tNow += 120e3;
+    wd.tick();
+    assert.equal(pWd.nodes.find((n) => n.id === 'n_init').archived, undefined, 'initiator must never auto-archive');
+    assert.equal(pWd.nodes.find((n) => n.id === 'n_timer').archived, undefined, 'node with active timer must not auto-archive');
+
+    // Remove timer -> after exitConfirmSec, spawned buddy n_timer archives cleanly
+    pWd.timers = [];
+    wd.tick();
+    assert.equal(pWd.nodes.find((n) => n.id === 'n_timer').archived, true);
+
+    // Claude `waiting` with asking:false triggers W1_FORWARD after idleNudgeMin
+    liveMap.set('pc-a|claude:bud', { online: true, state: 'waiting', asking: false });
+    wd.tick();
+    tNow += 4 * 60e3;
+    wd.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fwdCount, 1, 'Claude waiting (asking=false) must be treated as idle for W1_FORWARD');
   });
 });

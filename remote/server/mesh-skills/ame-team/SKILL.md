@@ -14,7 +14,7 @@ description: >
 
 | 模式 | 触发场景 | 开局方式 | 关键特性 |
 |---|---|---|---|
-| **轻量 Cowork**（顺手拉搭档） | 用户说「拉个搭档 / cowork / 开个窗口一起查或写 / 帮我并行弄一下 xxx」，不需要正式立项与严格验收 | **零反问、不锁目录围栏、不建 `mesh_task`、不问 L1–L3**；全员平级 `peer`（无 `master`），本机桌宠与 agent 自动识别发起会话身份，直接调 `mesh_spawn(mode="cowork", role="peer", pool="fast-coder", machine=..., cwd=..., alias=..., goal=..., prompt=...)` | 不设人数、主从与 `boundaries` 限制；Git 仓库自动切独立 **`worktree`** 分支防编辑冲突（非 Git 目录自动回落共用目录）；黑板纯交流（跳过 Team 的 `[blocked]`/`[done]` 状态机与 `mesh_report` 交卷催促）；搭档静默停下时自动把最后回复单向转交给最后对话的搭档（防乒乓）；确认协作完成时主动调 `mesh_trigger(action="project_complete", summary="...")` 提议散伙，全员一致后自动归档关闭拉起的搭档窗口、**发起主窗口保留不动** |
+| **轻量 Cowork**（顺手拉搭档） | 用户说「拉个搭档 / cowork / 开个窗口一起查或写 / 帮我并行弄一下 xxx」，不需要正式立项与严格验收（长耗时/多步验证/等算力作业任务请改用下方重型 Team） | **零反问、不锁目录围栏、不建 `mesh_task`、不问 L1–L3**；全员平级 `peer`（无 `master`），本机桌宠与 agent 自动识别发起会话身份，直接调 `mesh_spawn(mode="cowork", role="peer", pool="fast-coder", machine=..., cwd=..., alias=..., goal=..., prompt=...)` | 不设人数、主从与 `boundaries` 限制；Git 仓库自动切独立 **`worktree`** 分支防编辑冲突（非 Git 目录自动回落共用目录）；黑板纯交流（跳过 Team 的 `[blocked]`/`[done]` 状态机与 `mesh_report` 交卷催促）；搭档静默停下时自动把最后回复单向转交给最后对话的搭档（防乒乓）；有发起人时由**发起人统一决定何时调 `project_complete` 结项**（搭档不越权结项），结项自动归档关闭拉起的搭档窗口、**发起主窗口保留不动** |
 | **重型 Team**（主控架构编排） | 多阶段大项目、按设计文档开工、多 Worker 严格验收、需任务依赖泳道或跨机目录围栏 | 按下方 **第 1～5 节** 完整主控流程执行 | Master 不亲自干重活、立项锁围栏、拆任务泳道与无碰撞 `boundaries`、只读 `verifier` 双重验收、L1–L3 放行档位 |
 
 > 只要用户要的是轻量 Cowork，**不要进入第 1 节的反问仪式**，直接一次 `mesh_spawn(mode="cowork", ...)` 拉起搭档并告知用户所在工作树分支与看板入口即可；协作中用 `mesh_send` 或共享黑板 `@别名` 互通。

@@ -19,7 +19,7 @@ function needsConfirmation(callerNode, otherNode, liveSessionOf) {
       ? liveSessionOf(otherNode.machine, otherNode.sessionId)
       : null;
     const st = live ? live.state : 'offline';
-    if (!ACTIVE_WORK_STATES.has(st)) return false;
+    if (!(live && live.asking) && !ACTIVE_WORK_STATES.has(st)) return false;
   }
   return true;
 }
@@ -30,6 +30,35 @@ async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = 
     callerNode.readyToClose = true;
     if (cleanSummary) callerNode.closeSummary = cleanSummary;
     callerNode.updatedAt = Date.now();
+  }
+
+  // If the cowork project has any initiator / user-opened window (`spawned === false`), a mesh-spawned buddy
+  // (`spawned === true`) can never unilaterally close the project — even if the initiator is temporarily offline
+  // or archived. It may only record readiness and notify the initiator to decide.
+  const initiators = (proj.nodes || []).filter((n) => n && n.spawned === false);
+  if (callerNode && callerNode.spawned === true && initiators.length > 0) {
+    const activeInitiators = initiators.filter((n) => !n.archived);
+    const mentions = (activeInitiators.length ? activeInitiators : initiators).map((n) => mentionTokenOf(n)).join(' ');
+    const summaryPart = cleanSummary ? `（结论：${cleanSummary}）` : '';
+    if (typeof ctx.postBoard === 'function') {
+      await ctx.postBoard({
+        projectId: proj.id,
+        fromNodeId: callerNode.id,
+        agent: callerNode.alias || callerNode.id,
+        kind: 'post',
+        text: `${mentions} [提议结束协同] 我已完成本轮任务${summaryPart}。本项目由发起人统筹收尾，如确认全部完成请由发起人调用 mesh_trigger(action="project_complete") 结项；如有后续请直接回复。`,
+      });
+    }
+    ctx.save();
+    return {
+      ok: true,
+      pending: true,
+      completed: false,
+      initiatorOnly: true,
+      projectId: proj.id,
+      waitingOn: initiators.map((n) => ({ id: n.id, alias: n.alias || n.id })),
+      msg: `本项目由发起人（${initiators.map((n) => n.alias || n.id).join('、')}）决定结项；已记录你的完成意愿并通知发起人，未直接关闭项目。`,
+    };
   }
 
   const activeOthers = (proj.nodes || []).filter((n) => n && !n.archived && (!callerNode || n.id !== callerNode.id));
