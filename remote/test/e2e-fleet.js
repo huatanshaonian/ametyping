@@ -68,7 +68,15 @@ function start(file, extra = {}) {
 
     start(R + '/server/server.js');
     await until(async () => { try { return (await request('GET', '/login')).status === 200; } catch { return false; } });
-    start(R + '/agent/agent.js', { HOME, USERPROFILE: HOME, AME_AGENT_CONFIG: ACFG, AME_HARNESS_DELAY_MS: '1500', AME_NO_NET_PROBE: '1' });
+    // Use portable fixtures even on a host without either CLI installed.
+    const bin = path.join(HOME, '.local', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    for (const id of ['claude', 'opencode']) {
+      const win = process.platform === 'win32';
+      fs.writeFileSync(path.join(bin, id + (win ? '.cmd' : '')), win ? '@echo 2.1.0\r\n' : '#!/bin/sh\necho 2.1.0\n', { mode: 0o755 });
+    }
+    start(R + '/agent/agent.js', { HOME, USERPROFILE: HOME, CLAUDE_CONFIG_DIR: path.join(HOME, '.claude'), OPENCODE_CONFIG_DIR: path.join(HOME, '.config/opencode'),
+      AME_AGENT_CONFIG: ACFG, AME_HARNESS_DELAY_MS: '1500', AME_NO_NET_PROBE: '1' });
     const login = await request('POST', '/api/login', { user: 'u', password: 'fleet-e2e-password', code: auth.totpAt(cfg.totpSecret, Math.floor(Date.now() / 30000)) });
     const cookie = login.cookie;
     const view = async () => (await request('GET', '/api/fleet', null, cookie)).value;
@@ -101,8 +109,11 @@ function start(file, extra = {}) {
     ok('the computer shows as set off', (await box()).harnessOff === true);
     await request('POST', '/api/fleet/settings', { harnessOff: { machine: 'box', off: false } }, cookie);
     ok('and on again', (await box()).harnessOff === false);
+    ok('both clients enroll automatically before manual setup', await until(async () =>
+      (await box()).version.magpieKey?.name === 'windose-box' && fs.existsSync(path.join(HOME, '.config/opencode/opencode.json')) &&
+      JSON.parse(fs.readFileSync(path.join(HOME, '.claude/settings.json'))).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'e2e/opus'));
     const c = (await request('POST', '/api/fleet/configure', { machine: 'box', targets: ['claude', 'codex', 'opencode'], proxy: 'http://127.0.0.1:7890' }, cookie)).value;
-    ok('一键配置 succeeds with a key made for this computer', c.ok === true && c.key && c.key.issued && c.key.name === 'windose-box', c);
+    ok('一键配置 reuses the automatically issued key', c.ok === true && c.key && !c.key.issued && c.key.name === 'windose-box', c);
     ok('the key was made through the management API with no browser headers', magpieKeys.length === 1 && magpieKeys[0].name === 'windose-box' && magpieSeen.filter((s) => s.url.startsWith('/v1/magpie/admin/')).every((s) => !s.origin && !s.fetchMode), magpieSeen);
     const s = JSON.parse(fs.readFileSync(path.join(HOME, '.claude/settings.json'), 'utf8'));
     ok('Claude Code settings point at the gateway with the key, the rest kept', s.env.ANTHROPIC_AUTH_TOKEN === 'sk-e2e-machine-key' && s.env.ANTHROPIC_BASE_URL === 'https://gw.e2e.example' && s.env.HTTP_PROXY === 'http://127.0.0.1:9' && s.model === 'opus' && s.env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'e2e/opus', s);
@@ -144,6 +155,25 @@ function start(file, extra = {}) {
     ok('local model selector and plugins survive repair', read(ccFile).model === 'opus[1m]' && read(ocFile).plugins[0] === 'keep-me');
     fs.writeFileSync(ccFile, JSON.stringify(edited));
     ok('watch still sees the next edit after atomic repair', await until(() => read(ccFile).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/claude-opus-5-5'));
+    const choose = (clientSource) => request('POST', '/api/fleet/settings', { clientSource }, cookie);
+    ok('select the template machine', (await choose('box')).value.ok === true);
+    const src = read(ccFile), srcOC = read(ocFile);
+    src.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'cc/sonnet-custom';
+    src.env.PRIVATE_LOCAL = 'private-env-never-send';
+    srcOC.providers.magpie.models['group/new'] = { name: 'New model', modelID: 'group/new' };
+    srcOC.model = 'magpie/group/new';
+    srcOC.agents = { general: { model: 'magpie/group/new', prompt: 'private-prompt-never-send' } };
+    fs.writeFileSync(ccFile, JSON.stringify(src)); fs.writeFileSync(ocFile, JSON.stringify(srcOC));
+    ok('source changes become NAS defaults', await until(async () => {
+      const v = await view();
+      return v.settings.models.sonnet === 'cc/sonnet-custom' && v.settings.opencode.model === 'magpie/group/new' && !v.client.behind.length;
+    }));
+    const stored = fs.readFileSync(path.join(path.dirname(CFG), 'data', 'fleet', 'state.json'), 'utf8');
+    ok('template has no keys, local env or prompts', !/never-send|sk-e2e-machine-key/.test(stored) &&
+      read(ocFile).agents.general.prompt === 'private-prompt-never-send' && read(ccFile).env.PRIVATE_LOCAL === 'private-env-never-send');
+    ok('restore NAS authority', (await choose('')).value.ok === true);
+    fs.writeFileSync(ccFile, JSON.stringify(edited));
+    ok('former source becomes a follower', await until(() => read(ccFile).env.ANTHROPIC_DEFAULT_SONNET_MODEL === 'cc/sonnet-custom'));
     const anon = await request('POST', '/api/fleet/configure', { machine: 'box', targets: ['claude'] });
     ok('not without a login', anon.status === 401 || anon.value.ok !== true);
   } catch (e) { ok('script ' + e.stack, false); }

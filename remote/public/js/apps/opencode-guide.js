@@ -129,6 +129,18 @@ function createGenerator(urls) {
   function unified() {
     const KEYS = [['opus', 'opus'], ['sonnet', 'sonnet'], ['haiku', 'haiku'], ['fable', 'fable']];
     const list = h('datalist', { id: 'ocg-claude-models' });
+    const source = h('select', { class: 'field', 'aria-label': '模型配置范本机', dataset: { k: 'clientSource' } });
+    const choose = h('button', { class: 'btn', type: 'button', text: '应用范本', onclick: async () => {
+      choose.disabled = true;
+      try {
+        const name = source.value;
+        note.textContent = '正在读取范本…';
+        const r = await net.post('/api/fleet/settings', { clientSource: name });
+        if (!r.ok) { note.textContent = r.msg || '范本未更改'; return; }
+        await load();
+        note.textContent = name ? '已采用 ' + name + ' 的模型配置并开始同步。' : '已恢复 NAS 管理。';
+      } finally { choose.disabled = !fleet.control; }
+    } });
     const pin = h('input', { type: 'checkbox', dataset: { k: 'pinOpus' } });
     const inputs = KEYS.map(([k, label]) => { const i = h('input', { class: 'field', type: 'text', size: 32, list: 'ocg-claude-models', placeholder: '不填：用 Claude Code 自带的模型名', dataset: { k } }); return [k, i, h('label', { class: 'ocg-claude-row' }, h('span', { text: 'Claude ' + label + ' ' }), i)]; });
     const note = h('span', { class: 'ocg-copy-note', 'aria-live': 'polite' });
@@ -147,21 +159,30 @@ function createGenerator(urls) {
     const head = h('p', { class: 'ghint' });
     const recent = h('ul', { class: 'ocg-recent' });
     const box = h('section', { class: 'ocg-unified' },
-      h('h3', { text: '所有电脑统一使用' }), head, list, ...inputs.map((x) => x[2]),
-      h('label', {}, pin, ' 锁定 Claude Code 的 Opus 映射和 OpenCode 中指定版本的 Opus，保留到手动修改为止。模型组仍由 Magpie 路由。'),
+      h('h3', { text: '所有电脑统一使用' }), head,
+      h('div', { class: 'ocg-code-head' }, h('label', {}, '配置来源 ', source), choose),
+      h('p', { class: 'ghint', text: '应用范本会读取所选电脑已安装的 Claude Code 和 OpenCode 模型配置，覆盖对应的统一设置。此后在范本机编辑模型会同步到其他电脑。每台电脑保留自己的密钥、代理、插件和 MCP。' }),
+      list, ...inputs.map((x) => x[2]),
+      h('label', {}, pin, ' NAS 管理时锁定 Opus 版本。模型组仍由 Magpie 路由。'),
       h('div', { class: 'ocg-code-head' }, btnPush, note),
-      h('p', { class: 'ghint', text: '已配置密钥并允许远程控制的新版客户端会在连接时核对配置。保存模板后自动下发。本地文件变化时，只还原受管字段。清空 Claude 映射后，对应项恢复使用 Claude Code 自带的模型名。' }),
-      h('p', { class: 'ghint', text: '写入时每台电脑用自己的 Magpie 密钥；OpenCode 的 Magpie 模型、主模型和子 Agent 模型整段换成这一份（各电脑单独加的模型不保留），MCP 和插件不动；Claude Code 只改网关、密钥和上面的模型映射。单台电脑的密钥和代理在「设备与算力 › Agent 与 Harness」里配。' }),
-      h('p', { class: 'ghint', text: '未锁定的模型会跟随 Magpie 升级。如果 Magpie 连续 6 小时不再提供某个模型，就换成同系列现有的最新版。没有可用版本时移出该模型，同时更新主模型和子 Agent 模型。' }),
+      h('p', { class: 'ghint', text: '已允许控制的在线电脑会按安装情况自动接入。首次接入时自动领取设备密钥。本地文件变化时，跟随机只还原受管字段。' }),
+      h('p', { class: 'ghint', text: '范本机模式下暂停跟随 Magpie 自动换版。范本机离线时沿用 NAS 上次保存的配置。网关地址始终由 NAS 设置。' }),
+      h('p', { class: 'ghint', text: 'NAS 管理时，未锁定的模型会跟随 Magpie 升级。如果 Magpie 连续 6 小时不再提供某个模型，就换成同系列现有的最新版。没有可用版本时移出该模型，同时更新主模型和子 Agent 模型。' }),
       recent);
     unified.render = () => {
       for (const [k, i] of inputs) i.value = fleet.models[k] || '';
       list.replaceChildren(...state.gateway.filter((m) => m.anthropic).map((m) => h('option', { value: m.id, label: m.name || m.id })));
+      const options = (fleet.machines || []).filter((m) => m.online && m.version?.control && m.version?.clientTemplateVersion && m.version?.clientTargets?.length);
+      source.replaceChildren(h('option', { value: '', text: 'NAS 统一管理' }),
+        ...options.map((m) => h('option', { value: m.name, text: m.name + ' · ' + m.version.clientTargets.join(' / ') })));
+      if (fleet.source && !options.some((m) => m.name === fleet.source)) source.append(h('option', { value: fleet.source, text: fleet.source + '（暂不可用）' }));
+      source.value = fleet.source || '';
+      source.disabled = choose.disabled = btnPush.disabled = !fleet.control;
       pin.checked = !!fleet.pinOpus;
-      pin.disabled = btnPush.disabled = !fleet.control;
+      pin.disabled = !fleet.control || !!fleet.source;
       head.textContent = !fleet.control ? '看板处于只读模式，只能看。' : fleet.saved ? `当前统一配置为第 ${fleet.rev || 0} 版。保存后会自动下发。`
         : 'OpenCode 还没有保存过统一配置，当前使用内置模板。';
-      recent.replaceChildren(...(fleet.log || []).map((e) => h('li', {}, h('small', { text: `${new Date(e.at).toLocaleString()} · ${e.by === 'auto' ? '跟随 Magpie' : e.by === 'init' ? '初始配置' : '手动保存'}：${(e.changes || []).join('；') || '模型选择有改动'}` }))));
+      recent.replaceChildren(...(fleet.log || []).map((e) => h('li', {}, h('small', { text: `${new Date(e.at).toLocaleString()} · ${e.by === 'auto' ? '跟随 Magpie' : e.by === 'init' ? '初始配置' : e.by === 'source' ? '范本同步' : '手动保存'}：${(e.changes || []).join('；') || '模型选择有改动'}` }))));
     };
     return box;
   }
@@ -212,6 +233,7 @@ function createGenerator(urls) {
       const saved = f && f.settings && f.settings.opencode;
       fleet.control = !!(f && f.control); fleet.models = (f && f.settings && f.settings.models) || {};
       fleet.pinOpus = !!f?.settings?.pinOpus;
+      fleet.machines = f?.machines || []; fleet.source = f?.settings?.clientSource || '';
       fleet.rev = (f && f.client && f.client.rev) || 0; fleet.log = (f && f.client && f.client.log) || [];
       if (saved && saved.providers && saved.providers.magpie && saved.providers.magpie.models) { fleet.saved = true; base = saved; baseModels = saved.providers.magpie.models; reset(); }
     } catch {}
