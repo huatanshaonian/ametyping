@@ -115,12 +115,24 @@ describe('Master late-binding without guessing', () => {
       assert.equal(wRes.ok, true);
       const workerId = wRes.node.id;
 
-      // 3) Master late-binds via mesh_status (scopedViewFor) using `claude:<UUID>` even though workspacesLocked=true
+      // 3a) Plain mesh_status (scopedViewFor) is strictly read-only and must NEVER auto-bind Master
+      const roRes = mesh.scopedViewFor({
+        projectId: projId,
+        machine: 'huatanshaonian',
+        sessionId: `claude:${claudeUuid.toUpperCase()}`,
+        callerCwd: 'G:/CEM/cem_base',
+      });
+      assert.equal(roRes.ok, true);
+      assert.equal(roRes.masterBound, undefined);
+      assert.equal(roRes.self, null);
+
+      // 3b) Master late-binds via mesh_status only when bindMaster: true is passed explicitly
       const stRes = mesh.scopedViewFor({
         projectId: projId,
         machine: 'huatanshaonian',
         sessionId: `claude:${claudeUuid.toUpperCase()}`,
         callerCwd: 'G:/CEM/cem_base',
+        bindMaster: true,
       });
       assert.equal(stRes.ok, true);
       assert.equal(stRes.masterBound, true);

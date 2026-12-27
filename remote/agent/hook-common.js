@@ -423,6 +423,53 @@ function matchProjectBriefForPrompt({ prompt = '', sessionId = '', cwd = '', hom
   return parts.join('\n\n---\n\n');
 }
 
+const { parseMeshToolOp, extractToolHint } = require('./caller-identity');
+
+function reportMeshToolHint({ sessionId, toolName, input, cwd = '', env = process.env, home = os.homedir(), timeoutMs = 350 } = {}) {
+  const sid = String(sessionId || '').trim();
+  const op = parseMeshToolOp(toolName);
+  if (!sid || !op) return Promise.resolve(false);
+  const meshPort = Number((env && (env.AME_MESH_PORT || env.AME_MESH_BRIDGE_PORT)) || 3941) || 3941;
+  let token = '';
+  let port = meshPort;
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, '.ametyping', `mesh-token-${meshPort}`), 'utf8'));
+    token = String(auth.token || '');
+    if (Number(auth.port) > 0) port = Number(auth.port);
+  } catch { return Promise.resolve(false); }
+  if (!token) return Promise.resolve(false);
+  const payload = JSON.stringify({
+    sessionId: sid,
+    op,
+    cwd: String(cwd || '').slice(0, 500),
+    hint: extractToolHint(op, input),
+    ts: Date.now(),
+  });
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };
+    const timer = setTimeout(() => { try { req.destroy(); } catch {} finish(false); }, Math.max(50, timeoutMs));
+    if (timer.unref) timer.unref();
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/mesh/tool-hint',
+      method: 'POST',
+      headers: {
+        'X-Ame-Mesh': token,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      res.resume();
+      res.on('error', () => finish(false));
+      res.on('end', () => finish(res.statusCode === 200));
+    });
+    req.on('error', () => finish(false));
+    req.end(payload);
+  });
+}
+
 module.exports = {
   cut,
   cutRawWs,
@@ -434,5 +481,6 @@ module.exports = {
   readL1BriefIfMain,
   reportMeshNodeSession,
   reportMeshLaunchStage,
+  reportMeshToolHint,
   matchProjectBriefForPrompt,
 };

@@ -19,11 +19,11 @@ const SPAWN_ALLOWED_KEYS = new Set([
   'workspaceMode', 'branch', 'resumeSessionId',
   'verifierNodeId', 'maxRejects', 'asMission', 'missionName', 'mentionAlias', 'missionWorkspaces', 'parentTaskId',
   // Internal RPC / caller identity fields
-  't', 'rid', 'op', 'sessionId', 'nodeId', 'fromNodeId', 'fromMachine', 'fromSessionId', 'callerCwd',
+  't', 'rid', 'op', 'sessionId', 'nodeId', 'fromNodeId', 'fromMachine', 'fromSessionId', 'callerCwd', 'callerPids',
 ]);
 
 const isCoworkProject = (proj) => Boolean(proj && proj.mode === 'cowork');
-const isAutoArchiveOnExit = (proj, node) => Boolean(node && (node.role === 'discuss' || (isCoworkProject(proj) && node.role !== 'master')));
+const isAutoArchiveOnExit = (proj, node) => Boolean(node && (node.role === 'discuss' || isCoworkProject(proj)));
 
 const cleanStr = (v, n) => (typeof v === 'string' ? v.replace(/\r\n/g, '\n').trim().slice(0, n) : '');
 const normalizeStrArray = (arr, maxLen, itemMax) =>
@@ -607,8 +607,8 @@ function meshNodeProtocolLines(isReadOnly = false, isDiscuss = false, isCowork =
   }
   if (isCowork) {
     return [
-      '- 轻量平级协同（Cowork）：进展、提问或结论直接用 mesh_send 发给搭档，或在共享黑板用 mesh_board_post 发帖并用 at+对方别名 点名（用 #楼层号 引用历史，勿复制粘贴长文）；无需调用 mesh_report 交卷。',
-      '- 隔离工作树与退出：如已自动切出独立 git worktree 分支，请在本目录内自由开发避免互相覆盖，严禁擅自 git push；长耗时计算用 mesh_run，跨机传文件用 mesh_transfer。协作结束由用户关闭窗口或敲 /exit，系统会自动归档本节点。',
+      '- 轻量平级协同（Cowork）：进展、提问或结论直接用 mesh_send 发给搭档，或在共享黑板用 mesh_board_post 并用 at+对方别名 点名（用 #楼层号 引用历史，勿复制粘贴长文）；无需调 mesh_report 交卷。若本轮干完把结论写在最后一段回复里直接停下，系统会自动把你的最后回复单向转交给最后与你对话的搭档。',
+      '- 隔离工作树与散伙收尾：如已自动切出独立 git worktree 分支，请在本目录内自由开发避免互相覆盖，严禁擅自 git push；长耗时计算用 mesh_run，跨机传文件用 mesh_transfer。当你确认本次协同目标已全部完成、不再需要继续对话时，请主动调用 mesh_trigger(action="project_complete", summary="简短结论") 提议结束协同——全员确认一致后，系统会自动解除协同并关闭被拉起的搭档窗口（发起主窗口保持打开不动）；用户直接关窗或敲 /exit 也会自动归档本节点。',
     ];
   }
   return [

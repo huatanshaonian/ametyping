@@ -8,6 +8,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { collectGitAudit } = require('./worktree');
+const { extractToolHint, resolveSessionByPids, createToolCallTracker } = require('./caller-identity');
 
 const MCP_MAX = 100 * 1024 * 1024;
 const IGNORED_WATCH_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv', '.idea', '.vs']);
@@ -57,6 +58,8 @@ function createMeshBridge({
   meshPort,
   meshTokenFile,
   stateList,
+  petMap = null,
+  refreshPet = null,
   sendJSON,
   isOnline,
   gitBaselines = null, // git-baselines.js store: per-node HEAD at launch / task claim (diff base for in-place nodes)
@@ -65,6 +68,7 @@ function createMeshBridge({
   const mcpPending = new Map();
   const voicePending = new Map();
   const todoPending = new Map();
+  const toolHints = createToolCallTracker();
   const MESH_TOKEN = crypto.randomBytes(24).toString('hex');
 
   let meshFolderTriggers = [];
@@ -308,11 +312,23 @@ function createMeshBridge({
       if (req.method === 'POST' && req.url === '/mcp/call') return mcpCall(req, res, out);
       if (req.method === 'POST' && req.url === '/clippy/voice') return clippyVoiceCall(req, res, out);
       if (req.method === 'POST' && req.url === '/pet/todos') return petTodosCall(req, res, out);
+      if (req.method === 'POST' && req.url === '/mesh/tool-hint') {
+        let hBody = '';
+        req.setEncoding('utf8');
+        req.on('data', (c) => { hBody += c; if (hBody.length > 16384) req.destroy(); });
+        req.on('end', () => {
+          let h = {};
+          try { h = JSON.parse(hBody || '{}'); } catch { return out(400, { ok: false }); }
+          const recorded = toolHints.record(h);
+          return out(200, { ok: recorded });
+        });
+        return;
+      }
       if (req.method !== 'POST' || req.url !== '/mesh/rpc') return out(404, { ok: false });
       let body = '';
       req.setEncoding('utf8');
       req.on('data', (c) => { body += c; if (body.length > 65536) req.destroy(); });
-      req.on('end', () => {
+      req.on('end', async () => {
         let d = {};
         try { d = JSON.parse(body || '{}'); } catch { return out(400, { ok: false, msg: 'invalid json' }); }
         if (!isOnline()) {
@@ -321,6 +337,23 @@ function createMeshBridge({
             return out(200, { ok: true, queued: true, msg: 'agent 离线，事件已加入暂存队列，将在重新连接时自动上报' });
           }
           return out(200, { ok: false, msg: '本机 agent 尚未连接上群晖服务器' });
+        }
+        const callerPids = Array.isArray(d.callerPids) ? d.callerPids : [];
+        delete d.callerPids;
+        const rawSid = String(d.sessionId || d.fromSessionId || '').trim();
+        if (!rawSid && d.op && !['event', 'launch_stage', 'bind_session', 'session_roles'].includes(d.op)) {
+          let resolvedSid = callerPids.length ? resolveSessionByPids(callerPids, petMap) : '';
+          if (!resolvedSid && callerPids.length && typeof refreshPet === 'function') {
+            try { await Promise.race([Promise.resolve(refreshPet()), new Promise((r) => setTimeout(r, 800))]); } catch {}
+            resolvedSid = resolveSessionByPids(callerPids, petMap);
+          }
+          if (!resolvedSid) {
+            resolvedSid = toolHints.match({ op: d.op, cwd: d.callerCwd || '', hint: extractToolHint(d.op, d) });
+          }
+          if (resolvedSid) {
+            d.sessionId = resolvedSid;
+            if (!d.fromSessionId) d.fromSessionId = resolvedSid;
+          }
         }
         const callerNodeId = String(d.fromNodeId || d.nodeId || '');
         const hasCwd = typeof d.callerCwd === 'string' && d.callerCwd.trim();

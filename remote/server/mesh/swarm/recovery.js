@@ -386,18 +386,20 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
         if (launchRes && launchRes.ok) {
           newNode.launchAt = Date.now();
           if (Number.isInteger(launchRes.launchPid) && launchRes.launchPid > 0) newNode.launchPid = launchRes.launchPid;
-          // Ensure explicit handoff edge (including peer role) and master-worker edge
           if (typeof addEdge === 'function') {
             addEdge(proj.id, { from: target.id, to: newNode.id, type: 'handoff' });
             if (masterNode && masterNode.id !== newNode.id) {
               addEdge(proj.id, { from: masterNode.id, to: newNode.id, type: newNode.role === 'peer' ? 'cowork' : 'master-worker' });
+            } else if (proj.mode === 'cowork') {
+              for (const e of [...(proj.edges || [])]) {
+                const peerId = e && e.type !== 'handoff' ? (e.from === target.id ? e.to : e.to === target.id ? e.from : '') : '';
+                if (peerId && peerId !== newNode.id && (proj.nodes || []).some((n) => n.id === peerId && !n.archived)) addEdge(proj.id, { from: peerId, to: newNode.id, type: 'cowork' });
+              }
             }
             if (isMaster) {
-              // The new Master takes over the predecessor's delegation edges to every still-active node.
               for (const e of [...(proj.edges || [])]) {
                 if (!e || e.from !== target.id || e.type === 'handoff' || e.to === newNode.id) continue;
-                const to = (proj.nodes || []).find((n) => n.id === e.to);
-                if (to && !to.archived) addEdge(proj.id, { from: newNode.id, to: e.to, type: e.type });
+                if ((proj.nodes || []).some((n) => n.id === e.to && !n.archived)) addEdge(proj.id, { from: newNode.id, to: e.to, type: e.type });
               }
             }
           }

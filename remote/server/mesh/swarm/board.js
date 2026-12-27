@@ -166,19 +166,23 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       audit: auditRes,
     });
 
+    const isAutoForward = d.autoForward === true;
     if (fromNode) {
       if (!proxySource && !isUiOrigin) ctx.hpcAlerts?.acknowledge(proj, fromNode, entry);
       const postKey = proxySource ? 'parentLastPostSeq' : 'lastPostSeq';
       const readKey = proxySource ? 'parentLastReadSeq' : 'lastReadSeq';
       fromNode[postKey] = entry.seq;
       advanceReadCursorOnOwnPost(fromNode, entry.seq, readKey);
-      if (!proxySource) fromNode.lastPostAt = entry.ts;           // the watchdog's W1: a node that posted has spoken up
+      if (!proxySource) {
+        fromNode.lastPostAt = entry.ts;           // the watchdog's W1: a node that posted has spoken up
+        if (!isAutoForward) fromNode.lastSpokeByNodeId = '';
+      }
       fromNode.updatedAt = Date.now();
     }
 
-    // A status tag at the start of the post sets the node's state (mesh/post-status.js): [blocked] needs Master,
-    // [waiting …] only informs until its time. [done] is no hand-in: that is mesh_report with doneWhenStatus.
-    const tag = fromNode && !proxySource && fromNode.role !== 'master' ? parseStatusTag(text, entry.ts) : null;
+    // Cowork is a flat chat room without Team's status-tag state machine or mesh_report hand-in nags.
+    const isCowork = proj.mode === 'cowork';
+    const tag = !isCowork && fromNode && !proxySource && fromNode.role !== 'master' ? parseStatusTag(text, entry.ts) : null;
     if (tag && tag.kind === 'blocked') {
       fromNode.reviewStatus = 'blocked';
       fromNode.waitingUntil = 0;
@@ -191,7 +195,7 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     } else if (fromNode && !proxySource && fromNode.role !== 'master' && ctx.watchdog) {
       ctx.watchdog.onNodeCommand(proj.id, fromNode.id);           // a progress post counts as progress (W3)
     }
-    const notice = (tag && tag.kind === 'done') || d.done ? HANDIN_HINT : '';
+    const notice = !isCowork && ((tag && tag.kind === 'done') || d.done) ? HANDIN_HINT : '';
 
     const wakeChannelSet = new Set((entry.mentionChannels || []).map((c) => String(c).toLowerCase()));
     const entryChannel = String(entry.channel || 'main').toLowerCase();
@@ -256,10 +260,14 @@ function createSwarmBoard(ctx, { deliverToNode }) {
         if (typeof contract.stopCondition === 'string' && contract.stopCondition.trim()) actualNode.stopCondition = cleanStr(contract.stopCondition, 1000);
         actualNode.reviewStatus = 'running';
       }
-      // a watchdog / system notice is not a question to answer: the W7 "mentioned but no reply" nudge ignores it
-      if (kind !== 'watchdog' && kind !== 'system') {
+      // a watchdog / system / autoForward notice is not a question to answer: W7 and lastSpokeByNodeId ignore it
+      if (kind !== 'watchdog' && kind !== 'system' && !isAutoForward) {
         actualNode[proxy ? 'parentLastMentionedSeq' : 'lastMentionedSeq'] = entry.seq;
         actualNode[proxy ? 'parentLastMentionedAt' : 'lastMentionedAt'] = entry.ts;
+        if (fromNode && !proxy) {
+          actualNode.lastSpokeByNodeId = fromNode.id;
+          if (!/^\[提议结束协同\]/.test(text) && !/\s\[提议结束协同\]/.test(text)) actualNode.readyToClose = false;
+        }
       }
       if (d.skipWake !== true) {
         let wakePrompt = formatWakePrompt({ project: proj, entry, targetNode });
@@ -298,6 +306,7 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       machine: d.machine || d.fromMachine,
       sessionId: d.sessionId || d.fromSessionId,
       callerCwd: d.callerCwd || d.cwd,
+      readOnly: true,
     });
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到对应的协同项目' };

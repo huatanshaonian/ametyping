@@ -501,10 +501,14 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     if (fromNode) {
       fromNode.lastPostSeq = entry.seq;
       fromNode.lastPostAt = entry.ts;      // a mesh_send reply is speaking up too (watchdog W1)
+      fromNode.lastSpokeByNodeId = '';
+      fromNode.readyToClose = false;
       advanceReadCursorOnOwnPost(fromNode, entry.seq);
     }
     toNode.lastMentionedSeq = entry.seq;
     toNode.lastMentionedAt = entry.ts;
+    if (fromNode) toNode.lastSpokeByNodeId = fromNode.id;
+    toNode.readyToClose = false;
 
     const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
     const liveTo = toNode.sessionId ? liveSessionOf(toNode.machine, toNode.sessionId) : null;

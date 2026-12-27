@@ -20,7 +20,7 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
     if (!proj || proj.mode === 'cowork') return '';
     const hasBoundMaster = (proj.nodes || []).some((n) => !n.archived && n.role === 'master' && Boolean(n.sessionId));
     if (hasBoundMaster) return '';
-    return `当前项目（${proj.id}）尚未绑定 Master 会话，@master 黑板通知与作业回调无法自动回推；请调用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID或agy:<UUID>>") 补绑（不受围栏锁定限制）。`;
+    return `当前项目（${proj.id}）尚未绑定 Master 会话，@master 黑板通知与作业回调无法自动回推；请调用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID或agy:<UUID>>", bindMaster=true) 补绑（不受围栏锁定限制）。`;
   }
 
   // Only live projects and non-archived nodes can own a session. Completed projects keep their
@@ -226,6 +226,25 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
       return { bound: false, node: null, conflict: true, conflictProjectId: crossOwner.project.id, sessionId: normSid };
     }
 
+    // Cowork projects are flat peer rooms with no Master: any non-conflicting session joins as a peer.
+    if (proj.mode === 'cowork') {
+      if (!cleanMach) return { bound: false, node: null, sessionId: normSid };
+      const meta = knownSessionMeta(cleanMach, normSid);
+      const cwdBase = cleanStr(String(callerCwd || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop(), 40);
+      const pr = upsertNode(proj.id, {
+        machine: cleanMach,
+        sessionId: normSid,
+        role: 'peer',
+        spawned: false,
+        alias: cwdBase || cleanMach || '搭档',
+        cwd: callerCwd || '',
+        ...(meta.model ? { model: meta.model } : {}),
+        ...(meta.api ? { api: meta.api } : {}),
+      });
+      if (!pr.ok) return { bound: false, node: null, sessionId: normSid };
+      return { bound: true, node: pr.node, sessionId: normSid };
+    }
+
     const activeMaster = (proj.nodes || []).find((n) => !n.archived && n.role === 'master') || null;
     if (activeMaster && activeMaster.sessionId) {
       if (sessionIdsMatch(activeMaster.sessionId, normSid)) {
@@ -270,7 +289,7 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
       machine: cleanMach,
       sessionId: normSid,
       role: 'master',
-      alias: proj.mode === 'cowork' ? '发起会话' : '主控会话',
+      alias: '主控会话',
       cwd: callerCwd || '',
       ...(meta.model ? { model: meta.model } : {}),
       ...(meta.api ? { api: meta.api } : {}),

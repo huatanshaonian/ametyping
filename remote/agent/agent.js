@@ -136,6 +136,8 @@ const meshBridge = createMeshBridge({
   meshPort: MESH_PORT,
   meshTokenFile: MESH_TOKEN_FILE,
   stateList: () => sessionScanner.stateList(),
+  petMap: petClient.pet,
+  refreshPet: () => petClient.pollPet(),
   sendJSON,
   isOnline,
   gitBaselines,
