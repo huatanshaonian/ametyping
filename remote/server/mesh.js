@@ -206,6 +206,9 @@ function createMesh({
     notify: typeof notify === 'function' ? notify : async () => ({ sent: 0 }),
     save: ctx.save,
     postBoard: (d) => ctx.postBoard(d),
+    checkQuota: (node) => (ctx.modelRouter && typeof ctx.modelRouter.evaluateToolQuota === 'function'
+      ? ctx.modelRouter.evaluateToolQuota(node.tool || 'claude', node.model || '')
+      : null),
     onQuotaExhausted: (proj, node, reason) => ctx.handleQuotaExhausted(proj, node, reason),
     onSpawnTimeout: (proj, node, ageMs) => ctx.handleSpawnTimeout(proj, node, ageMs),
     onResumeNode: (proj, node) => ctx.resumeNodeTerminal(proj.id, node.id),

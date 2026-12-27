@@ -3,19 +3,11 @@
 const { judgeL3Stall } = require('../../mesh-auto-judge');
 const { buildHandoffBrief } = require('../../mesh-handoff-brief');
 const { archiveGate } = require('../federation');
+const { holdPinnedQuota } = require('../pin-quota');
 const {
-  TOOLS,
-  cleanStr,
-  normFolderPath,
-  mentionTokenOf,
-  deliverPromptFor,
-  pausedBy,
-  uncWorkspaceOf,
-  codexCandidateKeys,
-  launchStageNote,
-  classifyLaunchFailure,
-  handoffRoutePlan,
-  meshNodeProtocolLines,
+  TOOLS, cleanStr, normFolderPath, mentionTokenOf, deliverPromptFor, pausedBy,
+  uncWorkspaceOf, codexCandidateKeys, launchStageNote, classifyLaunchFailure,
+  handoffRoutePlan, meshNodeProtocolLines,
 } = require('../helpers');
 
 const PROMPT_LIMIT = 7800;
@@ -164,7 +156,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
   }
 
   async function handoffNode({
-    proj, target, pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, note = '', reason = '',
+    proj, target, pool = '', tool = '', model = '', pinModel, machine = '', alias = '', boardRefs = null, note = '', reason = '',
     exclude = [], closeTerminal = true, forceClose = false, auto = false, callerNode = null, allowMaster = false,
     summarize = true, userAction = false,
   } = {}) {
@@ -313,6 +305,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           tool: fbTool,
           pool: effectivePool,
           model: fbModel,
+          pinModel: typeof pinModel === 'boolean' ? pinModel : Boolean(!auto && direct && cleanModel && !explicitPool),
           cwd: relayCwd,
           goal: target.goal,
           stopCondition: target.stopCondition,
@@ -619,6 +612,10 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
     if (!proj || !node || node.archived || pausedBy(proj, data.projects)) return;
     const prevKey = `${node.tool || 'claude'}|${node.model || ''}`;
     modelRouter.markCooldown(node.tool || 'claude', node.model || '', reason);
+    if (node.pinModel === true) {
+      await holdPinnedQuota({ proj, node, reason, modelRouter, postBoard, recordEvent, notify, save });
+      return;
+    }
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== node.id);
     const masterMention = `${mentionTokenOf(masterNode)} `;
     const group = node.pool || inferPool(node);

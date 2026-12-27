@@ -21,6 +21,7 @@ function createSwarmStall({ liveSessionOf = () => null, hasPendingJobs = () => f
     if (masters.some(isWorking)) return 'master';
     if (hasPendingJobs(proj, null)) return 'jobs';
     if ((proj.nodes || []).some((n) => n && !n.archived && n.reviewStatus === 'waiting' && (n.waitingUntil || 0) > curTime)) return 'waiting';
+    if ((proj.nodes || []).some((n) => n && !n.archived && n.quotaWaiting)) return 'quota_waiting';
     const verifierOnline = (proj.nodes || []).some((n) => n && !n.archived && n.role === 'verifier' && (liveOf(n) || {}).online);
     if (verifierOnline && open.some((t) => t.status === 'review')) return 'review';
     return '';

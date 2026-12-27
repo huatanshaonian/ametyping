@@ -626,6 +626,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         tool: inferredTool,
         pool: cleanStr(d.pool, 60),
         model: cleanStr(d.model, 120),
+        pinModel: Boolean(d.pinModel),
         ...(d.api ? { api: cleanStr(d.api, 40) } : {}),
         cwd: cleanStr(d.cwd, 500),
         goal: cleanStr(d.goal, 1000),
@@ -671,6 +672,13 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (typeof d.stopCondition === 'string') node.stopCondition = cleanStr(d.stopCondition, 1000);
       if (typeof d.reviewStatus === 'string') node.reviewStatus = cleanStr(d.reviewStatus, 40);
       if (typeof d.autoResumeClosed === 'boolean') node.autoResumeClosed = d.autoResumeClosed;
+      if (typeof d.pinModel === 'boolean') {
+        node.pinModel = d.pinModel;
+        if (!d.pinModel) {
+          delete node.quotaWaiting;
+          if (node.watchdogAlert && node.watchdogAlert.code === 'QUOTA_WAITING') node.watchdogAlert = null;
+        }
+      }
       if (typeof d.spawned === 'boolean') node.spawned = d.spawned;
       if (d.wakeMode === 'all' || d.wakeMode === 'mentions') node.wakeMode = d.wakeMode;
       if (d.workspaceMode === 'worktree' || d.workspaceMode === 'inherit') node.workspaceMode = d.workspaceMode;

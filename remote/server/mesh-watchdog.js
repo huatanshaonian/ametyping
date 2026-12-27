@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString, autoArchiveDiscussNode, isCoworkProject, isAutoArchiveOnExit } = require('./mesh/helpers');
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 const { createSwarmStall } = require('./mesh/watchdog-stall');
+const { createPinnedQuotaWatcher } = require('./mesh/pin-quota');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -99,6 +100,7 @@ function createWatchdog({
   onL3Idle = null,
   l3IdleMs = 60e3,
   postBoard = null,
+  checkQuota = null,
   startupGraceMs = 45e3,
   reconnectGraceMs = 30e3,
   hasPendingJobs = () => false, // (proj, node) -> a background compute job of this node is still queued/running
@@ -120,6 +122,7 @@ function createWatchdog({
   const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, onResumeNode: resumeNode, liveSessionOf,
     recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
+  const pinQuota = createPinnedQuotaWatcher({ checkQuota, deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(), now });
   let timer = null;
 
   function recordEvent(proj, event) {
@@ -412,6 +415,8 @@ function createWatchdog({
           continue; // Machine is offline, skip online session rules
         }
 
+        const isQuotaWaiting = pinQuota.checkNode(proj, node, live, category, curTime);
+
         // W5: 会话意外退出（所有退出判定必须先过重启/重连宽限期与 exitConfirmSec，避免代理重连闪断误归档）
         if (['history', 'ended'].includes(liveState)) {
           const inStartupGrace = startupGraceMs > 0 && (curTime - startedAt) < startupGraceMs;
@@ -425,8 +430,8 @@ function createWatchdog({
           // not yet confirmed: the local pet/agent restarting empties the live table for a few seconds
           const exitConfirmMs = Math.max(0, Number(cfg.exitConfirmSec) || 0) * 1000;
           if (!track.handlingExit && curTime - (track.stateSince || curTime) < exitConfirmMs) continue;
-          // Cowork initiator / user-opened windows (`spawned === false`) are never auto-archived and never W5-relaunched.
-          if (isCowork && node.spawned === false) continue;
+          // Cowork initiator / user-opened windows (`spawned === false`) and pinned nodes waiting on quota are never auto-archived or W5-relaunched.
+          if ((isCowork && node.spawned === false) || isQuotaWaiting) continue;
           if (isAutoArchiveOnExit(proj, node)) {
             const hasTimer = (proj.timers || []).some((t) => t && t.nodeId === node.id);
             if (hasTimer || hasPendingJobs(proj, node)) continue;
@@ -568,7 +573,7 @@ function createWatchdog({
               node.watchdogAlert = null;
             }
           }
-        } else if (node.role !== 'discuss' && node.lastMentionedAt > 0 && isIdle) {
+        } else if (!isQuotaWaiting && node.role !== 'discuss' && node.lastMentionedAt > 0 && isIdle) {
           if (hasQuotaErr) {
             // Already handled by the universal quota check above; do not nudge
           } else if (curTime - node.lastMentionedAt >= cfg.mentionTimeoutMin * 60e3) {

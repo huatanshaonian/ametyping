@@ -29,7 +29,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     resolveCaller,
   } = ctx;
 
-  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', machine = '', alias = '', boardRefs = null, closeTerminal, openTerminal = true, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', pinModel, machine = '', alias = '', boardRefs = null, closeTerminal, openTerminal = true, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
     let proj = resolved.project;
@@ -44,8 +44,8 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     const cleanNote = cleanStr(note, 2000);
     const act = String(action || 'approve').trim().toLowerCase();
     const callerNode = (resolved && resolved.node) || null;
-    if (['archive', 'unarchive', 'restore', 'handoff'].includes(act) && _origin !== 'ui' && callerNode && callerNode.role !== 'master' && proj.mode !== 'cowork') {
-      return { ok: false, forbidden: true, msg: '仅 Master 主控节点或 Web 管理面板可执行节点的归档、恢复与交接操作' };
+    if (['archive', 'unarchive', 'restore', 'handoff', 'pin', 'unpin', 'pin_model'].includes(act) && _origin !== 'ui' && callerNode && callerNode.role !== 'master' && proj.mode !== 'cowork') {
+      return { ok: false, forbidden: true, msg: '仅 Master 主控节点或 Web 管理面板可执行节点的归档、恢复、交接与模型固定操作' };
     }
     if (callerNode) callerNode.lastActAt = Date.now();   // approving / rejecting a hand-in answers its @ (watchdog W7)
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== target.id) || null;
@@ -344,6 +344,33 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       };
     }
 
+    if (act === 'pin' || act === 'unpin' || act === 'pin_model') {
+      const nextPin = act === 'unpin' ? false : (act === 'pin' ? true : pinModel !== false);
+      target.pinModel = nextPin;
+      if (!nextPin) {
+        delete target.quotaWaiting;
+        if (target.watchdogAlert && target.watchdogAlert.code === 'QUOTA_WAITING') target.watchdogAlert = null;
+      }
+      target.updatedAt = Date.now();
+      recordEvent(proj, {
+        source: _origin === 'ui' ? 'ui' : 'mesh',
+        kind: nextPin ? 'MODEL_PINNED' : 'MODEL_UNPINNED',
+        machine: target.machine,
+        nodeId: target.id,
+        summary: `节点「${target.alias || target.id}」已${nextPin ? '固定当前模型（额度耗尽不自动换人，等待恢复自动续跑）' : '取消固定模型（恢复自动回落交接）'}`,
+        payload: { pinModel: nextPin, tool: target.tool || '', model: target.model || '' },
+      });
+      save();
+      return {
+        ok: true,
+        projectId: proj.id,
+        action: nextPin ? 'pin' : 'unpin',
+        pinModel: nextPin,
+        node: { id: target.id, alias: target.alias, tool: target.tool, model: target.model, pinModel: nextPin, reviewStatus: target.reviewStatus, archived: !!target.archived },
+        msg: `节点「${target.alias || target.id}」已${nextPin ? '开启固定模型（额度耗尽保留原窗口等待恢复自动续跑）' : '取消固定模型（恢复自动回落交接）'}`,
+      };
+    }
+
     if (act === 'handoff') {
       if (typeof handoffNode !== 'function') return { ok: false, msg: '当前环境未启用标准化交接引擎' };
       return handoffNode({
@@ -352,6 +379,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
         pool,
         tool,
         model,
+        pinModel,
         machine,
         alias,
         boardRefs,
@@ -368,7 +396,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       });
     }
 
-    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive / unarchive / handoff）' };
+    return { ok: false, msg: '无效的 review action（仅支持 approve / reject / archive / unarchive / handoff / pin / unpin）' };
   }
 
   async function sendMessage({
