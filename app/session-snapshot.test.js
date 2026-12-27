@@ -38,6 +38,7 @@ describe('session-snapshot: role classification and filtering', () => {
     assert.equal(isRestorableSession({ id: 's3', provider: 'claude', cwd: 'D:/work', state: 'ended', terminal: true }, parked), false);
     assert.equal(isRestorableSession({ id: 's4', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: true, headless: true }, parked), false);
     assert.equal(isRestorableSession({ id: 's5', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: false }, parked), false);
+    assert.equal(isRestorableSession({ id: 's5b', provider: 'agy', cwd: 'D:/work', state: 'idle' }, parked), true);
     assert.equal(isRestorableSession({ id: 's-parked', provider: 'claude', cwd: 'D:/work', state: 'idle', terminal: true }, parked), false);
     assert.equal(isRestorableSession({ id: 's6', provider: 'claude', cwd: '', state: 'idle', terminal: true }, parked), false);
   });
@@ -250,6 +251,123 @@ describe('session-snapshot: persistence, shutdown storm protection, and deduplic
     const locked = store.freezeNow(new Map([['s1', s1]]));
     assert.deepEqual(locked.map((x) => x.id), ['s1']);
     assert.deepEqual(createSnapshotStore({ file: snapFile }).loadBoot().map((x) => x.id), ['s1']);
+  });
+
+  it('eliminates high-frequency disk writes when only volatile timestamps/steps change', () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    let diskWrites = 0;
+    const store = createSnapshotStore({
+      file: snapFile,
+      onDiskWrite: (f) => { if (f === snapFile) diskWrites++; },
+    });
+
+    // 200 rapid tool-call ticks updating `last`, `state`, and `steps` -> ONLY 1 disk write!
+    for (let i = 0; i < 200; i++) {
+      store.syncLive(new Map([
+        ['agy:1', { id: 'agy:1', provider: 'agy', cwd: cwdA, title: '初始标题', state: i % 2 ? 'thinking' : 'reading', steps: i, last: 1_700_000_000_000 + i * 200 }],
+      ]));
+    }
+    assert.equal(diskWrites, 1, 'volatile tool-step timestamps must never trigger repeated disk writes');
+
+    // Actual metadata change (title updated) -> triggers exactly 1 more disk write
+    store.syncLive(new Map([
+      ['agy:1', { id: 'agy:1', provider: 'agy', cwd: cwdA, title: '生成后的正式标题', state: 'idle', steps: 201, last: 1_700_000_999_000 }],
+    ]));
+    assert.equal(diskWrites, 2);
+  });
+
+  it('recovers from BSOD NUL-filled primary file via .bak fallback and preserves unrestored queue across multiple boots', () => {
+    const dir = tmpDir();
+    const cwdA = path.join(dir, 'proj-a');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(dir, 'session-snapshot.json');
+    const store1 = createSnapshotStore({ file: snapFile });
+
+    // Write 1 -> creates primary
+    store1.syncLive(new Map([
+      ['s-master', { id: 's-master', provider: 'claude', cwd: cwdA, title: '主控', state: 'idle' }],
+      ['s-solo', { id: 's-solo', provider: 'agy', cwd: cwdA, title: '独立', state: 'idle' }],
+    ]));
+    // Write 2 -> copies previous healthy primary to .bak, then writes new primary
+    store1.syncLive(new Map([
+      ['s-master', { id: 's-master', provider: 'claude', cwd: cwdA, title: '主控', state: 'idle' }],
+      ['s-solo', { id: 's-solo', provider: 'agy', cwd: cwdA, title: '独立', state: 'idle' }],
+      ['s-worker', { id: 's-worker', provider: 'codex', cwd: cwdA, title: 'Worker', state: 'idle' }],
+    ]));
+
+    // Simulate NTFS BSOD: primary file becomes 4096 NUL bytes on reboot!
+    fs.writeFileSync(snapFile, Buffer.alloc(4096, 0));
+
+    // Boot 2: seamlessly falls back to .bak and moves items into persistent restore queue
+    const store2 = createSnapshotStore({ file: snapFile });
+    const recovered = store2.loadBoot();
+    assert.deepEqual(recovered.map((x) => x.id).sort(), ['s-master', 's-solo']);
+
+    // Boot 2 auto-launches ONLY a new worker (overwriting active `session-snapshot.json`), then pet restarts again!
+    store2.syncLive(new Map([
+      ['s-new-worker', { id: 's-new-worker', provider: 'agy', cwd: cwdA, title: '新Worker', state: 'idle' }],
+    ]));
+
+    // Boot 3: s-master and s-solo MUST STILL BE in the pending restore queue!
+    const store3 = createSnapshotStore({ file: snapFile });
+    const boot3Ids = store3.loadBoot().map((x) => x.id).sort();
+    assert.ok(boot3Ids.includes('s-master'), 'unrestored s-master must survive across pet restarts');
+    assert.ok(boot3Ids.includes('s-solo'), 'unrestored s-solo must survive across pet restarts');
+  });
+
+  it('salvages orphan dead-PID CLI registry files after BSOD, blocks cross-provider agy pollution, and respects dismissAll', () => {
+    const fakeHome = tmpDir();
+    const cwdA = path.join(fakeHome, 'work');
+    fs.mkdirSync(cwdA);
+    const snapFile = path.join(fakeHome, '.ametyping', 'session-snapshot.json');
+    const agySessions = require('./agy-sessions');
+
+    // agy-sessions must reject non-agy providers so Claude/Codex sessions never pollute it
+    agySessions.remember({ id: '11111111-1111-4111-8111-111111111111', provider: 'claude', pid: 999991, cwd: cwdA }, fakeHome);
+    assert.equal(agySessions.list(fakeHome).length, 0);
+
+    // Plant a dead-PID Codex registry entry & a dead-PID Claude session record (no session-snapshot.json at all!)
+    const codexDir = path.join(fakeHome, '.ametyping', 'codex-sessions');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const cxUuid = '01a2b91a-6b58-7f20-a5f3-861ab7cd1bef';
+    fs.writeFileSync(path.join(codexDir, `${cxUuid}.json`), JSON.stringify({
+      id: cxUuid,
+      pid: 999992,
+      cwd: cwdA,
+      title: '复核VVD交叉验证收尾',
+      identity: '12345',
+    }));
+    const claudeDir = path.join(fakeHome, '.claude', 'sessions');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    const clUuid = '22222222-2222-4222-8222-222222222222';
+    fs.writeFileSync(path.join(claudeDir, '999993.json'), JSON.stringify({
+      pid: 999993,
+      sessionId: clUuid,
+      cwd: cwdA,
+      kind: 'interactive',
+      entrypoint: 'cli',
+      name: '等离子体仿真',
+    }));
+
+    const store1 = createSnapshotStore({
+      file: snapFile,
+      home: fakeHome,
+      pidAlive: () => false,
+    });
+    const salvaged = store1.loadBoot();
+    assert.deepEqual(salvaged.map((x) => x.id).sort(), [clUuid, `codex:${cxUuid}`]);
+
+    // User clicks Dismiss -> subsequent reboot must NOT resurrect the dismissed orphan files
+    store1.dismissAll();
+    const store2 = createSnapshotStore({
+      file: snapFile,
+      home: fakeHome,
+      pidAlive: () => false,
+    });
+    assert.equal(store2.loadBoot().length, 0);
   });
 });
 
