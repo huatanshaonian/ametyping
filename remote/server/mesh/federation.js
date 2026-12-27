@@ -61,11 +61,16 @@ function createFederation(ctx) {
     const workspaces = Array.isArray(raw.missionWorkspaces) ? raw.missionWorkspaces : [];
     for (const w of workspaces) {
       if (!w || !w.machine || !w.path) return { ok: false, msg: '子局工作区不完整' };
-      const access = ctx.checkWorkspaceAccess(parent, w.machine, w.path, w.mode !== 'ro');
+    }
+    if (workspaces.length) {
+      // Child mission configured its own independent fence: validate Sub-Master cwd against child's own fence.
+      const access = ctx.checkWorkspaceAccess({ name: cleanStr(raw.missionName, 60), mode: 'team', workspaces }, raw.machine, raw.cwd, true);
+      if (!access.ok) return access;
+    } else {
+      // No missionWorkspaces provided: child inherits parent's fence.
+      const access = ctx.checkWorkspaceAccess(parent, raw.machine, raw.cwd, true);
       if (!access.ok) return access;
     }
-    const access = ctx.checkWorkspaceAccess(parent, raw.machine, raw.cwd, true);
-    if (!access.ok) return access;
     const allowedSubMasters = resolveSubMasterHarnesses(ctx.watchdog ? ctx.watchdog.getConfig() : {});
     const reqTool = cleanStr(raw.tool, 40).toLowerCase();
     if (allowedSubMasters.length > 0 && reqTool && !allowedSubMasters.includes(reqTool)) {

@@ -581,14 +581,13 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       }
       return { ok: true };
     }
-    const parent = parentOf(proj);
-    // Child missions can only narrow, never exceed, their parent root project's workspace fence
-    if (parent && parent.workspaces && parent.workspaces.length) {
-      const parentCheck = checkWorkspaceList(parent.workspaces, parent.name, machineName, folderPath, needWrite);
-      if (!parentCheck.ok) return parentCheck;
-    }
-    if (proj.workspaces && proj.workspaces.length) {
+    // Own workspaces override parent fence (child missions inherit parent workspaces only when own list is empty).
+    if (proj && Array.isArray(proj.workspaces) && proj.workspaces.length) {
       return checkWorkspaceList(proj.workspaces, proj.name, machineName, folderPath, needWrite);
+    }
+    const parent = parentOf(proj);
+    if (parent && Array.isArray(parent.workspaces) && parent.workspaces.length) {
+      return checkWorkspaceList(parent.workspaces, parent.name, machineName, folderPath, needWrite);
     }
     return { ok: true };
   }

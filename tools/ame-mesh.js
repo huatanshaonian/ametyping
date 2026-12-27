@@ -476,7 +476,7 @@ const MCP_TOOLS = [
         asMission: { type: 'boolean', description: '由父课题 Master 创建子局并启动 Sub-Master' },
         missionName: { type: 'string', description: '子局名称' },
         mentionAlias: { type: 'string', description: '子局在父黑板的可选别名' },
-        missionWorkspaces: { type: 'array', items: { type: 'object' }, description: '子局工作区围栏，须收窄父课题围栏' },
+        missionWorkspaces: { type: 'array', items: { type: 'object' }, description: '子局独立工作区围栏（省略时默认继承父课题围栏，配置后以子局自身围栏为准）' },
         parentTaskId: { type: 'string', description: '关联父课题任务 ID' },
         sessionId: { type: 'string', description: '可选，当前主控会话自身 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>）；手动开启的 Master 首次派活或补绑时传入，服务端精准绑定为 Master（绝不盲猜）' },
         resumeSessionId: { type: 'string', description: '可选，传入目标电脑上已有的历史会话 ID（如 "agy:<UUID>"、"codex:<UUID>" 或 Claude "<UUID>"）：不新建空白对话，而是将该历史对话挂载/解除归档并经桌宠/无头服务在目标电脑弹出原对话窗口（保留完整上下文与原模型）续做' },

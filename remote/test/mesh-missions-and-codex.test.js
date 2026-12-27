@@ -130,7 +130,7 @@ describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
       assert.equal(mesh.checkWorkspaceAccess(rawMission, 'dell97', '/data/CEM_1/out', true).ok, false);
       assert.equal(mesh.checkWorkspaceAccess(rawMission, 'dell97', '/data/CEM_1/out', false).ok, true);
 
-      // Narrowing own workspaces works, but trying to escalate outside parent fence is blocked
+      // Own workspaces on child mission replace parent fence independently (can both narrow and widen)
       mesh.saveProject({
         id: mission.id,
         name: mission.name,
@@ -139,10 +139,12 @@ describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
           { machine: 'huatanshaonian', path: 'D:/escape', mode: 'rw' },
         ],
       });
-      const narrowed = mesh.getProject(mission.id);
-      assert.equal(mesh.checkWorkspaceAccess(narrowed, 'huatanshaonian', 'G:/CEM/cem_base', true).ok, true);
-      assert.equal(mesh.checkWorkspaceAccess(narrowed, 'huatanshaonian', 'G:/CEM/other', true).ok, false);
-      assert.equal(mesh.checkWorkspaceAccess(narrowed, 'huatanshaonian', 'D:/escape', true).ok, false);
+      const independent = mesh.getProject(mission.id);
+      assert.equal(independent.inheritedWorkspaces, false);
+      assert.equal(mesh.checkWorkspaceAccess(independent, 'huatanshaonian', 'G:/CEM/cem_base', true).ok, true);
+      assert.equal(mesh.checkWorkspaceAccess(independent, 'huatanshaonian', 'G:/CEM/other', true).ok, false);
+      assert.equal(mesh.checkWorkspaceAccess(independent, 'huatanshaonian', 'D:/escape', true).ok, true);
+      assert.equal(mesh.checkWorkspaceAccess(independent, 'dell97', '/data/CEM_1/out', false).ok, false);
 
       // 2-level enforcement: creating child under a child normalizes to root
       const sub2 = mesh.saveProject({ name: 'nested-attempt', parentId: mission.id });

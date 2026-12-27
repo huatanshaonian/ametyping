@@ -160,16 +160,35 @@ test('parent W8 includes child nodes and does not report when child is working',
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('mission workspaces cannot widen the parent fence', async () => {
+test('mission workspaces define an independent fence when set, and inherit parent fence when omitted', async () => {
   const f = setup();
   try {
     const { mesh, parent, master } = f;
     mesh.saveProject({ id: parent.id, workspaces: [{ machine: 'pc', path: 'D:/allowed', mode: 'rw' }] });
-    const result = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
-      fromSessionId: master.sessionId, asMission: true, missionName: 'escape', machine: 'pc', cwd: 'D:/allowed',
-      missionWorkspaces: [{ machine: 'pc', path: 'D:/other', mode: 'rw' }], tool: 'claude' });
-    assert.equal(result.ok, false);
-    assert.ok(!mesh.listProjects().some((p) => p.name === 'escape'));
+
+    // 1) Omitting missionWorkspaces inherits parent fence -> cwd outside parent is blocked
+    const inheritBlocked = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, asMission: true, missionName: 'inherit-out', machine: 'pc', cwd: 'D:/other',
+      tool: 'agy', model: 'gemini-4-neon-medium' });
+    assert.equal(inheritBlocked.ok, false);
+    assert.ok(!mesh.listProjects().some((p) => p.name === 'inherit-out'));
+
+    // 2) Providing missionWorkspaces allows a child mission outside parent fence, as long as cwd is inside its own fence
+    const independentOk = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, asMission: true, missionName: 'independent-ws', machine: 'pc', cwd: 'D:/other/sub',
+      missionWorkspaces: [{ machine: 'pc', path: 'D:/other', mode: 'rw' }], tool: 'agy', model: 'gemini-4-neon-medium' });
+    assert.equal(independentOk.ok, true, independentOk.msg);
+    const child = mesh.getProject(independentOk.missionId);
+    assert.equal(child.inheritedWorkspaces, false);
+    assert.equal(mesh.checkWorkspaceAccess(child, 'pc', 'D:/other/sub', true).ok, true);
+    assert.equal(mesh.checkWorkspaceAccess(child, 'pc', 'D:/allowed', true).ok, false);
+
+    // 3) Providing missionWorkspaces still enforces the child's own fence against Sub-Master cwd
+    const ownFenceBlocked = await mesh.spawnWorker({ projectId: parent.id, fromNodeId: master.id, fromMachine: 'pc',
+      fromSessionId: master.sessionId, asMission: true, missionName: 'own-fence-miss', machine: 'pc', cwd: 'D:/allowed',
+      missionWorkspaces: [{ machine: 'pc', path: 'D:/other', mode: 'rw' }], tool: 'agy', model: 'gemini-4-neon-medium' });
+    assert.equal(ownFenceBlocked.ok, false);
+    assert.ok(!mesh.listProjects().some((p) => p.name === 'own-fence-miss'));
   } finally { f.close(); }
 });
 
