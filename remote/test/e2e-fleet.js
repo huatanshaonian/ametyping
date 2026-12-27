@@ -76,6 +76,7 @@ function start(file, extra = {}) {
       fs.writeFileSync(path.join(bin, id + (win ? '.cmd' : '')), win ? '@echo 2.1.0\r\n' : '#!/bin/sh\necho 2.1.0\n', { mode: 0o755 });
     }
     start(R + '/agent/agent.js', { HOME, USERPROFILE: HOME, CLAUDE_CONFIG_DIR: path.join(HOME, '.claude'), OPENCODE_CONFIG_DIR: path.join(HOME, '.config/opencode'),
+      AME_MESH_BRIDGE_PORT: '18854', AGY_CONFIG_DIR: path.join(HOME, '.gemini/config'), CODEX_HOME: path.join(HOME, '.codex'),
       AME_AGENT_CONFIG: ACFG, AME_HARNESS_DELAY_MS: '1500', AME_NO_NET_PROBE: '1' });
     const login = await request('POST', '/api/login', { user: 'u', password: 'fleet-e2e-password', code: auth.totpAt(cfg.totpSecret, Math.floor(Date.now() / 30000)) });
     const cookie = login.cookie;
@@ -90,6 +91,47 @@ function start(file, extra = {}) {
     ok('updating a development checkout is refused, even when asked', up.ok === false && /工作树|分支|没提交|本地改了文件|autoUpdate/.test(up.msg), up);
     await sleep(3500);                                                // (past the automatic check after hello)
     ok('nothing was started for it on its own', !(await box()).run);
+
+    // Local MCP -> loopback bridge -> authenticated agent WS -> user library -> Fleet -> CLI.
+    fs.mkdirSync(path.join(HOME, '.config/opencode'), { recursive: true });
+    const { scan } = require('../agent/skill-package');
+    const source = process.env.AME_TEST_SKILL_DIR || path.join(T, 'fixture-skill');
+    if (!process.env.AME_TEST_SKILL_DIR) {
+      fs.mkdirSync(path.join(source, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(source, 'SKILL.md'), '# 测试');
+      fs.writeFileSync(path.join(source, 'scripts/demo.py'), '# 你好\n'.repeat(20000));
+    }
+    const skill = path.basename(source), pkg = scan(skill, source);
+    const upload = (preview) => {
+      const params = { name: 'mesh_skill_upload', arguments: { path: source, preview } };
+      const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }) + '\n';
+      const output = cp.execFileSync(process.execPath, [R + '/../tools/ame-mesh.js', 'mcp'], {
+        env: { ...env, HOME, USERPROFILE: HOME, AME_MESH_PORT: '18854' },
+        input, encoding: 'utf8', windowsHide: true, timeout: 30000,
+      });
+      return JSON.parse(JSON.parse(output).result.content[0].text);
+    };
+    const preview = await upload(true);
+    ok('preview lists files without publishing', preview.ok && preview.preview && preview.changed.length === pkg.files.length &&
+      !(await request('GET', '/api/mesh/skills', null, cookie)).value.skills.some((s) => s.name === skill), preview);
+    const published = await upload(false);
+    ok('MCP uploads the directory and the panel sees it', published.ok && published.hash === pkg.hash &&
+      (await request('GET', '/api/mesh/skills', null, cookie)).value.skills.some((s) => s.name === skill && !s.builtin), published);
+    const sync = async () => (await request('POST', '/api/fleet/sync-skills', { machine: '*', names: [skill] }, cookie)).value;
+    const first = await sync();
+    ok('directory reaches four CLI targets with identical hashes: ' + skill, first.ok && first.machines[0].targets.length === 4 &&
+      first.machines[0].targets.every((dir) => scan(skill, path.join(dir, skill)).hash === pkg.hash), first);
+    const repeat = await sync();
+    ok('second sync writes nothing', repeat.ok && repeat.machines[0].written === 0, repeat);
+    const removed = (await request('POST', '/api/mesh/skills', { op: 'reset', name: skill }, cookie)).value;
+    const cleanup = async (machine, action, token) =>
+      (await request('POST', '/api/fleet/sync-skills', { machine, cleanup: action, token }, cookie)).value;
+    const plan = (await cleanup('*', 'preview')).machines[0];
+    ok('removing the test Skill only offers a preview, files still present', removed.ok && plan.ok &&
+      plan.files.length === first.machines[0].written && plan.files.every((f) => fs.existsSync(f)), plan);
+    const retired = (await cleanup('box', 'retire', plan.token)).machines[0];
+    ok('confirmed files move to backup on the selected test machine', retired.ok && retired.moved === plan.files.length &&
+      fs.existsSync(retired.backup) && plan.files.every((f) => !fs.existsSync(f)), retired);
 
     const saved = (await request('POST', '/api/fleet/settings', { auto: true, gateway: 'https://gw.e2e.example/v1', proxy: 'http://127.0.0.1:10808', models: { opus: 'e2e/opus' } }, cookie)).value;
     ok('settings saved, the gateway without /v1, the default proxy', saved.ok && saved.settings.gateway === 'https://gw.e2e.example' && saved.settings.proxy === 'http://127.0.0.1:10808', saved);

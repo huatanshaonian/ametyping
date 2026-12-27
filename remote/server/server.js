@@ -321,7 +321,7 @@ function authAgentReq(req, url) {
 const fleet = createFleet({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), machines, control: CONTROL,
   audit: (...a) => audit(...a), onChange: () => broadcast({ t: 'fleet' }), log: console.error, magpieConfig: cfg.magpie || {},
   models: () => magpie.status().models || [], authAgent: authAgentReq,
-  getSkills: () => (mesh && typeof mesh.listSkills === 'function' ? mesh.listSkills() : []),
+  getSkills: (want) => mesh.skillPackages(want),
   // the daily harness check: newest versions and release notes through the NAS's way out, condensed by the model
   egressProxies: (cfg.summary || {}).proxies || [], aiAsk: (prompt, schema, task) => { if (!summary) throw new Error('AI 功能未启用'); return summary.ask(prompt, schema, task); } });
 // the client configuration every computer gets follows the same live model catalog as the AmeMesh pools
@@ -537,6 +537,9 @@ function onAgentMessage(m, raw, ws) {
   if ((d.t === 'p2p-listening' || d.t === 'p2p-ready' || d.t === 'p2p-progress' || d.t === 'p2p-done' || d.t === 'p2p-fallback') && typeof d.xferId === 'string' && mesh.fromAgentP2P(m, d)) return;
   if ((d.t === 'fs-res' || d.t === 'fs-chunk' || d.t === 'fs-end' || d.t === 'fs-up-ack' || d.t === 'fs-up-done') && typeof d.rid === 'string' && mesh.fromAgentFs(m, d)) return;
   if ((d.t === 'fs-res' || d.t === 'fs-chunk' || d.t === 'fs-end' || d.t === 'fs-up-ack' || d.t === 'fs-up-done') && typeof d.rid === 'string') return fsRelay.fromAgent(m, d);
+  if (d.t === 'mesh-req' && d.op === 'skill_upload' && !CONTROL) {
+    return ws.send(JSON.stringify({ t: 'mesh-res', rid: d.rid, ok: false, msg: '服务器处于只读模式' }));
+  }
   if (d.t === 'mesh-req' && typeof d.rid === 'string') return mesh.fromAgentRpc(m.name, d, ws);
   if (d.t === 'cli-update' && typeof d.tool === 'string') return mesh.onCliUpdate(m.name, d);
   if (d.t === 'compute-probe' && d.probe && typeof d.probe === 'object') { m.computeProbe = d.probe; mesh.computeQueue.observeProbe(m.name, d.probe); mesh.computeQueue.reconcile(); return; }

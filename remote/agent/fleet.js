@@ -417,11 +417,7 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
     };
   }
 
-  // Push managed Skills (SKILL.md) to all existing local CLI skills folders, with backup before overwrite.
-  const SKILL_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-  function syncSkills(skills) {
-    const list = (Array.isArray(skills) ? skills : []).filter((s) => s && SKILL_NAME.test(String(s.name || '')) && typeof s.raw === 'string' && s.raw.trim() && s.raw.length <= 100000);
-    if (!list.length) return { ok: false, msg: '没有可下发的有效 Skill', synced: [], targets: [] };
+  const syncSkills = require('./skill-install').createSkillInstall(home, () => {
     const xdg = xdgConfig();
     const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
     const codexDir = env.CODEX_HOME || path.join(home, '.codex');
@@ -435,39 +431,8 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
     if (hasPath(agentsDir) || hasPath(codexDir) || hasPath(agyBase) || hasPath(ocDir)) destDirs.push(path.join(agentsDir, 'skills'));
     if (!!env.AGY_CONFIG_DIR || hasPath(agyBase)) destDirs.push(path.join(agyCfgDir, 'skills'));
     if (hasPath(ocDir)) destDirs.push(path.join(ocDir, 'skills'));
-    const uniqueDirs = [...new Set(destDirs.map((d) => path.resolve(d)))];
-    if (!uniqueDirs.length) return { ok: false, msg: '这台电脑上没有找到任何已安装的 CLI 配置目录', synced: [], targets: [] };
-
-    const backups = path.join(home, '.ametyping', 'config-backups', 'skills');
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
-    let written = 0, unchanged = 0;
-    for (const dirPath of uniqueDirs) {
-      for (const sk of list) {
-        const target = path.join(dirPath, sk.name, 'SKILL.md');
-        const prev = readTextSafe(target);
-        if (prev && prev === sk.raw) { unchanged++; continue; }
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        if (prev) {
-          try {
-            fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
-            fs.copyFileSync(target, path.join(backups, `${sk.name}-${stamp}-${crypto.randomBytes(2).toString('hex')}.md`));
-          } catch {}
-        }
-        const tmp = `${target}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-        fs.writeFileSync(tmp, sk.raw, 'utf8');
-        fs.renameSync(tmp, target);
-        written++;
-      }
-    }
-    return {
-      ok: true,
-      msg: `已下发 ${list.length} 个 Skill 到 ${uniqueDirs.length} 个目录（写入 ${written}，无变化 ${unchanged}）`,
-      synced: list.map((s) => s.name),
-      targets: uniqueDirs,
-      written,
-      unchanged,
-    };
-  }
+    return [...new Set(destDirs.map((d) => path.resolve(d)))];
+  });
 
   // waitSec: how long the guard waits for the new agent (tests: short)
   function startGuard({ waitSec = 0 } = {}) {

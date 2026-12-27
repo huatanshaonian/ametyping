@@ -561,6 +561,7 @@ function createMeshRoutes(ctx) {
     };
     try {
       const op = d.op;
+      if (op === 'skill_upload') return reply(ctx.uploadSkill(machineName, ws, d));
       const callerNodeId = d.fromNodeId || d.nodeId;
       const callerCwd = d.callerCwd || d.cwd;
       if (op === 'launch_stage') {   // the pet reporting how far a launched worker window got (watchdog spawn timeout)

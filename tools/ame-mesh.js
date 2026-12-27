@@ -424,6 +424,18 @@ function rpc(op, params = {}, opts = {}) {
 // ---- MCP Server (JSON-RPC 2.0 over stdio) ----
 const MCP_TOOLS = [
   {
+    name: 'mesh_skill_upload',
+    description: '把本机含 SKILL.md 的整个目录上传到共享用户 Skill 库，供面板下发或 Fleet 自动同步。仅上传用户指定且已检查的目录，不含私密文件。可先 preview，更新同名用户 Skill 需传 currentHash 作为 expectedHash，整包替换并备份旧版。不可覆盖内置 Skill。',
+    inputSchema: {
+      type: 'object', required: ['path'], additionalProperties: false,
+      properties: {
+        path: { type: 'string', description: '本机 Skill 目录绝对路径，目录名即 Skill 名，单文件 ≤5 MiB，整包 ≤10 MiB、200 个文件' },
+        preview: { type: 'boolean', description: '只比较清单，不上传文件正文或写入' },
+        expectedHash: { type: 'string', description: '更新时传已核对的共享库当前版本 SHA-256' },
+      },
+    },
+  },
+  {
     name: 'mesh_status',
     description: '只读查看当前会话所属协同项目的局部拓扑状态表（上下游 Master/Worker/Peer 节点、目标 Goal、停机条件 Stop Gate）、授权目录摘要、roleCatalog（外置角色名片目录）、pools（可用模型分组池健康概览）及各机器已安装的 Harness（harnesses）；未绑定项目时会返回已有项目精简列表（projects）与跨机目录摘要（默认纯只读不写盘）。',
     inputSchema: {
@@ -796,6 +808,17 @@ const MCP_TOOLS = [
 ];
 
 async function handleMcpCall(name, args = {}, opts = {}) {
+  if (name === 'mesh_skill_upload') {
+    try {
+      if (typeof args.path !== 'string' || !path.isAbsolute(args.path)) throw new Error('请指定 Skill 目录的绝对路径');
+      if (args.preview !== undefined && typeof args.preview !== 'boolean') throw new Error('preview 必须为布尔值');
+      const { scan, send } = require('../remote/agent/skill-package');
+      const dir = path.resolve(args.path);
+      const pkg = scan(path.basename(dir), dir);
+      return await send(pkg, (d) => rpc('skill_upload', d, opts),
+        { preview: args.preview === true, expectedHash: args.expectedHash });
+    } catch (e) { return { ok: false, msg: e.message }; }
+  }
   switch (name) {
     case 'mesh_status': return rpc('status', args, opts);
     case 'mesh_tree': return rpc('tree', args, opts);

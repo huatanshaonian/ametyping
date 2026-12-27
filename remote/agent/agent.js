@@ -214,6 +214,7 @@ function sendFleetVersion({ pull = false } = {}) {
         control: CONTROL,
         magpieKey: agentConfig.keyInfo() || undefined,
         clientReconcile: true,
+        skillPackages: true,
         clientTemplateVersion: 1,
         clientTargets,
         harnesses: harnessList || undefined,
@@ -261,7 +262,7 @@ function onFleetMessage(d) {
     let r;
     try { r = fleet.syncSkills(d.skills); } catch (e) { r = { ok: false, msg: '下发出错：' + e.message }; }
     reply('fleet-sync-skills-result', r);
-    sendCommands(true);
+    if (r.ok && (Array.isArray(d.skills) || ['finish', 'retire'].includes(d.skills?.phase))) sendCommands(true);
     return;
   }
   if (d.t === 'fleet-sync-permissions') {
@@ -567,6 +568,7 @@ function attachSocket(socket) {
     ws = null;
     wsIsLan = false;
     meshBridge.onDisconnect();
+    fleet.syncSkills.reset();
     nativeArchive.reset();
     memorySync.reset();
     fsServe.stopAll();

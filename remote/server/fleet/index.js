@@ -34,6 +34,7 @@ const crypto = require('crypto');
 const { pipeline } = require('stream');
 const { createMagpieKeys } = require('./magpie-keys');
 const { portable } = require('../../agent/client-template');
+const skillPackage = require('../../agent/skill-package');
 const { isDeepStrictEqual } = require('node:util');
 const { planClientModels, WINDOSE_MODELS } = require('./client-models');
 const { createReleases, cmp } = require('./releases');
@@ -217,21 +218,13 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
 
   // the update by itself: once per machine and commit; also auto-syncs Hooks/MCP & Skills when behind
   const syncing = new Set();
-  function skillsSnapshot() {
-    const all = (typeof getSkills === 'function' ? getSkills() : []) || [];
-    const items = all
-      .filter((s) => s && typeof s.name === 'string' && typeof s.raw === 'string')
-      .map((s) => ({ name: s.name, raw: s.raw }))
+  function skillsSnapshot(want = null) {
+    const all = getSkills(want) || [];
+    const items = all.filter((s) => s && (!want || want.has(s.name)))
+      .map((s) => s.files ? s : skillPackage.pack(s.name, [['SKILL.md', Buffer.from(s.raw)]]))
       .sort((a, b) => a.name.localeCompare(b.name));
-    if (!items.length) return { items: [], hash: '' };
-    const h = crypto.createHash('sha256');
-    for (const s of items) {
-      h.update(s.name);
-      h.update('\0');
-      h.update(s.raw);
-      h.update('\0');
-    }
-    return { items, hash: h.digest('hex').slice(0, 16) };
+    const hash = skillPackage.digest(JSON.stringify(items.map((s) => [s.name, s.hash])));
+    return { items, hash };
   }
 
   async function autoSyncMachine(name, { by = 'auto' } = {}) {
@@ -257,6 +250,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       const next = { ...prev };
       let changed = false;
       const doneParts = [];
+      let skillError = '';
 
       if (state.settings.auto) {
         const snap = skillsSnapshot();
@@ -266,6 +260,10 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
             next.skillsHash = snap.hash;
             changed = true;
             doneParts.push(`Skills(${snap.items.length})`);
+          } else {
+            skillError = sr.msg;
+            delete next.skillsHash;
+            log('Skill 自动同步失败 ' + name + '：' + skillError);
           }
         }
 
@@ -300,7 +298,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         log(`上线自动同步 ${name}（${by}）：已拉齐 ${doneParts.join(' + ')}`);
         onChange();
       }
-      return { ok: true, changed, synced: doneParts };
+      return { ok: !skillError, changed, synced: doneParts, ...(skillError ? { msg: skillError } : {}) };
     } catch (e) {
       log(`上线自动同步 ${name} 出错：` + e.message);
       return { ok: false, msg: e.message };
@@ -328,6 +326,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
         control: d.control === true, pending: d.pending === true,
         last: d.last && typeof d.last === 'object' ? { ok: d.last.ok === true, commit: str(d.last.commit, 40), tried: str(d.last.tried, 40), msg: str(d.last.msg, 300), at: str(d.last.at, 40), notes: Array.isArray(d.last.notes) ? d.last.notes.slice(0, 8).map((n) => str(n, 200)) : [] } : null,
         clientReconcile: d.clientReconcile === true,
+        skillPackages: d.skillPackages === true,
         clientTemplateVersion: d.clientTemplateVersion === 1 ? 1 : 0,
         clientTargets: KEYED.filter((id) => Array.isArray(d.clientTargets) ? d.clientTargets.includes(id) :
           Array.isArray(d.harnesses) && d.harnesses.some((x) => x?.id === id && x.installed === true)),
@@ -795,28 +794,62 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
   }
 
   // ---- Skill 一键下发 ----
-  async function syncSkillsOne(name, skills) {
+  async function cleanSkills(name, phase, token, ip) {
+    if (!['preview', 'retire'].includes(phase) || (phase === 'retire' && (name === '*' || !token)))
+      return { ok: false, msg: '请先预览，再逐台确认清理' };
+    let active;
+    try {
+      active = skillsSnapshot().items.flatMap((s) => s.files.map((f) => s.name + '/' + f.path));
+    } catch (e) { return { ok: false, msg: e.message }; }
+    const names = name === '*' ? [...machines.keys()].filter((n) => socketOf(n)?.fleet.control) : [name];
+    if (!names.length) return { ok: false, msg: '没有在线且开启远程控制的电脑' };
+    const results = await Promise.all(names.map(async (machine) => {
+      const ws = socketOf(machine);
+      if (!ws?.fleet.control || !ws.fleet.skillPackages) return { machine, ok: false, msg: '设备离线或需要升级 agent' };
+      const r = await ask(ws, { t: 'fleet-sync-skills', skills: { phase, active, token } }, 'fleet-sync-skills-result', 30e3);
+      if (phase === 'retire') audit('fleet-retire-skills', ip, machine, r.ok ? String(r.moved) : 'failed');
+      return { machine, ok: !!r.ok, msg: r.msg, files: r.files, conflicts: r.conflicts, token: r.token, moved: r.moved, backup: r.backup };
+    }));
+    return { ok: results.every((r) => r.ok), machines: results };
+  }
+
+  async function syncSkillsOne(name, skills, fullHash = '') {
     const ws = socketOf(name), v = ws && ws.fleet;
     if (!ws) return { machine: name, ok: false, msg: '这台电脑不在线，或 agent 版本太旧' };
-    if (!v.control) return { machine: name, ok: false, msg: '这台电脑没开远程控制（agent.json "control": true）' };
-    const r = await ask(ws, { t: 'fleet-sync-skills', skills }, 'fleet-sync-skills-result', 30e3);
-    if (r.ok === true) {
-      const snap = skillsSnapshot();
-      if (snap.hash && skills.length === snap.items.length) {
-        state.synced[name] = { ...(state.synced[name] || {}), skillsHash: snap.hash, at: new Date().toISOString() };
-        try { save(); } catch {}
-      }
+    if (!v.control) return { machine: name, ok: false, msg: '这台电脑没开远程控制' };
+    const request = (skills) => ask(ws, { t: 'fleet-sync-skills', skills }, 'fleet-sync-skills-result', 30e3);
+    let written = 0, unchanged = 0, targets = [];
+    const errors = [];
+    for (const pkg of skills) {
+      try {
+        let r;
+        if (v.skillPackages) {
+          r = await skillPackage.send(pkg, request, {}, 768 * 1024);
+        } else if (pkg.files.length === 1) {
+          r = await request([{ name: pkg.name, raw: pkg.contents[0].toString('utf8') }]);
+        } else {
+          throw new Error('请升级 agent 后下发多文件 Skill');
+        }
+        if (!r.ok) throw new Error(str(r.msg) || '同步失败');
+        targets = Array.isArray(r.targets) ? r.targets.slice(0, 8).map((t) => str(t, 200)) : [];
+        written += +r.written || 0;
+        unchanged += +r.unchanged || 0;
+      } catch (e) { errors.push(pkg.name + '：' + e.message); }
     }
-    return { machine: name, ok: r.ok === true, msg: str(r.msg, 300) || (r.ok ? '已同步' : '同步失败'),
-      targets: Array.isArray(r.targets) ? r.targets.slice(0, 8).map((t) => str(t, 40)) : [],
-      written: +r.written || 0, unchanged: +r.unchanged || 0,
-      errors: Array.isArray(r.errors) ? r.errors.slice(0, 8).map((e) => str(e, 200)) : [] };
+    // A partial push (or failure after a write) invalidates an older full-library fingerprint.
+    if (fullHash || state.synced[name]?.skillsHash) {
+      state.synced[name] = { ...(state.synced[name] || {}), skillsHash: errors.length ? '' : fullHash, at: new Date().toISOString() };
+      try { save(); } catch {}
+    }
+    return { machine: name, ok: !errors.length, targets, written, unchanged, errors,
+      msg: errors.length ? errors.join('；') : '已同步 ' + skills.length + ' 个 Skill，写入 ' + written + '，无变化 ' + unchanged };
   }
   async function syncSkills(name, names = null, ip = '') {
-    const all = (typeof getSkills === 'function' ? getSkills() : []) || [];
     const want = Array.isArray(names) && names.length ? new Set(names.map((x) => String(x || '').trim()).filter(Boolean)) : null;
-    const picked = all.filter((s) => s && typeof s.name === 'string' && typeof s.raw === 'string' && (!want || want.has(s.name)))
-      .map((s) => ({ name: s.name, raw: s.raw }));
+    let snap;
+    try { snap = skillsSnapshot(want); }
+    catch (e) { return { ok: false, msg: e.message, machines: [] }; }
+    const picked = snap.items, fullHash = want ? '' : snap.hash;
     if (!picked.length) return { ok: false, msg: want ? '没有找到指定的 Skill' : '当前没有可下发的 Skill', machines: [] };
     if (name === '*') {
       const targets = [...machines.keys()].filter((n) => {
@@ -825,7 +858,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       });
       if (!targets.length) return { ok: false, msg: '没有在线且开启远程控制的电脑', machines: [] };
       audit('fleet-sync-skills', ip, '*', `${picked.length} skills -> ${targets.join(',')}`);
-      const list = await Promise.all(targets.map((n) => syncSkillsOne(n, picked)));
+      const list = await Promise.all(targets.map((n) => syncSkillsOne(n, picked, fullHash)));
       const okCount = list.filter((x) => x.ok).length;
       const fail = list.filter((x) => !x.ok).map((x) => `${x.machine}（${x.msg}）`);
       return {
@@ -838,7 +871,7 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       };
     }
     audit('fleet-sync-skills', ip, name, `${picked.length} skills`);
-    return syncSkillsOne(name, picked);
+    return syncSkillsOne(name, picked, fullHash);
   }
 
   // ---- 权限策略（Permission Mode）一键同步 ----
@@ -1162,6 +1195,9 @@ function createFleet({ dataDir, machines, control = false, audit = () => {}, onC
       const target = name || '*';
       if (target !== '*' && !NAME.test(target)) { json(res, 200, { ok: false, msg: '电脑名不对' }); return true; }
       const names = Array.isArray(d.names) ? d.names : null;
+      if (d.cleanup) {
+        json(res, 200, await cleanSkills(target, d.cleanup, d.token, ip)); return true;
+      }
       json(res, 200, await syncSkills(target, names, ip)); return true;
     }
     if (p === '/api/fleet/sync-permissions') {

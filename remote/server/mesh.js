@@ -300,6 +300,7 @@ function createMesh({
     modelRouter: ctx.modelRouter,
     computeQueue: ctx.computeQueue,
     listSkills: ctx.listSkills,
+    skillPackages: ctx.skillPackages,
   };
 }
 

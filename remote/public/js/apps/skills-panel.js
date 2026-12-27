@@ -96,6 +96,7 @@ function createMdLibraryView(cfg) {
   const newBtn = h('button', { class: 'btn', type: 'button', text: cfg.newBtnText });
   const refreshBtn = h('button', { class: 'btn', type: 'button', text: '刷新' });
   const syncAllBtn = cfg.canSync ? h('button', { class: 'btn', type: 'button', text: '同步全部' }) : null;
+  const cleanupBtn = cfg.canSync ? h('button', { class: 'btn skp-cleanup', type: 'button', text: '检查待清理文件' }) : null;
 
   const side = h('div', { class: 'skp-side' },
     h('div', { class: 'skp-side-bar' }, newBtn, refreshBtn, syncAllBtn),
@@ -105,7 +106,7 @@ function createMdLibraryView(cfg) {
     editorHead,
     metaLine,
     textarea,
-    h('div', { class: 'skp-actions' }, saveBtn, resetBtn, copyBtn, syncOneBtn, statusEl));
+    h('div', { class: 'skp-actions' }, saveBtn, resetBtn, copyBtn, syncOneBtn, cleanupBtn, statusEl));
 
   root.append(h('p', { class: 'ghint', text: cfg.hint }), msg, h('div', { class: 'skp-split' }, side, main));
 
@@ -295,6 +296,35 @@ function createMdLibraryView(cfg) {
   }
   if (syncOneBtn) syncOneBtn.addEventListener('click', () => { if (selectedName) syncSkills([selectedName]); });
   if (syncAllBtn) syncAllBtn.addEventListener('click', () => syncSkills(null));
+  if (cleanupBtn) cleanupBtn.addEventListener('click', async () => {
+    if (busy) return;
+    busy = cleanupBtn.disabled = true;
+    const post = async (body) => {
+      const run = () => net.post('/api/fleet/sync-skills', body);
+      const r = await run();
+      return r?.need === 'totp' && await askCode() ? run() : r;
+    };
+    try {
+      say('正在核对在线电脑上的托管文件…');
+      const preview = await post({ machine: '*', cleanup: 'preview' });
+      if (!preview?.machines) return say(preview?.msg || '检查失败', true);
+      const notes = [];
+      for (const m of preview.machines) {
+        if (!m.ok) { notes.push(m.machine + ' ' + m.msg); continue; }
+        if (m.conflicts.length) notes.push(m.machine + ' 已保留本地修改 ' + m.conflicts.join('、'));
+        if (!m.files.length) continue;
+        const yes = await confirmBox('以下文件已从共享库移除。将它们移到本机备份目录？\n\n' + m.files.join('\n') +
+          (m.conflicts.length ? '\n\n保留本地修改\n' + m.conflicts.join('\n') : ''),
+          { title: m.machine + ' · 待清理文件', ok: '移到备份', cancel: '保留', danger: true });
+        if (!yes) { notes.push(m.machine + ' 已保留'); continue; }
+        const result = await post({ machine: m.machine, cleanup: 'retire', token: m.token });
+        const row = result?.machines?.[0];
+        notes.push(m.machine + ' ' + (row?.ok ? '已移到 ' + row.backup : row?.msg || result?.msg || '清理失败'));
+      }
+      say(notes.join('。') || '在线电脑上没有待清理的托管文件。');
+    } catch (e) { say('检查或清理失败，' + e.message, true); }
+    finally { busy = cleanupBtn.disabled = false; }
+  });
 
   saveBtn.addEventListener('click', async () => {
     const name = creating ? nameInput.value.trim() : selectedName;
@@ -402,7 +432,7 @@ export function panel(initialTab) {
       itemLabel: 'Skill',
       newBtnText: '+ 新建 Skill',
       namePlaceholder: '例如：fem-meshing',
-      hint: '管理可复用的 Skill 文档（Markdown）。内置 Skill 修改后标记为「已修改」，可随时还原默认；点击「同步全部」或「下发到所有电脑」可将托管 Skill 推送到各在线设备的 Claude / Codex / OpenCode / Antigravity 目录。',
+      hint: '这里编辑 SKILL.md。用 mesh_skill_upload 上传含脚本和附件的目录。同步时只传变化的文件，清理旧文件需逐台确认。',
       canSync: true,
       summaryOf: (it) => it.description || '',
       extraTags: () => [],

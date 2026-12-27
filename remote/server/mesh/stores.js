@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readJsonSafe, writeJsonAtomic, writeFileAtomic } = require('../lib/json-store');
+const { createSkillLibrary } = require('./skill-library');
 const { machinePhysicalSummary } = require('../compute-health');
 const { cleanStr, normFolderPath, isClientInstalled } = require('./helpers');
 
@@ -53,6 +54,7 @@ function createMeshStores(ctx) {
     path.resolve(__dirname, '../../../skills'),
   ];
   const userSkillsDir = path.join(dataDir, 'mesh-skills');
+  const library = createSkillLibrary({ dataDir, builtinSkillsDirs, userSkillsDir, audit: ctx.audit });
 
   function findBuiltinSkillPath(name) {
     for (const dir of builtinSkillsDirs) {
@@ -62,19 +64,21 @@ function createMeshStores(ctx) {
     return null;
   }
 
-  function listSkills() {
+  function listSkills(packages = false, want = null) {
     const names = new Set();
     const scanDir = (dir) => {
       try {
         for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
           if (!ent.isDirectory() || !SKILL_NAME_RE.test(ent.name)) continue;
-          if (fs.existsSync(path.join(dir, ent.name, 'SKILL.md'))) names.add(ent.name);
+          const doc = path.join(dir, ent.name, 'SKILL.md');
+          if (packages ? fs.lstatSync(doc, { throwIfNoEntry: false }) : fs.existsSync(doc)) names.add(ent.name);
         }
-      } catch {}
+      } catch (e) { if (packages && e.code !== 'ENOENT') throw e; }
     };
     for (const dir of builtinSkillsDirs) scanDir(dir);
     scanDir(userSkillsDir);
-    return [...names].sort().map((name) => {
+    return [...names].filter((name) => !want || want.has(name)).sort().map((name) => {
+      if (packages) return library.read(name);
       const builtinPath = findBuiltinSkillPath(name);
       const userPath = path.join(userSkillsDir, name, 'SKILL.md');
       const hasBuiltin = Boolean(builtinPath);
@@ -331,6 +335,8 @@ function createMeshStores(ctx) {
     onLocalQuota,
     listLocalQuotas,
     listSkills,
+    skillPackages: (want) => listSkills(true, want),
+    uploadSkill: library.upload,
     saveSkill,
     resetSkill,
     onCliUpdate,
