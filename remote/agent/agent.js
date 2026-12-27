@@ -138,6 +138,7 @@ const meshBridge = createMeshBridge({
   stateList: () => sessionScanner.stateList(),
   petMap: petClient.pet,
   refreshPet: () => petClient.pollPet(),
+  getHarness: () => harness,
   sendJSON,
   isOnline,
   gitBaselines,

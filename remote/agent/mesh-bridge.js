@@ -60,6 +60,7 @@ function createMeshBridge({
   stateList,
   petMap = null,
   refreshPet = null,
+  getHarness = null,
   sendJSON,
   isOnline,
   gitBaselines = null, // git-baselines.js store: per-node HEAD at launch / task claim (diff base for in-place nodes)
@@ -284,10 +285,18 @@ function createMeshBridge({
 
   function sendMcpStatus() {
     let clients = [];
+    const h = typeof getHarness === 'function' ? getHarness() : null;
+    const checkInstalled = (id, fallback) => {
+      if (!h || typeof h.find !== 'function') return undefined;
+      try { return Boolean(h.find(id)); } catch { return Boolean(fallback); }
+    };
     try {
       clients = require('../../install-mesh-mcp')
         .status()
-        .map(({ id, label, present, servers, error }) => ({ id, label, present, servers, error }));
+        .map(({ id, label, present, servers, error }) => {
+          const inst = checkInstalled(id, present);
+          return { id, label, present, ...(typeof inst === 'boolean' ? { installed: inst } : {}), servers, error };
+        });
     } catch {}
     sendJSON({
       t: 'mcp-status',

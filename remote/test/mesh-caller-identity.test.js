@@ -277,4 +277,83 @@ describe('removeNode marks cleanup and cowork unbound caller warning', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('uses real binary installed flag over config-dir present, blocks spawn on harness-less machines, and preserves per-candidate failure reasons', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-inst-'));
+    try {
+      const machines = new Map([
+        ['ubuntu_hpc', {
+          name: 'ubuntu_hpc', online: true, control: true, sessions: new Map(),
+          mcpStatus: {
+            clients: [
+              { id: 'claude', present: true, installed: false, servers: ['ame-mesh'] },
+              { id: 'codex', present: true, installed: false, servers: ['ame-mesh'] },
+              { id: 'agy', present: true, installed: false, servers: ['ame-mesh'] },
+              { id: 'opencode', present: true, installed: false, servers: ['ame-mesh'] },
+            ],
+          },
+          sockets: new Set(),
+        }],
+        ['pc-partial', {
+          name: 'pc-partial', online: true, control: true, sessions: new Map(),
+          mcpStatus: {
+            clients: [
+              { id: 'claude', present: true, installed: true, servers: ['ame-mesh'] },
+              { id: 'codex', present: true, installed: true, servers: ['ame-mesh'] },
+            ],
+          },
+          sockets: new Set([{
+            readyState: 1,
+            remoteControlAllowed: true,
+            send(raw) {
+              const p = JSON.parse(raw);
+              if (p.t === 'launch') setImmediate(() => mesh.fromAgentResult('pc-partial', { rid: p.rid, ok: false, msg: `找不到 ${p.tool}` }));
+            },
+          }]),
+        }],
+      ]);
+      const mesh = createMesh({ dataDir: dir, machines });
+      mesh.modelRouter.savePools({
+        flagship: [
+          { harness: 'claude', model: 'opus', magpieProvider: 'claude' },
+          { harness: 'codex', model: 'gpt-6.3-astra' },
+        ],
+      });
+
+      // 1) machinesSummary reports empty harnesses for ubuntu_hpc even though config dirs exist (present:true)
+      const hpcInfo = mesh.machinesSummary().find((m) => m.machine === 'ubuntu_hpc');
+      assert.deepEqual(hpcInfo.harnesses, []);
+      assert.deepEqual(hpcInfo.meshReadyHarnesses, []);
+
+      // 2) spawnWorker immediately refuses ubuntu_hpc with a clear message instead of looping the pool
+      const spHpc = await mesh.spawnWorker({
+        mode: 'cowork',
+        machine: 'ubuntu_hpc',
+        cwd: '/home/ubuntu_hpc',
+        pool: 'flagship',
+        alias: 'hpc-peer',
+        goal: 'test',
+        prompt: 'test',
+      });
+      assert.equal(spHpc.ok, false);
+      assert.match(spHpc.msg, /未安装任何可用的编码 Agent/);
+
+      // 3) When every candidate fails with missing binary (including Linux `找不到 claude`), error lists real per-candidate reasons
+      const spFail = await mesh.spawnWorker({
+        mode: 'cowork',
+        machine: 'pc-partial',
+        cwd: '/tmp/work',
+        pool: 'flagship',
+        alias: 'fail-peer',
+        goal: 'test',
+        prompt: 'test',
+      });
+      assert.equal(spFail.ok, false);
+      assert.equal(spFail.exhausted, true);
+      assert.match(spFail.msg, /找不到 claude/);
+      assert.match(spFail.msg, /找不到 codex/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

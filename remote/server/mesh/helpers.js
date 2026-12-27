@@ -497,7 +497,18 @@ function looksLikeErrorLine(text, state = '') {
 }
 // Deterministic machine / directory / worktree refusals checked before QUOTA_ERR_RE so stderr like "disk quota exceeded" never cools down models.
 const LAUNCH_FATAL_RE = /不在允许浏览的范围内|找不到这个文件或文件夹|找不到这个文件夹|这不是文件夹|路径不对|受保护，不能查看|没开放文件浏览|没开远程控制|未开启远程控制|不在线|机器响应超时|发送控制指令失败|糖糖没在运行|没勾「允许远程控制」|目标目录不是 Git 仓库|创建 git worktree 失败|启动入口格式已更新|无效请求/;
-const LAUNCH_CANDIDATE_MISSING_RE = /^找不到\s*(?:opencode|codex|agy|kiro-cli|claude\.exe)\b|本地启动入口不可用/i;
+const LAUNCH_CANDIDATE_MISSING_RE = /^找不到\s*(?:opencode|codex|agy|kiro-cli|claude(?:\.exe)?)\b|本地启动入口不可用/i;
+
+// Prefer actual binary probe (`installed`, reported by harness.find) over config-folder presence (`present`).
+function isClientInstalled(c) {
+  if (!c || !c.id) return false;
+  return typeof c.installed === 'boolean' ? c.installed : Boolean(c.present);
+}
+
+function hasMachineHarnessInventory(m) {
+  const clients = Array.isArray(m && m.mcpStatus && m.mcpStatus.clients) ? m.mcpStatus.clients : [];
+  return clients.some((c) => c && typeof c.installed === 'boolean');
+}
 
 // Classify a `launch` RPC failure:
 //   'quota' — rate limit / quota hit (cool down globally & try next candidate)
@@ -724,6 +735,8 @@ module.exports = {
   looksLikeQuotaError,
   looksLikeErrorLine,
   classifyLaunchFailure,
+  isClientInstalled,
+  hasMachineHarnessInventory,
   MAX_PROJECTS,
   MAX_NODES,
   MAX_EDGES,
