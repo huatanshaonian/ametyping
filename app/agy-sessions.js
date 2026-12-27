@@ -11,11 +11,16 @@ const reg = createSessionRegistry({
   requireCwdString: false,
 });
 
+function rememberAgyOnly(s, home) {
+  if (s && s.provider && s.provider !== 'agy') return;
+  return reg.remember(s, home);
+}
+
 module.exports = {
-  save: reg.save,
+  save: rememberAgyOnly,
   remove: reg.remove,
   load: reg.load,
-  remember: reg.remember,
+  remember: rememberAgyOnly,
   forget: reg.forget,
   list: reg.list,
 };

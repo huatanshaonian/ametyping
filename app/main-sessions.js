@@ -143,6 +143,7 @@ function createSessionRuntime({
 
   const snapshotStore = createSnapshotStore({
     file: path.join(app.getPath('home'), '.ametyping', 'session-snapshot.json'),
+    home: app.getPath('home'),
   });
   snapshotStore.loadBoot();
 
@@ -664,7 +665,7 @@ function createSessionRuntime({
     if (!item) return { ok: false, msg: '该待恢复会话已不在列表里' };
     const existing = sessions.get(item.id);
     if (existing && existing.claudePid && await procAlive(existing.claudePid)) {
-      snapshotStore.removePending(item.id);
+      snapshotStore.removePending(item.id, { markDismissed: false });
       pushBubble(null);
       onRestoreChanged();
       return { ok: true, alreadyOpen: true, msg: '这个会话已经开着了' };
@@ -686,7 +687,7 @@ function createSessionRuntime({
     }
     const res = await launch(item.cwd, '', item.id, item.provider, apiArg, meshEnv, modelArg);
     if (res && res.ok) {
-      snapshotStore.removePending(item.id);
+      snapshotStore.removePending(item.id, { markDismissed: false });
       pushBubble(null);
       onRestoreChanged();
     }
