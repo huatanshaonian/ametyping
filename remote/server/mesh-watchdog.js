@@ -305,7 +305,7 @@ function createWatchdog({
           category = 'offline';
         } else if (liveAsking) {
           category = 'asking';
-        } else if (['idle', 'done'].includes(liveState)) {
+        } else if (['idle', 'done', 'waiting'].includes(liveState)) {
           category = 'idle';
         } else if (['working', 'thinking', 'reading', 'message'].includes(liveState)) {
           category = 'working';
@@ -404,12 +404,8 @@ function createWatchdog({
           continue; // Machine is offline, skip online session rules
         }
 
-        // W5: 会话意外退出（discuss / cowork 搭档节点由用户关窗或 /exit 时直接自动归档，不触发重拉与告警）
+        // W5: 会话意外退出（所有退出判定必须先过重启/重连宽限期与 exitConfirmSec，避免代理重连闪断误归档）
         if (['history', 'ended'].includes(liveState)) {
-          if (isAutoArchiveOnExit(proj, node)) {
-            if (node.discussSeenAlive || track.seenActive) autoArchiveDiscussNode(proj, node, recordEvent, curTime);
-            continue;
-          }
           const inStartupGrace = startupGraceMs > 0 && (curTime - startedAt) < startupGraceMs;
           const reconnectedAt = machReconnectedAt.get(node.machine) || 0;
           const inReconnectGrace = reconnectGraceMs > 0 && reconnectedAt > 0 && (curTime - reconnectedAt) < reconnectGraceMs;
@@ -418,9 +414,17 @@ function createWatchdog({
           if (inStartupGrace || inReconnectGrace || masterWithNoActiveWorkers) {
             continue;
           }
-          // not yet confirmed: the local pet restarting empties the agent's live table for a few seconds
+          // not yet confirmed: the local pet/agent restarting empties the live table for a few seconds
           const exitConfirmMs = Math.max(0, Number(cfg.exitConfirmSec) || 0) * 1000;
           if (!track.handlingExit && curTime - (track.stateSince || curTime) < exitConfirmMs) continue;
+          // Cowork initiator / user-opened windows (`spawned === false`) are never auto-archived and never W5-relaunched.
+          if (isCowork && node.spawned === false) continue;
+          if (isAutoArchiveOnExit(proj, node)) {
+            const hasTimer = (proj.timers || []).some((t) => t && t.nodeId === node.id);
+            if (hasTimer || hasPendingJobs(proj, node)) continue;
+            if ((node.discussSeenAlive || track.seenActive) && autoArchiveDiscussNode(proj, node, recordEvent, curTime)) save();
+            continue;
+          }
           if (guards.holdExit(track, proj, node, curTime)) continue; // never-seen-alive / other harness's session
           if (!track.handlingExit) {
             track.handlingExit = true;
@@ -529,7 +533,7 @@ function createWatchdog({
         }
 
         // W7 & First-Turn Quota Check: 点名未回帖 / 静默额度耗尽检测
-        const isIdle = ['idle', 'done'].includes(liveState) && !liveAsking;
+        const isIdle = ['idle', 'done', 'waiting'].includes(liveState) && !liveAsking;
         const lastMentionedSeq = node.lastMentionedSeq || 0;
         const lastPostSeq = node.lastPostSeq || 0;
 

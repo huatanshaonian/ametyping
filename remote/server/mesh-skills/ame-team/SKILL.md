@@ -14,7 +14,7 @@ description: >
 
 | 模式 | 触发场景 | 开局方式 | 关键特性 |
 |---|---|---|---|
-| **轻量 Cowork**（顺手拉搭档） | 用户说「拉个搭档 / cowork / 开个窗口一起查或写 / 帮我并行弄一下 xxx」，不需要正式立项与严格验收 | **零反问、不锁目录围栏、不建 `mesh_task`、不问 L1–L3**；全员平级 `peer`（无 `master`），本机桌宠与 agent 自动识别发起会话身份，直接调 `mesh_spawn(mode="cowork", role="peer", pool="fast-coder", machine=..., cwd=..., alias=..., goal=..., prompt=...)` | 不设人数、主从与 `boundaries` 限制；Git 仓库自动切独立 **`worktree`** 分支防编辑冲突（非 Git 目录自动回落共用目录）；黑板纯交流（跳过 Team 的 `[blocked]`/`[done]` 状态机与 `mesh_report` 交卷催促）；搭档静默停下时自动把最后回复单向转交给最后对话的搭档（防乒乓）；确认协作完成时主动调 `mesh_trigger(action="project_complete", summary="...")` 提议散伙，全员一致后自动归档关闭拉起的搭档窗口、**发起主窗口保留不动** |
+| **轻量 Cowork**（顺手拉搭档） | 用户说「拉个搭档 / cowork / 开个窗口一起查或写 / 帮我并行弄一下 xxx」，不需要正式立项与严格验收（长耗时/多步验证/等算力作业任务请改用下方重型 Team） | **零反问、不锁目录围栏、不建 `mesh_task`、不问 L1–L3**；全员平级 `peer`（无 `master`），本机桌宠与 agent 自动识别发起会话身份，直接调 `mesh_spawn(mode="cowork", role="peer", pool="fast-coder", machine=..., cwd=..., alias=..., goal=..., prompt=...)` | 不设人数、主从与 `boundaries` 限制；Git 仓库自动切独立 **`worktree`** 分支防编辑冲突（非 Git 目录自动回落共用目录）；黑板纯交流（跳过 Team 的 `[blocked]`/`[done]` 状态机与 `mesh_report` 交卷催促）；搭档静默停下时自动把最后回复单向转交给最后对话的搭档（防乒乓）；有发起人时由**发起人统一决定何时调 `project_complete` 结项**（搭档不越权结项），结项自动归档关闭拉起的搭档窗口、**发起主窗口保留不动** |
 | **重型 Team**（主控架构编排） | 多阶段大项目、按设计文档开工、多 Worker 严格验收、需任务依赖泳道或跨机目录围栏 | 按下方 **第 1～5 节** 完整主控流程执行 | Master 不亲自干重活、立项锁围栏、拆任务泳道与无碰撞 `boundaries`、只读 `verifier` 双重验收、L1–L3 放行档位 |
 
 > 只要用户要的是轻量 Cowork，**不要进入第 1 节的反问仪式**，直接一次 `mesh_spawn(mode="cowork", ...)` 拉起搭档并告知用户所在工作树分支与看板入口即可；协作中用 `mesh_send` 或共享黑板 `@别名` 互通。
@@ -195,7 +195,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
     parentTaskId="T1", machine="dell97", cwd="/work/repo/mesh", pool="flagship",
     goal="...", stopCondition="...", prompt="契约见 plan.md「Phase 2」")
   ```
-- `missionWorkspaces` 只能收窄父课题围栏，不能扩大。`mentionAlias` 是父黑板上的短别名；与父课题节点或兄弟子局撞名时该别名当次不生效，此时用保底唯一的 `@<mission.id>`（形如 `@proj_xxxxxxxxxx`）。
+- `missionWorkspaces` 可为子局独立配置跨机目录围栏（不再受限于父课题目录，可收窄也可扩展）；省略时默认继承父课题围栏。`mentionAlias` 是父黑板上的短别名；与父课题节点或兄弟子局撞名时该别名当次不生效，此时用保底唯一的 `@<mission.id>`（形如 `@proj_xxxxxxxxxx`）。
 - **Sub-Master Harness 约束与大项目并发统计**：`asMission=true` 创建的子局 Sub-Master 默认仅允许使用 `agy`（可在 Windose「AI 与额度 › 模型路由与能力池 › 并发上限与角色约束」随时增减或放开）；单项目硬上限（`projectMax`）按顶层大项目及下属全部未结项子局合并计算。
 - 传 `parentTaskId` 时，该父任务自动绑定 `missionId` 并置为 `in_progress`。拉起 Sub-Master 失败时，服务端会删掉空壳子局，父任务保持原状态，可直接重试。
 - 父任务的依赖照常用 `blockedBy` 表达，例如 `T2(missionId=求解子局) blockedBy=[T1(missionId=网格子局)]`，拓扑图会画出跨局依赖边。

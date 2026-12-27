@@ -397,6 +397,9 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       if (f.project) proj = f.project;
     }
     if (!proj) return { ok: false, msg: '找不到对应的协同项目拓扑' };
+    if (proj.status === 'completed' && _origin !== 'ui') {
+      return { ok: false, completed: true, projectId: proj.id, msg: `项目「${proj.name}」（${proj.id}）已结项，无法直发消息；如需续做请先调用 mesh_trigger(action="project_reopen") 重开。` };
+    }
 
     const proxyTarget = boardProxies(proj).find((n) => n.id === toNodeId || (n.alias && n.alias === toNodeId));
     if (proxyTarget) {

@@ -13,7 +13,6 @@ const {
   sessionModelString,
   isStaleReadInboxItem,
   isAutoArchiveOnExit,
-  autoArchiveDiscussNode,
 } = require('../helpers');
 
 function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
@@ -202,19 +201,8 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
         }
       }
     }
-    // Auto-archive `discuss` and `cowork` peer nodes on this machine once their live session exits (`/exit` or window closed).
-    const liveById = new Map((sessionsList || []).filter((x) => x && typeof x.id === 'string').map((x) => [x.id, x]));
-    for (const proj of data.projects) {
-      if (!proj || proj.status === 'completed') continue;
-      for (const node of proj.nodes || []) {
-        if (!node || node.archived || !isAutoArchiveOnExit(proj, node) || node.machine !== machineName || !node.sessionId) continue;
-        if (!node.discussSeenAlive || resumingNodes.has(node.id)) continue;
-        const cur = liveById.get(node.sessionId);
-        if (!cur || cur.state === 'ended' || cur.state === 'history') {
-          if (autoArchiveDiscussNode(proj, node, recordEvent, now)) dirty = true;
-        }
-      }
-    }
+    // Auto-archive on exit is handled solely by mesh-watchdog W5 (after startup/reconnect grace, exitConfirmSec,
+    // and active timer/job checks) so transient empty state frames on agent/NAS restart never archive live nodes.
     if (dirty) save();
     syncAgentTriggers(machineName);
     if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') {

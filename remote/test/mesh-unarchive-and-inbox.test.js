@@ -552,14 +552,36 @@ describe('Discuss role: human-interactive sub-node without watchdog nagging and 
       assert.equal(masterDeliveries.length, 1);
       assert.match(masterDeliveries[0].text, /lambda\/15/);
 
-      // User types `/exit` (or closes window -> session drops / state='ended'): server auto-archives the discuss node!
+      // Transient empty frame on onMachineState must NOT immediately archive (protects against agent/NAS restart flashes)
       fx.machine.sessions.delete(discSid);
       fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
-      assert.equal(boundDiscuss().archived, true, 'Closing discuss terminal window auto-archives the node');
-      assert.equal(boundDiscuss().reviewStatus, 'done');
-      assert.ok(fx.mesh.getProject(fx.proj.id).events.some((ev) => ev.kind === 'DISCUSS_AUTO_ARCHIVE' && ev.nodeId === sp.node.id));
+      assert.equal(boundDiscuss().archived, false, 'Transient single-frame drop must not archive before exitConfirmSec');
+
+      // Confirmed exit via watchdog (after startup/reconnect grace + exitConfirmSec) auto-archives the discuss node!
+      const discProjLive = fx.mesh.getProject(fx.proj.id);
+      const discNodeLive = discProjLive.nodes.find((n) => n.id === sp.node.id);
+      const wdExit = createWatchdog({
+        dataDir: path.join(fx.tmp, 'wd-exit'),
+        getProjects: () => [discProjLive],
+        getMachines: () => new Map([['pc-a', fx.machine]]),
+        liveSessionOf: () => ({ online: true, state: 'ended', asking: false }),
+        recordEvent: (p, ev) => p.events.push(ev),
+        save: () => {},
+        now: () => fakeNow,
+        startupGraceMs: 0,
+        reconnectGraceMs: 0,
+      });
+      wdExit.updateConfig({ exitConfirmSec: 30 });
+      wdExit.tick();
+      assert.equal(discNodeLive.archived, false, 'Must wait exitConfirmSec before archiving');
+      fakeNow += 31e3;
+      wdExit.tick();
+      assert.equal(discNodeLive.archived, true, 'Confirmed discuss window exit auto-archives the node');
+      assert.equal(discNodeLive.reviewStatus, 'done');
+      assert.ok(discProjLive.events.some((ev) => ev.kind === 'DISCUSS_AUTO_ARCHIVE' && ev.nodeId === sp.node.id));
 
       // Reopening via unarchive works and keeps auto-archive-on-close behavior for round 2!
+      await fx.mesh.reviewNode({ projectId: fx.proj.id, nodeId: sp.node.id, fromNodeId: fx.master.id, action: 'archive', closeTerminal: false });
       fx.machine.sessions.set(discSid, {
         id: discSid,
         label: 'Aero Edge Discussion',
@@ -584,15 +606,6 @@ describe('Discuss role: human-interactive sub-node without watchdog nagging and 
       // Transient history frame while window is still opening does NOT prematurely re-archive
       fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
       assert.equal(boundDiscuss().archived, false);
-
-      // Window comes alive (`idle`), user chats, then types `/exit` (`ended`) -> auto-archives a 2nd time!
-      fx.machine.sessions.get(discSid).state = 'idle';
-      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
-      assert.equal(boundDiscuss().archived, false);
-
-      fx.machine.sessions.get(discSid).state = 'ended';
-      fx.mesh.onMachineState('pc-a', [...fx.machine.sessions.values()]);
-      assert.equal(boundDiscuss().archived, true);
     } finally {
       fx.cleanup();
     }

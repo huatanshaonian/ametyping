@@ -159,6 +159,16 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const cleanMode = mode === 'cowork' ? 'cowork' : (mode === 'team' ? 'team' : '');
     const rawRoleStr = cleanStr(role, 60);
     let proj = resolved.project;
+    const cleanProjName = cleanStr(projectName, 60);
+    if (!projectId && cleanProjName && proj && cleanStr(proj.name, 60) !== cleanProjName) {
+      return {
+        ok: false,
+        projectConflict: true,
+        existingProjectId: proj.id,
+        existingProjectName: proj.name,
+        msg: `当前会话已绑定在活跃项目「${proj.name}」（${proj.id}），已拦截新建不同名项目「${cleanProjName}」（防止两件无关事项混入同一黑板）；若要并入现有项目请显式传 projectId="${proj.id}"，若要新开项目请先结项当前项目或另开会话窗口。`,
+      };
+    }
     if (!proj) {
       let inferredParentId = typeof rawParams.parentId === 'string' ? rawParams.parentId : '';
       if (rawParams.parentId === undefined && typeof ctx.inferParentProject === 'function') {
@@ -433,7 +443,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       stopCondition ? `- 协作与收尾约定：${stopCondition}` : (isDiscussRole
         ? '- 协作与收尾约定：与用户自由讨论推敲；仅在用户明确要求转达时用 mesh_board_post 发帖 @master，无需调 mesh_report 交卷；讨论结束由用户关窗或输入 /exit 自动归档'
         : (isCowork
-          ? '- 协作与收尾约定：平级搭档协作，进展与结论用 mesh_send 或黑板 @ 对方同步（停下未发帖时系统会自动把最后回复单向转交给最后对话的搭档），无需 mesh_report 交卷；确认协作全部结束时主动调 mesh_trigger(action="project_complete", summary="结论") 提议散伙'
+          ? '- 协作与收尾约定：平级搭档协作，进展与结论用 mesh_send 或黑板 @ 对方同步（停下未发帖时系统会自动把最后回复单向转交给最后对话的搭档），无需 mesh_report 交卷；被拉起的搭档不要擅自结项，项目是否结束由发起人统一决定'
           : '- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review')),
       normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
       normDoneWhen.length ? `- 验收条件（Done When；交卷时用 mesh_report 的 doneWhenStatus 按顺序逐条写「通过/未通过 + 依据」，少一条会被拒收）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
@@ -651,11 +661,11 @@ function createSwarmSpawn(ctx, { postBoard }) {
       if (!launched) {
         const rem = (pendingSpawns.get(spKey) || []).filter((x) => x.nodeId !== workerNodeId);
         if (rem.length) pendingSpawns.set(spKey, rem); else pendingSpawns.delete(spKey);
-        const detailErr = failReasons.length ? `${lastErr}（逐候选失败：${failReasons.slice(0, 6).join('；')}）` : lastErr;
+        const detailErr = !aborted && failReasons.length ? `${lastErr}（逐候选失败：${failReasons.slice(0, 6).join('；')}）` : lastErr;
         if (nr && nr.node) { nr.node.reviewStatus = 'blocked'; nr.node.lastAct = '启动失败：' + detailErr; }
         if (aborted) {
           save();
-          return { ok: false, exhausted: false, msg: detailErr || '在目标机器启动会话失败', ...(nr && nr.node ? { node: nr.node } : {}), project: enrichProject(proj) };
+          return { ok: false, exhausted: false, msg: lastErr || '在目标机器启动会话失败', ...(nr && nr.node ? { node: nr.node } : {}), project: enrichProject(proj) };
         }
         await postBoard({
           projectId: proj.id, agent: '模型路由', kind: 'watchdog',

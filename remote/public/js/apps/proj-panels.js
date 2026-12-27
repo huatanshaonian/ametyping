@@ -255,7 +255,7 @@ export function renderVfsTab(mainBody, proj, { say, expandedTreeKey, onToggleTre
 
   const inheritBanner = proj.inheritedWorkspaces ? h('div', { class: 'pm-inherit-banner' },
     h('b', { text: `↳ 已自动继承父课题「${proj.parentName || proj.parentId}」的跨机目录围栏` }),
-    h('span', { text: '（无需重复配置；如需为本协作局单独收窄访问范围，可点击上方按钮添加子集目录，服务端会硬约束不可越权超出父课题范围。）' })
+    h('span', { text: '（未单独配置时默认继承父课题；点击上方按钮为本子局配置独立目录后，将改用本子局自己的独立围栏，可收窄也可扩展到新目录。）' })
   ) : null;
 
   const rows = wsList.map((w) => {

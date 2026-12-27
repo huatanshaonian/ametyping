@@ -79,6 +79,15 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到对应的协同项目' };
     const isUiOrigin = d._origin === 'ui';
+    const rawKind = cleanStr(d.kind, 20) || 'post';
+    if (proj.status === 'completed' && !isUiOrigin && rawKind !== 'system' && rawKind !== 'watchdog' && d.allowCompleted !== true) {
+      return {
+        ok: false,
+        completed: true,
+        projectId: proj.id,
+        msg: `项目「${proj.name}」（${proj.id}）已结项，无法继续发帖；如需续做请先调用 mesh_trigger(action="project_reopen") 重开，或新开项目。`,
+      };
+    }
     // Phase 1a: cross-project writes are rejected. (Phase 1b will allow Sub-Master -> parent board.)
     const proxySource = parentAccess(resolved);
     if (resolved.isCrossProject && !proxySource && !isUiOrigin) {
@@ -215,15 +224,20 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     }
 
     const resolvedIds = new Set(Array.isArray(entry.targets) ? entry.targets : []);
+    const isBroadcastAll = Boolean(entry.mentionAll || entry.targetsAll);
     let targets = [...(proj.nodes || []), ...boardProxies(proj)].filter((n) => {
       if (n.archived) return false;
       if (fromNode && n.id === fromNode.id) return false;
       if (proxySource && n.id === resolved.sourceProject.id) return false;
       if (internal.targetOnlyId) return n.id === internal.targetOnlyId;
-      if (entry.mentionAll || entry.targetsAll || n.wakeMode === 'all') return true;
+      if (isBroadcastAll || n.wakeMode === 'all') return true;
       if (channelSubscribedIds.has(n.id)) return true;
       return resolvedIds.has(n.id);
     });
+    const skippedArchived = (proj.nodes || [])
+      .filter((n) => n && n.archived && (!fromNode || n.id !== fromNode.id)
+        && (resolvedIds.has(n.id) || (isBroadcastAll && targets.length === 0)))
+      .map((n) => ({ id: n.id, alias: n.alias || n.id }));
 
     if (tag && tag.kind === 'waiting') targets = targets.filter((n) => n.role !== 'master');
     if (tag && tag.kind === 'blocked' && !targets.some((n) => n.role === 'master')) {
@@ -294,9 +308,22 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       }
     }
 
+    const archivedWarning = skippedArchived.length && d.skipWake !== true
+      ? `以下被 @ 的节点已归档，未收到本帖：${skippedArchived.map((x) => x.alias).join('、')}（如需唤醒请用 mesh_send 或 mesh_review(action="unarchive")）`
+      : '';
     save();
-    return { ok: true, ...(notice ? { notice } : {}), ...(tag && tag.kind !== 'done' ? { status: fromNode.reviewStatus, ...(tag.kind === 'waiting' ? { waitingUntil: tag.until } : {}) } : {}),
-      entry, deliveries, ...(proxySource && round.paused ? { siblingPaused: true } : {}), ...(masterUnbound ? { masterUnbound: true } : {}), project: enrichProject(proj), projectId: proj.id };
+    return {
+      ok: true,
+      ...(notice ? { notice } : {}),
+      ...(archivedWarning ? { warning: archivedWarning, skippedArchived } : {}),
+      ...(tag && tag.kind !== 'done' ? { status: fromNode.reviewStatus, ...(tag.kind === 'waiting' ? { waitingUntil: tag.until } : {}) } : {}),
+      entry,
+      deliveries,
+      ...(proxySource && round.paused ? { siblingPaused: true } : {}),
+      ...(masterUnbound ? { masterUnbound: true } : {}),
+      project: enrichProject(proj),
+      projectId: proj.id,
+    };
   }
 
   function readBoard(d = {}) {
