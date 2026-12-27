@@ -268,7 +268,7 @@ function sleepWithSignal(ms, signal) {
 }
 
 function normalizeUploadSpec(spec) {
-  const raw = cleanStr(String(spec || ''), 600);
+  const raw = cleanStr(String(spec || ''), 1000);
   if (!raw) return null;
   let localPath = raw;
   let remotePath = '';
@@ -596,7 +596,7 @@ function tarExtractArchive(archivePath, destDir) {
 }
 
 function resolveLogDir(outputDir) {
-  const dlLocal = cleanStr(outputDir, 500);
+  const dlLocal = cleanStr(outputDir, 1000);
   if (!dlLocal) return '';
   try {
     if (fs.existsSync(dlLocal) && fs.statSync(dlLocal).isDirectory()) return dlLocal;
@@ -695,7 +695,11 @@ async function runColabJob({
   now = () => Date.now(),
 } = {}) {
   const startMs = now();
-  const cmdStr = cleanStr(command, 8000);
+  const rawCmd = typeof command === 'string' ? command.trim() : '';
+  if (rawCmd.length > 32768) {
+    return { ok: false, exitCode: 1, durationMs: 0, error: `command 长度超过上限（当前 ${rawCmd.length} / 上限 32768 字符），拒绝静默截断`, tail: '' };
+  }
+  const cmdStr = rawCmd;
   if (!cmdStr) {
     return {
       ok: false,
@@ -1049,8 +1053,8 @@ async function runColabJob({
 
     // 3) Execute lifecycle inside try/finally to guarantee billing stop-loss & temp cleanup
     const rolling = [];
-    const dlRemote = cleanStr(downloadPath, 300);
-    const dlLocal = cleanStr(outputDir, 500);
+    const dlRemote = cleanStr(downloadPath, 1000);
+    const dlLocal = cleanStr(outputDir, 1000);
     const logDir = resolveLogDir(dlLocal);
     let logFilePath = '';
     if (logDir) {

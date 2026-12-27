@@ -535,7 +535,7 @@ async function runSugonJob({
     return { ok: false, exitCode: 1, durationMs: 0, error: `未找到曙光超算配置档: ${profile || 'default'}` };
   }
   const part = cleanStr(partition, 80) || prof.defaultPartition || 'normal';
-  const workDir = cleanStr(remoteWorkDir, 300) || `${prof.remoteWorkDir}/${jobId || ('job_' + Date.now())}`;
+  const workDir = cleanStr(remoteWorkDir, 1000) || `${prof.remoteWorkDir}/${jobId || ('job_' + Date.now())}`;
   const wt = cleanStr(walltime, 32) || prof.maxWalltime || '04:00:00';
 
   if (prof.mode === 'ssh') {
@@ -546,7 +546,7 @@ async function runSugonJob({
 
     // 2. Upload local files if specified (prefer rsync --partial, fallback to scp)
     for (const lp of (Array.isArray(uploadPaths) ? uploadPaths : [])) {
-      const p = cleanStr(lp, 500);
+      const p = cleanStr(lp, 1000);
       if (!p) continue;
       let up = await execFn('rsync', ['-az', '--partial', '-e', 'ssh -o BatchMode=yes', p, `${host}:${workDir}/`], { timeoutMs: 300000 });
       if (!up.ok) {

@@ -9,7 +9,7 @@ const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 const { cleanStr: cleanStrRaw } = require('./lib/http-util');
 const {
   createGpuHealth, memoryWait, parseMemGiB, parseCpusRequest,
-  inferSlotPhysicalCores, resolveAssignedPhysicalCpus, machinePhysicalSummary,
+  inferSlotPhysicalCores, resolveAssignedPhysicalCpus, machinePhysicalSummary, validateQueuePayload,
 } = require('./compute-health');
 
 const RESOURCES = ['gpu', 'cpu'];
@@ -578,11 +578,12 @@ function createComputeQueue({
     const cpuReq = parseCpusRequest(cpus);
     if (cpuReq.error) return { ok: false, msg: cpuReq.error };
 
+    const vPayload = validateQueuePayload({ command, cwd, uploadPaths, downloadPath, outputDir, remoteWorkDir });
+    if (vPayload.error) return { ok: false, msg: vPayload.error };
     const clampInt = (v, lo, hi, fb) => (Number.isFinite(Number(v)) && Number(v) >= lo ? Math.min(hi, Math.max(lo, Math.trunc(Number(v)))) : fb);
-    const cleanUploads = Array.isArray(uploadPaths) ? uploadPaths.map((x) => cleanStr(String(x || ''), 500)).filter(Boolean).slice(0, 20) : [];
     const colabOpts = provType === 'colab' ? {
       colabGpu: cleanStr(colabGpu || gpu || 'A100', 24).toUpperCase() || 'A100',
-      fallbackGpus: Array.isArray(fallbackGpus) ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 6) : ['L4', 'T4'],
+      fallbackGpus: Array.isArray(fallbackGpus) ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 8) : ['L4', 'T4'],
       colabHighMem: Boolean(colabHighMem),
       ...(reuseSession ? { reuseSession: true } : {}),
       acquireRetries: clampInt(acquireRetries, 0, 30, 0),
@@ -590,19 +591,19 @@ function createComputeQueue({
       acquireTimeoutMin: clampInt(acquireTimeoutMin, 0, 360, 0),
       maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0 ? clampInt(maxDurationMin, 1, 720, 120) : 120,
       minBalanceCcu: Number.isFinite(Number(minBalanceCcu)) && Number(minBalanceCcu) >= 0 ? Number(minBalanceCcu) : 15,
-      uploadPaths: cleanUploads,
-      downloadPath: cleanStr(downloadPath, 300),
-      outputDir: cleanStr(outputDir, 500),
+      uploadPaths: vPayload.uploadPaths,
+      downloadPath: vPayload.downloadPath,
+      outputDir: vPayload.outputDir,
     } : provType === 'sugon' ? {
       sugonProfile: cleanStr(sugonProfile || profile, 60),
       partition: cleanStr(partition, 80),
       nodes: clampInt(nodes, 1, 1024, 1),
       ntasks: clampInt(ntasks, 1, 65536, 1),
       walltime: cleanStr(walltime, 32),
-      remoteWorkDir: cleanStr(remoteWorkDir, 300),
-      uploadPaths: cleanUploads,
-      downloadPath: cleanStr(downloadPath, 300),
-      outputDir: cleanStr(outputDir, 500),
+      remoteWorkDir: vPayload.remoteWorkDir,
+      uploadPaths: vPayload.uploadPaths,
+      downloadPath: vPayload.downloadPath,
+      outputDir: vPayload.outputDir,
     } : {};
 
     const t = now();
@@ -623,7 +624,7 @@ function createComputeQueue({
       mode: mode === 'remote' ? 'remote' : 'local',
       providerType: provType,
       ...colabOpts,
-      cwd: cleanStr(cwd, 500),
+      cwd: vPayload.cwd,
       assignedGpus: [],
       assignedNuma: [],
       assignedCpus: '',
@@ -634,7 +635,7 @@ function createComputeQueue({
       nodeId: cleanStr(nodeId, 40),
       ...(cleanBatchId ? { batchId: cleanBatchId } : {}),
       notifyMode: cleanNotifyMode,
-      command: cleanStr(command, 1000),
+      command: vPayload.command,
       status: 'queued',
       waitReason: '',
       exitCode: null,

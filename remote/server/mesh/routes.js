@@ -379,7 +379,7 @@ function createMeshRoutes(ctx) {
       if (d.op === 'submit') {
         const provType = cleanStr(d.providerType, 32) || 'local-agent';
         const needMachine = provType !== 'colab' && provType !== 'sugon';
-        if ((needMachine && !cleanStr(d.machine, 60)) || !cleanStr(d.command, 1000)) {
+        if ((needMachine && !cleanStr(d.machine, 60)) || !(typeof d.command === 'string' && d.command.trim())) {
           r = { ok: false, msg: needMachine ? '提交远程作业需要提供 machine 与 command' : `提交 ${provType} 作业需要提供 command` };
         } else {
           r = computeQueue.enqueue({

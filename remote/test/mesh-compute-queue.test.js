@@ -726,4 +726,54 @@ describe('mesh-compute-queue (Mini-Slurm multi-GPU & dual-socket NUMA scheduler)
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('preserves long commands (>1000 chars) without silent truncation and rejects oversized command/paths explicitly', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-limits-'));
+    try {
+      const q = createComputeQueue({ dataDir: tmp, now: () => 8000000 });
+      // >1000 chars (e.g. 2500 chars multi-step runfeko command) must be kept verbatim
+      const longCmd = 'echo START; ' + 'x=1; '.repeat(480) + 'runfeko model.pre --execute-prefeko -np 64';
+      assert.ok(longCmd.length > 2000);
+      const okRes = q.enqueue({
+        machine: 'dell211',
+        resource: 'cpu',
+        command: longCmd,
+        cwd: '/work/' + 'a'.repeat(400),
+      });
+      assert.equal(okRes.ok, true, okRes.msg);
+      assert.equal(okRes.job.command, longCmd);
+      assert.equal(okRes.job.cwd.length, 406);
+
+      // >32768 chars must be rejected explicitly (never silently truncated)
+      const tooLongCmd = 'a'.repeat(32769);
+      const rejCmd = q.enqueue({ machine: 'dell211', resource: 'cpu', command: tooLongCmd });
+      assert.equal(rejCmd.ok, false);
+      assert.match(rejCmd.msg, /command 长度超过上限.*32768/);
+
+      // >100 uploadPaths must be rejected explicitly (never silently drop trailing files)
+      const tooManyUploads = Array.from({ length: 101 }, (_, i) => `/tmp/file_${i}.nas`);
+      const rejUp = q.enqueue({
+        machine: 'ubuntu_hpc',
+        providerType: 'sugon',
+        resource: 'cpu',
+        command: 'echo hi',
+        uploadPaths: tooManyUploads,
+      });
+      assert.equal(rejUp.ok, false);
+      assert.match(rejUp.msg, /uploadPaths 数量超过上限.*100/);
+
+      // Oversized path (>1000 chars) must be rejected explicitly
+      const rejPath = q.enqueue({
+        machine: 'ubuntu_hpc',
+        providerType: 'sugon',
+        resource: 'cpu',
+        command: 'echo hi',
+        downloadPath: '/' + 'p'.repeat(1001),
+      });
+      assert.equal(rejPath.ok, false);
+      assert.match(rejPath.msg, /downloadPath 长度超过上限.*1000/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

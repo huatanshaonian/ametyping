@@ -224,6 +224,53 @@ function machinePhysicalSummary(topo, probe = null, customSlot = {}) {
   return { physicalCores: totalPhysical, usablePhysicalCpus, defaultSlotPhysicalCpus };
 }
 
+const MAX_COMMAND_LEN = 32768;
+const MAX_PATH_LEN = 1000;
+const MAX_UPLOAD_PATHS = 100;
+
+function validateNoTruncateStr(val, fieldName, maxLen) {
+  if (val === undefined || val === null || val === '') return { value: '' };
+  const s = String(val).trim();
+  if (s.length > maxLen) {
+    return { error: `${fieldName} 长度超过上限（当前 ${s.length} / 上限 ${maxLen} 字符），已拒绝提交以防静默截断${fieldName === 'command' ? '；请将长脚本保存为文件再执行' : ''}` };
+  }
+  return { value: s };
+}
+
+function validateQueuePayload({ command, cwd, uploadPaths, downloadPath, outputDir, remoteWorkDir } = {}) {
+  const cmd = validateNoTruncateStr(command, 'command', MAX_COMMAND_LEN);
+  if (cmd.error) return cmd;
+  const cwdRes = validateNoTruncateStr(cwd, 'cwd', MAX_PATH_LEN);
+  if (cwdRes.error) return cwdRes;
+  const dlRes = validateNoTruncateStr(downloadPath, 'downloadPath', MAX_PATH_LEN);
+  if (dlRes.error) return dlRes;
+  const outRes = validateNoTruncateStr(outputDir, 'outputDir', MAX_PATH_LEN);
+  if (outRes.error) return outRes;
+  const rwdRes = validateNoTruncateStr(remoteWorkDir, 'remoteWorkDir', MAX_PATH_LEN);
+  if (rwdRes.error) return rwdRes;
+  const cleanUploads = [];
+  if (Array.isArray(uploadPaths)) {
+    const nonEmpty = uploadPaths.map((x) => String(x || '').trim()).filter(Boolean);
+    if (nonEmpty.length > MAX_UPLOAD_PATHS) {
+      return { error: `uploadPaths 数量超过上限（当前 ${nonEmpty.length} / 上限 ${MAX_UPLOAD_PATHS} 项），已拒绝提交以防静默丢文件；请改为上传父目录` };
+    }
+    for (let i = 0; i < nonEmpty.length; i++) {
+      if (nonEmpty[i].length > MAX_PATH_LEN) {
+        return { error: `uploadPaths[${i}] 长度超过上限（当前 ${nonEmpty[i].length} / 上限 ${MAX_PATH_LEN} 字符），已拒绝提交以防截断路径` };
+      }
+      cleanUploads.push(nonEmpty[i]);
+    }
+  }
+  return {
+    command: cmd.value,
+    cwd: cwdRes.value,
+    downloadPath: dlRes.value,
+    outputDir: outRes.value,
+    remoteWorkDir: rwdRes.value,
+    uploadPaths: cleanUploads,
+  };
+}
+
 module.exports = {
   createGpuHealth,
   memoryWait,
@@ -233,6 +280,10 @@ module.exports = {
   defaultReservedPhysicalCores,
   resolveAssignedPhysicalCpus,
   machinePhysicalSummary,
+  validateQueuePayload,
+  MAX_COMMAND_LEN,
+  MAX_PATH_LEN,
+  MAX_UPLOAD_PATHS,
   CRITICAL_XID,
   MEM_ADMIT_RATIO,
   GPU_LOSS_STREAK,
