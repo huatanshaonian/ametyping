@@ -259,8 +259,10 @@ function sleepWithSignal(ms, signal) {
       }
       resolve();
     };
+    // Keep the timer ref'd: inside standalone cloud-job-runner.js processes this sleep
+    // may be the only active handle during acquire backoff, so unref() would let Node
+    // silently exit(0) before waking up. Abort clears the timer immediately via done().
     const timer = setTimeout(done, ms);
-    if (timer.unref) timer.unref();
     if (signal) signal.addEventListener('abort', done, { once: true });
   });
 }
@@ -1763,6 +1765,7 @@ module.exports = {
   buildSessionName,
   classifyProvisionError,
   computeAcquireBackoffMs,
+  sleepWithSignal,
   normalizeUploadSpec,
   normalizeRemotePath,
   isOomExitCode,

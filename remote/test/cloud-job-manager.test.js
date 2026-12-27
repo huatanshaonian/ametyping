@@ -331,6 +331,38 @@ describe('cloud-job-manager & detached Colab/Sugon survival across agent restart
     assert.equal(done.exitCode, 0);
     assert.equal(done.tail, 'DONE:qjob_env1|proxy=http://192.168.114.1:7891|fb=http://192.168.114.1:7890,http://192.168.114.1:7896');
   });
+
+  it('standalone cloud-job-runner stays alive across sleepWithSignal acquire backoff (regression for empty-event-loop silent exit)', () => {
+    const base = tmpDir();
+    const jobDir = path.join(base, 'qjob_backoff1');
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.writeFileSync(path.join(jobDir, 'spec.json'), JSON.stringify({
+      provider: 'colab',
+      jobId: 'qjob_backoff1',
+      opts: { command: 'echo ok' },
+    }));
+    const runnerMod = path.join(__dirname, '..', 'agent', 'cloud-job-runner.js');
+    const colabMod = path.join(__dirname, '..', 'agent', 'colab-runner.js');
+    const script = `
+      const { runCloudJob } = require(${JSON.stringify(runnerMod)});
+      const { sleepWithSignal } = require(${JSON.stringify(colabMod)});
+      runCloudJob(${JSON.stringify(jobDir)}, {
+        cancelPollMs: 0,
+        registerSignals: false,
+        runColabFn: async ({ signal, onHeartbeat }) => {
+          onHeartbeat({ phase: 'acquiring', round: 1, nextWaitMs: 300 });
+          await sleepWithSignal(300, signal);
+          return { ok: true, exitCode: 0, tail: 'WOKE_UP_ROUND_2' };
+        },
+      });
+    `;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, `runner exited with ${r.status}: ${r.stderr}`);
+    const ex = JSON.parse(fs.readFileSync(path.join(jobDir, 'exit.json'), 'utf8'));
+    assert.equal(ex.ok, true);
+    assert.equal(ex.exitCode, 0);
+    assert.equal(ex.tail, 'WOKE_UP_ROUND_2');
+  });
 });
 
 describe('draining socket & compute-rejected requeue (prevents ghost running jobs on agent restart)', () => {

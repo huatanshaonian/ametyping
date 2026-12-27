@@ -137,8 +137,9 @@ async function runCloudJob(dir, {
   };
 
   if (cancelPollMs > 0) {
+    // Keep cancelTimer ref'd while the job is running (cleared in cleanupHooks/finish)
+    // so a standalone runner process can never exit silently if an async wait temporarily leaves no other ref'd handle.
     cancelTimer = setInterval(checkCancelFile, cancelPollMs);
-    if (cancelTimer.unref) cancelTimer.unref();
   }
   checkCancelFile();
 
