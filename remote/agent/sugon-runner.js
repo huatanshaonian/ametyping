@@ -6,6 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const https = require('https');
 const child_process = require('child_process');
 
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), '.config', 'ame-hpc', 'sugon.json');
@@ -48,7 +49,35 @@ function normalizeRayfile(raw) {
   const shareRoot = cleanStr(raw.shareRoot, 200).replace(/\/+$/, '');
   const remoteRoot = cleanStr(raw.remoteRoot, 300).replace(/\/+$/, '');
   if (!host || !port || !user || !token || !shareRoot || !remoteRoot) return null;
-  return { host, port, user, token, shareRoot, remoteRoot };
+  const shareUrl = cleanStr(raw.shareUrl, 300);
+  const shareCode = cleanStr(raw.shareCode, 40);
+  const expireAt = cleanStr(raw.expireAt, 40);
+  return {
+    host,
+    port,
+    user,
+    token,
+    shareRoot,
+    remoteRoot,
+    ...(shareUrl ? { shareUrl } : {}),
+    ...(shareCode ? { shareCode } : {}),
+    ...(expireAt ? { expireAt } : {}),
+  };
+}
+
+function summarizeRayfile(rf) {
+  if (!rf) return null;
+  return {
+    host: rf.host,
+    port: rf.port,
+    user: rf.user,
+    shareRoot: rf.shareRoot,
+    remoteRoot: rf.remoteRoot,
+    shareUrl: rf.shareUrl || '',
+    expireAt: rf.expireAt || '',
+    hasShareCode: Boolean(rf.shareCode),
+    hasToken: Boolean(rf.token),
+  };
 }
 
 function normalizeProfile(raw, fallbackId = 'default') {
@@ -316,6 +345,7 @@ async function probeSingleProfile(profile, { execFn = defaultExec, fetchFn = glo
     defaultPartition: profile.defaultPartition,
     remoteWorkDir: profile.remoteWorkDir,
     hasRayfile: Boolean(profile.rayfile),
+    rayfileSummary: summarizeRayfile(profile.rayfile),
     keyExpireAt: profile.keyExpireAt || '',
     keyDaysLeft,
     keyExpired,
@@ -576,11 +606,37 @@ async function runSugonJob({
     if (!failed && downloadPath && outputDir) {
       try { fs.mkdirSync(outputDir, { recursive: true }); } catch {}
       const remoteSrc = downloadPath.startsWith('/') ? downloadPath : `${workDir}/${downloadPath}`;
-      const rfPlan = buildRayfileDownloadPlan(prof, remoteSrc, outputDir, cfg.rayfileBin);
+      let rfPlan = buildRayfileDownloadPlan(prof, remoteSrc, outputDir, cfg.rayfileBin);
       let downloaded = false;
       if (rfPlan && fsExists(rfPlan.bin)) {
-        const rfRes = await execFn(rfPlan.bin, rfPlan.args, { timeoutMs: 3600000 });
-        const rfText = `${rfRes.stdout}\n${rfRes.stderr}`;
+        let rfRes = await execFn(rfPlan.bin, rfPlan.args, { timeoutMs: 3600000 });
+        let rfText = `${rfRes.stdout}\n${rfRes.stderr}`;
+        if ((!rfRes.ok || /Authentication error/i.test(rfText)) && prof.rayfile && prof.rayfile.shareUrl) {
+          const refreshed = await resolveEfileShareRayfile({
+            shareUrl: prof.rayfile.shareUrl,
+            shareCode: prof.rayfile.shareCode || '',
+          }).catch(() => null);
+          if (refreshed && refreshed.ok && refreshed.rayfile && refreshed.rayfile.token) {
+            prof.rayfile.token = refreshed.rayfile.token;
+            try {
+              const rawSave = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+              const targetSave = Array.isArray(rawSave.profiles)
+                ? rawSave.profiles.find((p) => p && (p.id === prof.id || p.sshHost === prof.sshHost))
+                : rawSave;
+              if (targetSave && targetSave.rayfile) {
+                targetSave.rayfile.token = refreshed.rayfile.token;
+                const tmpSave = configPath + '.tmp-' + process.pid;
+                fs.writeFileSync(tmpSave, JSON.stringify(rawSave, null, 2) + '\n', { mode: 0o600 });
+                fs.renameSync(tmpSave, configPath);
+              }
+            } catch {}
+            rfPlan = buildRayfileDownloadPlan(prof, remoteSrc, outputDir, cfg.rayfileBin);
+            if (rfPlan) {
+              rfRes = await execFn(rfPlan.bin, rfPlan.args, { timeoutMs: 3600000 });
+              rfText = `${rfRes.stdout}\n${rfRes.stderr}`;
+            }
+          }
+        }
         if (rfRes.ok && !/Authentication error/i.test(rfText)) {
           downloaded = true;
           transferMethod = 'rayfile-c';
@@ -1097,6 +1153,265 @@ async function addSugonProfile({
   };
 }
 
+function parseEfileShareLink(rawInput = '', explicitCode = '') {
+  const txt = String(rawInput || '').trim();
+  const mUrl = /https?:\/\/([A-Za-z0-9.-]+(?::\d+)?)\/efile\/(?:s\/w\/|#\/share\/)([A-Za-z0-9=_%+-]+)/i.exec(txt);
+  if (!mUrl) return null;
+  const hostPort = mUrl[1];
+  const host = hostPort.split(':')[0];
+  const scheme = /^http:\/\//i.test(mUrl[0]) ? 'http' : 'https';
+  const origin = `${scheme}://${hostPort}`;
+  const lockFileName = decodeURIComponent(mUrl[2]).replace(/[&?#].*$/, '');
+  if (!lockFileName) return null;
+
+  let code = cleanStr(explicitCode, 40);
+  if (!code) {
+    const mPwd = /[?&](?:pwd|code|shareCode)=([A-Za-z0-9]+)/i.exec(txt)
+      || /(?:密码|提取码)[：:\s]*([A-Za-z0-9]{2,16})/.exec(txt);
+    if (mPwd) code = mPwd[1];
+  }
+  return {
+    origin,
+    host,
+    lockFileName,
+    shareUrl: `${origin}/efile/s/w/${lockFileName}`,
+    shareCode: code,
+  };
+}
+
+function defaultEfileRequest(urlStr, { method = 'GET', cookies = '', timeoutMs = 12000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = https.request({
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: u.pathname + u.search,
+      method,
+      rejectUnauthorized: false,
+      timeout: timeoutMs,
+      headers: {
+        ...(cookies ? { Cookie: cookies } : {}),
+        Accept: 'application/json, text/plain, */*',
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const setCookie = Array.isArray(res.headers['set-cookie'])
+          ? res.headers['set-cookie'].map((c) => c.split(';')[0]).filter(Boolean)
+          : [];
+        const body = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(body); } catch {}
+        resolve({ status: res.statusCode || 0, setCookie, body, json });
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error('请求 E-File 接口超时')); });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function resolveEfileShareRayfile({ shareUrl = '', shareCode = '', requestFn = defaultEfileRequest } = {}) {
+  const parsed = parseEfileShareLink(shareUrl, shareCode);
+  if (!parsed) {
+    return { ok: false, msg: '无法识别 E-File 分享链接（格式应类似 https://<host>:65014/efile/s/w/...）' };
+  }
+  const cookieMap = new Map();
+  const absorb = (arr) => {
+    for (const pair of (arr || [])) {
+      const idx = pair.indexOf('=');
+      if (idx > 0) cookieMap.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+    }
+  };
+  const cookieHeader = () => [...cookieMap.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+
+  try {
+    const rInfo = await requestFn(
+      `${parsed.origin}/efile/share/fileinfo.action?lockFileName=${encodeURIComponent(parsed.lockFileName)}`,
+      { method: 'GET', cookies: cookieHeader() }
+    );
+    absorb(rInfo.setCookie);
+    const infoData = rInfo.json && rInfo.json.data;
+    if (!rInfo.json || String(rInfo.json.code) !== '0' || !infoData || infoData.isValid === false) {
+      return { ok: false, msg: (rInfo.json && rInfo.json.msg) || '分享链接已失效或不存在' };
+    }
+
+    if (parsed.shareCode) {
+      const rCode = await requestFn(
+        `${parsed.origin}/efile/share/code.action?shareCode=${encodeURIComponent(parsed.shareCode)}&lockFileName=${encodeURIComponent(parsed.lockFileName)}`,
+        { method: 'GET', cookies: cookieHeader() }
+      );
+      absorb(rCode.setCookie);
+      if (!rCode.json || String(rCode.json.code) !== '0' || rCode.json.data === false) {
+        return { ok: false, msg: (rCode.json && rCode.json.msg) || '分享提取码校验失败' };
+      }
+    }
+
+    const rList = await requestFn(
+      `${parsed.origin}/efile/list.action?path=%2F&start=0&limit=10`,
+      { method: 'GET', cookies: cookieHeader() }
+    );
+    absorb(rList.setCookie);
+    const files = (rList.json && rList.json.data && Array.isArray(rList.json.data.fileList))
+      ? rList.json.data.fileList
+      : [];
+    const first = files[0];
+    if (!first || !first.path || !first.downloadPath) {
+      return { ok: false, msg: '未能从分享链接读取到共享目录信息（请确认提取码是否正确）' };
+    }
+
+    const rTok = await requestFn(
+      `${parsed.origin}/efile/getUserToken.action`,
+      { method: 'POST', cookies: cookieHeader() }
+    );
+    absorb(rTok.setCookie);
+    const tokData = rTok.json && rTok.json.data;
+    if (!rTok.json || String(rTok.json.code) !== '0' || !tokData || !tokData.token) {
+      return { ok: false, msg: (rTok.json && rTok.json.msg) || '未能从 E-File 获取快传令牌' };
+    }
+
+    let rfHost = parsed.host;
+    if (tokData.raySyncServerUrl) {
+      try { rfHost = new URL(tokData.raySyncServerUrl).hostname || rfHost; } catch {}
+    }
+    const rfPort = Math.trunc(Number(tokData.raySyncUdpPort) || 65012);
+    const rfUser = cleanStr(tokData.clusterUserName || infoData.shareUser, 80);
+    return {
+      ok: true,
+      rayfile: {
+        host: rfHost,
+        port: rfPort,
+        user: rfUser,
+        token: cleanStr(tokData.token, 200),
+        shareRoot: cleanStr(first.downloadPath, 200).replace(/\/+$/, ''),
+        remoteRoot: cleanStr(first.path, 300).replace(/\/+$/, ''),
+        shareUrl: parsed.shareUrl,
+        ...(parsed.shareCode ? { shareCode: parsed.shareCode } : {}),
+        ...(first.expireTime ? { expireAt: cleanStr(first.expireTime, 40) } : {}),
+      },
+    };
+  } catch (e) {
+    return { ok: false, msg: `解析 E-File 分享链接失败：${cleanStr(e && e.message, 160)}` };
+  }
+}
+
+async function updateSugonRayfile({
+  profileId = '',
+  action = 'save',
+  shareUrl = '',
+  shareCode = '',
+  host = '',
+  port = 0,
+  user = '',
+  token = '',
+  shareRoot = '',
+  remoteRoot = '',
+  expireAt = '',
+  configPath = DEFAULT_CONFIG_PATH,
+  execFn = defaultExec,
+  requestFn = defaultEfileRequest,
+  fsExists = fs.existsSync,
+} = {}) {
+  const cfg = loadSugonConfig(configPath);
+  if (!cfg) return { ok: false, msg: `未找到曙光超算配置文件 ${configPath}` };
+  const prof = resolveSugonProfile(cfg, profileId);
+  if (!prof) return { ok: false, msg: `未找到超算入口：${profileId || '(空)'}` };
+
+  const rawJson = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const targetObj = Array.isArray(rawJson.profiles)
+    ? rawJson.profiles.find((p) => p && (p.id === prof.id || p.sshHost === prof.sshHost))
+    : rawJson;
+  if (!targetObj) return { ok: false, msg: `配置中找不到入口 ${prof.id}` };
+
+  if (action === 'clear') {
+    delete targetObj.rayfile;
+    const tmpCfg = configPath + '.tmp-' + process.pid;
+    fs.writeFileSync(tmpCfg, JSON.stringify(rawJson, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmpCfg, configPath);
+    return { ok: true, profileId: prof.id, label: prof.label, cleared: true, msg: `已清空 ${prof.label} 的快传配置` };
+  }
+
+  let nextRf = null;
+  let fromShare = false;
+  if (cleanStr(shareUrl, 400)) {
+    const resolved = await resolveEfileShareRayfile({ shareUrl, shareCode, requestFn });
+    if (!resolved.ok) return resolved;
+    nextRf = {
+      ...resolved.rayfile,
+      ...(cleanStr(host, 160) ? { host: cleanStr(host, 160) } : {}),
+      ...(Number(port) > 0 ? { port: Math.trunc(Number(port)) } : {}),
+      ...(cleanStr(user, 80) ? { user: cleanStr(user, 80) } : {}),
+      ...(cleanStr(shareRoot, 200) ? { shareRoot: cleanStr(shareRoot, 200).replace(/\/+$/, '') } : {}),
+      ...(cleanStr(remoteRoot, 300) ? { remoteRoot: cleanStr(remoteRoot, 300).replace(/\/+$/, '') } : {}),
+      ...(cleanStr(expireAt, 40) ? { expireAt: cleanStr(expireAt, 40) } : {}),
+    };
+    fromShare = true;
+  } else {
+    const prev = (targetObj.rayfile && typeof targetObj.rayfile === 'object') ? targetObj.rayfile : {};
+    const merged = {
+      host: cleanStr(host, 160) || cleanStr(prev.host, 160),
+      port: Math.trunc(Number(port) || Number(prev.port) || 65012),
+      user: cleanStr(user, 80) || cleanStr(prev.user, 80) || prof.account,
+      token: cleanStr(token, 200) || cleanStr(prev.token, 200),
+      shareRoot: (cleanStr(shareRoot, 200) || cleanStr(prev.shareRoot, 200)).replace(/\/+$/, ''),
+      remoteRoot: (cleanStr(remoteRoot, 300) || cleanStr(prev.remoteRoot, 300)).replace(/\/+$/, ''),
+      ...(cleanStr(expireAt, 40) || prev.expireAt ? { expireAt: cleanStr(expireAt, 40) || cleanStr(prev.expireAt, 40) } : {}),
+      ...(prev.shareUrl ? { shareUrl: prev.shareUrl } : {}),
+      ...(prev.shareCode ? { shareCode: prev.shareCode } : {}),
+    };
+    nextRf = normalizeRayfile(merged);
+    if (!nextRf) {
+      return { ok: false, msg: '快传配置不完整：请粘贴 E-File 分享链接，或手动填齐 host / port / user / token / shareRoot / remoteRoot' };
+    }
+  }
+
+  targetObj.rayfile = nextRf;
+  const tmpCfg = configPath + '.tmp-' + process.pid;
+  fs.writeFileSync(tmpCfg, JSON.stringify(rawJson, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmpCfg, configPath);
+
+  // Verify connectivity via rayfile-c -o list if client binary exists
+  const rfBin = cfg.rayfileBin || DEFAULT_RAYFILE_BIN;
+  let verified = true;
+  let verifyNote = '';
+  if (fsExists(rfBin)) {
+    const chk = await execFn(rfBin, [
+      '-a', nextRf.host,
+      '-P', String(nextRf.port),
+      '-u', nextRf.user,
+      '-w', nextRf.token,
+      '-o', 'list',
+      '-d', nextRf.shareRoot,
+    ], { timeoutMs: 12000 });
+    const outTxt = `${chk.stdout}\n${chk.stderr}`;
+    if (chk.ok && !/Authentication error|Failed|Error:/i.test(outTxt)) {
+      verified = true;
+      verifyNote = 'rayfile-c 列表实测通过';
+    } else if (!fromShare && /Authentication error/i.test(outTxt)) {
+      // Legacy static share tokens (e.g. 5306a83256...) allow download even when list returns Authentication error
+      verified = true;
+      verifyNote = '配置已保存（旧式静态令牌跳过 list 校验，下载时生效）';
+    } else {
+      verified = false;
+      verifyNote = cleanStr(outTxt.trim() || chk.error || 'rayfile-c 校验未通过', 160);
+    }
+  } else {
+    verifyNote = '配置已保存（网关机未找到 rayfile-c 二进制，跳过在线校验）';
+  }
+
+  return {
+    ok: verified,
+    profileId: prof.id,
+    label: prof.label,
+    verified,
+    rayfileSummary: summarizeRayfile(nextRf),
+    msg: verified
+      ? `已更新 ${prof.label} 快传配置（${nextRf.shareRoot} → ${nextRf.remoteRoot}${nextRf.expireAt ? `，有效期至 ${nextRf.expireAt.slice(0, 10)}` : ''}；${verifyNote}）`
+      : `快传配置已写入，但实测失败：${verifyNote}`,
+  };
+}
+
 module.exports = {
   DEFAULT_CONFIG_PATH,
   DEFAULT_RAYFILE_BIN,
@@ -1107,6 +1422,8 @@ module.exports = {
   isKeyAuthError,
   parseKeyExpireFromFilename,
   parseSugonKeyFilename,
+  parseEfileShareLink,
+  resolveEfileShareRayfile,
   buildRayfileDownloadPlan,
   parseSinfoPartitions,
   parseSqueueJobs,
@@ -1119,5 +1436,6 @@ module.exports = {
   readSugonJobLogs,
   updateSugonProfileKey,
   addSugonProfile,
+  updateSugonRayfile,
   runSugonJob,
 };

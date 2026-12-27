@@ -420,9 +420,9 @@ function createMeshRoutes(ctx) {
       json(res, 200, r);
       return true;
     }
-    if (p === '/api/mesh/sugon/update-key' || p === '/api/mesh/sugon/add-profile') {
+    if (p === '/api/mesh/sugon/update-key' || p === '/api/mesh/sugon/add-profile' || p === '/api/mesh/sugon/update-rayfile') {
       const r = await handleSugonKeyRoute({ p, d, ip, querySugon, audit });
-      json(res, 200, r || { ok: false, msg: '超算密钥操作失败' });
+      json(res, 200, r || { ok: false, msg: '超算密钥/快传操作失败' });
       return true;
     }
     if (p === '/api/mesh/project/gate') {

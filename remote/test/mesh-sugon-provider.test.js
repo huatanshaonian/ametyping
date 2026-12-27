@@ -8,6 +8,8 @@ const path = require('path');
 const {
   stripClusterBanner,
   parseSugonKeyFilename,
+  parseEfileShareLink,
+  resolveEfileShareRayfile,
   buildRayfileDownloadPlan,
   parseSinfoPartitions,
   parseSqueueJobs,
@@ -18,6 +20,7 @@ const {
   scanSugonFailures,
   updateSugonProfileKey,
   addSugonProfile,
+  updateSugonRayfile,
   runSugonJob,
 } = require('../agent/sugon-runner');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
@@ -586,6 +589,122 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
       });
       assert.equal(dup.ok, false);
       assert.match(dup.msg, /已存在/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('parses E-File share links, updates/clears rayfile config, and redacts secrets in probe summary', async () => {
+    const parsed1 = parseEfileShareLink(
+      'https://xh4.hpccube.com:65014/efile/s/w/YWNjMTQzZzI2Ng==_c75e2ec58004d73f&（密码：RsvU）请在浏览器打开链接，输入提取码下载文件?pwd=RsvU'
+    );
+    assert.deepEqual(parsed1, {
+      origin: 'https://xh4.hpccube.com:65014',
+      host: 'xh4.hpccube.com',
+      lockFileName: 'YWNjMTQzZzI2Ng==_c75e2ec58004d73f',
+      shareUrl: 'https://xh4.hpccube.com:65014/efile/s/w/YWNjMTQzZzI2Ng==_c75e2ec58004d73f',
+      shareCode: 'RsvU',
+    });
+
+    const parsed2 = parseEfileShareLink(
+      'https://harbin02.hpccube.com:65014/efile/s/w/YWNjMTQzZzI2Ng==_0403952e77f2a8e0&（密码：qXyT）'
+    );
+    assert.equal(parsed2.shareCode, 'qXyT');
+
+    const fakeReq = async (url) => {
+      if (url.includes('/share/fileinfo.action')) {
+        return { status: 200, setCookie: ['JSESSIONID=abc'], json: { code: '0', data: { isValid: true, shareUser: 'acc143g266' } } };
+      }
+      if (url.includes('/share/code.action')) {
+        return { status: 200, setCookie: [], json: { code: '0', data: true } };
+      }
+      if (url.includes('/list.action')) {
+        return {
+          status: 200, setCookie: [],
+          json: {
+            code: '0',
+            data: {
+              fileList: [{
+                path: '/work/home/acc143g266/TYC',
+                downloadPath: '/TYC',
+                expireTime: '2028-05-10 21:43:41',
+              }],
+            },
+          },
+        };
+      }
+      if (url.includes('/getUserToken.action')) {
+        return {
+          status: 200, setCookie: [],
+          json: {
+            code: '0',
+            data: {
+              raySyncServerUrl: 'https://xh4.hpccube.com:65013/',
+              raySyncUdpPort: '65012',
+              clusterUserName: 'acc143g266',
+              token: '67e12aaa-5565-4b0e-9d2c-304d230813ac',
+            },
+          },
+        };
+      }
+      throw new Error('unexpected url ' + url);
+    };
+
+    const resolved = await resolveEfileShareRayfile({
+      shareUrl: 'https://xh4.hpccube.com:65014/efile/s/w/YWNjMTQzZzI2Ng==_c75e2ec58004d73f&（密码：RsvU）',
+      requestFn: fakeReq,
+    });
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.rayfile.host, 'xh4.hpccube.com');
+    assert.equal(resolved.rayfile.port, 65012);
+    assert.equal(resolved.rayfile.shareRoot, '/TYC');
+    assert.equal(resolved.rayfile.remoteRoot, '/work/home/acc143g266/TYC');
+    assert.equal(resolved.rayfile.expireAt, '2028-05-10 21:43:41');
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-rf-'));
+    const cfgFile = path.join(tmp, 'sugon.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({
+      defaultProfile: 'xh5-acc',
+      profiles: [{ id: 'xh5-acc', label: '雄衡 · acc143g266', mode: 'ssh', sshHost: 'scnet-acc-xh5', account: 'acc143g266' }],
+    }));
+
+    try {
+      const upd = await updateSugonRayfile({
+        profileId: 'xh5-acc',
+        shareUrl: 'https://xh4.hpccube.com:65014/efile/s/w/YWNjMTQzZzI2Ng==_c75e2ec58004d73f&（密码：RsvU）',
+        configPath: cfgFile,
+        requestFn: fakeReq,
+        fsExists: () => true,
+        execFn: async () => ({ ok: true, stdout: 'List directory completed(No error)\n', stderr: '' }),
+      });
+      assert.equal(upd.ok, true);
+      assert.equal(upd.rayfileSummary.shareRoot, '/TYC');
+      assert.equal(upd.rayfileSummary.token, undefined);
+      assert.equal(upd.rayfileSummary.shareCode, undefined);
+
+      const saved = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      assert.equal(saved.profiles[0].rayfile.token, '67e12aaa-5565-4b0e-9d2c-304d230813ac');
+      assert.equal(saved.profiles[0].rayfile.shareCode, 'RsvU');
+
+      // Manual update preserving existing token when omitted
+      const man = await updateSugonRayfile({
+        profileId: 'xh5-acc',
+        host: 'xh4.hpccube.com',
+        port: 65012,
+        user: 'acc143g266',
+        shareRoot: '/TYC',
+        remoteRoot: '/work/home/acc143g266/TYC',
+        configPath: cfgFile,
+        fsExists: () => false,
+      });
+      assert.equal(man.ok, true);
+
+      // Clear rayfile
+      const clr = await updateSugonRayfile({ profileId: 'xh5-acc', action: 'clear', configPath: cfgFile });
+      assert.equal(clr.ok, true);
+      assert.equal(clr.cleared, true);
+      const afterClear = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      assert.equal(afterClear.profiles[0].rayfile, undefined);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

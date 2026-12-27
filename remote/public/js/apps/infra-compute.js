@@ -770,6 +770,209 @@ export function createComputeView({ say = () => {} } = {}) {
     document.body.append(wrap);
   }
 
+  function formatRayfileOpt(pf) {
+    const base = pf.label || pf.id || '未命名入口';
+    const rf = pf.rayfileSummary;
+    if (pf.hasRayfile && rf) {
+      const exp = rf.expireAt ? ` · 至 ${String(rf.expireAt).slice(0, 10)}` : '';
+      return `${base} [已配快传 · ${rf.shareRoot}${exp}]`;
+    }
+    if (pf.hasRayfile) return `${base} [已配快传]`;
+    return `${base} [未配置]`;
+  }
+
+  function openSugonRayfileDialog(sugonMeta = {}) {
+    const profs = Array.isArray(sugonMeta.profiles) ? sugonMeta.profiles : [];
+    const profSel = h('select', { class: 'field' },
+      ...(profs.length
+        ? profs.map((pf) => h('option', { value: pf.id, text: formatRayfileOpt(pf) }))
+        : [h('option', { value: '', text: '暂无超算入口' })])
+    );
+    const unconfFirst = profs.find((x) => !x.hasRayfile);
+    if (unconfFirst) profSel.value = unconfFirst.id;
+
+    let mode = 'share';
+    const tabShareBtn = h('button', { class: 'btn go', type: 'button', text: '粘贴分享链接（推荐）' });
+    const tabManualBtn = h('button', { class: 'btn', type: 'button', text: '手动填写参数' });
+    const curStatus = h('div', { class: 'inf-comp-muted', style: 'margin:4px 0 6px' });
+
+    const shareRawIn = h('textarea', {
+      class: 'field',
+      rows: 3,
+      placeholder: '直接粘贴 SCNet 文件管理复制的整段分享文字，如：\nhttps://xh4.hpccube.com:65014/efile/s/w/YWNjMTQzZzI2Ng==_xxx&（密码：RsvU）',
+    });
+    const shareCodeIn = h('input', { class: 'field', type: 'text', placeholder: '自动从链接提取，也可手动填写 4 位提取码' });
+    const shareHint = h('div', { class: 'inf-comp-muted', style: 'margin:4px 0', text: '保存时会自动校验提取码、换取快传令牌并实测 rayfile-c 连通性；令牌过期后会自动用分享链接续签。' });
+
+    shareRawIn.addEventListener('input', () => {
+      const txt = shareRawIn.value.trim();
+      if (!txt) return;
+      const mPwd = /[?&](?:pwd|code|shareCode)=([A-Za-z0-9]+)/i.exec(txt)
+        || /(?:密码|提取码)[：:\s]*([A-Za-z0-9]{2,16})/.exec(txt);
+      if (mPwd && !shareCodeIn.value.trim()) shareCodeIn.value = mPwd[1];
+      const mUrl = /https?:\/\/([A-Za-z0-9.-]+(?::\d+)?)\/efile\/(?:s\/w\/|#\/share\/)([A-Za-z0-9=_%+-]+)/i.exec(txt);
+      shareHint.textContent = mUrl
+        ? `已识别分享主机：${mUrl[1]}${shareCodeIn.value.trim() ? ` · 提取码：${shareCodeIn.value.trim()}` : '（如设置了密码请填写提取码）'}`
+        : '未识别到标准 E-File 分享链接（格式应含 /efile/s/w/ 或 /efile/#/share/）';
+    });
+
+    const hostIn = h('input', { class: 'field', type: 'text', placeholder: '如 harbin02.hpccube.com' });
+    const portIn = h('input', { class: 'field', type: 'number', value: '65012', min: '1', max: '65535' });
+    const userIn = h('input', { class: 'field', type: 'text', placeholder: '如 acc143g266' });
+    const tokIn = h('input', { class: 'field', type: 'text', placeholder: '快传 -w 令牌（已有配置留空则保持不变）' });
+    const shareRootIn = h('input', { class: 'field', type: 'text', placeholder: '如 /TangYC 或 /TYC' });
+    const remoteRootIn = h('input', { class: 'field', type: 'text', placeholder: '如 /public/home/acc143g266/TangYC' });
+    const expIn = h('input', { class: 'field', type: 'text', placeholder: '可选，如 2028-05-10 21:43:10' });
+
+    const twoCol = (l1, el1, l2, el2) => h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:6px' },
+      h('div', {}, h('label', { class: 'xnote-lbl', text: l1 }), el1),
+      h('div', {}, h('label', { class: 'xnote-lbl', text: l2 }), el2)
+    );
+
+    const shareSection = h('div', {},
+      h('label', { class: 'xnote-lbl', text: 'SCNet E-File 分享链接（支持粘贴整段文字）：' }), shareRawIn,
+      h('label', { class: 'xnote-lbl', text: '提取码 / 密码（自动识别，可手改）：' }), shareCodeIn,
+      shareHint
+    );
+
+    const manualSection = h('div', {},
+      twoCol('快传主机 (-a)：', hostIn, 'UDP 端口 (-P)：', portIn),
+      twoCol('用户名 (-u)：', userIn, '到期时间（可选）：', expIn),
+      h('label', { class: 'xnote-lbl', text: '快传令牌 (-w)：' }), tokIn,
+      twoCol('共享根路径 (-s)：', shareRootIn, '超算绝对路径：', remoteRootIn)
+    );
+
+    const clearBtn = h('button', { class: 'btn', type: 'button', text: '清空快传' });
+    const submitBtn = h('button', { class: 'btn go', type: 'submit', text: '解析并保存验证' });
+
+    function syncSelected() {
+      const pf = profs.find((x) => x.id === profSel.value);
+      const rf = pf && pf.rayfileSummary;
+      if (!pf) {
+        curStatus.textContent = '当前没有可配置的超算入口。';
+        clearBtn.style.display = 'none';
+        return;
+      }
+      if (pf.hasRayfile && rf) {
+        curStatus.style.color = '#15803d';
+        curStatus.textContent = `当前快传：${rf.host}:${rf.port} · ${rf.shareRoot} → ${rf.remoteRoot}${rf.expireAt ? ` · 有效期至 ${rf.expireAt}` : ''}${rf.shareUrl ? '（支持分享链接自动续签）' : ''}`;
+        hostIn.value = rf.host || '';
+        portIn.value = String(rf.port || 65012);
+        userIn.value = rf.user || pf.account || '';
+        shareRootIn.value = rf.shareRoot || '';
+        remoteRootIn.value = rf.remoteRoot || '';
+        expIn.value = rf.expireAt || '';
+        if (rf.shareUrl) shareRawIn.value = rf.shareUrl;
+        else shareRawIn.value = '';
+        clearBtn.style.display = '';
+      } else if (pf.hasRayfile) {
+        curStatus.style.color = '#15803d';
+        curStatus.textContent = '当前状态：已配置快传（网关机刷新后可显示完整路径摘要）。';
+        clearBtn.style.display = '';
+      } else {
+        curStatus.style.color = '';
+        curStatus.textContent = '当前状态：未配置快传（大文件回传默认走 SSH rsync）。';
+        hostIn.value = '';
+        portIn.value = '65012';
+        userIn.value = pf.account || '';
+        shareRootIn.value = '';
+        remoteRootIn.value = '';
+        expIn.value = '';
+        shareRawIn.value = '';
+        clearBtn.style.display = 'none';
+      }
+      shareCodeIn.value = '';
+      tokIn.value = '';
+    }
+    profSel.addEventListener('change', syncSelected);
+    syncSelected();
+
+    function applyMode(next) {
+      mode = next;
+      const isShare = mode === 'share';
+      shareSection.style.display = isShare ? '' : 'none';
+      manualSection.style.display = isShare ? 'none' : '';
+      tabShareBtn.className = isShare ? 'btn go' : 'btn';
+      tabManualBtn.className = isShare ? 'btn' : 'btn go';
+      submitBtn.textContent = isShare ? '解析并保存验证' : '保存并验证快传';
+    }
+    tabShareBtn.onclick = () => applyMode('share');
+    tabManualBtn.onclick = () => applyMode('manual');
+
+    const done = () => wrap.remove();
+    clearBtn.onclick = async () => {
+      if (!profSel.value) return;
+      if (!await confirmBox(`确定清空「${profSel.value}」的快传配置吗？清空后将退回 SSH 传输。`)) return;
+      clearBtn.disabled = true;
+      const r = await net.post('/api/mesh/sugon/update-rayfile', { profileId: profSel.value, action: 'clear' });
+      if (r && r.ok) {
+        done();
+        say(r.msg || '已清空快传配置');
+        await refresh();
+      } else {
+        clearBtn.disabled = false;
+        say((r && r.msg) || '清空快传失败');
+      }
+    };
+
+    const form = h('form', { class: 'dlgbox xnote-dlg', style: 'max-width:540px', autocomplete: 'off' },
+      h('div', { class: 'dlgt' }, h('span', { text: '曙光超算高速回传 (rayfile-c) 管理' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
+      h('div', { class: 'dlgb' },
+        h('label', { class: 'xnote-lbl', text: '目标超算入口 (Profile)：' }), profSel,
+        curStatus,
+        h('div', { style: 'display:flex;gap:6px;margin:6px 0 8px' }, tabShareBtn, tabManualBtn),
+        shareSection,
+        manualSection,
+        h('div', { class: 'dlga' },
+          clearBtn,
+          h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
+          submitBtn
+        )
+      )
+    );
+    applyMode('share');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!profSel.value) { say('请先选择超算入口'); return; }
+      let payload = { profileId: profSel.value, action: 'save' };
+      if (mode === 'share') {
+        if (!shareRawIn.value.trim()) { say('请粘贴 SCNet E-File 分享链接'); return; }
+        payload.shareUrl = shareRawIn.value.trim();
+        payload.shareCode = shareCodeIn.value.trim();
+      } else {
+        if (!hostIn.value.trim() || !shareRootIn.value.trim() || !remoteRootIn.value.trim()) {
+          say('请填写快传主机、共享根路径和超算绝对路径');
+          return;
+        }
+        payload = {
+          ...payload,
+          host: hostIn.value.trim(),
+          port: Number(portIn.value) || 65012,
+          user: userIn.value.trim(),
+          token: tokIn.value.trim(),
+          shareRoot: shareRootIn.value.trim(),
+          remoteRoot: remoteRootIn.value.trim(),
+          expireAt: expIn.value.trim(),
+        };
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = '校验并保存中...';
+      const r = await net.post('/api/mesh/sugon/update-rayfile', payload);
+      if (r && r.ok) {
+        done();
+        say(r.msg || '已更新快传配置并验证通过');
+        await refresh();
+      } else {
+        submitBtn.disabled = false;
+        submitBtn.textContent = mode === 'share' ? '解析并保存验证' : '保存并验证快传';
+        say((r && r.msg) || '更新快传配置失败');
+      }
+    });
+    const wrap = h('div', { class: 'dlg' }, form);
+    document.body.append(wrap);
+  }
+
   function render() {
     const allJobs = Array.isArray(data.jobs) ? data.jobs : [];
     const jobs = filterProject ? allJobs.filter((j) => j.projectId === filterProject) : allJobs;
@@ -893,6 +1096,13 @@ export function createComputeView({ say = () => {} } = {}) {
                   style: 'padding:1px 6px;font-size:10px',
                   text: '+ 添加密钥',
                   onclick: () => openSugonKeyDialog(meta, 'add'),
+                }),
+                h('button', {
+                  class: 'btn',
+                  type: 'button',
+                  style: 'padding:1px 6px;font-size:10px',
+                  text: '快传管理',
+                  onclick: () => openSugonRayfileDialog(meta),
                 }),
                 p.status === 'active'
                   ? h('button', {

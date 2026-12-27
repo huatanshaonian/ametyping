@@ -578,6 +578,23 @@ async function handleSugonKeyRoute({ p, d = {}, ip = '', querySugon, audit = () 
     if (r && r.ok) audit('mesh-sugon-add', ip, cleanStr(r.profileId || d.id, 60), cleanStr(d.hostName, 120));
     return r || { ok: false, msg: '添加超算密钥失败' };
   }
+  if (p === '/api/mesh/sugon/update-rayfile') {
+    const r = await querySugon('update-rayfile', {
+      profileId: cleanStr(d.profileId, 60),
+      action: cleanStr(d.action, 20) || 'save',
+      shareUrl: cleanStr(d.shareUrl, 500),
+      shareCode: cleanStr(d.shareCode, 40),
+      host: cleanStr(d.host, 160),
+      port: Number(d.port) || 0,
+      user: cleanStr(d.user, 80),
+      token: cleanStr(d.token, 200),
+      shareRoot: cleanStr(d.shareRoot, 200),
+      remoteRoot: cleanStr(d.remoteRoot, 300),
+      expireAt: cleanStr(d.expireAt, 40),
+    }, 25000);
+    if (r && r.ok) audit('mesh-sugon-rayfile', ip, cleanStr(d.profileId, 60), cleanStr(d.action || 'save', 20));
+    return r || { ok: false, msg: '更新快传配置失败' };
+  }
   return null;
 }
 
