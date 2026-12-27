@@ -587,7 +587,8 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     }
     const parent = parentOf(proj);
     if (parent && Array.isArray(parent.workspaces) && parent.workspaces.length) {
-      return checkWorkspaceList(parent.workspaces, parent.name, machineName, folderPath, needWrite);
+      const parentCheck = checkWorkspaceList(parent.workspaces, parent.name, machineName, folderPath, needWrite);
+      return parentCheck.ok ? { ...parentCheck, inherited: true } : parentCheck;
     }
     return { ok: true };
   }

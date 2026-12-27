@@ -94,11 +94,15 @@ describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
     }
   });
 
-  it('Architecture: Root Project -> Child Mission inherits workspace fence, enforces non-escalation, routes memoryOwnerId and detaches safely on delete', () => {
+  it('Architecture: Root Project -> Child Mission inherits workspace fence, allows independent override, routes memoryOwnerId and detaches safely on delete', async () => {
     let archivedProj = null;
     const mesh = createMesh({
       dataDir: tmpDir,
-      machines: new Map(),
+      machines: new Map([
+        ['huatanshaonian', { name: 'huatanshaonian', online: true }],
+        ['dell97', { name: 'dell97', online: true }],
+      ]),
+      dispatchControl: async () => ({ ok: true }),
       onProjectArchived: (p) => { archivedProj = p; },
     });
     try {
@@ -125,10 +129,33 @@ describe('Codex Enter fix, Hook bind cache & Root-Mission hierarchy', () => {
 
       // Inherited fence check: inside G:/CEM allowed, outside denied, ro write denied
       const rawMission = mesh.getProject(mission.id);
-      assert.equal(mesh.checkWorkspaceAccess(rawMission, 'huatanshaonian', 'G:/CEM/cem_base', true).ok, true);
+      const inhCheck = mesh.checkWorkspaceAccess(rawMission, 'huatanshaonian', 'G:/CEM/cem_base', true);
+      assert.equal(inhCheck.ok, true);
       assert.equal(mesh.checkWorkspaceAccess(rawMission, 'huatanshaonian', 'D:/secret', true).ok, false);
       assert.equal(mesh.checkWorkspaceAccess(rawMission, 'dell97', '/data/CEM_1/out', true).ok, false);
       assert.equal(mesh.checkWorkspaceAccess(rawMission, 'dell97', '/data/CEM_1/out', false).ok, true);
+
+      // Spawning a worker in an inherited child mission must NOT push cwd into child.workspaces and break inheritance
+      const root2 = mesh.saveProject({
+        name: 'CEM_MULTI',
+        workspaces: [
+          { machine: 'huatanshaonian', path: 'G:/CEM', mode: 'rw' },
+          { machine: 'dell97', path: '/data/CEM_2', mode: 'rw' },
+        ],
+      }).project;
+      const mInh = mesh.saveProject({ name: 'multi_dir_mission', parentId: root2.id }).project;
+      const sp1 = await mesh.spawnWorker({
+        projectId: mInh.id, machine: 'huatanshaonian', cwd: 'G:/CEM/sub1',
+        tool: 'claude', alias: 'w1', prompt: 'work1', _origin: 'ui',
+      });
+      assert.equal(sp1.ok, true, sp1.msg);
+      assert.equal(mesh.getProject(mInh.id).inheritedWorkspaces, true, 'first spawn must keep parent fence inheritance');
+      const sp2 = await mesh.spawnWorker({
+        projectId: mInh.id, machine: 'dell97', cwd: '/data/CEM_2/sub2',
+        tool: 'claude', alias: 'w2', prompt: 'work2', _origin: 'ui',
+      });
+      assert.equal(sp2.ok, true, sp2.msg);
+      assert.equal(mesh.getProject(mInh.id).inheritedWorkspaces, true);
 
       // Own workspaces on child mission replace parent fence independently (can both narrow and widen)
       mesh.saveProject({

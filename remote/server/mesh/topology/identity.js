@@ -318,10 +318,11 @@ function createTopologyIdentity(ctx, { syncMarksGroup, parentOf, normSidFor, ups
       const node = byId || (proj.nodes || []).find((n) => n.alias === nodeId) || null;
       if (node) {
         // A generic alias (e.g. two Masters both named `master`) must not re-home a session that
-        // already belongs to another active project. Alias matching therefore yields to the caller's
-        // real ownership; only an exact nodeId may resolve directly.
+        // already belongs to another active project. When the caller explicitly targets a nodeId
+        // in `proj` whose bound sessionId already matches `normSid`, trust this project's own node.
         if (normSid) {
-          const owner = findActiveSessionOwner(machine, normSid, proj.id);
+          const ownMatched = Boolean(byId && byId.sessionId && sessionIdsMatch(byId.sessionId, normSid));
+          const owner = ownMatched ? null : findActiveSessionOwner(machine, normSid, proj.id);
           if (owner) {
             return {
               project: proj,

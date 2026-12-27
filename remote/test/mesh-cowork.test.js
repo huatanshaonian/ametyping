@@ -687,4 +687,167 @@ describe('mesh cowork mode', () => {
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(fwdCount, 1, 'Claude waiting (asking=false) must be treated as idle for W1_FORWARD');
   });
+
+  it('polish fixes: initiator force close, W3_SILENT clear on post, cowork W7/W1 hints, unarchive conflict & own-node resolveCaller', async () => {
+    const { machines } = setupMesh();
+    const sessMap = new Map([
+      ['claude:init-f', { id: 'claude:init-f', state: 'idle', online: true }],
+      ['claude:bud-f', { id: 'claude:bud-f', state: 'working', online: true }],
+    ]);
+    machines.get('pc-a').sessions = sessMap;
+
+    // 1) Initiator force=true closes cowork room immediately even when a spawned buddy is working; buddy force=true stays blocked
+    const sp = await mesh.spawnWorker({
+      mode: 'cowork',
+      projectName: '强制解散测试',
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:init-f',
+      callerCwd: 'D:\\f',
+      machine: 'pc-a',
+      cwd: 'D:\\f',
+      tool: 'claude',
+      alias: 'bud-f',
+      prompt: 'work',
+    });
+    assert.equal(sp.ok, true);
+    const initNode = sp.project.nodes.find((n) => n.sessionId === 'claude:init-f');
+    const budNode = sp.node;
+    // Bind buddy session as actively working
+    mesh.upsertNode(sp.project.id, { id: budNode.id, machine: 'pc-a', sessionId: 'claude:bud-f', role: 'peer', alias: 'bud-f' });
+
+    // Initiator without force waits on working buddy (before buddy agrees) and gets force=true hint
+    let initWait = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-iw', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: initNode.id, summary: 'wait check',
+    }, { send: (s) => { initWait = JSON.parse(s); } });
+    assert.equal(initWait.pending, true);
+    assert.match(initWait.msg, /force=true/);
+
+    // Buddy passing force=true STILL cannot close initiator-owned cowork
+    let budForce = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-bf', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: budNode.id, force: true, summary: 'bud force',
+    }, { send: (s) => { budForce = JSON.parse(s); } });
+    assert.equal(budForce.pending, true);
+    assert.equal(budForce.initiatorOnly, true);
+
+    // Reset budNode.readyToClose (simulating buddy resumed work on a new post) -> initiator WITH force=true closes immediately
+    await mesh.postBoard({ projectId: sp.project.id, fromNodeId: initNode.id, fromMachine: 'pc-a', text: '@bud-f 补充一条，先不等了' });
+    let initForce = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-if', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: initNode.id, force: true, summary: 'force dissolve',
+    }, { send: (s) => { initForce = JSON.parse(s); } });
+    assert.equal(initForce.completed, true);
+    assert.equal(mesh.getProject(sp.project.id).status, 'completed');
+
+    // 2) Unarchive conflict guard & explicit own-node resolveCaller safety
+    const pOld = mesh.saveProject({ name: 'OldProj', mode: 'cowork' }).project;
+    const oldN = mesh.upsertNode(pOld.id, { machine: 'pc-a', sessionId: 'claude:shared-1', role: 'peer', alias: 'old-n', archived: true }).node;
+    const pNew = mesh.saveProject({ name: 'NewProj', mode: 'team' }).project;
+    const newN = mesh.upsertNode(pNew.id, { machine: 'pc-a', sessionId: 'claude:shared-1', role: 'master', alias: 'master' }).node;
+
+    const unarchBlocked = await mesh.reviewNode({ projectId: pOld.id, nodeId: oldN.id, action: 'unarchive', _origin: 'ui' });
+    assert.equal(unarchBlocked.ok, false);
+    assert.equal(unarchBlocked.conflictProjectId, pNew.id);
+
+    // Even if two active projects somehow carry the same sessionId, explicit projectId + exact nodeId matching sessionId still posts cleanly
+    const pRawOld = mesh.listProjects().find((x) => x.id === pOld.id);
+    assert.ok(pRawOld);
+    mesh.upsertNode(pOld.id, { id: oldN.id, machine: 'pc-a', sessionId: 'claude:shared-1', role: 'peer', alias: 'old-n', archived: false });
+    const ownPost = await mesh.postBoard({
+      projectId: pNew.id,
+      fromNodeId: newN.id,
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:shared-1',
+      text: '明确节点ID和会话一致时不应被误判跨项目',
+    });
+    assert.equal(ownPost.ok, true, ownPost.msg);
+
+    // 3) W3_SILENT cleared by onNodeCommand & cowork W7 mentions initiator/lastSpokeByNodeId (not @master)
+    let tNow = 8000000;
+    const wdPosts = [];
+    const pTeam = {
+      id: 'p_w3', name: 'W3Test', mode: 'team', status: 'active',
+      nodes: [{ id: 'n_w', machine: 'pc-a', sessionId: 'claude:w', role: 'worker', alias: 'w', reviewStatus: 'running' }],
+      events: [],
+    };
+    const pCw = {
+      id: 'p_cw7', name: 'CW7Test', mode: 'cowork', status: 'active',
+      nodes: [
+        { id: 'n_i', machine: 'pc-a', sessionId: 'claude:i', role: 'peer', spawned: false, alias: 'plasma', reviewStatus: 'running' },
+        { id: 'n_b', machine: 'pc-a', sessionId: 'claude:b', role: 'peer', spawned: true, alias: 'bud', reviewStatus: 'running', lastSpokeByNodeId: 'n_i', lastMentionedSeq: 5, lastMentionedAt: tNow, lastPostSeq: 0 },
+      ],
+      events: [],
+    };
+    const wdLive = new Map([
+      ['pc-a|claude:w', { online: true, state: 'working', asking: false }],
+      ['pc-a|claude:i', { online: true, state: 'idle', asking: false }],
+      ['pc-a|claude:b', { online: true, state: 'idle', asking: false }],
+    ]);
+    const wd = createWatchdog({
+      dataDir: dir,
+      getProjects: () => [pTeam, pCw],
+      getMachines: () => new Map([['pc-a', { name: 'pc-a', online: true }]]),
+      liveSessionOf: (m, sid) => wdLive.get(`${m}|${sid}`) || null,
+      recordEvent: (p, ev) => p.events.push(ev),
+      postBoard: async (d) => { wdPosts.push(d); return { ok: true }; },
+      save: () => {},
+      now: () => tNow,
+      startupGraceMs: 0,
+    });
+    wd.updateConfig({ silentAlertMin: 10, mentionTimeoutMin: 1 });
+    wd.tick();
+    tNow += 11 * 60e3;
+    wd.tick();
+    assert.equal(pTeam.nodes[0].watchdogAlert && pTeam.nodes[0].watchdogAlert.code, 'W3_SILENT');
+    // Posting on board triggers onNodeCommand -> clears W3_SILENT!
+    wd.onNodeCommand(pTeam.id, 'n_w');
+    assert.equal(pTeam.nodes[0].watchdogAlert, null);
+
+    // Advance cowork W7 through 2 nudges + escalation -> must mention @plasma, NOT @master
+    tNow += 2 * 60e3; wd.tick();
+    tNow += 2 * 60e3; wd.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    const w7Post = wdPosts.find((p) => p.projectId === pCw.id && /\[W7\]/.test(p.text));
+    assert.ok(w7Post, 'cowork W7 post expected');
+    assert.match(w7Post.text, /@plasma /);
+    assert.doesNotMatch(w7Post.text, /@master/);
+
+    // 4) W1_FORWARD in cowork omits project_complete hint when target is a spawned buddy, keeps it for initiator
+    const postedTexts = [];
+    const replyBuf = Buffer.from([
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'check' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '这是一段超过四十个字符的完整测试回复内容，用于验证自动转交文案是否区分发起人与搭档。' }] } }),
+    ].join('\n') + '\n', 'utf8');
+    const fakeVault = {
+      list: ({ machine, session }) => (machine === 'pc-a' && (session === 'b' || session === 'claude:b')
+        ? [{ machine: 'pc-a', key: 'k-b', generation: 1, kind: 'native', provider: 'claude', bytes: replyBuf.length, updated: Date.now() }]
+        : []),
+      data: function* () { yield replyBuf; },
+    };
+    const lr = createLastReply({
+      getVault: () => fakeVault,
+      postBoard: async (d) => { postedTexts.push(d.text); return { ok: true, entry: { seq: 1 } }; },
+      save: () => {},
+    });
+    const cwProj3 = {
+      id: 'p_lr3', mode: 'cowork',
+      nodes: [
+        { id: 'init', alias: 'plasma', spawned: false, machine: 'pc-a', sessionId: 'claude:i' },
+        { id: 'budA', alias: 'budA', spawned: true, machine: 'pc-a', sessionId: 'claude:a' },
+        { id: 'budB', alias: 'budB', spawned: true, machine: 'pc-a', sessionId: 'claude:b', lastSpokeByNodeId: 'budA' },
+      ],
+    };
+    const rToBud = await lr.forwardLastReply(cwProj3, cwProj3.nodes[2], { syncWaitMs: 0 });
+    assert.equal(rToBud.ok, true);
+    assert.doesNotMatch(postedTexts[0], /project_complete/);
+
+    cwProj3.nodes[2].lastSpokeByNodeId = 'init';
+    const rToInit = await lr.forwardLastReply(cwProj3, cwProj3.nodes[2], { syncWaitMs: 0 });
+    assert.equal(rToInit.ok, true);
+    assert.match(postedTexts[1], /project_complete/);
+  });
 });
