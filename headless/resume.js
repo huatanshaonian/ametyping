@@ -5,7 +5,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const { findUnixBin } = require('./cli-bin');
 const { codexBin, execResumeArgs } = require('./codex');
-const { agyBin, execResumeArgs: agyResumeArgs } = require('./agy');
+const { agyBin, execResumeArgs: agyResumeArgs, AGY_SSH_HINT, needsFileTokenHint } = require('./agy');
 const { kiroBin, execResumeArgs: kiroResumeArgs } = require('./kiro');
 
 const claudeBin = (env) => findUnixBin('claude', env);
@@ -23,9 +23,11 @@ function resume(id, cwd, env, text, onExit, codex = false, settingsFile = '', la
     : isKiro ? kiroResumeArgs(id, text, cleanM)
     : isCodex ? execResumeArgs(id, cleanM)
     : [...(settingsFile ? ['--settings', settingsFile] : []), ...(cleanM ? ['--model', cleanM] : []), '-p', '--resume', id];
+  const baseEnv = env || process.env;
+  const runEnv = isAgy && needsFileTokenHint(baseEnv) ? { ...baseEnv, SSH_CONNECTION: AGY_SSH_HINT } : baseEnv;
   const p = spawn(bin, args, {
     cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(),
-    env: env || process.env,
+    env: runEnv,
     stdio: [isKiro ? 'ignore' : 'pipe', 'ignore', 'ignore'],
   });
   p.on('error', () => {});

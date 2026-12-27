@@ -254,7 +254,7 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
     workspaces,
     deliveryGate,
     maxAutoJudge,
-    lock = true,
+    lock,
     userApproved = false,
     reason = '',
     fromNodeId,
@@ -271,7 +271,7 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
       sessionId: fromSessionId,
       callerCwd,
     });
-    if (resolved.node && resolved.node.role !== 'master') {
+    if (resolved.node && resolved.node.role !== 'master' && (!resolved.project || resolved.project.mode !== 'cowork')) {
       return { ok: false, msg: '仅 Master 主控节点有权配置项目工作区安全围栏' };
     }
     // 1a: a caller already owning a node in another active project must not touch this one at all.
@@ -398,7 +398,7 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
       proj.maxAutoJudge = Math.min(20, Math.trunc(Number(maxAutoJudge)));
     }
     proj.workspaces = cleaned;
-    proj.workspacesLocked = lock !== false;
+    proj.workspacesLocked = proj.mode === 'cowork' ? lock === true : lock !== false;
     proj.updatedAt = Date.now();
 
     const fenceList = cleaned.map((w) => `${w.machine}:${w.path} (${w.mode})`).join('；');

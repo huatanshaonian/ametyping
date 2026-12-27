@@ -569,6 +569,18 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
   }
 
   function checkWorkspaceAccess(proj, machineName, folderPath, needWrite = false) {
+    // Unlocked cowork projects have no workspace fence; still honor explicit read-only (ro) entries if any.
+    if (proj && proj.mode === 'cowork' && proj.workspacesLocked !== true) {
+      if (needWrite && Array.isArray(proj.workspaces) && proj.workspaces.length) {
+        const matched = proj.workspaces
+          .filter((w) => w.machine === machineName && isSubPath(w.path, folderPath))
+          .sort((a, b) => b.path.length - a.path.length);
+        if (matched.length && matched[0].mode === 'ro') {
+          return { ok: false, msg: `路径「${machineName}:${folderPath}」在项目「${proj.name}」中被设为只读（ro）` };
+        }
+      }
+      return { ok: true };
+    }
     const parent = parentOf(proj);
     // Child missions can only narrow, never exceed, their parent root project's workspace fence
     if (parent && parent.workspaces && parent.workspaces.length) {

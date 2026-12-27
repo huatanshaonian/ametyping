@@ -25,6 +25,7 @@ const WIN = process.platform === 'win32';
 const MAX = 100 * 1024 * 1024;            // larger files cannot be opened from the dashboard
 const MAX_ENTRIES = 5000;
 const DENY_DIRS = new Set(['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.ametyping', '.password-store', '.codex']);   // (.codex: its auth.json is the login)
+const ALLOW_DOT_DIRS = new Set(['.ame-worktrees']);   // AmeTyping-managed git worktrees inside repos under hideDot roots
 const DENY_FILE = /^(id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.env(\..*)?|\.netrc|\.pgpass|\.git-credentials|\.npmrc|\.pypirc|\.credentials\.json|agent\.json|control-token-.*|ntuser.(dat|ini|pol)(..*)?|.*\.(pem|key|p12|pfx|kdbx|keystore|jks))$/i;
 // bloated build/dependency directories skipped when building a shallow VFS structure tree
 const SKIP_TREE_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', '__pycache__', '.venv', 'venv', '.pytest_cache', '.mypy_cache', '.tox', 'dist', 'build', 'target', '.next', '.nuxt', '.idea', '.vscode']);
@@ -81,7 +82,7 @@ function createFiles(cfg) {
   // is this path (from its root) kept out by the root's own rules or by being a secret?
   function hidden(r, rel) {
     const segs = rel.split(path.sep).filter(Boolean);
-    if (segs.some((seg) => denied(seg) || (r.hideDot && seg.startsWith('.')))) return true;
+    if (segs.some((seg) => denied(seg) || (r.hideDot && seg.startsWith('.') && !ALLOW_DOT_DIRS.has(WIN ? seg.toLowerCase() : seg)))) return true;
     const n = norm(segs.join(path.sep));
     return (r.deny || []).some((d) => n === d || n.startsWith(d + path.sep));
   }

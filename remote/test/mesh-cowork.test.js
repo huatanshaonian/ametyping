@@ -446,4 +446,99 @@ describe('mesh cowork mode', () => {
     assert.equal(rIdle.preservedNodes.length, 1);
     assert.equal(rIdle.preservedNodes[0].id, initN.id);
   });
+
+  it('cowork allows spawning in new folders without workspace fence lock, files.js allows .ame-worktrees under hideDot, and headless agy detects file-token hint', async () => {
+    const { createFiles } = require('../agent/files');
+    const { needsFileTokenHint } = require('../../headless/agy');
+    setupMesh();
+
+    // 1) Cowork project with an existing auto-recorded path still allows spawning peers on new paths/machines
+    const sp1 = await mesh.spawnWorker({
+      mode: 'cowork',
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:init-ws',
+      callerCwd: 'D:\\repo-a',
+      machine: 'pc-a',
+      cwd: 'D:\\repo-a',
+      pool: 'fast-coder',
+      alias: 'p-a',
+      goal: 'g1',
+      prompt: 'p1',
+    });
+    assert.equal(sp1.ok, true);
+    assert.equal(sp1.project.workspacesLocked, false);
+
+    const sp2 = await mesh.spawnWorker({
+      projectId: sp1.project.id,
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:init-ws',
+      callerCwd: 'D:\\repo-a',
+      machine: 'pc-a',
+      cwd: 'D:\\repo-b-brand-new',
+      pool: 'fast-coder',
+      alias: 'p-b',
+      goal: 'g2',
+      prompt: 'p2',
+    });
+    assert.equal(sp2.ok, true, 'unlocked cowork must allow spawning in new directories');
+    assert.ok(sp2.project.workspaces.some((w) => w.path === 'D:\\repo-b-brand-new'));
+
+    // 2) Calling configureWorkspaces as a cowork peer succeeds and stays unlocked unless lock:true
+    const wsRes = mesh.configureWorkspaces({
+      projectId: sp1.project.id,
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:init-ws',
+      workspaces: [
+        { machine: 'pc-a', path: 'D:\\repo-a', mode: 'rw' },
+        { machine: 'pc-a', path: 'D:\\repo-ro', mode: 'ro' },
+      ],
+    });
+    assert.equal(wsRes.ok, true);
+    assert.equal(wsRes.workspacesLocked, false, 'cowork mesh_workspace must NOT auto-lock by default');
+
+    // Explicit ro path is still honored
+    const spRo = await mesh.spawnWorker({
+      projectId: sp1.project.id,
+      fromMachine: 'pc-a',
+      fromSessionId: 'claude:init-ws',
+      machine: 'pc-a',
+      cwd: 'D:\\repo-ro',
+      pool: 'fast-coder',
+      alias: 'p-ro',
+      goal: 'g3',
+      prompt: 'p3',
+    });
+    assert.equal(spRo.ok, false);
+    assert.match(spRo.msg, /只读/);
+
+    // 3) files.js allows .ame-worktrees under hideDot:true while keeping .ssh/.claude/.env protected
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-hidedot-'));
+    try {
+      const wtDir = path.join(fakeHome, 'CEM_1', 'repo', '.ame-worktrees', 'mom-ant-1');
+      const sshDir = path.join(fakeHome, '.ssh');
+      fs.mkdirSync(wtDir, { recursive: true });
+      fs.mkdirSync(sshDir, { recursive: true });
+      fs.writeFileSync(path.join(wtDir, 'ok.txt'), 'hello');
+      fs.writeFileSync(path.join(wtDir, '.env'), 'SECRET=1');
+      fs.writeFileSync(path.join(sshDir, 'id_rsa'), 'KEY');
+
+      const browse = createFiles({ roots: [{ path: fakeHome, hideDot: true }] });
+      const resolvedWt = await browse.folder(wtDir);
+      assert.equal(resolvedWt, fs.realpathSync(wtDir));
+      await assert.rejects(() => browse.folder(sshDir), /受保护/);
+      await assert.rejects(() => browse.open(path.join(wtDir, '.env')), /受保护/);
+
+      // 4) headless/agy needsFileTokenHint only activates on headless Linux when oauth token file exists
+      assert.equal(needsFileTokenHint({}, { platform: 'linux', home: fakeHome }), false);
+      const tokDir = path.join(fakeHome, '.gemini', 'antigravity-cli');
+      fs.mkdirSync(tokDir, { recursive: true });
+      fs.writeFileSync(path.join(tokDir, 'antigravity-oauth-token-unified'), 'tok');
+      assert.equal(needsFileTokenHint({}, { platform: 'linux', home: fakeHome }), true);
+      assert.equal(needsFileTokenHint({ SSH_CONNECTION: '1 2 3 4' }, { platform: 'linux', home: fakeHome }), false);
+      assert.equal(needsFileTokenHint({ DISPLAY: ':0' }, { platform: 'linux', home: fakeHome }), false);
+      assert.equal(needsFileTokenHint({}, { platform: 'win32', home: fakeHome }), false);
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
 });
