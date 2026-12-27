@@ -240,7 +240,8 @@ function mount(current) {
     meshBar, resume, agents.el, notes.el, convEl, btw.el, cmdOut.el, protoPicker.el, permsEl, note, term.el, keys, compose);
   const side = h('div', { class: 'side' }, list);              // (view tabs go on top of list)
   const body = h('div', { class: 'dash-body' }, side, right);
-  const root = h('div', { class: 'dash' }, body);
+  const main = h('div', { class: 'dash-main' }, body);
+  const root = h('div', { class: 'dash' }, main);
   // file paths in what was said (dash-paths.js): a click opens the file on that session's computer; the menu also
   // shows it in its folder, or copies the path
   const pathCtx = (folder) => {
@@ -282,10 +283,10 @@ function mount(current) {
 
   const allSessions = () => net.state.sessions.flatMap((m) => m.sessions.map((s) => ({ ...s, machine: m.machine, online: m.online })));
   const find = (key) => { if (!key) return null; const [machine, id] = key.split('|'); return allSessions().find((x) => x.machine === machine && x.id === id) || null; };
-  // ---- list (js/apps/dash-list.js: topbar, provider rail, 按项目/按机器 tabs, groups & menus) ----
+  // ---- list (js/apps/dash-list.js: full-height provider rail, topbar, 按项目/按机器 tabs, groups & menus) ----
   const sessionList = createList({ el: list, current, selected: () => sel, onSelect: select, onNote: (m, bad) => showNote(m, bad) });
-  root.prepend(sessionList.topbar);
-  body.prepend(sessionList.rail);
+  root.prepend(sessionList.rail);
+  main.prepend(sessionList.topbar);
   side.prepend(sessionList.vtabs);
   const renderList = () => sessionList.render();
   // a phone's back gesture (js/backnav.js): a conversation open in the narrow layout is one level; back shows the list

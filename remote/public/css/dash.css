@@ -1,6 +1,7 @@
-/* 糖糖看板 as a desktop window: full-width top toolbar + left provider rail + session list (按项目 / 按机器) + right conversation pane.
+/* 糖糖看板 as a desktop window: full-height left provider rail + right main column (top toolbar + session list + conversation).
    Everything is scoped under .dash; narrow windows (.dash.narrow) show one side at a time. */
-.dash { position: absolute; inset: 0; display: flex; flex-direction: column; color: var(--ink); font-size: var(--fs-body); overflow: hidden; }
+.dash { position: absolute; inset: 0; display: flex; flex-direction: row; color: var(--ink); font-size: var(--fs-body); overflow: hidden; }
+.dash-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .dash-body { flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; overflow: hidden; }
 .dash .side { width: 244px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 2px solid var(--border); background: var(--tint-soft); }
 .dash .list { flex: 1; min-height: 0; overflow-y: auto; }
@@ -30,8 +31,8 @@
 .dash .role-opt .rk { display: inline-block; width: 11px; text-align: center; font-size: var(--fs-meta); }
 .dash .role-opt.on .rk::before { content: '✓'; }
 .dash .role-sep { height: 1px; margin: 2px 4px; background: var(--edge); }
-/* Left vertical provider icon rail (Plan C) */
-.dash .dash-rail { flex: none; width: 38px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; background: var(--bg-panel); border-right: 1px solid var(--line-strong); }
+/* Left vertical provider icon rail (Plan C, full height on desktop) */
+.dash .dash-rail { flex: none; width: 38px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; background: var(--bg-panel); border-right: 2px solid var(--line-strong); z-index: 5; }
 .dash .rail-btn { position: relative; width: 28px; height: 28px; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid transparent; background: transparent; color: var(--ink); font-size: var(--fs-meta); font-weight: bold; cursor: pointer; }
 .dash .rail-btn:hover { background: var(--hover); border-color: var(--line); }
 .dash .rail-btn.on { background: var(--surface); border-color: var(--line-strong); color: var(--line-strong); box-shadow: inset 2px 0 0 var(--fill); }
@@ -301,16 +302,18 @@
 .dash .m.cmd .cmore { margin-top: 3px; padding: 0; border: 0; background: none; color: var(--border); font-size: var(--fs-meta); text-decoration: underline; }
 .dash .m .tm { font-size: var(--fs-xs); color: var(--accent-muted); margin-left: 6px; }
 /* a narrow window (phone portrait): full-width list with bottom thumb provider bar, or full-screen conversation */
+.dash.narrow { flex-direction: column; }
+.dash.narrow .dash-main { order: 1; flex: 1; width: 100%; min-height: 0; }
 .dash.narrow .dash-topbar { flex-wrap: wrap; row-gap: 5px; gap: 5px; padding: 6px 8px; }
 .dash.narrow .dash-topbar .lsearch { flex: 1 1 120px; min-width: 90px; height: 30px; font-size: var(--fs-body); }
 .dash.narrow .dash-topbar .tb-sep-v { display: none; }
 .dash.narrow .dash-topbar .seg { height: 30px; padding: 0 10px; font-size: var(--fs-ui); }
-.dash.narrow .dash-topbar .tb-right { margin-left: 0; width: 100%; justify-content: space-between; gap: 6px; }
+.dash.narrow .dash-topbar .tb-right { margin-left: 0; width: 100%; justify-content: flex-start; gap: 6px; }
+.dash.narrow .dash-topbar .role-wrap { margin-left: auto; }
 .dash.narrow .dash-topbar .dbar-btn { height: 30px; padding: 0 10px; font-size: var(--fs-ui); }
 .dash.narrow .role-pop { min-width: 152px; padding: 5px; }
 .dash.narrow .role-opt { padding: 7px 10px; font-size: var(--fs-body); }
-.dash.narrow .dash-body { flex-direction: column; }
-.dash.narrow .side { order: 1; flex: 1; width: 100%; min-width: 0; min-height: 0; border-right: 0; }
+.dash.narrow .side { flex: 1; width: 100%; min-width: 0; min-height: 0; border-right: 0; }
 .dash.narrow .dash-vtabs { padding: 4px 8px 0; gap: 4px; }
 .dash.narrow .dash-vtab { padding: 5px 8px; font-size: var(--fs-body); }
 .dash.narrow .dash-vtab.on { padding-top: 6px; }
