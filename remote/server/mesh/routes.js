@@ -757,7 +757,7 @@ function createMeshRoutes(ctx) {
           }
           const by = (resolved.node && (resolved.node.alias || resolved.node.id)) || 'master';
           if (d.action === 'project_complete') {
-            if (proj.mode === 'cowork') return reply(await handleCoworkComplete(ctx, proj, resolved.node || null, { summary: d.summary || d.reason || '', by, notifyParent: d.notifyParent }));
+            if (proj.mode === 'cowork') return reply(await handleCoworkComplete(ctx, proj, resolved.node || null, { summary: d.summary || d.reason || '', by, notifyParent: d.notifyParent, force: d.force === true }));
             return reply(setProjectStatus(proj.id, 'completed', { summary: d.summary || d.reason || '', by, notifyParent: d.notifyParent }));
           }
           if (d.action === 'project_reopen') {

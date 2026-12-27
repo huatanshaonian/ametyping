@@ -11,6 +11,7 @@ const {
   formatAuditWarnings,
   pausedBy,
   advanceReadCursorOnOwnPost,
+  sessionIdsMatch,
 } = require('../helpers');
 
 function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow }) {
@@ -233,6 +234,17 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       const holder = isUiOrigin ? null : pausedBy(proj, data.projects);
       if (holder) {
         return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不恢复归档节点；请等待用户在项目管理中恢复项目。` };
+      }
+      if (target.sessionId) {
+        const conflictProj = data.projects.find((p) => p && p.id !== proj.id && p.status !== 'completed'
+          && (p.nodes || []).some((n) => n && !n.archived && (!target.machine || !n.machine || n.machine === target.machine) && sessionIdsMatch(n.sessionId, target.sessionId)));
+        if (conflictProj) {
+          return {
+            ok: false,
+            conflictProjectId: conflictProj.id,
+            msg: `节点「${target.alias || target.id}」对应的会话当前已归属活跃项目「${conflictProj.name || conflictProj.id}」，不能在此项目中解除归档（避免同一会话双项目冲突）。`,
+          };
+        }
       }
       const wasArchived = Boolean(target.archived);
       target.archived = false;
@@ -465,6 +477,17 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       const holder = isUiOrigin ? null : pausedBy(proj, data.projects);
       if (holder) {
         return { ok: false, paused: true, msg: `项目「${holder.name || holder.id}」已被用户暂停，暂不恢复归档节点。` };
+      }
+      if (toNode.sessionId) {
+        const conflictProj = data.projects.find((p) => p && p.id !== proj.id && p.status !== 'completed'
+          && (p.nodes || []).some((n) => n && !n.archived && (!toNode.machine || !n.machine || n.machine === toNode.machine) && sessionIdsMatch(n.sessionId, toNode.sessionId)));
+        if (conflictProj) {
+          return {
+            ok: false,
+            conflictProjectId: conflictProj.id,
+            msg: `目标节点「${toNode.alias || toNode.id}」对应的会话当前已归属活跃项目「${conflictProj.name || conflictProj.id}」，无法在此项目自动解除归档。`,
+          };
+        }
       }
       toNode.archived = false;
       toNode.autoResumeClosed = toNode.role !== 'discuss' && proj.mode !== 'cowork';

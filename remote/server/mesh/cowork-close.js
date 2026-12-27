@@ -24,7 +24,7 @@ function needsConfirmation(callerNode, otherNode, liveSessionOf) {
   return true;
 }
 
-async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = '', notifyParent } = {}) {
+async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = '', notifyParent, force = false } = {}) {
   const cleanSummary = cleanStr(summary, 1000);
   if (callerNode) {
     callerNode.readyToClose = true;
@@ -34,7 +34,7 @@ async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = 
 
   // If the cowork project has any initiator / user-opened window (`spawned === false`), a mesh-spawned buddy
   // (`spawned === true`) can never unilaterally close the project — even if the initiator is temporarily offline
-  // or archived. It may only record readiness and notify the initiator to decide.
+  // or archived, and even if `force: true` is passed. It may only record readiness and notify the initiator.
   const initiators = (proj.nodes || []).filter((n) => n && n.spawned === false);
   if (callerNode && callerNode.spawned === true && initiators.length > 0) {
     const activeInitiators = initiators.filter((n) => !n.archived);
@@ -61,8 +61,9 @@ async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = 
     };
   }
 
+  const canForce = force === true && (!callerNode || callerNode.spawned !== true);
   const activeOthers = (proj.nodes || []).filter((n) => n && !n.archived && (!callerNode || n.id !== callerNode.id));
-  const waitingOn = activeOthers.filter((n) => needsConfirmation(callerNode, n, ctx.liveSessionOf));
+  const waitingOn = canForce ? [] : activeOthers.filter((n) => needsConfirmation(callerNode, n, ctx.liveSessionOf));
 
   if (waitingOn.length > 0) {
     const mentions = waitingOn.map((n) => mentionTokenOf(n)).join(' ');
@@ -77,13 +78,14 @@ async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = 
       });
     }
     ctx.save();
+    const forceHint = (!callerNode || callerNode.spawned !== true) ? '（如需立刻强制解散，可再次调用并传 force=true）' : '';
     return {
       ok: true,
       pending: true,
       completed: false,
       projectId: proj.id,
       waitingOn: waitingOn.map((n) => ({ id: n.id, alias: n.alias || n.id })),
-      msg: `已记录完成意愿并通知 ${waitingOn.map((n) => n.alias || n.id).join('、')} 确认；全员一致后将自动解除协同并关闭拉起的搭档窗口。`,
+      msg: `已记录完成意愿并通知 ${waitingOn.map((n) => n.alias || n.id).join('、')} 确认；全员一致后将自动解除协同并关闭拉起的搭档窗口。${forceHint}`,
     };
   }
 
@@ -98,9 +100,9 @@ async function handleCoworkComplete(ctx, proj, callerNode, { summary = '', by = 
           nodeId: n.id,
           action: 'archive',
           closeTerminal: true,
-          forceClose: false,
+          forceClose: canForce,
           _origin: 'ui',
-          note: '轻量协同全员确认结束，自动退场',
+          note: canForce ? '轻量协同由发起人强制解散，自动退场' : '轻量协同全员确认结束，自动退场',
         });
         closedNodes.push({ id: n.id, alias: n.alias || n.id, terminalClosed: Boolean(rr && rr.terminalClosed) });
       }

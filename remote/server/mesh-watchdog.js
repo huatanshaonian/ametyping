@@ -159,6 +159,14 @@ function createWatchdog({
     const track = nodeTrack.get(key);
     if (track) {
       track.lastProgressAt = now();
+      track.activeAlerts.delete('W3_SILENT');
+    }
+    const projects = getProjects();
+    const proj = projects.find((p) => p.id === projectId);
+    const node = proj && (proj.nodes || []).find((n) => n.id === nodeId);
+    if (node && node.watchdogAlert && node.watchdogAlert.code === 'W3_SILENT') {
+      node.watchdogAlert = null;
+      save();
     }
   }
 
@@ -603,13 +611,16 @@ function createWatchdog({
                   payload: { mentionedSeq: lastMentionedSeq, nudgeCount: track.mentionNudgeCount },
                 });
                 if (typeof postBoard === 'function') {
-                  const masterNode = (proj.nodes || []).find((n) => n.role === 'master' && n.id !== node.id);
-                  const masterMention = masterNode ? `@${masterNode.alias || masterNode.id} ` : '@master ';
+                  const targetNode = isCowork
+                    ? (proj.nodes || []).find((n) => n && !n.archived && n.id !== node.id && n.id === node.lastSpokeByNodeId)
+                      || (proj.nodes || []).find((n) => n && !n.archived && n.id !== node.id && n.spawned === false)
+                    : (proj.nodes || []).find((n) => n.role === 'master' && n.id !== node.id);
+                  const escalateMention = targetNode ? `@${targetNode.alias || targetNode.id} ` : (isCowork ? '' : '@master ');
                   Promise.resolve(postBoard({
                     projectId: proj.id,
                     agent: '看门狗',
                     kind: 'watchdog',
-                    text: `${masterMention}[W7] 节点 ${node.alias || node.id} 在 #${lastMentionedSeq} 被 @ 后连续 2 次催醒仍未回帖响应，请介入检查。`,
+                    text: `${escalateMention}[W7] 节点 ${node.alias || node.id} 在 #${lastMentionedSeq} 被 @ 后连续 2 次催醒仍未回帖响应，请介入检查。`,
                   })).catch(() => {});
                 }
                 notify({

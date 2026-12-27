@@ -47,8 +47,9 @@ function createLastReply(ctx) {
       text = src ? lastReplyText(readTailEvents(vault, src)) : '';
     } catch { return { ok: false, why: 'read-failed' }; }
     if (text.length < MIN_CHARS || ACK_RE.test(text)) return { ok: false, why: 'too-short' };
+    const closeHint = target && target.spawned !== true ? '；若确认协作已结束，请调 mesh_trigger(action="project_complete") 收尾' : '';
     const bodyText = isCowork
-      ? `${mentionTokenOf(target)} [自动转交] 搭档 ${node.alias || node.id} 停下了，这一轮没有发帖，以下是它停下时的最后回复（如需继续请直接 mesh_send/@ 回复；若确认协作已结束，请调 mesh_trigger(action="project_complete") 收尾）：\n\n${clip(text, MAX_CHARS)}`
+      ? `${mentionTokenOf(target)} [自动转交] 搭档 ${node.alias || node.id} 停下了，这一轮没有发帖，以下是它停下时的最后回复（如需继续请直接 mesh_send/@ 回复${closeHint}）：\n\n${clip(text, MAX_CHARS)}`
       : `${target ? mentionTokenOf(target) + ' ' : ''}[自动转交] 节点 ${node.alias || node.id} 停下了，这一轮没有发帖或交卷，以下是它停下时的最后回复（不算交卷）：\n\n${clip(text, MAX_CHARS)}`;
     const r = await ctx.postBoard({
       projectId: proj.id,

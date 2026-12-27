@@ -617,6 +617,7 @@ const MCP_TOOLS = [
         triggerId: { type: 'string', description: '触发器 ID（remove/pause/resume 时必填）' },
         reason: { type: 'string', description: '可选，暂停、恢复或重开的原因说明' },
         summary: { type: 'string', description: '可选，项目结项摘要（project_complete 时写入复盘画像与记忆）' },
+        force: { type: 'boolean', description: '可选（仅 cowork 发起人在 project_complete 时生效）：忽略仍在工作的搭档确认，立即强制解散并关闭拉起的搭档窗口' },
         notifyParent: { type: 'boolean', description: '结项时是否通知父课题，默认 true' },
         type: { type: 'string', enum: ['folder'], description: '触发器类型（仅支持 folder；进程退出监听由 mesh_run / CLI watch-pid 处理）' },
         machine: { type: 'string', description: '监听的目标电脑名称' },
