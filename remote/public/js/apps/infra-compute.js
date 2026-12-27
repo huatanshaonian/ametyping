@@ -467,7 +467,7 @@ export function createComputeView({ say = () => {} } = {}) {
     'eshell111.hpccube.com': { port: 65082, region: '西安', code: 'xa' },
     'cancon.hpccube.com': { port: 65023, region: '昆山', code: 'ks' },
     'wuzh02.hpccube.com': { port: 65091, region: '乌镇', code: 'wuzh' },
-    'xh5.hpccube.com': { port: 65061, region: '星河5区', code: 'xh5' },
+    'xh5.hpccube.com': { port: 65061, region: '雄衡', code: 'xh5' },
     'tycs2.hpccube.com': { port: 65141, region: '太原', code: 'ty' },
   };
 
