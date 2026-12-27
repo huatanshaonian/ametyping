@@ -1,6 +1,7 @@
 // AmeMesh HTTP `/api/mesh/*` router and agent WebSocket `mesh-req` RPC dispatcher.
 'use strict';
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
+const { handleCoworkComplete } = require('./cowork-close');
 const { cleanStr, compactProjectForRpc, pausedBy, collectSessionRoles } = require('./helpers');
 const {
   normalizeConcurrencyCaps,
@@ -78,7 +79,8 @@ function createMeshRoutes(ctx) {
       const sessionId = url.searchParams.get('sessionId') || '';
       const callerCwd = url.searchParams.get('callerCwd') || '';
       const includeTree = url.searchParams.get('includeTree') === '1' || url.searchParams.get('includeTree') === 'true';
-      json(res, 200, scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree }));
+      const bindMaster = url.searchParams.get('bindMaster') === '1' || url.searchParams.get('bindMaster') === 'true';
+      json(res, 200, scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree, bindMaster }));
       return true;
     }
     if (req.method === 'GET' && p === '/api/mesh/config') {
@@ -592,7 +594,7 @@ function createMeshRoutes(ctx) {
         return reply({ ok: true, roles: collectSessionRoles(data.projects, d.machine || machineName) });
       }
       if (op === 'status' || op === 'scope') {
-        return reply(scopedViewFor({ projectId: d.projectId, nodeId: callerNodeId, machine: d.machine || machineName, sessionId: d.sessionId || d.fromSessionId, callerCwd, includeTree: d.includeTree === true }));
+        return reply(scopedViewFor({ projectId: d.projectId, nodeId: callerNodeId, machine: d.machine || machineName, sessionId: d.sessionId || d.fromSessionId, callerCwd, includeTree: d.includeTree === true, bindMaster: d.bindMaster === true }));
       }
       if (op === 'tree') {
         if (!fsCatalog) return reply({ ok: false, msg: '目录服务未启用' });
@@ -756,16 +758,13 @@ function createMeshRoutes(ctx) {
               alerts,
             });
           }
-          if (resolved.node && resolved.node.role !== 'master') {
+          if (proj.mode !== 'cowork' && resolved.node && resolved.node.role !== 'master') {
             return reply({ ok: false, msg: '仅 Master 主控节点有权更改项目状态或暂停/恢复看门狗' });
           }
           const by = (resolved.node && (resolved.node.alias || resolved.node.id)) || 'master';
           if (d.action === 'project_complete') {
-            return reply(setProjectStatus(proj.id, 'completed', {
-              summary: d.summary || d.reason || '',
-              by,
-              notifyParent: d.notifyParent,
-            }));
+            if (proj.mode === 'cowork') return reply(await handleCoworkComplete(ctx, proj, resolved.node || null, { summary: d.summary || d.reason || '', by, notifyParent: d.notifyParent }));
+            return reply(setProjectStatus(proj.id, 'completed', { summary: d.summary || d.reason || '', by, notifyParent: d.notifyParent }));
           }
           if (d.action === 'project_reopen') {
             return reply(setProjectStatus(proj.id, 'active', {

@@ -27,6 +27,17 @@ function createLastReply(ctx) {
   // -> { ok: true, seq } when forwarded; { ok: false, why } when there was nothing worth forwarding
   async function forwardLastReply(proj, node, { syncWaitMs = 8000 } = {}) {
     if (!proj || !node || !node.sessionId || !node.machine) return { ok: false, why: 'no-session' };
+    const isCowork = proj.mode === 'cowork';
+    let target = null;
+    if (isCowork) {
+      // Only forward when another peer actually spoke to / spawned this node (prevents ping-pong & private chat leaks).
+      if (!node.lastSpokeByNodeId) return { ok: false, why: 'no-pending-peer' };
+      const spoke = (proj.nodes || []).find((n) => n && !n.archived && n.id === node.lastSpokeByNodeId && n.id !== node.id);
+      target = spoke || (proj.nodes || []).find((n) => n && !n.archived && n.id !== node.id) || null;
+      if (!target) return { ok: false, why: 'no-active-peer' };
+    } else {
+      target = (proj.nodes || []).find((n) => n && !n.archived && n.role === 'master' && n.id !== node.id) || null;
+    }
     const vault = typeof ctx.getVault === 'function' ? ctx.getVault() : null;
     if (!vault) return { ok: false, why: 'no-vault' };
     let text = '';
@@ -36,18 +47,20 @@ function createLastReply(ctx) {
       text = src ? lastReplyText(readTailEvents(vault, src)) : '';
     } catch { return { ok: false, why: 'read-failed' }; }
     if (text.length < MIN_CHARS || ACK_RE.test(text)) return { ok: false, why: 'too-short' };
-    const isCowork = proj.mode === 'cowork';
-    const target = (proj.nodes || []).find((n) => n && !n.archived && n.role === 'master' && n.id !== node.id)
-      || (isCowork ? (proj.nodes || []).find((n) => n && !n.archived && n.id !== node.id) : null);
     const bodyText = isCowork
-      ? `${target ? mentionTokenOf(target) + ' ' : ''}[自动转交] 搭档 ${node.alias || node.id} 停下了，这一轮没有发帖，以下是它停下时的最后回复：\n\n${clip(text, MAX_CHARS)}`
+      ? `${mentionTokenOf(target)} [自动转交] 搭档 ${node.alias || node.id} 停下了，这一轮没有发帖，以下是它停下时的最后回复（如需继续请直接 mesh_send/@ 回复；若确认协作已结束，请调 mesh_trigger(action="project_complete") 收尾）：\n\n${clip(text, MAX_CHARS)}`
       : `${target ? mentionTokenOf(target) + ' ' : ''}[自动转交] 节点 ${node.alias || node.id} 停下了，这一轮没有发帖或交卷，以下是它停下时的最后回复（不算交卷）：\n\n${clip(text, MAX_CHARS)}`;
     const r = await ctx.postBoard({
       projectId: proj.id,
       agent: `${node.alias || node.id}（自动转交）`,
       kind: 'post',
+      autoForward: true,
       text: bodyText,
     });
+    if (r && r.ok !== false && isCowork) {
+      node.lastSpokeByNodeId = '';
+      if (typeof ctx.save === 'function') ctx.save();
+    }
     return r && r.ok !== false ? { ok: true, seq: r.entry && r.entry.seq } : { ok: false, why: 'post-failed' };
   }
 

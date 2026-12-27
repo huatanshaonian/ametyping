@@ -368,14 +368,19 @@ describe('Phase 1a: empty Master slot anti-hijack', () => {
       }).node;
       assert.equal(master.sessionId, '');
 
-      // Unrelated directory, same machine -> slot mismatch, nothing bound.
-      const st = mesh.scopedViewFor({ projectId: p.id, machine: 'pc1', sessionId: SU, callerCwd: 'D:/elsewhere' });
+      // Unrelated directory, same machine -> slot mismatch even with bindMaster: true, nothing bound.
+      const st = mesh.scopedViewFor({ projectId: p.id, machine: 'pc1', sessionId: SU, callerCwd: 'D:/elsewhere', bindMaster: true });
       assert.equal(st.self, null);
       assert.equal(st.masterBound, undefined);
       assert.equal(mesh.getProject(p.id).nodes.find((n) => n.id === master.id).sessionId, '');
 
-      // Inside the slot's cwd -> binds normally.
-      const st2 = mesh.scopedViewFor({ projectId: p.id, machine: 'pc1', sessionId: SU, callerCwd: 'D:/repo-slot/sub' });
+      // Inside the slot's cwd without bindMaster -> strictly read-only, nothing bound.
+      const stRo = mesh.scopedViewFor({ projectId: p.id, machine: 'pc1', sessionId: SU, callerCwd: 'D:/repo-slot/sub' });
+      assert.equal(stRo.self, null);
+      assert.equal(stRo.masterBound, undefined);
+
+      // Inside the slot's cwd with explicit bindMaster: true -> binds normally.
+      const st2 = mesh.scopedViewFor({ projectId: p.id, machine: 'pc1', sessionId: SU, callerCwd: 'D:/repo-slot/sub', bindMaster: true });
       assert.equal(st2.masterBound, true);
       assert.ok(st2.self);
       assert.equal(st2.self.sessionId, SU);

@@ -1098,7 +1098,7 @@ test('Kiro hookStatus, winCmdQuote trailing-backslash safety, and Fleet bundle s
   walkDir('headless');
   for (const h of hookRoots) visit(h);
   for (const mustHave of [
-    'remote/agent/hook-common.js', 'remote/agent/hook-installer-common.js',
+    'remote/agent/hook-common.js', 'remote/agent/caller-identity.js', 'remote/agent/hook-installer-common.js',
     'remote/agent/worktree.js', 'remote/agent/compute-dispatcher.js', 'remote/agent/mesh-bridge.js',
     'remote/agent/pet-client.js', 'remote/agent/session-scanner.js',
     'headless/cli-bin.js', 'app/cli-common.js', 'app/session-registry.js', 'app/control-guard.js',

@@ -149,11 +149,11 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
     return out;
   }
 
-  function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false }) {
-    let { project: proj, node: selfNode, isCrossProject } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd });
+  function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false, bindMaster = false }) {
+    let { project: proj, node: selfNode, isCrossProject } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd, readOnly: true });
     let masterBound = false;
-    // Never bind a Master from a cross-project caller; it must stay unresolved (self: null).
-    if (proj && !selfNode && sessionId && !isCrossProject) {
+    // Strictly read-only by default; explicit `bindMaster: true` is required to late-bind an empty Team Master slot.
+    if (bindMaster === true && proj && proj.mode !== 'cowork' && !selfNode && sessionId && !isCrossProject) {
       const bindRes = ensureMasterSessionBind(proj, { machine, sessionId, callerCwd, callerNodeId: nodeId });
       if (bindRes.bound && bindRes.node) {
         selfNode = bindRes.node;

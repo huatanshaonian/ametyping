@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const child_process = require('child_process');
+const { collectAncestorPids, readAgySessionByPids } = require('../remote/agent/caller-identity');
 
 const DEFAULT_PORT = +process.env.AME_MESH_PORT || +process.env.AME_MESH_BRIDGE_PORT || 3941;
 
@@ -394,19 +395,7 @@ function defaultEnvSessionId() {
 // server's parent agy.exe is this session.
 function agySessionFromParent({ home = os.homedir(), ppid = process.ppid } = {}) {
   if (!(ppid > 0)) return '';
-  const dir = path.join(home, '.ametyping', 'agy-sessions');
-  let best = null;
-  let names = [];
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return ''; }
-  for (const n of names) {
-    const f = path.join(dir, n);
-    let j, mtime;
-    try { j = JSON.parse(fs.readFileSync(f, 'utf8')); mtime = fs.statSync(f).mtimeMs; } catch { continue; }
-    if (!j || Number(j.pid) !== ppid || !/^[0-9a-f-]{36}$/i.test(String(j.id || ''))) continue;
-    if (!/[\\/]\.gemini[\\/]antigravity/i.test(String(j.transcript || ''))) continue;   // agy, not a Claude / Codex record
-    if (!best || mtime > best.mtime) best = { id: j.id, mtime };
-  }
-  return best ? `agy:${best.id}` : '';
+  return readAgySessionByPids([ppid], { home });
 }
 
 function rpc(op, params = {}, opts = {}) {
@@ -422,6 +411,10 @@ function rpc(op, params = {}, opts = {}) {
     sessionId,
     callerCwd,
   };
+  if (!sessionId) {
+    const pids = Array.isArray(params.callerPids) ? params.callerPids : collectAncestorPids({ useCache: true });
+    if (pids.length) payload.callerPids = pids;
+  }
   if (projectId) payload.projectId = projectId;
   if (fromNodeId) payload.fromNodeId = fromNodeId;
   if (nodeId) payload.nodeId = nodeId;
@@ -432,12 +425,13 @@ function rpc(op, params = {}, opts = {}) {
 const MCP_TOOLS = [
   {
     name: 'mesh_status',
-    description: '查看当前会话所属协同项目的局部拓扑状态表（上下游 Master/Worker/Peer 节点、目标 Goal、停机条件 Stop Gate）、授权目录摘要、roleCatalog（外置角色名片目录）、pools（可用模型分组池健康概览）及各机器已安装的 Harness（harnesses）；未绑定项目时会返回已有项目精简列表（projects）与跨机目录摘要（含近期会话与 worktree 目录，默认不含完整文件树防截断）。',
+    description: '只读查看当前会话所属协同项目的局部拓扑状态表（上下游 Master/Worker/Peer 节点、目标 Goal、停机条件 Stop Gate）、授权目录摘要、roleCatalog（外置角色名片目录）、pools（可用模型分组池健康概览）及各机器已安装的 Harness（harnesses）；未绑定项目时会返回已有项目精简列表（projects）与跨机目录摘要（默认纯只读不写盘）。',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID（不填则自动按当前会话匹配）' },
-        sessionId: { type: 'string', description: '可选，当前会话 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>，OpenCode 传 opencode:<id>）；当项目尚无已绑定 Master 时，传入 projectId + sessionId 可直接补绑 Master（不受围栏锁定限制）' },
+        sessionId: { type: 'string', description: '可选，当前会话 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>，OpenCode 传 opencode:<id>）' },
+        bindMaster: { type: 'boolean', description: '可选，默认 false（纯只读）；仅在重型 Team 项目尚无已绑定 Master 且需要显式补绑空槽位时传 true（Cowork 项目不支持）' },
         includeTree: { type: 'boolean', description: '可选，是否附带目录完整文件树（默认 false，只返回轻量摘要防输出过大；需查文件树请按需调 mesh_tree）' },
       },
     },
@@ -1020,7 +1014,7 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
       if (Number.isFinite(n)) flags[key] = n;
     }
   }
-  for (const key of ['done', 'openTerminal', 'closeTerminal', 'forceClose', 'unarchive']) {
+  for (const key of ['done', 'openTerminal', 'closeTerminal', 'forceClose', 'unarchive', 'bindMaster']) {
     if (flags[key] === true || flags[key] === 'true') flags[key] = true;
     else if (flags[key] === false || flags[key] === 'false') flags[key] = false;
   }

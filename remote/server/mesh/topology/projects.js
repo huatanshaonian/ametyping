@@ -35,9 +35,11 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
   }
 
   function normalizeTracks(proj) {
+    const rawTracks = Array.isArray(proj.tracks) ? proj.tracks : [];
+    const rawTasks = Array.isArray(proj.tasks) ? proj.tasks : [];
+    if (proj.mode === 'cowork' && !rawTracks.length && !rawTasks.length) return [];
     const nodes = proj.nodes || [];
     const masterNode = nodes.find((n) => n.role === 'master') || null;
-    const rawTracks = Array.isArray(proj.tracks) ? proj.tracks : [];
     const byId = new Map();
     for (let i = 0; i < rawTracks.length; i++) {
       const tr = rawTracks[i];
@@ -618,6 +620,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         stopCondition: cleanStr(d.stopCondition, 1000),
         reviewStatus: 'running',
         archived: Boolean(d.archived),
+        ...(typeof d.spawned === 'boolean' ? { spawned: d.spawned } : {}),
         autoResumeClosed: typeof d.autoResumeClosed === 'boolean' ? d.autoResumeClosed : roleVal !== 'discuss',
         inbox: [],
         lastReport: '',
@@ -656,6 +659,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (typeof d.stopCondition === 'string') node.stopCondition = cleanStr(d.stopCondition, 1000);
       if (typeof d.reviewStatus === 'string') node.reviewStatus = cleanStr(d.reviewStatus, 40);
       if (typeof d.autoResumeClosed === 'boolean') node.autoResumeClosed = d.autoResumeClosed;
+      if (typeof d.spawned === 'boolean') node.spawned = d.spawned;
       if (d.wakeMode === 'all' || d.wakeMode === 'mentions') node.wakeMode = d.wakeMode;
       if (d.workspaceMode === 'worktree' || d.workspaceMode === 'inherit') node.workspaceMode = d.workspaceMode;
       if (typeof d.worktreeBranch === 'string') node.worktreeBranch = cleanStr(d.worktreeBranch, 120);
@@ -690,8 +694,17 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
   function removeNode(projectId, nodeId) {
     const proj = data.projects.find((x) => x.id === projectId);
     if (!proj) return { ok: false, msg: '找不到该项目' };
+    const removed = (proj.nodes || []).find((n) => n.id === nodeId) || null;
     proj.nodes = proj.nodes.filter((n) => n.id !== nodeId);
     proj.edges = proj.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
+    if (removed && removed.machine && removed.sessionId && proj.groupId && ctx.marks && typeof ctx.marks.set === 'function') {
+      const stillInProj = proj.nodes.some((n) => n.machine === removed.machine && n.sessionId === removed.sessionId);
+      if (!stillInProj) {
+        const key = `${removed.machine}|${removed.sessionId}`;
+        const cur = ctx.marks.get && ctx.marks.get().sessions && ctx.marks.get().sessions[key];
+        if (cur && cur.group === proj.groupId) ctx.marks.set({ key, group: '' });
+      }
+    }
     save();
     if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') ctx.federation.syncMasterGuard();
     return { ok: true, project: enrichProject(proj) };

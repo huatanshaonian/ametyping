@@ -14,6 +14,7 @@ const {
   runJsonHook,
   readL1BriefIfMain,
   reportMeshNodeSession,
+  reportMeshToolHint,
   matchProjectBriefForPrompt,
 } = require('./remote/agent/hook-common');
 
@@ -161,6 +162,7 @@ function run() {
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());
       const shouldBackfillMesh = !p.agent_id && p.session_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
+      const shouldReportToolHint = !p.agent_id && p.session_id && p.hook_event_name === 'PreToolUse' && typeof p.tool_name === 'string' && /mesh_/i.test(p.tool_name);
       await Promise.all([
         ...PORTS.map((port) => postLoopbackJson({
           port,
@@ -171,6 +173,9 @@ function run() {
         })),
         shouldBackfillMesh
           ? reportMeshNodeSession({ sessionId: p.session_id, cwd: p.cwd || '', timeoutMs: Math.min(1200, budget) })
+          : Promise.resolve(false),
+        shouldReportToolHint
+          ? reportMeshToolHint({ sessionId: p.session_id, toolName: p.tool_name, input: p.tool_input, cwd: p.cwd || '', timeoutMs: Math.min(350, budget) })
           : Promise.resolve(false),
       ]);
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {

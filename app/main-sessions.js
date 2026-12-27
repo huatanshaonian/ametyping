@@ -758,6 +758,7 @@ function createSessionRuntime({
   function controlState() {
     return listed().sort((x, y) => x.born - y.born).map((s) => ({
       id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
+      pid: s.claudePid || undefined, cwd: s.cwd || undefined,
       t0: s.t0, last: s.last, lines: s.lines.filter((l) => !l.sep).slice(-8), btw: btwList(s), api: s.api || undefined,
       ai: s.ai || undefined, model: s.model || undefined, mesh: s.mesh || undefined,
       perms: permissions.list(s.id).map((p) => ({

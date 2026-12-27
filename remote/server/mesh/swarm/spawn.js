@@ -189,7 +189,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
     if (!masterNode && fromNodeId && !fromSessionId) {
       masterNode = proj.nodes.find((n) => n.id === fromNodeId || n.alias === fromNodeId) || null;
     }
-    if (masterNode && masterNode.role !== 'master' && !fromNodeId && !fromSessionId) {
+    if (masterNode && masterNode.role !== 'master' && proj.mode !== 'cowork' && !fromNodeId && !fromSessionId) {
       masterNode = proj.nodes.find((n) => n.role === 'master') || null;
     }
     if (!masterNode && fromMachine && fromSessionId) {
@@ -212,7 +212,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           ok: false,
           unregistered: true,
           ...(bindRes.conflict ? { conflictProjectId: bindRes.conflictProjectId } : {}),
-          msg: `未登记会话（${sid}）无法向项目 ${proj.id} 派活：${reason}；请先用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID>") 补绑，或改用项目自身 Master / UI 派活。`,
+          msg: `未登记会话（${sid}）无法向项目 ${proj.id} 派活：${reason}；请先用 mesh_status(projectId="${proj.id}", sessionId="<当前会话UUID>", bindMaster=true) 补绑，或改用项目自身 Master / UI 派活。`,
         };
       }
     }
@@ -359,7 +359,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
         ? await ctx.deliverToNode(proj, targetNode, resumePromptLines, { forceWake: targetClosed, seq: briefEntry.seq, userAction: isUiOrigin })
         : { ok: false, msg: '投递通道未就绪' };
       save();
-      const warning = unboundMasterWarning(proj);
+      const warning = unboundMasterWarning(proj)
+        || (!isUiOrigin && fromMachine && !masterNode && !fromSessionId
+          ? '未识别到发起会话 ID，本会话未能自动绑入项目；请确认本机桌宠/agent 正常运行，或显式传入 sessionId。'
+          : '');
       return {
         ok: Boolean(deliv && deliv.ok !== false),
         resumedExisting: true,
@@ -428,7 +431,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       stopCondition ? `- 协作与收尾约定：${stopCondition}` : (isDiscussRole
         ? '- 协作与收尾约定：与用户自由讨论推敲；仅在用户明确要求转达时用 mesh_board_post 发帖 @master，无需调 mesh_report 交卷；讨论结束由用户关窗或输入 /exit 自动归档'
         : (isCowork
-          ? '- 协作与收尾约定：平级搭档协作，进展与结论直接用 mesh_send 或黑板 @ 对方同步，无需调 mesh_report 交卷；结束由用户关窗或敲 /exit 自动归档'
+          ? '- 协作与收尾约定：平级搭档协作，进展与结论用 mesh_send 或黑板 @ 对方同步（停下未发帖时系统会自动把最后回复单向转交给最后对话的搭档），无需 mesh_report 交卷；确认协作全部结束时主动调 mesh_trigger(action="project_complete", summary="结论") 提议散伙'
           : '- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明，然后停下等待主控会话 Review')),
       normBoundaries.length ? `- 允许修改边界（Boundaries，严禁越界修改其他文件）：${normBoundaries.join(', ')}` : null,
       normDoneWhen.length ? `- 验收条件（Done When；交卷时用 mesh_report 的 doneWhenStatus 按顺序逐条写「通过/未通过 + 依据」，少一条会被拒收）：\n${normDoneWhen.map((item, idx) => `  ${idx + 1}. ${String(item).replace(/^\s*\d+[\.\)、]\s*/, '')}`).join('\n')}` : null,
@@ -456,6 +459,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
 
     const finalizeLaunchedWorker = (nr, launchRes, launchPromptText) => {
       nr.node.launchAt = Date.now();
+      nr.node.spawned = true;
+      if (masterNode) nr.node.lastSpokeByNodeId = masterNode.id;
       if (launchRes && Number.isInteger(launchRes.launchPid) && launchRes.launchPid > 0) nr.node.launchPid = launchRes.launchPid;
       if (effectiveWorkspaceMode === 'worktree' && launchRes.worktreeFallback) {
         nr.node.workspaceMode = 'inherit';
@@ -515,7 +520,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
         masterNode.lastReadSeq = Math.max(masterNode.lastReadSeq || 0, briefEntry.seq);
       }
       save();
-      const warning = unboundMasterWarning(proj);
+      const warning = unboundMasterWarning(proj)
+        || (!isUiOrigin && fromMachine && !masterNode && !fromSessionId
+          ? '未识别到发起会话 ID，本会话未能自动绑入项目；请确认本机桌宠/agent 正常运行，或显式传入 sessionId。'
+          : '');
       return {
         ok: true,
         node: nr.node,

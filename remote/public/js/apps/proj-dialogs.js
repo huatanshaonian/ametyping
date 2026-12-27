@@ -281,12 +281,13 @@ export function openSpawnDialog(proj, { say }) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!machSel.value || !cwdIn.value.trim()) return;
-    const master = (proj.nodes || []).find((n) => n.role === 'master');
+    const anchor = (proj.nodes || []).find((n) => n.role === 'master')
+      || (isCowork ? (proj.nodes || []).find((n) => !n.archived) : null);
     say('正在远程启动协同会话…');
     done();
     const r = await mesh.spawnWorker({
       projectId: proj.id,
-      fromNodeId: master ? master.id : undefined,
+      fromNodeId: anchor ? anchor.id : undefined,
       machine: machSel.value,
       cwd: cwdIn.value.trim(),
       role: roleSel.value || 'worker',
@@ -396,18 +397,21 @@ export function openBindSessionDialog(proj, { say }) {
     if (!sessSel.value) return;
     const [machine, sessionId] = sessSel.value.split('|');
     const picked = allSessions.find((x) => x.machine === machine && x.id === sessionId);
-    const master = (proj.nodes || []).find((n) => n.role === 'master');
+    const isCowork = proj && proj.mode === 'cowork';
+    const anchor = (proj.nodes || []).find((n) => n.role === 'master')
+      || (isCowork ? (proj.nodes || []).find((n) => !n.archived) : null);
+    const chosenRole = isCowork && roleSel.value === 'master' ? 'peer' : roleSel.value;
     done();
     const r = await mesh.upsertNode(proj.id, {
       machine,
       sessionId,
       alias: aliasIn.value.trim() || (picked ? picked.label : sessionId),
-      role: roleSel.value,
+      role: chosenRole,
       cwd: picked ? picked.cwd : '',
       goal: goalIn.value.trim(),
       stopCondition: stopIn.value.trim(),
-      fromNodeId: roleSel.value !== 'master' && master ? master.id : undefined,
-      edgeType: roleSel.value === 'peer' ? 'cowork' : 'master-worker',
+      fromNodeId: chosenRole !== 'master' && anchor ? anchor.id : undefined,
+      edgeType: (isCowork || chosenRole === 'peer') ? 'cowork' : 'master-worker',
     });
     say(r.ok ? '已挂载节点并自动归入糖糖看板分组' : (r.msg || '挂载失败'));
   });

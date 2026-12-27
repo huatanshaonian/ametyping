@@ -7,6 +7,7 @@ const path = require('path');
 
 const { createMesh } = require('../server/mesh');
 const { createWatchdog } = require('../server/mesh-watchdog');
+const { createLastReply } = require('../server/mesh/last-reply');
 const { createPetClient } = require('../agent/pet-client');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,13 +93,73 @@ describe('mesh cowork mode', () => {
     assert.equal(sp.project.parentId, parent.id);
     assert.equal(sp.project.strictMaster, false, 'cowork under parent must NOT lock initiator with strictMaster');
 
-    const host = sp.project.nodes.find((n) => n.role === 'master');
+    const host = sp.project.nodes.find((n) => n.sessionId === 'agy:host1');
     assert.ok(host);
-    assert.equal(host.alias, '发起会话');
+    assert.equal(host.role, 'peer', 'cowork must NEVER create a master node');
+    assert.equal(sp.project.nodes.some((n) => n.role === 'master'), false);
+    assert.deepEqual(sp.project.tracks, [], 'cowork without tasks must not synthesize a master main track');
     assert.equal(sp.node.role, 'peer');
     assert.equal(sp.node.workspaceMode, 'worktree');
     assert.ok(sp.node.worktreeBranch);
     assert.ok(sp.project.edges.some((e) => e.from === host.id && e.to === sp.node.id && e.type === 'cowork'));
+
+    // Another unrelated session inspecting mesh_status (even with bindMaster: true) must NEVER be bound into cowork
+    const outsider = mesh.scopedViewFor({ projectId: sp.project.id, machine: 'pc-a', sessionId: 'agy:stranger', bindMaster: true });
+    assert.equal(outsider.ok, true);
+    assert.equal(outsider.self, null);
+    assert.equal(outsider.masterBound, undefined);
+    assert.equal(mesh.getProject(sp.project.id).nodes.some((n) => n.sessionId === 'agy:stranger'), false);
+
+    // Cowork blackboard skips Team status-tag state machine ([blocked]/[done]) and HANDIN_HINT
+    const postBlocked = await mesh.postBoard({ projectId: sp.project.id, fromNodeId: host.id, fromMachine: 'pc-a', text: '[blocked] 卡在接口确认' });
+    assert.equal(postBlocked.ok, true);
+    assert.equal(postBlocked.status, undefined);
+    assert.equal(mesh.getProject(sp.project.id).nodes.find((n) => n.id === host.id).reviewStatus, 'running');
+    const postDone = await mesh.postBoard({ projectId: sp.project.id, fromNodeId: host.id, fromMachine: 'pc-a', text: '[done] 搞定了' });
+    assert.equal(postDone.ok, true);
+    assert.equal(postDone.notice, undefined);
+
+    // A second peer can join the cowork room without existingMaster conflict and can complete the project
+    const sp2 = await mesh.spawnWorker({
+      projectId: sp.project.id,
+      fromMachine: 'pc-a',
+      fromSessionId: 'codex:peer2',
+      callerCwd: 'D:\\repo',
+      machine: 'pc-a',
+      cwd: 'D:\\repo',
+      pool: 'fast-coder',
+      alias: 'buddy-b',
+      goal: '一起排查',
+      prompt: '查日志',
+    });
+    assert.equal(sp2.ok, true);
+    assert.equal(sp2.project.nodes.filter((n) => n.role === 'master').length, 0);
+    const peer2 = sp2.project.nodes.find((n) => n.sessionId === 'codex:peer2');
+    assert.ok(peer2 && peer2.role === 'peer');
+
+    let peer2Complete = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-comp1', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: peer2.id, sessionId: 'codex:peer2', summary: 'peer2 已完成',
+    }, { send: (s) => { peer2Complete = JSON.parse(s); } });
+    assert.equal(peer2Complete && peer2Complete.ok, true);
+    assert.equal(peer2Complete.pending, true, 'must wait for initiator host consensus before closing cowork');
+    assert.ok(peer2Complete.waitingOn.some((w) => w.id === host.id));
+    assert.equal(mesh.getProject(sp.project.id).status, 'active');
+
+    let hostComplete = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-comp2', op: 'trigger', action: 'project_complete',
+      projectId: sp.project.id, fromNodeId: host.id, sessionId: 'agy:host1', summary: '全部完成',
+    }, { send: (s) => { hostComplete = JSON.parse(s); } });
+    assert.equal(hostComplete && hostComplete.ok, true);
+    assert.equal(hostComplete.completed, true);
+    assert.equal(mesh.getProject(sp.project.id).status, 'completed');
+    // Spawned buddies archived; user-opened initiator & peer2 preserved
+    assert.equal(hostComplete.closedNodes.length, 2);
+    assert.equal(hostComplete.preservedNodes.length, 2);
+    assert.equal(mesh.getProject(sp.project.id).nodes.find((n) => n.id === sp.node.id).archived, true);
+    assert.equal(mesh.getProject(sp.project.id).nodes.find((n) => n.id === host.id).archived, false);
 
     const launch = dispatched.find((x) => x.payload.t === 'launch');
     assert.ok(launch);
@@ -308,5 +369,81 @@ describe('mesh cowork mode', () => {
     assert.equal(proj.nodes[1].archived, true);
     assert.equal(proj.events.some((e) => e.kind === 'COWORK_AUTO_ARCHIVE'), true);
     assert.equal(proj.events.some((e) => e.kind === 'W5_RESTARTED' || e.kind === 'W5_EXIT'), false);
+  });
+
+  it('cowork last-reply forwards one-way to lastSpokeByNodeId in a 3-peer room without ping-pong, and initiator fast-closes idle buddies', async () => {
+    const { machines } = setupMesh();
+    const proj = mesh.saveProject({ name: 'ThreePeers', mode: 'cowork', workspaces: [{ machine: 'pc-a', path: 'D:\\repo', mode: 'rw' }] }).project;
+    const p1 = mesh.upsertNode(proj.id, { machine: 'pc-a', sessionId: 'agy:p1', role: 'peer', spawned: false, alias: 'peer1', cwd: 'D:\\repo' }).node;
+    const p2 = mesh.upsertNode(proj.id, { machine: 'pc-a', sessionId: 'claude:p2', role: 'peer', spawned: true, alias: 'peer2', cwd: 'D:\\repo' }).node;
+    const p3 = mesh.upsertNode(proj.id, { machine: 'pc-a', sessionId: 'codex:p3', role: 'peer', spawned: false, alias: 'peer3', cwd: 'D:\\repo' }).node;
+
+    // peer3 asks peer2 -> peer2.lastSpokeByNodeId becomes peer3.id
+    await mesh.sendMessage({ projectId: proj.id, fromNodeId: p3.id, toNodeId: p2.id, text: '帮我测一下 CPU 吞吐' });
+    const liveProj = mesh.getProject(proj.id);
+    assert.equal(liveProj.nodes.find((n) => n.id === p2.id).lastSpokeByNodeId, p3.id);
+
+    const posted = [];
+    const transcriptBuf = Buffer.from([
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'run bench' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '测试已完成：16 核吞吐达到 128 Mcells·step/s，与 slice 对拍残差 1.2e-7。' }] } }),
+    ].join('\n') + '\n', 'utf8');
+    const fakeVault = {
+      list: ({ machine, session }) => (machine === 'pc-a' && (session === 'p2' || session === 'claude:p2')
+        ? [{ machine: 'pc-a', key: 'k1', generation: 1, kind: 'native', provider: 'claude', bytes: transcriptBuf.length, updated: Date.now() }]
+        : []),
+      data: function* () { yield transcriptBuf; },
+    };
+    const lr = createLastReply({
+      getVault: () => fakeVault,
+      postBoard: async (d) => {
+        posted.push(d);
+        return mesh.postBoard(d);
+      },
+      save: () => {},
+    });
+
+    const pRef = { ...liveProj, nodes: liveProj.nodes.map((n) => ({ ...n })) };
+    const n2 = pRef.nodes.find((n) => n.id === p2.id);
+    const n3 = pRef.nodes.find((n) => n.id === p3.id);
+
+    // peer2 silent stop -> forwards specifically to @peer3 (NOT @peer1!), clears peer2.lastSpokeByNodeId
+    const fwd = await lr.forwardLastReply(pRef, n2, { syncWaitMs: 10 });
+    assert.equal(fwd.ok, true);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].autoForward, true);
+    assert.match(posted[0].text, /^@peer3 \[自动转交\]/);
+    assert.equal(n2.lastSpokeByNodeId, '');
+    // Recipient peer3 did NOT get lastSpokeByNodeId set by autoForward -> stopping afterward causes zero ping-pong
+    assert.equal(n3.lastSpokeByNodeId || '', '');
+    const noLoop = await lr.forwardLastReply(pRef, n3, { syncWaitMs: 10 });
+    assert.equal(noLoop.ok, false);
+    assert.equal(noLoop.why, 'no-pending-peer');
+
+    // Initiator fast-close: when spawned buddy is thinking -> pending; when buddy becomes idle -> closes cleanly
+    machines.get('pc-a').sessions.set('claude:p2', { id: 'claude:p2', state: 'thinking', cwd: 'D:\\repo' });
+    const cw2 = mesh.saveProject({ name: 'FastClose', mode: 'cowork', workspaces: [{ machine: 'pc-a', path: 'D:\\repo', mode: 'rw' }] }).project;
+    const initN = mesh.upsertNode(cw2.id, { machine: 'pc-a', sessionId: 'agy:init', role: 'peer', spawned: false, alias: 'init', cwd: 'D:\\repo' }).node;
+    const budN = mesh.upsertNode(cw2.id, { machine: 'pc-a', sessionId: 'claude:p2', role: 'peer', spawned: true, alias: 'bud', cwd: 'D:\\repo' }).node;
+    let rBusy = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-busy', op: 'trigger', action: 'project_complete',
+      projectId: cw2.id, fromNodeId: initN.id, sessionId: 'agy:init',
+    }, { send: (s) => { rBusy = JSON.parse(s); } });
+    assert.equal(rBusy.ok, true);
+    assert.equal(rBusy.pending, true, 'must not force-close while spawned buddy is still thinking');
+
+    machines.get('pc-a').sessions.set('claude:p2', { id: 'claude:p2', state: 'idle', cwd: 'D:\\repo' });
+    let rIdle = null;
+    await mesh.fromAgentRpc('pc-a', {
+      t: 'mesh-req', rid: 'r-idle', op: 'trigger', action: 'project_complete',
+      projectId: cw2.id, fromNodeId: initN.id, sessionId: 'agy:init',
+    }, { send: (s) => { rIdle = JSON.parse(s); } });
+    assert.equal(rIdle.ok, true);
+    assert.equal(rIdle.completed, true);
+    assert.equal(rIdle.closedNodes.length, 1);
+    assert.equal(rIdle.closedNodes[0].id, budN.id);
+    assert.equal(rIdle.preservedNodes.length, 1);
+    assert.equal(rIdle.preservedNodes[0].id, initN.id);
   });
 });

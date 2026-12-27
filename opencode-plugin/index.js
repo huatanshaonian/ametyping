@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { recordsForMessages, mapEvent, screenText, toolLine, projectOf, cut, formToAskInput, answersToFormReply } from './protocol.js';
 
 const AME_PORT = +process.env.AME_PORT || 3940;
+const MESH_PORT = +process.env.AME_MESH_PORT || +process.env.AME_MESH_BRIDGE_PORT || 3941;
 const HOME = os.homedir();
 const ROOT = process.env.OPENCODE_AME_HOME || path.join(HOME, '.ametyping', 'opencode');
 const SESSIONS = path.join(ROOT, 'sessions');
@@ -235,6 +236,39 @@ export default {
       };
       ame('POST', `/event/${name}`, body, 1500).catch(() => {});
     }
+    function reportMeshToolHint(sessionId, toolName, input, cwd = '') {
+      const m = /(?:^|__|[_./:-])mesh_(board_post|board_read|status|scope|tree|note|spawn|send|report|review|transfer|run|trigger|task|decision|channel|workspace|track|queue)$/i.exec(String(toolName || '').trim());
+      if (!m) return;
+      const op = m[1].toLowerCase();
+      let token = '';
+      let port = MESH_PORT;
+      try {
+        const auth = JSON.parse(fs.readFileSync(path.join(HOME, '.ametyping', `mesh-token-${MESH_PORT}`), 'utf8'));
+        token = String(auth.token || '');
+        if (Number(auth.port) > 0) port = Number(auth.port);
+      } catch { return; }
+      if (!token) return;
+      const d = input && typeof input === 'object' ? input : {};
+      const cl = (v, n = 60) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+      const norm = (p) => {
+        const s = String(p || '').trim().replace(/[\\/]+$/, '');
+        return /^[A-Za-z]:/.test(s) ? s.replace(/[\\/]+/g, '\\').toLowerCase() : s.replace(/\/+/g, '/');
+      };
+      const hint = op === 'spawn' ? [cl(d.machine, 40), norm(d.cwd), cl(d.alias, 40), cl(d.mode, 16)].filter(Boolean).join('|')
+        : op === 'send' ? [cl(d.toNodeId || d.toSessionId, 60), cl(d.text, 48)].filter(Boolean).join('|')
+        : op === 'board_post' ? [cl(d.projectId, 40), cl(d.channel, 24), cl(d.text, 48)].filter(Boolean).join('|')
+        : cl(d.projectId || d.nodeId || d.title || d.action, 48);
+      const data = JSON.stringify({ sessionId, op, cwd: String(cwd || '').slice(0, 500), hint, ts: Date.now() });
+      try {
+        const req = http.request({
+          host: '127.0.0.1', port, method: 'POST', path: '/mesh/tool-hint', timeout: 400,
+          headers: { 'X-Ame-Mesh': token, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+        }, (res) => { res.resume(); });
+        req.on('timeout', () => { try { req.destroy(); } catch {} });
+        req.on('error', () => {});
+        req.end(data);
+      } catch {}
+    }
 
     // ---------- permissions: the card waits in Ame, the terminal's own prompt stays usable ----------
     function askPermission(s, d) {
@@ -383,7 +417,15 @@ export default {
         let text = '正在使用工具';
         try {
           const msgs = s.msgs || await ctx.session.context({ sessionID: s.id });
-          for (const m of msgs || []) for (const p of (m && m.content) || []) if (p && p.type === 'tool' && p.id === d.id) text = toolLine(p.name, (p.state && p.state.input) || {});
+          for (const m of msgs || []) {
+            for (const p of (m && m.content) || []) {
+              if (p && p.type === 'tool' && p.id === d.id) {
+                const inp = (p.state && p.state.input) || {};
+                text = toolLine(p.name, inp);
+                reportMeshToolHint(`opencode:${s.id}`, p.name, inp, s.cwd || directory);
+              }
+            }
+          }
         } catch {}
         mapped = { type: 'event', name: 'thinking', text };
       } else mapped = mapEvent(ev, s);
