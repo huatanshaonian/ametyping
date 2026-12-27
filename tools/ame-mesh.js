@@ -498,6 +498,7 @@ const MCP_TOOLS = [
         role: { type: 'string', description: '可选，节点角色名（内置 master / worker / verifier / peer / discuss 或自定义角色，自动加载对应规范；其中 discuss 为「人机讨论节点」，供用户直接推敲方案、免看门狗催交卷/自动转交，用户敲 /exit 或关窗即自动归档，用户授意时发帖 @master 转达结论）。只填角色，节点显示名/别名请用 alias 字段' },
         pool: { type: 'string', description: '模型能力组：fast-coder（日常编码）/ flagship（复杂任务）/ heavy-reasoner（强推理、物理与架构判断），按任务难度选；由路由按额度健康度自动选模型并故障回落。与 tool 同时传时只在该组里挑这个 Agent 的模型' },
         model: { type: 'string', description: '可选，显式指定具体模型名' },
+        pinModel: { type: 'boolean', description: '可选，固定当前模型（额度耗尽/限流时不自动换模型交接，保留原终端等待额度恢复后自动续跑）；显式指定 tool+model 且未传 pool 时默认 true，传 pool 时默认 false' },
         alias: { type: 'string', description: '给该节点起一个易读别名（如：FEKO求解节点）' },
         goal: { type: 'string', description: '本阶段明确的执行目标（Goal）' },
         stopCondition: { type: 'string', description: '停机与检视边界（Stop & Review Gate）：达成何种状态必须停下等待 Review' },
@@ -553,17 +554,18 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_review',
-    description: 'Master 专用结单与节点生命周期管理：approve（静默批准结单）、reject（打回返工并可附反馈唤醒）、archive（归档退役：停止唤醒与看门狗监控，但永久保留拓扑与黑板痕迹）、unarchive（解除归档并经桌宠/无头服务在目标电脑重新弹出该节点原对话窗口继续工作，保留完整历史与原模型，可选传 note 直接下发续做指令）、handoff（标准化交接接力：自动继承契约/任务/verifier 引用、注入指定黑板 #楼层与工作区检查指令、按模型池选余量充足的新节点接续并归档前任）。',
+    description: 'Master 专用结单与节点生命周期管理：approve（静默批准结单）、reject（打回返工并可附反馈唤醒）、archive（归档退役：停止唤醒与看门狗监控，但永久保留拓扑与黑板痕迹）、unarchive（解除归档并经桌宠/无头服务在目标电脑重新弹出该节点原对话窗口继续工作，保留完整历史与原模型，可选传 note 直接下发续做指令）、handoff（标准化交接接力：自动继承契约/任务/verifier 引用、注入指定黑板 #楼层与工作区检查指令、按模型池选余量充足的新节点接续并归档前任）、pin/unpin（动态开启或取消节点固定模型：固定后额度耗尽不自动换人，保留原窗口等待额度恢复后自动续跑）。',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID' },
         nodeId: { type: 'string', description: '目标节点 ID 或别名' },
-        action: { type: 'string', enum: ['approve', 'reject', 'archive', 'unarchive', 'handoff'], description: 'approve=静默批准结单, reject=打回返工, archive=退役归档保留痕迹, unarchive=解除归档并重弹原对话窗口恢复工作, handoff=标准化交接给新节点继续工作' },
+        action: { type: 'string', enum: ['approve', 'reject', 'archive', 'unarchive', 'handoff', 'pin', 'unpin'], description: 'approve=静默批准结单, reject=打回返工, archive=退役归档保留痕迹, unarchive=解除归档并重弹原对话窗口恢复工作, handoff=标准化交接给新节点继续工作, pin=固定当前模型不自动换人, unpin=取消固定模型恢复自动回落' },
         note: { type: 'string', description: '可选，结单备注、打回返工意见、解除归档后的续做指令或交接补充指令' },
         pool: { type: 'string', description: '仅 action=handoff 时生效；可选，指定继任者使用的模型池（默认沿用前任模型池或角色默认池并排除前任模型）' },
         tool: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode', 'kiro'], description: '仅 action=handoff 时生效；可选，显式指定继任 CLI（不传则由模型池自动按余量选型）' },
         model: { type: 'string', description: '仅 action=handoff 时生效；可选，配合 tool 指定具体模型名' },
+        pinModel: { type: 'boolean', description: '仅 action=handoff 时生效；可选，控制继任节点是否固定模型（显式 tool+model 且未传 pool 时默认 true）' },
         machine: { type: 'string', description: '仅 action=handoff 时生效；可选，指定继任节点运行机器（默认与前任同机）' },
         alias: { type: 'string', description: '仅 action=handoff 时生效；可选，继任节点别名（默认自动生成如 <原别名>-r2）' },
         boardRefs: { type: 'array', items: { type: 'number' }, description: '仅 action=handoff 时生效；可选，Master 指定继任者必读的黑板 #楼层号列表（自动与任务 boardRefs 及前任最后发帖楼层合并）' },

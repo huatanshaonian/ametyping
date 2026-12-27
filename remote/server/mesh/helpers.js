@@ -14,7 +14,7 @@ const TOOLS = ['claude', 'codex', 'opencode', 'agy', 'kiro']; // coding agents a
 const NOISE_CWD_RE = /^(?:\/tmp(?:\/|$)|\/var\/tmp|[a-z]:\/windows\/system32|[a-z]:\/users\/[^/]+(?:\/desktop|\/downloads|\/documents\/codex|\/appdata\/local\/temp|\/appdata\/roaming\/claude\/scratch-workspaces|\/\.claude\/projects)(?:\/|$)|.*\/\.claude\/worktrees\/|.*\/\.ame-worktrees\/|.*\/ame-(?:launch|mode|key|perm)test)/i;
 
 const SPAWN_ALLOWED_KEYS = new Set([
-  'projectId', 'projectName', 'mode', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'api',
+  'projectId', 'projectName', 'mode', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'api', 'pinModel',
   'alias', 'goal', 'stopCondition', 'prompt', 'boundaries', 'doneWhen', 'checks',
   'workspaceMode', 'branch', 'resumeSessionId',
   'verifierNodeId', 'maxRejects', 'asMission', 'missionName', 'mentionAlias', 'missionWorkspaces', 'parentTaskId',

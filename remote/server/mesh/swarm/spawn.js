@@ -131,6 +131,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       tool = '',
       model = '',
       api = '',
+      pinModel,
       alias = '',
       goal = '',
       stopCondition = '',
@@ -311,6 +312,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
         if (goal) targetNode.goal = cleanStr(goal, 1000);
         if (stopCondition) targetNode.stopCondition = cleanStr(stopCondition, 1000);
         if (resolvedModel) targetNode.model = sessionModelString(resolvedModel, normResumeSid) || resolvedModel;
+        if (typeof pinModel === 'boolean') targetNode.pinModel = pinModel;
         if (normBoundariesR.length) targetNode.boundaries = normBoundariesR;
         if (normDoneWhenR.length) targetNode.doneWhen = normDoneWhenR;
         if (normChecksR.length) targetNode.checks = normChecksR;
@@ -326,6 +328,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           tool: resumeTool,
           pool: cleanPool || (roleDef && roleDef.defaultPool) || 'fast-coder',
           model: sessionModelString(resolvedModel, normResumeSid) || resolvedModel,
+          pinModel: typeof pinModel === 'boolean' ? pinModel : Boolean(hasExplicitTool && cleanModel && !cleanPool),
           ...(api ? { api } : {}),
           cwd,
           goal,
@@ -604,6 +607,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
             tool: attemptTool,
             pool: effectivePool,
             model: attemptModel,
+            pinModel: pinModel === true,
             ...(api ? { api } : {}),
             cwd,
             goal,
@@ -707,6 +711,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       // hand off within it; node.route says the model was the Master's choice, not the pool's
       pool: cleanPool || (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
       model: cleanModel,
+      pinModel: typeof pinModel === 'boolean' ? pinModel : Boolean(hasExplicitTool && cleanModel && !cleanPool),
       ...(api ? { api } : {}),
       cwd,
       goal,

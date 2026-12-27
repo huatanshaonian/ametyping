@@ -69,6 +69,7 @@ export function renderNodeCard(proj, n, { say, openSendDialog }) {
       h('span', { class: `pm-role-tag ${n.role}`, text: ROLE_NAMES[n.role] || n.role }),
       h('b', { class: 'pm-node-name', text: n.alias || n.label || n.id }),
       h('span', { class: 'pm-node-mach', text: `${n.machine} · ${n.tool || 'claude'}${n.model ? ':' + n.model : ''}` }),
+      n.pinModel && n.role !== 'master' ? h('span', { class: 'pm-badge paused', title: '已固定当前模型：额度耗尽不自动换模型交接，保留原窗口等待额度恢复后自动续跑', text: '🔒 固定模型' }) : null,
       hasWorktree ? h('span', { class: 'pm-wt-badge', title: n.worktreePath || '', text: `worktree: ${wtBranch}` }) : null,
       n.archived ? h('span', { class: 'pm-rev-badge done', text: '已归档 (保留痕迹)' }) : h('span', { class: `pm-rev-badge ${rCls}`, text: rText }),
       n.archived && n.terminalCloseFailed ? h('span', {
@@ -170,6 +171,14 @@ export function renderNodeCard(proj, n, { say, openSendDialog }) {
         }),
         '关闭时自动唤醒'
       ),
+      n.role !== 'master' ? h('label', { class: 'pm-chk', title: '固定当前模型：额度耗尽或限流时不自动换模型交接、不关终端，等待额度恢复后自动唤醒续跑' },
+        h('input', {
+          type: 'checkbox',
+          checked: n.pinModel === true,
+          onchange: (e) => mesh.upsertNode(proj.id, { id: n.id, pinModel: e.target.checked }),
+        }),
+        '固定模型 (不自动换人)'
+      ) : null,
       h('button', { class: 'btn no', type: 'button', text: '移除', onclick: async () => {
         if (n.workspaceMode === 'worktree' && n.worktreePath) {
           say('正在检查节点工作树分支状态…');
