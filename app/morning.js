@@ -6,13 +6,15 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { readJsonWithBackup, createDebouncedSaver } = require('./durable-json');
 
 const W = 300, H = 170, LINE = 19, SHOW_MS = 45e3;
 
 function createMorning({ app, BrowserWindow, ipcMain, screen, anchor, enabled, dashboardUrl, openExternal }) {
   const file = path.join(app.getPath('userData'), 'morning.json');
-  let st = {}; try { st = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}   // { note, shown }
-  const save = () => { try { fs.writeFileSync(file, JSON.stringify(st)); } catch {} };
+  let st = readJsonWithBackup(file) || {};   // { note, shown }
+  const saver = createDebouncedSaver({ file, getData: () => st, delayMs: 200 });
+  const save = () => saver.flush();
   const keyOf = (n) => n ? n.date + (n.week ? '|' + n.week.start : '') : '';
   let win = null, hideT = null, lastCheck = 0;
 

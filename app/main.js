@@ -34,6 +34,7 @@ const { createNcmBridge } = require('./ncm-bridge');
 const { createNcmPanelApi } = require('./ncm-panel-api');
 const packLoader = require('./pet/pack-loader');
 const { syncPackFromNas } = require('./pet/pack-sync');
+const { readJsonWithBackup, createDebouncedSaver } = require('./durable-json');
 
 // Must register custom scheme before app is ready for streaming <video> Range support.
 packLoader.registerScheme(protocol);
@@ -65,12 +66,18 @@ const settings = {
   quotaBubble: true, shade: '',
   ttsEndpoint: '', voiceHotkey: true, voiceAccelerator: 'Ctrl+Shift+Space',
 };
-try { Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8').replace(/^\uFEFF/, ''))); } catch {}
+try {
+  const loaded = readJsonWithBackup(settingsFile());
+  if (loaded) Object.assign(settings, loaded);
+} catch {}
 
-const save = () => {
-  if (process.env.AME_DEMO || process.env.AME_DEMO_PANEL || process.env.AME_DEMO_PCHAN) return;
-  try { fs.writeFileSync(settingsFile(), JSON.stringify(settings)); } catch {}
-};
+const settingsSaver = createDebouncedSaver({
+  file: settingsFile,
+  getData: () => settings,
+  delayMs: 500,
+  disabled: () => Boolean(process.env.AME_DEMO || process.env.AME_DEMO_PANEL || process.env.AME_DEMO_PCHAN),
+});
+const save = (opts) => settingsSaver.save(opts);
 
 // Migrate legacy scale (e.g. old 0.36 on 1060x1190 art) to V2 canvas (320x320, 1.0 default)
 if (!settings.petScaleV2 || !(Number(settings.scale) >= 0.6)) {
@@ -277,7 +284,8 @@ ipcMain.on('pet-drunk', (e, v) => {
   const next = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
   if (settings.drunk !== next) {
     settings.drunk = next;
-    save();
+    // Coalesce gradual background drunk ticks to at most once per minute (flushed immediately on quit/shutdown)
+    save({ delayMs: 60000 });
   }
 });
 
@@ -627,7 +635,7 @@ function createWindow() {
   });
   win.on('focus', () => { ui.keepAmeOnTop(); raiseNotices(); });
   win.on('blur', () => ui.endGesture());
-  win.on('moved', () => { const [px, py] = win.getPosition(); settings.x = px; settings.y = py; save(); });
+  win.on('moved', () => { const [px, py] = win.getPosition(); settings.x = px; settings.y = py; save({ delayMs: 800 }); });
   applyClickThrough();
 }
 
@@ -696,6 +704,7 @@ async function triggerPackSync(packId = 'femme-soule', { force = false, notify =
 async function executeLockedPowerAction(action) {
   if (!runtime || (action !== 'shutdown' && action !== 'reboot')) return { ok: false, msg: '无效操作' };
   const isReboot = action === 'reboot';
+  settingsSaver.flush();
   const locked = runtime.freezeSnapshotNow();
   const actionLabel = isReboot ? '重启' : '关机';
   pushPetBubble(`🌹 已封存 ${locked.length} 个对话，即将${actionLabel}，晚安 Darling♪`, 4000);
@@ -1129,7 +1138,7 @@ app.whenReady().then(() => {
   // Keep screen-saver topmost Z-order alive on Windows after Win+D / display changes / resume (only when enabled)
   screen.on('display-metrics-changed', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
   powerMonitor.on('resume', () => { if (settings.alwaysOnTop !== false) applyAlwaysOnTop(false); });
-  powerMonitor.on('shutdown', () => { if (runtime) runtime.freezeSnapshot(); });
+  powerMonitor.on('shutdown', () => { settingsSaver.flush(); if (runtime) runtime.freezeSnapshot(); });
   setInterval(() => {
     if (settings.alwaysOnTop !== false && win && !win.isDestroyed()) {
       win.setAlwaysOnTop(true, 'screen-saver', 0);
@@ -1214,5 +1223,5 @@ setInterval(() => {
   win.webContents.send('mouse', { x: (p.x - b.x) / settings.scale + VX, y: (p.y - b.y) / settings.scale });
 }, 50);
 
-app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} if (systemContext) systemContext.stop(); bridge.stop(); });
+app.on('will-quit', () => { settingsSaver.flush(); try { globalShortcut.unregisterAll(); } catch {} if (systemContext) systemContext.stop(); bridge.stop(); });
 app.on('window-all-closed', () => app.quit());
