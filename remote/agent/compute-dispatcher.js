@@ -12,6 +12,7 @@ const {
   querySugonHistory,
   readSugonJobLogs,
   updateSugonProfileKey,
+  addSugonProfile,
 } = require('./sugon-runner');
 const { readCodexRateLimits } = require('./codex-quota');
 const { readAgyQuota } = require('./agy-quota');
@@ -539,7 +540,11 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
           ? (controlOn()
             ? updateSugonProfileKey(args).then((r) => { maybeReportSugonStatus(Date.now(), true); return r; })
             : Promise.resolve({ ok: false, msg: '这台网关机没开远程控制（agent.json "control": true）' }))
-          : Promise.resolve({ ok: false, msg: '不支持的 sugon-query 操作：' + d.op });
+          : d.op === 'add-profile'
+            ? (controlOn()
+              ? addSugonProfile(args).then((r) => { maybeReportSugonStatus(Date.now(), true); return r; })
+              : Promise.resolve({ ok: false, msg: '这台网关机没开远程控制（agent.json "control": true）' }))
+            : Promise.resolve({ ok: false, msg: '不支持的 sugon-query 操作：' + d.op });
     run
       .then((r) => sendJSON({ t: 'sugon-query-res', rid: d.rid, ...r }))
       .catch((e) => sendJSON({ t: 'sugon-query-res', rid: d.rid, ok: false, msg: (e && e.message) || '超算查询失败' }));

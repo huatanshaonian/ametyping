@@ -7,6 +7,7 @@ const path = require('path');
 
 const {
   stripClusterBanner,
+  parseSugonKeyFilename,
   buildRayfileDownloadPlan,
   parseSinfoPartitions,
   parseSqueueJobs,
@@ -16,6 +17,7 @@ const {
   probeSugonStatus,
   scanSugonFailures,
   updateSugonProfileKey,
+  addSugonProfile,
   runSugonJob,
 } = require('../agent/sugon-runner');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
@@ -450,6 +452,140 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
       const saved = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
       assert.equal(saved.profiles[0].keyExpireAt, '2027-03-01 10:00:00');
       assert.equal(saved.profiles[0].rayfile.token, 'new_rf_tok');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes expired keys and SSH auth failures in probeSugonStatus', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-exp-'));
+    const cfgFile = path.join(tmp, 'sugon.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({
+      defaultProfile: 'p-ok',
+      profiles: [
+        { id: 'p-ok', label: '正常入口', mode: 'ssh', sshHost: 'h-ok', keyExpireAt: '2027-02-24 20:00:00' },
+        { id: 'p-soon', label: '快过期入口', mode: 'ssh', sshHost: 'h-soon', keyExpireAt: '2026-12-30 10:00:00' },
+        { id: 'p-exp', label: '已过期入口', mode: 'ssh', sshHost: 'h-exp', keyExpireAt: '2026-12-01 16:00:00' },
+        { id: 'p-auth', label: '认证失败入口', mode: 'ssh', sshHost: 'h-auth', keyExpireAt: '2027-02-24 20:00:00' },
+      ],
+    }));
+
+    try {
+      const st = await probeSugonStatus({
+        configPath: cfgFile,
+        nowMs: Date.parse('2026-12-27T12:00:00'),
+        execFn: async (_cmd, args) => {
+          const host = args[args.length - 2];
+          if (host === 'h-auth') {
+            return {
+              ok: false,
+              code: 255,
+              stdout: '',
+              stderr: '** WARNING: connection is not using a post-quantum key exchange algorithm.\nPermission denied (publickey).\n',
+            };
+          }
+          return { ok: true, code: 0, stdout: 'normal*|up|4\n---JOBS---\n', stderr: '' };
+        },
+      });
+      const byId = new Map(st.profiles.map((p) => [p.id, p]));
+      assert.equal(byId.get('p-ok').keyExpired, false);
+      assert.equal(byId.get('p-ok').keyExpiringSoon, false);
+      assert.equal(byId.get('p-soon').keyExpired, false);
+      assert.equal(byId.get('p-soon').keyExpiringSoon, true);
+      assert.equal(byId.get('p-exp').keyExpired, true);
+      assert.equal(byId.get('p-exp').keyExpiringSoon, true);
+      assert.equal(byId.get('p-auth').available, false);
+      assert.equal(byId.get('p-auth').keyAuthFailed, true);
+      assert.match(byId.get('p-auth').error, /Permission denied/);
+      assert.doesNotMatch(byId.get('p-auth').error, /post-quantum/);
+      const expItem = st.expiringKeys.find((x) => x.id === 'p-exp');
+      assert.equal(expItem.keyExpired, true);
+      const soonItem = st.expiringKeys.find((x) => x.id === 'p-soon');
+      assert.equal(soonItem.keyExpired, false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('adds a new Sugon SSH profile, writes key/ssh config/sugon.json, and auto-detects partition', async () => {
+    const parsed = parseSugonKeyFilename('huatan_harbin01.hpccube.com_RsaKeyExpireTime_2027-02-24_22-53-32.txt');
+    assert.deepEqual(parsed, {
+      account: 'huatan',
+      hostName: 'harbin01.hpccube.com',
+      keyExpireAt: '2027-02-24 22:53:32',
+    });
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-add-'));
+    const cfgFile = path.join(tmp, 'ame-hpc', 'sugon.json');
+    const sshDir = path.join(tmp, 'keys');
+    const sshConf = path.join(tmp, 'config.d', 'scnet.conf');
+    const sshMain = path.join(tmp, 'config');
+    const fakePem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYDATA\n-----END RSA PRIVATE KEY-----\n';
+
+    try {
+      // Reject invalid PEM and unsafe hostname
+      const badPem = await addSugonProfile({
+        account: 'huatan', hostName: 'harbin01.hpccube.com', port: 65081, keyContent: 'bad',
+        configPath: cfgFile, sshDir, sshConfPath: sshConf, sshMainConfigPath: sshMain,
+      });
+      assert.equal(badPem.ok, false);
+      assert.match(badPem.msg, /PEM/);
+
+      const badHost = await addSugonProfile({
+        account: 'huatan', hostName: 'bad host\nProxyCommand x', port: 65081, keyContent: fakePem,
+        configPath: cfgFile, sshDir, sshConfPath: sshConf, sshMainConfigPath: sshMain,
+      });
+      assert.equal(badHost.ok, false);
+
+      // Initialize from scratch + parse filename + auto-detect partition
+      const res1 = await addSugonProfile({
+        id: 'hrb-huatan',
+        label: '哈尔滨 · huatan',
+        region: '哈尔滨',
+        port: 65081,
+        sshHost: 'scnet-huatan-hrb',
+        keyContent: fakePem,
+        keyFileName: 'huatan_harbin01.hpccube.com_RsaKeyExpireTime_2027-02-24_22-53-32.txt',
+        configPath: cfgFile,
+        sshDir,
+        sshConfPath: sshConf,
+        sshMainConfigPath: sshMain,
+        execFn: async () => ({ ok: true, stdout: 'AME_KEY_OK\nhebhcnormal01*\n', stderr: '' }),
+      });
+      assert.equal(res1.ok, true);
+      assert.equal(res1.added, true);
+      assert.equal(res1.profileId, 'hrb-huatan');
+      assert.equal(res1.defaultPartition, 'hebhcnormal01');
+      assert.equal(res1.keyExpireAt, '2027-02-24 22:53:32');
+
+      const mainConf = fs.readFileSync(sshMain, 'utf8');
+      assert.match(mainConf, /Include config\.d\/\*\.conf/);
+      const scnetConf = fs.readFileSync(sshConf, 'utf8');
+      assert.match(scnetConf, /Host scnet-huatan-hrb/);
+      assert.match(scnetConf, /HostName harbin01\.hpccube\.com/);
+      assert.match(scnetConf, /Port 65081/);
+      assert.match(scnetConf, /User huatan/);
+
+      const saved = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      assert.equal(saved.defaultProfile, 'hrb-huatan');
+      assert.equal(saved.profiles.length, 1);
+      assert.equal(saved.profiles[0].defaultPartition, 'hebhcnormal01');
+
+      // Duplicate ID must be rejected
+      const dup = await addSugonProfile({
+        id: 'hrb-huatan',
+        account: 'huatan',
+        hostName: 'harbin01.hpccube.com',
+        port: 65081,
+        sshHost: 'scnet-huatan-hrb-2',
+        keyContent: fakePem,
+        configPath: cfgFile,
+        sshDir,
+        sshConfPath: sshConf,
+        sshMainConfigPath: sshMain,
+      });
+      assert.equal(dup.ok, false);
+      assert.match(dup.msg, /已存在/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

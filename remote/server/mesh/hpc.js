@@ -141,10 +141,16 @@ function createMeshHpc(ctx) {
       });
       if (due.length) {
         for (const k of due) keyExpiryNotifiedAt.set(k.id, nowMs);
+        const hasExpired = due.some((k) => k.keyExpired || (k.keyDaysLeft != null && k.keyDaysLeft <= 0));
+        const allExpired = due.every((k) => k.keyExpired || (k.keyDaysLeft != null && k.keyDaysLeft <= 0));
         try {
           notify({
-            title: '曙光超算 SSH 密钥即将到期',
-            body: due.map((k) => `${k.label || k.id}：${k.keyExpireAt}（剩 ${k.keyDaysLeft != null ? k.keyDaysLeft : '?'} 天）`).join('\n') + '\n请在 Win98「算力与作业」中点「更新密钥」直接上传新文件。',
+            title: allExpired ? '曙光超算 SSH 密钥已过期' : hasExpired ? '曙光超算 SSH 密钥已过期/即将到期' : '曙光超算 SSH 密钥即将到期',
+            body: due.map((k) => {
+              const expired = k.keyExpired || (k.keyDaysLeft != null && k.keyDaysLeft <= 0);
+              const suffix = expired ? '已过期' : `剩 ${k.keyDaysLeft != null ? k.keyDaysLeft : '?'} 天`;
+              return `${k.label || k.id}：${k.keyExpireAt}（${suffix}）`;
+            }).join('\n') + '\n请在 Win98「算力与作业」中点「更新密钥」直接上传新文件。',
             tag: 'sugon-key-expiry', url: '/#infra?tab=compute',
           });
         } catch {}
@@ -541,4 +547,38 @@ function createMeshHpc(ctx) {
   };
 }
 
-module.exports = { createMeshHpc, buildRemoteComputeEnv };
+async function handleSugonKeyRoute({ p, d = {}, ip = '', querySugon, audit = () => {} }) {
+  if (p === '/api/mesh/sugon/update-key') {
+    const r = await querySugon('update-key', {
+      profileId: cleanStr(d.profileId, 60),
+      keyContent: typeof d.keyContent === 'string' ? d.keyContent.slice(0, 16384) : '',
+      keyFileName: cleanStr(d.keyFileName, 160),
+      keyExpireAt: cleanStr(d.keyExpireAt, 40),
+      rayfileToken: cleanStr(d.rayfileToken, 200),
+    }, 25000);
+    if (r && r.ok) audit('mesh-sugon-key', ip, cleanStr(d.profileId, 60), cleanStr(d.keyExpireAt, 40));
+    return r || { ok: false, msg: '更新密钥失败' };
+  }
+  if (p === '/api/mesh/sugon/add-profile') {
+    const r = await querySugon('add-profile', {
+      id: cleanStr(d.id, 60),
+      label: cleanStr(d.label, 80),
+      region: cleanStr(d.region, 60),
+      account: cleanStr(d.account, 60),
+      hostName: cleanStr(d.hostName, 160),
+      port: Number(d.port) || 22,
+      sshHost: cleanStr(d.sshHost, 80),
+      defaultPartition: cleanStr(d.defaultPartition, 80),
+      remoteWorkDir: cleanStr(d.remoteWorkDir, 300),
+      maxWalltime: cleanStr(d.maxWalltime, 32),
+      keyContent: typeof d.keyContent === 'string' ? d.keyContent.slice(0, 16384) : '',
+      keyFileName: cleanStr(d.keyFileName, 160),
+      keyExpireAt: cleanStr(d.keyExpireAt, 40),
+    }, 25000);
+    if (r && r.ok) audit('mesh-sugon-add', ip, cleanStr(r.profileId || d.id, 60), cleanStr(d.hostName, 120));
+    return r || { ok: false, msg: '添加超算密钥失败' };
+  }
+  return null;
+}
+
+module.exports = { createMeshHpc, buildRemoteComputeEnv, handleSugonKeyRoute };

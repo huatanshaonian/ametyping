@@ -132,6 +132,21 @@ function computeKeyExpiryDays(keyExpireAt, nowMs = Date.now()) {
   return Math.round(((parsed - nowMs) / 86400e3) * 10) / 10;
 }
 
+function isKeyAuthError(msg = '') {
+  return /Permission denied|publickey|Authentication failed/i.test(String(msg || ''));
+}
+
+function parseSugonKeyFilename(filename = '') {
+  const base = path.basename(String(filename || '').trim());
+  const keyExpireAt = parseKeyExpireFromFilename(base);
+  const m = /^([A-Za-z0-9._-]+)_([A-Za-z0-9.-]+\.[A-Za-z]{2,})_RsaKeyExpireTime_/i.exec(base);
+  return {
+    account: m ? m[1] : '',
+    hostName: m ? m[2] : '',
+    keyExpireAt,
+  };
+}
+
 function buildRayfileDownloadPlan(profile, remoteSrc, outputDir, rayfileBin = DEFAULT_RAYFILE_BIN) {
   const rf = profile && profile.rayfile;
   if (!rf || !remoteSrc || !outputDir) return null;
@@ -289,6 +304,7 @@ async function fetchOpenApiToken(cfg, fetchFn = global.fetch) {
 
 async function probeSingleProfile(profile, { execFn = defaultExec, fetchFn = global.fetch, nowMs = Date.now() } = {}) {
   const keyDaysLeft = computeKeyExpiryDays(profile.keyExpireAt, nowMs);
+  const keyExpired = keyDaysLeft !== null && keyDaysLeft <= 0;
   const keyExpiringSoon = keyDaysLeft !== null && keyDaysLeft <= KEY_EXPIRY_WARN_DAYS;
   const base = {
     id: profile.id,
@@ -302,7 +318,9 @@ async function probeSingleProfile(profile, { execFn = defaultExec, fetchFn = glo
     hasRayfile: Boolean(profile.rayfile),
     keyExpireAt: profile.keyExpireAt || '',
     keyDaysLeft,
+    keyExpired,
     keyExpiringSoon,
+    keyAuthFailed: false,
   };
 
   if (profile.mode === 'ssh') {
@@ -315,7 +333,17 @@ async function probeSingleProfile(profile, { execFn = defaultExec, fetchFn = glo
       "sinfo -h -o '%P|%a|%D' 2>/dev/null | head -n 12; echo '---JOBS---'; squeue -u $USER -h -o '%i|%T|%P|%j' 2>/dev/null | head -n 30",
     ], { timeoutMs: 12000 });
     if (!r.ok) {
-      return { ...base, available: false, partitions: [], activeJobs: 0, runningJobs: 0, queuedJobs: 0, error: cleanStr(r.stderr || r.error || 'SSH 探测失败', 160) };
+      const cleanedErr = cleanStr(stripClusterBanner(r.stderr || '').trim() || r.error || 'SSH 探测失败', 160);
+      return {
+        ...base,
+        available: false,
+        keyAuthFailed: isKeyAuthError(cleanedErr),
+        partitions: [],
+        activeJobs: 0,
+        runningJobs: 0,
+        queuedJobs: 0,
+        error: cleanedErr,
+      };
     }
     const [partRaw, jobRaw] = stripClusterBanner(r.stdout).split('---JOBS---');
     const partitions = parseSinfoPartitions(partRaw);
@@ -364,8 +392,14 @@ async function probeSugonStatus({ configPath = DEFAULT_CONFIG_PATH, execFn = def
   const queuedJobs = probed.reduce((s, p) => s + (p.queuedJobs || 0), 0);
   const activeJobs = probed.reduce((s, p) => s + (p.activeJobs || 0), 0);
   const expiringKeys = probed
-    .filter((p) => p.keyExpiringSoon)
-    .map((p) => ({ id: p.id, label: p.label, keyExpireAt: p.keyExpireAt, keyDaysLeft: p.keyDaysLeft }));
+    .filter((p) => p.keyExpiringSoon || p.keyExpired)
+    .map((p) => ({
+      id: p.id,
+      label: p.label,
+      keyExpireAt: p.keyExpireAt,
+      keyDaysLeft: p.keyDaysLeft,
+      keyExpired: Boolean(p.keyExpired),
+    }));
 
   return {
     available: online.length > 0,
@@ -824,7 +858,7 @@ async function updateSugonProfileKey({
   if (updatedKey) {
     const chk = await execFn('ssh', ['-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', prof.sshHost, 'echo AME_KEY_OK'], { timeoutMs: 14000 });
     verified = Boolean(chk.ok && /AME_KEY_OK/.test(chk.stdout));
-    verifyMsg = verified ? 'SSH 免密实测通过' : cleanStr(chk.stderr || chk.error || 'SSH 验证未通过', 160);
+    verifyMsg = verified ? 'SSH 免密实测通过' : cleanStr(stripClusterBanner(chk.stderr || '').trim() || chk.error || 'SSH 验证未通过', 160);
   }
 
   return {
@@ -841,6 +875,228 @@ async function updateSugonProfileKey({
   };
 }
 
+function validateSshToken(val, label) {
+  const s = cleanStr(val, 160);
+  if (!s) return { ok: false, msg: `请填写${label}` };
+  if (/[\s"'`$;|&<>\\]/.test(s)) return { ok: false, msg: `${label}不能包含空格或特殊控制字符` };
+  return { ok: true, value: s };
+}
+
+function upsertSshConfigHost(confText, sshHost, blockLines) {
+  const lines = String(confText || '').split(/\r?\n/);
+  const out = [];
+  let skipping = false;
+  let replaced = false;
+  for (let i = 0; i < lines.length; i++) {
+    const mHost = /^\s*Host\s+(.+)$/i.exec(lines[i]);
+    if (mHost) {
+      const tokens = mHost[1].trim().split(/\s+/);
+      if (tokens.includes(sshHost)) {
+        if (!replaced) {
+          out.push(...blockLines);
+          replaced = true;
+        }
+        skipping = true;
+        continue;
+      }
+      skipping = false;
+    }
+    if (!skipping) out.push(lines[i]);
+  }
+  if (!replaced) {
+    if (out.length && out[out.length - 1].trim() !== '') out.push('');
+    out.push(...blockLines);
+  }
+  return out.join('\n').replace(/\n*$/, '\n');
+}
+
+async function addSugonProfile({
+  id = '',
+  label = '',
+  region = '',
+  account = '',
+  hostName = '',
+  port = 22,
+  sshHost = '',
+  defaultPartition = '',
+  remoteWorkDir = '',
+  maxWalltime = '24:00:00',
+  keyContent = '',
+  keyFileName = '',
+  keyExpireAt = '',
+  configPath = DEFAULT_CONFIG_PATH,
+  sshDir = path.join(os.homedir(), '.ssh', 'scnet'),
+  sshConfPath = path.join(os.homedir(), '.ssh', 'config.d', 'scnet.conf'),
+  sshMainConfigPath = path.join(os.homedir(), '.ssh', 'config'),
+  execFn = defaultExec,
+} = {}) {
+  const parsedFile = parseSugonKeyFilename(keyFileName);
+  const accChk = validateSshToken(account || parsedFile.account, 'SSH 用户名');
+  if (!accChk.ok) return accChk;
+  const hostChk = validateSshToken(hostName || parsedFile.hostName, 'SSH 主机地址');
+  if (!hostChk.ok) return hostChk;
+
+  const portNum = Math.trunc(Number(port) || 22);
+  if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
+    return { ok: false, msg: 'SSH 端口必须是 1–65535 之间的整数' };
+  }
+
+  const rawId = cleanStr(id, 60) || `${cleanStr(region, 20) || hostChk.value.split('.')[0]}-${accChk.value}`;
+  const cleanId = rawId.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  if (!cleanId) return { ok: false, msg: '入口 ID 不能为空（建议使用字母、数字和短横线，如 hf-huatan）' };
+
+  const rawSshHost = cleanStr(sshHost, 80) || `scnet-${cleanId}`;
+  const sshHostChk = validateSshToken(rawSshHost, 'SSH Host 别名');
+  if (!sshHostChk.ok) return sshHostChk;
+
+  if (typeof keyContent !== 'string' || !keyContent.trim()) {
+    return { ok: false, msg: '请上传 PEM 私钥文件' };
+  }
+  const cleanPem = keyContent.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim() + '\n';
+  if (!/^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/m.test(cleanPem) || !/-----END [A-Z0-9 ]*PRIVATE KEY-----/m.test(cleanPem)) {
+    return { ok: false, msg: '上传的内容不是有效的 PEM 私钥文件（缺少 BEGIN/END PRIVATE KEY）' };
+  }
+
+  // Load or initialize sugon.json
+  let rawJson = null;
+  if (fs.existsSync(configPath)) {
+    try {
+      rawJson = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    } catch {
+      return { ok: false, msg: `读取配置文件失败：${configPath}` };
+    }
+    if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
+      return { ok: false, msg: `配置文件格式异常：${configPath}` };
+    }
+    if (!Array.isArray(rawJson.profiles)) {
+      const legacy = normalizeProfile(rawJson, 'default');
+      rawJson = {
+        defaultProfile: legacy ? legacy.id : cleanId,
+        ...(rawJson.rayfileBin ? { rayfileBin: rawJson.rayfileBin } : {}),
+        profiles: legacy ? [rawJson] : [],
+      };
+    }
+  } else {
+    rawJson = {
+      defaultProfile: cleanId,
+      profiles: [],
+    };
+  }
+
+  if (rawJson.profiles.some((p) => p && p.id === cleanId)) {
+    return { ok: false, msg: `入口 ID「${cleanId}」已存在，请更换 ID 或切到「更新已有密钥」` };
+  }
+  if (rawJson.profiles.some((p) => p && p.sshHost === sshHostChk.value)) {
+    return { ok: false, msg: `SSH 别名「${sshHostChk.value}」已被其他入口占用，请更换别名` };
+  }
+
+  // Write private key atomically (0600)
+  const safeName = (path.basename(String(keyFileName || '')).replace(/[^A-Za-z0-9._-]/g, '_') || `${cleanId}_rsa_${Date.now()}.txt`).slice(0, 120);
+  fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+  const keyPath = path.join(sshDir, safeName);
+  const tmpKey = keyPath + '.tmp-' + process.pid;
+  fs.writeFileSync(tmpKey, cleanPem, { mode: 0o600 });
+  fs.renameSync(tmpKey, keyPath);
+  try { fs.chmodSync(keyPath, 0o600); } catch {}
+
+  const tildePath = keyPath.startsWith(os.homedir() + path.sep)
+    ? '~/' + keyPath.slice(os.homedir().length + 1).replace(/\\/g, '/')
+    : keyPath;
+
+  // Ensure ~/.ssh/config includes config.d/*.conf
+  try {
+    fs.mkdirSync(path.dirname(sshMainConfigPath), { recursive: true, mode: 0o700 });
+    const mainTxt = fs.existsSync(sshMainConfigPath) ? fs.readFileSync(sshMainConfigPath, 'utf8') : '';
+    if (!/^\s*Include\s+config\.d\/\*\.conf\b/mi.test(mainTxt)) {
+      const tmpMain = sshMainConfigPath + '.tmp-' + process.pid;
+      fs.writeFileSync(tmpMain, `Include config.d/*.conf\n\n${mainTxt}`, { mode: 0o600 });
+      fs.renameSync(tmpMain, sshMainConfigPath);
+    }
+  } catch {}
+
+  // Upsert Host entry in ~/.ssh/config.d/scnet.conf
+  fs.mkdirSync(path.dirname(sshConfPath), { recursive: true, mode: 0o700 });
+  const existingConf = fs.existsSync(sshConfPath) ? fs.readFileSync(sshConfPath, 'utf8') : '';
+  const hostBlock = [
+    `Host ${sshHostChk.value}`,
+    `  HostName ${hostChk.value}`,
+    `  Port ${portNum}`,
+    `  User ${accChk.value}`,
+    `  IdentityFile ${tildePath}`,
+    '  IdentitiesOnly yes',
+    '  StrictHostKeyChecking accept-new',
+    '  ServerAliveInterval 30',
+  ];
+  const nextConf = upsertSshConfigHost(existingConf, sshHostChk.value, hostBlock);
+  const tmpConf = sshConfPath + '.tmp-' + process.pid;
+  fs.writeFileSync(tmpConf, nextConf, { mode: 0o600 });
+  fs.renameSync(tmpConf, sshConfPath);
+  try { fs.chmodSync(sshConfPath, 0o600); } catch {}
+
+  const cleanRegion = cleanStr(region, 60);
+  const cleanLabel = cleanStr(label, 80) || (cleanRegion ? `${cleanRegion} · ${accChk.value}` : `${cleanId} (${accChk.value})`);
+  const resolvedExpire = cleanStr(keyExpireAt, 40) || parsedFile.keyExpireAt;
+  const initPart = cleanStr(defaultPartition, 80);
+  const cleanWorkDir = cleanStr(remoteWorkDir, 300) || '~/ame-jobs';
+  const cleanWalltime = cleanStr(maxWalltime, 32) || '24:00:00';
+
+  const newProfile = {
+    id: cleanId,
+    label: cleanLabel,
+    region: cleanRegion,
+    account: accChk.value,
+    mode: 'ssh',
+    sshHost: sshHostChk.value,
+    defaultPartition: initPart || 'normal',
+    remoteWorkDir: cleanWorkDir,
+    maxWalltime: cleanWalltime,
+    ...(resolvedExpire ? { keyExpireAt: resolvedExpire } : {}),
+  };
+
+  rawJson.profiles.push(newProfile);
+  if (!rawJson.defaultProfile) rawJson.defaultProfile = cleanId;
+  fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
+  const tmpCfg = configPath + '.tmp-' + process.pid;
+  fs.writeFileSync(tmpCfg, JSON.stringify(rawJson, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmpCfg, configPath);
+
+  // Immediately verify SSH connectivity and auto-detect default partition if not specified
+  const chk = await execFn('ssh', [
+    '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+    sshHostChk.value,
+    "echo AME_KEY_OK; sinfo -h -o '%P' 2>/dev/null | head -n 1",
+  ], { timeoutMs: 14000 });
+  const cleanOut = stripClusterBanner(chk.stdout || '');
+  const verified = Boolean(chk.ok && /AME_KEY_OK/.test(cleanOut));
+  const verifyErr = cleanStr(stripClusterBanner(chk.stderr || '').trim() || chk.error || 'SSH 验证未通过', 160);
+
+  if (verified && !initPart) {
+    const lines = cleanOut.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const idx = lines.findIndex((x) => /AME_KEY_OK/.test(x));
+    const detectedPart = idx >= 0 && lines[idx + 1] ? lines[idx + 1].replace(/\*$/, '').trim() : '';
+    if (detectedPart && /^[A-Za-z0-9._-]+$/.test(detectedPart)) {
+      newProfile.defaultPartition = detectedPart;
+      const tmpCfg2 = configPath + '.tmp-' + process.pid;
+      fs.writeFileSync(tmpCfg2, JSON.stringify(rawJson, null, 2) + '\n', { mode: 0o600 });
+      fs.renameSync(tmpCfg2, configPath);
+    }
+  }
+
+  return {
+    ok: verified,
+    added: true,
+    profileId: newProfile.id,
+    label: newProfile.label,
+    sshHost: newProfile.sshHost,
+    defaultPartition: newProfile.defaultPartition,
+    keyExpireAt: newProfile.keyExpireAt || '',
+    verified,
+    msg: verified
+      ? `已添加超算入口「${newProfile.label}」并实测 SSH 免密通过（分区：${newProfile.defaultPartition}）`
+      : `入口「${newProfile.label}」已写入配置，但 SSH 验证失败：${verifyErr}`,
+  };
+}
+
 module.exports = {
   DEFAULT_CONFIG_PATH,
   DEFAULT_RAYFILE_BIN,
@@ -848,7 +1104,9 @@ module.exports = {
   loadSugonConfig,
   resolveSugonProfile,
   computeKeyExpiryDays,
+  isKeyAuthError,
   parseKeyExpireFromFilename,
+  parseSugonKeyFilename,
   buildRayfileDownloadPlan,
   parseSinfoPartitions,
   parseSqueueJobs,
@@ -860,5 +1118,6 @@ module.exports = {
   querySugonHistory,
   readSugonJobLogs,
   updateSugonProfileKey,
+  addSugonProfile,
   runSugonJob,
 };

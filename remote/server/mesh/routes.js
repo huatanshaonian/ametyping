@@ -2,6 +2,7 @@
 'use strict';
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
 const { handleCoworkComplete } = require('./cowork-close');
+const { handleSugonKeyRoute } = require('./hpc');
 const { cleanStr, compactProjectForRpc, pausedBy, collectSessionRoles } = require('./helpers');
 const {
   normalizeConcurrencyCaps,
@@ -419,16 +420,9 @@ function createMeshRoutes(ctx) {
       json(res, 200, r);
       return true;
     }
-    if (p === '/api/mesh/sugon/update-key') {
-      const r = await querySugon('update-key', {
-        profileId: cleanStr(d.profileId, 60),
-        keyContent: typeof d.keyContent === 'string' ? d.keyContent.slice(0, 16384) : '',
-        keyFileName: cleanStr(d.keyFileName, 160),
-        keyExpireAt: cleanStr(d.keyExpireAt, 40),
-        rayfileToken: cleanStr(d.rayfileToken, 200),
-      }, 25000);
-      if (r && r.ok) audit('mesh-sugon-key', ip, cleanStr(d.profileId, 60), cleanStr(d.keyExpireAt, 40));
-      json(res, 200, r || { ok: false, msg: '更新密钥失败' });
+    if (p === '/api/mesh/sugon/update-key' || p === '/api/mesh/sugon/add-profile') {
+      const r = await handleSugonKeyRoute({ p, d, ip, querySugon, audit });
+      json(res, 200, r || { ok: false, msg: '超算密钥操作失败' });
       return true;
     }
     if (p === '/api/mesh/project/gate') {

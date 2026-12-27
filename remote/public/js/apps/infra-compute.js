@@ -461,78 +461,309 @@ export function createComputeView({ say = () => {} } = {}) {
     );
   }
 
-  function openSugonKeyDialog(sugonMeta = {}) {
+  const KNOWN_SCNET_HOSTS = {
+    'hfeshell.nscc-hf.cn': { port: 65062, region: '合肥', code: 'hf' },
+    'harbin01.hpccube.com': { port: 65081, region: '哈尔滨', code: 'hrb' },
+    'eshell111.hpccube.com': { port: 65082, region: '西安', code: 'xa' },
+    'cancon.hpccube.com': { port: 65023, region: '昆山', code: 'ks' },
+    'wuzh02.hpccube.com': { port: 65091, region: '乌镇', code: 'wuzh' },
+    'xh5.hpccube.com': { port: 65061, region: '星河5区', code: 'xh5' },
+    'tycs2.hpccube.com': { port: 65141, region: '太原', code: 'ty' },
+  };
+
+  function calcKeyDaysLeft(pf) {
+    if (!pf) return null;
+    if (pf.keyDaysLeft != null && Number.isFinite(Number(pf.keyDaysLeft))) return Number(pf.keyDaysLeft);
+    if (!pf.keyExpireAt) return null;
+    const ms = Date.parse(String(pf.keyExpireAt).replace(' ', 'T'));
+    if (!Number.isFinite(ms)) return null;
+    return Math.round(((ms - Date.now()) / 86400e3) * 10) / 10;
+  }
+
+  function isSugonKeyExpired(pf) {
+    if (!pf) return false;
+    if (pf.keyExpired === true) return true;
+    const days = calcKeyDaysLeft(pf);
+    return days !== null && days <= 0;
+  }
+
+  function isSugonAuthFailed(pf) {
+    if (!pf) return false;
+    if (pf.keyAuthFailed === true) return true;
+    return pf.available === false && /Permission denied|publickey|Authentication failed/i.test(String(pf.error || ''));
+  }
+
+  function formatSugonProfileOpt(pf) {
+    const base = pf.label || pf.id || '未命名入口';
+    const dateShort = pf.keyExpireAt ? String(pf.keyExpireAt).slice(0, 10) : '';
+    const days = calcKeyDaysLeft(pf);
+    if (isSugonKeyExpired(pf)) {
+      return `${base} [已过期${dateShort ? ` · ${dateShort}` : ''}]`;
+    }
+    if (isSugonAuthFailed(pf)) {
+      return `${base} [已过期/认证失败${dateShort ? ` · ${dateShort}` : ''}]`;
+    }
+    if (pf.keyExpiringSoon || (days !== null && days <= 7)) {
+      return `${base} [剩 ${days != null ? days : '?'} 天]`;
+    }
+    const offTag = pf.available === false ? ' [离线]' : '';
+    return `${base}${dateShort ? ` (${dateShort})` : ''}${offTag}`;
+  }
+
+  function openSugonKeyDialog(sugonMeta = {}, initialMode = 'update') {
     const profs = Array.isArray(sugonMeta.profiles) ? sugonMeta.profiles : [];
+    let mode = initialMode === 'add' || !profs.length ? 'add' : 'update';
+
+    const tabUpdateBtn = h('button', { class: 'btn', type: 'button', text: '更新已有密钥' });
+    const tabAddBtn = h('button', { class: 'btn', type: 'button', text: '+ 添加新密钥' });
+    const titleSpan = h('span', { text: '曙光超算 SSH 密钥管理' });
+
+    // --- Update existing profile section ---
     const profSel = h('select', { class: 'field' },
       ...(profs.length
-        ? profs.map((pf) => h('option', {
-            value: pf.id,
-            text: `${pf.label || pf.id}${pf.keyExpiringSoon ? ` [剩 ${pf.keyDaysLeft} 天]` : pf.keyExpireAt ? ` (${pf.keyExpireAt.slice(0, 10)})` : ''}`,
-          }))
-        : [h('option', { value: '', text: '默认配置档' })])
+        ? profs.map((pf) => h('option', { value: pf.id, text: formatSugonProfileOpt(pf) }))
+        : [h('option', { value: '', text: '暂无已配置入口，请切换到「+ 添加新密钥」' })])
     );
-    const expFirst = profs.find((x) => x.keyExpiringSoon);
-    if (expFirst) profSel.value = expFirst.id;
+    const priorityPick = profs.find(isSugonKeyExpired)
+      || profs.find(isSugonAuthFailed)
+      || profs.find((x) => x.keyExpiringSoon)
+      || profs.find((x) => x.available === false);
+    if (priorityPick) profSel.value = priorityPick.id;
 
-    let keyText = '';
-    let keyName = '';
-    const fileIn = h('input', { class: 'field', type: 'file', accept: '.txt,.pem,.key,*/*' });
-    const expireIn = h('input', { class: 'field', type: 'text', placeholder: '自动从文件名解析，如 2027-02-24 20:35:21' });
+    const selStatus = h('div', { class: 'inf-comp-muted', style: 'margin:4px 0 6px' });
+    function updateSelStatus() {
+      const pf = profs.find((x) => x.id === profSel.value);
+      if (!pf) {
+        selStatus.style.color = '';
+        selStatus.textContent = '当前尚未配置超算入口，请点击上方「+ 添加新密钥」。';
+        return;
+      }
+      const days = calcKeyDaysLeft(pf);
+      if (isSugonKeyExpired(pf)) {
+        selStatus.style.color = '#b91c1c';
+        selStatus.textContent = `状态：已过期（到期时间：${pf.keyExpireAt || '未知'}），请上传新私钥替换。`;
+      } else if (isSugonAuthFailed(pf)) {
+        selStatus.style.color = '#b91c1c';
+        selStatus.textContent = `状态：SSH 密钥认证失败（疑似已过期或被吊销）${pf.error ? ` — ${pf.error}` : ''}`;
+      } else if (pf.keyExpiringSoon || (days !== null && days <= 7)) {
+        selStatus.style.color = '#b45309';
+        selStatus.textContent = `状态：密钥即将到期（剩 ${days != null ? days : '?'} 天，到期时间：${pf.keyExpireAt || '未知'}）。`;
+      } else if (pf.available === false) {
+        selStatus.style.color = '#b45309';
+        selStatus.textContent = `状态：探测离线（到期时间：${pf.keyExpireAt || '未记录'}）${pf.error ? ` — ${pf.error}` : ''}`;
+      } else {
+        selStatus.style.color = '';
+        selStatus.textContent = `状态：在线 · 密钥到期时间：${pf.keyExpireAt || '未记录'}${days !== null ? `（剩 ${days} 天）` : ''}`;
+      }
+    }
+    profSel.addEventListener('change', updateSelStatus);
+    updateSelStatus();
+
+    let updKeyText = '';
+    let updKeyName = '';
+    const updFileIn = h('input', { class: 'field', type: 'file', accept: '.txt,.pem,.key,*/*' });
+    const updExpireIn = h('input', { class: 'field', type: 'text', placeholder: '自动从文件名解析，如 2027-02-24 20:35:21' });
     const rfTokIn = h('input', { class: 'field', type: 'text', placeholder: '可选：更新 rayfile-c 的 -w 快传令牌（留空不变）' });
-    const fileHint = h('div', { class: 'inf-comp-muted', style: 'margin:4px 0', text: '请选择从 SCNet 控制台 E-Shell 下载的 *_rsa.txt 私钥文件（直传网关机 0600 落盘并自动实测连通性）。' });
+    const updFileHint = h('div', { class: 'inf-comp-muted', style: 'margin:4px 0', text: '请选择从 SCNet 控制台 E-Shell 下载的 *_rsa.txt 私钥文件（直传网关机 0600 落盘并自动实测连通性）。' });
 
-    fileIn.addEventListener('change', async () => {
-      const f = fileIn.files && fileIn.files[0];
-      if (!f) { keyText = ''; keyName = ''; return; }
-      keyName = f.name || '';
+    updFileIn.addEventListener('change', async () => {
+      const f = updFileIn.files && updFileIn.files[0];
+      if (!f) { updKeyText = ''; updKeyName = ''; return; }
+      updKeyName = f.name || '';
       try {
-        keyText = await f.text();
-        const m = /RsaKeyExpireTime_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})/i.exec(keyName);
-        if (m) expireIn.value = `${m[1]} ${m[2]}:${m[3]}:${m[4]}`;
-        fileHint.textContent = `已载入：${keyName}（${keyText.length} 字节）`;
+        updKeyText = await f.text();
+        const m = /RsaKeyExpireTime_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})/i.exec(updKeyName);
+        if (m) updExpireIn.value = `${m[1]} ${m[2]}:${m[3]}:${m[4]}`;
+        updFileHint.textContent = `已载入：${updKeyName}（${updKeyText.length} 字节）`;
       } catch {
-        keyText = '';
-        fileHint.textContent = '读取文件失败，请重试';
+        updKeyText = '';
+        updFileHint.textContent = '读取文件失败，请重试';
       }
     });
 
+    const updateSection = h('div', {},
+      h('label', { class: 'xnote-lbl', text: '目标超算入口 (Profile)：' }), profSel,
+      selStatus,
+      h('label', { class: 'xnote-lbl', text: '选择新的 *_rsa.txt 私钥文件：' }), updFileIn,
+      updFileHint,
+      h('label', { class: 'xnote-lbl', text: '密钥到期时间（自动解析，可手改）：' }), updExpireIn,
+      h('label', { class: 'xnote-lbl', text: '更新快传 -w 令牌（可选）：' }), rfTokIn
+    );
+
+    // --- Add new profile section ---
+    let addKeyText = '';
+    let addKeyName = '';
+    const addFileIn = h('input', { class: 'field', type: 'file', accept: '.txt,.pem,.key,*/*' });
+    const addFileHint = h('div', { class: 'inf-comp-muted', style: 'margin:4px 0', text: '选择 SCNet 下载的 *_rsa.txt 私钥后，会自动从文件名解析账号、主机、端口、区域与到期时间。' });
+    const addLabelIn = h('input', { class: 'field', type: 'text', placeholder: '如：合肥 · huatan' });
+    const addRegionIn = h('input', { class: 'field', type: 'text', placeholder: '如：合肥 / 西安 / 昆山' });
+    const addAccountIn = h('input', { class: 'field', type: 'text', placeholder: 'SSH 用户名，如 huatan / acc143g266' });
+    const addHostIn = h('input', { class: 'field', type: 'text', placeholder: '如 hfeshell.nscc-hf.cn' });
+    const addPortIn = h('input', { class: 'field', type: 'number', value: '22', min: '1', max: '65535', placeholder: '如 65062' });
+    const addExpireIn = h('input', { class: 'field', type: 'text', placeholder: '自动解析，如 2027-02-24 20:35:21' });
+    const addIdIn = h('input', { class: 'field', type: 'text', placeholder: '唯一英文 ID，如 hf-huatan' });
+    const addSshHostIn = h('input', { class: 'field', type: 'text', placeholder: 'SSH 别名，如 scnet-huatan-hf' });
+    const addPartIn = h('input', { class: 'field', type: 'text', placeholder: '留空则在验证连通时自动探测' });
+    const addWorkDirIn = h('input', { class: 'field', type: 'text', value: '~/ame-jobs', placeholder: '如 ~/ame-jobs' });
+
+    function uniqueValue(base, existingSet) {
+      if (!existingSet.has(base)) return base;
+      for (let i = 2; i < 100; i++) {
+        const cand = `${base}-${i}`;
+        if (!existingSet.has(cand)) return cand;
+      }
+      return `${base}-${Date.now().toString().slice(-4)}`;
+    }
+
+    addFileIn.addEventListener('change', async () => {
+      const f = addFileIn.files && addFileIn.files[0];
+      if (!f) { addKeyText = ''; addKeyName = ''; return; }
+      addKeyName = f.name || '';
+      try {
+        addKeyText = await f.text();
+        const mExp = /RsaKeyExpireTime_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})/i.exec(addKeyName);
+        if (mExp) addExpireIn.value = `${mExp[1]} ${mExp[2]}:${mExp[3]}:${mExp[4]}`;
+        const mFull = /^([A-Za-z0-9._-]+)_([A-Za-z0-9.-]+\.[A-Za-z]{2,})_RsaKeyExpireTime_/i.exec(addKeyName);
+        let hintExtra = '';
+        if (mFull) {
+          const acc = mFull[1];
+          const hName = mFull[2];
+          const known = KNOWN_SCNET_HOSTS[hName.toLowerCase()];
+          const existingIds = new Set(profs.map((x) => x.id));
+          const existingHosts = new Set(profs.map((x) => x.host));
+          if (!addAccountIn.value.trim()) addAccountIn.value = acc;
+          if (!addHostIn.value.trim()) addHostIn.value = hName;
+          const code = known ? known.code : hName.split('.')[0].toLowerCase().replace(/[^a-z0-9]+/g, '');
+          const reg = known ? known.region : '';
+          if (known) {
+            addPortIn.value = String(known.port);
+            if (!addRegionIn.value.trim()) addRegionIn.value = reg;
+          }
+          if (!addLabelIn.value.trim()) addLabelIn.value = reg ? `${reg} · ${acc}` : `${code} · ${acc}`;
+          const accShort = acc === 'acc143g266' ? 'acc' : acc.toLowerCase().replace(/[^a-z0-9]+/g, '');
+          if (!addIdIn.value.trim()) addIdIn.value = uniqueValue(`${code}-${accShort}`, existingIds);
+          if (!addSshHostIn.value.trim()) addSshHostIn.value = uniqueValue(`scnet-${accShort}-${code}`, existingHosts);
+          hintExtra = known
+            ? `（已识别 ${known.region} 中心，端口 ${known.port}）`
+            : '（已解析用户名与主机，请核对 SSH 端口）';
+        }
+        addFileHint.textContent = `已载入：${addKeyName}（${addKeyText.length} 字节）${hintExtra}`;
+      } catch {
+        addKeyText = '';
+        addFileHint.textContent = '读取文件失败，请重试';
+      }
+    });
+
+    const twoCol = (l1, el1, l2, el2) => h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:6px' },
+      h('div', {}, h('label', { class: 'xnote-lbl', text: l1 }), el1),
+      h('div', {}, h('label', { class: 'xnote-lbl', text: l2 }), el2)
+    );
+
+    const addSection = h('div', {},
+      h('label', { class: 'xnote-lbl', text: '选择新的 *_rsa.txt 私钥文件（必填）：' }), addFileIn,
+      addFileHint,
+      twoCol('SSH 用户名（必填）：', addAccountIn, 'SSH 主机地址（必填）：', addHostIn),
+      twoCol('SSH 端口：', addPortIn, '密钥到期时间：', addExpireIn),
+      twoCol('显示名称：', addLabelIn, '所属区域：', addRegionIn),
+      twoCol('入口 ID（英文唯一）：', addIdIn, 'SSH Host 别名：', addSshHostIn),
+      twoCol('默认分区（可选）：', addPartIn, '远端工作目录：', addWorkDirIn)
+    );
+
+    const submitBtn = h('button', { class: 'btn go', type: 'submit', text: '上传并验证连通' });
+
+    function applyMode(nextMode) {
+      mode = nextMode;
+      const isAdd = mode === 'add';
+      updateSection.style.display = isAdd ? 'none' : '';
+      addSection.style.display = isAdd ? '' : 'none';
+      tabUpdateBtn.className = isAdd ? 'btn' : 'btn go';
+      tabAddBtn.className = isAdd ? 'btn go' : 'btn';
+      titleSpan.textContent = isAdd ? '添加新的曙光超算 SSH 密钥 / 入口' : '更新曙光超算 SSH 私钥 / 快传令牌';
+      submitBtn.textContent = isAdd ? '添加并验证连通' : '上传并验证连通';
+    }
+    tabUpdateBtn.onclick = () => applyMode('update');
+    tabAddBtn.onclick = () => applyMode('add');
+
     const done = () => wrap.remove();
-    const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
-      h('div', { class: 'dlgt' }, h('span', { text: '更新曙光超算 SSH 私钥 / 快传令牌' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
+    const form = h('form', { class: 'dlgbox xnote-dlg', style: 'max-width:520px', autocomplete: 'off' },
+      h('div', { class: 'dlgt' }, titleSpan, h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
       h('div', { class: 'dlgb' },
-        h('label', { class: 'xnote-lbl', text: '目标超算入口 (Profile)：' }), profSel,
-        h('label', { class: 'xnote-lbl', text: '选择新的 *_rsa.txt 私钥文件：' }), fileIn,
-        fileHint,
-        h('label', { class: 'xnote-lbl', text: '密钥到期时间（自动解析，可手改）：' }), expireIn,
-        h('label', { class: 'xnote-lbl', text: '更新快传 -w 令牌（可选）：' }), rfTokIn,
+        h('div', { style: 'display:flex;gap:6px;margin-bottom:8px' }, tabUpdateBtn, tabAddBtn),
+        updateSection,
+        addSection,
         h('div', { class: 'dlga' },
           h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
-          h('button', { class: 'btn go', type: 'submit', text: '上传并验证连通' })
+          submitBtn
         )
       )
     );
+    applyMode(mode);
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!keyText.trim() && !rfTokIn.value.trim()) {
-        say('请先选择私钥文件或填写新的快传令牌');
+      if (mode === 'update') {
+        if (!profSel.value) {
+          say('当前无已有入口可更新，请切到「+ 添加新密钥」');
+          return;
+        }
+        if (!updKeyText.trim() && !rfTokIn.value.trim()) {
+          say('请先选择私钥文件或填写新的快传令牌');
+          return;
+        }
+        submitBtn.disabled = true;
+        submitBtn.textContent = '上传并验证中...';
+        const r = await net.post('/api/mesh/sugon/update-key', {
+          profileId: profSel.value,
+          keyContent: updKeyText,
+          keyFileName: updKeyName,
+          keyExpireAt: updExpireIn.value.trim(),
+          rayfileToken: rfTokIn.value.trim(),
+        });
+        if (r && r.ok) {
+          done();
+          say(r.msg || '已更新并验证通过');
+          await refresh();
+        } else {
+          submitBtn.disabled = false;
+          submitBtn.textContent = '上传并验证连通';
+          say((r && r.msg) || '更新密钥失败');
+        }
         return;
       }
-      const btn = form.querySelector('button[type="submit"]');
-      if (btn) { btn.disabled = true; btn.textContent = '上传并验证中...'; }
-      const r = await net.post('/api/mesh/sugon/update-key', {
-        profileId: profSel.value,
-        keyContent: keyText,
-        keyFileName: keyName,
-        keyExpireAt: expireIn.value.trim(),
-        rayfileToken: rfTokIn.value.trim(),
+
+      if (!addKeyText.trim()) {
+        say('请先选择新的 PEM 私钥文件');
+        return;
+      }
+      if (!addAccountIn.value.trim() || !addHostIn.value.trim()) {
+        say('请填写 SSH 用户名和主机地址');
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = '添加并验证中...';
+      const r = await net.post('/api/mesh/sugon/add-profile', {
+        id: addIdIn.value.trim(),
+        label: addLabelIn.value.trim(),
+        region: addRegionIn.value.trim(),
+        account: addAccountIn.value.trim(),
+        hostName: addHostIn.value.trim(),
+        port: Number(addPortIn.value) || 22,
+        sshHost: addSshHostIn.value.trim(),
+        defaultPartition: addPartIn.value.trim(),
+        remoteWorkDir: addWorkDirIn.value.trim() || '~/ame-jobs',
+        keyContent: addKeyText,
+        keyFileName: addKeyName,
+        keyExpireAt: addExpireIn.value.trim(),
       });
       if (r && r.ok) {
         done();
-        say(r.msg || '已更新并验证通过');
+        say(r.msg || '已添加超算入口并验证通过');
         await refresh();
       } else {
-        if (btn) { btn.disabled = false; btn.textContent = '上传并验证连通'; }
-        say((r && r.msg) || '更新密钥失败');
+        submitBtn.disabled = false;
+        submitBtn.textContent = '添加并验证连通';
+        say((r && r.msg) || '添加密钥失败');
+        if (r && r.added) await refresh();
       }
     });
     const wrap = h('div', { class: 'dlg' }, form);
@@ -634,7 +865,9 @@ export function createComputeView({ say = () => {} } = {}) {
           const onlineCnt = meta.onlineCount != null ? meta.onlineCount : profs.filter((x) => x.available).length;
           const totalCnt = meta.totalCount != null ? meta.totalCount : profs.length;
           const rfCnt = profs.filter((x) => x.hasRayfile).length;
-          const expKeys = Array.isArray(meta.expiringKeys) ? meta.expiringKeys : [];
+          const expiredProfs = profs.filter((x) => isSugonKeyExpired(x) || isSugonAuthFailed(x));
+          const soonProfs = profs.filter((x) => !isSugonKeyExpired(x) && !isSugonAuthFailed(x) && (x.keyExpiringSoon || (calcKeyDaysLeft(x) !== null && calcKeyDaysLeft(x) <= 7)));
+          const offlineProfs = profs.filter((x) => x.available === false && !isSugonKeyExpired(x) && !isSugonAuthFailed(x));
           const parts = Array.isArray(meta.partitions) ? meta.partitions : [];
           const partTxt = parts.length
             ? parts.slice(0, 4).map((pt) => (typeof pt === 'string' ? pt : `${pt.name}(${pt.idleNodes || 0}/${pt.totalNodes || 0})`)).join(', ')
@@ -645,13 +878,21 @@ export function createComputeView({ say = () => {} } = {}) {
               h('b', { text: p.name }),
               h('span', { class: 'inf-comp-tag', text: `${statusTxt} · ${modeLabel}${totalCnt > 1 ? ` · ${onlineCnt}/${totalCnt} 入口` : ''}` }),
               rfCnt > 0 ? h('span', { class: 'inf-comp-tag', text: `快传 ${rfCnt}` }) : null,
+              expiredProfs.length ? h('span', { class: 'inf-comp-tag', style: 'color:#b91c1c;border-color:#fca5a5', text: `已过期 ${expiredProfs.length}` }) : null,
               h('div', { style: 'margin-left:auto;display:flex;gap:4px' },
                 h('button', {
                   class: 'btn',
                   type: 'button',
                   style: 'padding:1px 6px;font-size:10px',
                   text: '更新密钥',
-                  onclick: () => openSugonKeyDialog(meta),
+                  onclick: () => openSugonKeyDialog(meta, 'update'),
+                }),
+                h('button', {
+                  class: 'btn',
+                  type: 'button',
+                  style: 'padding:1px 6px;font-size:10px',
+                  text: '+ 添加密钥',
+                  onclick: () => openSugonKeyDialog(meta, 'add'),
                 }),
                 p.status === 'active'
                   ? h('button', {
@@ -670,11 +911,25 @@ export function createComputeView({ say = () => {} } = {}) {
               h('span', { text: `在途作业: ${meta.runningJobs || 0} 运行 / ${meta.queuedJobs || 0} 排队` }),
               meta.at ? h('span', { class: 'inf-comp-muted', text: `更新于 ${ago(meta.at)}` }) : null
             ),
-            expKeys.length
+            expiredProfs.length
+              ? h('div', {
+                  class: 'inf-comp-muted',
+                  style: 'color:#b91c1c;margin-top:3px',
+                  text: `密钥已过期: ${expiredProfs.map((k) => `${k.label || k.id}${k.keyExpireAt ? ` (${k.keyExpireAt.slice(0, 10)})` : ''}`).join(', ')}`,
+                })
+              : null,
+            soonProfs.length
               ? h('div', {
                   class: 'inf-comp-muted',
                   style: 'color:#b45309;margin-top:3px',
-                  text: `密钥临近到期: ${expKeys.map((k) => `${k.label || k.id} (${k.keyExpireAt})`).join(', ')}`,
+                  text: `密钥临近到期: ${soonProfs.map((k) => `${k.label || k.id} (剩 ${calcKeyDaysLeft(k)} 天)`).join(', ')}`,
+                })
+              : null,
+            offlineProfs.length
+              ? h('div', {
+                  class: 'inf-comp-muted',
+                  style: 'margin-top:3px',
+                  text: `暂离线入口: ${offlineProfs.map((k) => k.label || k.id).join(', ')}`,
                 })
               : null,
             meta.error ? h('div', { class: 'inf-comp-muted', text: `状态异常: ${meta.error}` }) : null
