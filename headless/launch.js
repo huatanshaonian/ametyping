@@ -19,7 +19,7 @@ const { execFile } = require('child_process');
 const { codexBin, threadOf } = require('./codex');
 let harnessProxy = () => '', harnessNoProxy = 'localhost,127.0.0.1,::1';
 try { ({ proxyFor: harnessProxy, NO_PROXY: harnessNoProxy } = require('../remote/agent/harness')); } catch {}
-const { agyBin, threadOf: agyThreadOf } = require('./agy');
+const { agyBin, threadOf: agyThreadOf, AGY_SSH_HINT, needsFileTokenHint } = require('./agy');
 const { agyDisplayToSlug } = require('../app/agy-records');
 const { kiroBin, threadOf: kiroThreadOf } = require('./kiro');
 const { findUnixBin } = require('./cli-bin');
@@ -124,6 +124,7 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     const lines = Object.entries(env || {}).filter(([k]) => CARRY.test(k) && !/^CLAUDE_CONFIG_DIR$/i.test(k) && (!api || !/^(ANTHROPIC_|CLAUDE_)/.test(k))).map(([k, v]) => `export ${k}=${q(v)}`);
     if (api) lines.push(`export AME_CLAUDE_API=${q(api.id)}`);
     if (mEnv) for (const [k, v] of Object.entries(mEnv)) lines.push(`export ${k}=${q(v)}`);
+    if (agy && needsFileTokenHint(env || process.env)) lines.push(`export SSH_CONNECTION=${q(AGY_SSH_HINT)}`);
     const proxy = api ? (claudeApi.PROXY.test(api.proxy || '') ? api.proxy : 'inherit') : 'inherit';
     if (api && proxy !== 'inherit' && /^https?:\/\//.test(proxy)) {
       for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) lines.push(`export ${k}=${q(proxy)}`);
@@ -190,6 +191,9 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { wai
     const text = await pane();
     if (text == null) return finish('gone');                         // the session is gone
     if (agy) {
+      if (/currently not signed in|Select login method/i.test(text)) {
+        return finish('stopped:未登录 Antigravity');
+      }
       if (/Do you trust the contents of this (?:project|directory)|Yes, I trust this folder/i.test(text)) {
         if (/❯\s*(\d\.\s*)?No|›\s*2\.\s*No/i.test(text)) await keys('Up');
         await keys('Enter');

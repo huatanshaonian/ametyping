@@ -11,8 +11,16 @@ const { execFile } = require('child_process');
 // Every agy start checks for an update (at most once per 15 min); on Windows the background updater's
 // `agy --version` child opens a visible console window, which the agent's windowsHide cannot reach. Background
 // calls (usage, models) run with the check off; agy accepts only the exact lowercase value 'true' here.
-function quietAgyEnv(env) {
-  return { ...(env || process.env), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+function quietAgyEnv(env, home = os.homedir()) {
+  const out = { ...(env || process.env), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+  if (process.platform === 'linux' && !out.SSH_CONNECTION && !out.DISPLAY) {
+    try {
+      if (fs.statSync(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified')).isFile()) {
+        out.SSH_CONNECTION = '127.0.0.1 0 127.0.0.1 22';
+      }
+    } catch {}
+  }
+  return out;
 }
 
 function findAgyBin(env = process.env, home = os.homedir()) {
