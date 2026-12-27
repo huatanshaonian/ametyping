@@ -6,7 +6,7 @@
 //                                          its own, the gateway's host is added to NO_PROXY so it is reached directly
 //   opencode  ~/.config/opencode            the key in .secrets/magpie-nas.key (what the template's apiKey reads), the
 //                                          gateway in providers.magpie; a missing opencode.json gets the template,
-//                                          an existing one has providers.magpie / model / agents replaced by it
+//                                          an existing one gets the Magpie provider and model choices, keeping local prompts
 //   codex     ~/.ametyping/harness-net.json Codex keeps its own ChatGPT sign-in and goes abroad through this computer's
 //                                          proxy: the proxy is recorded for it (harness.js), its config.toml untouched
 // Only these keys are changed; everything else in the files stays. Each file is copied to
@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { claudeModels, opencodeModels, portable } = require('./client-template');
 const { readNet, writeNet, PROXY_URL } = require('./harness');
 
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -53,6 +54,25 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
   const keyInfo = () => { const k = storedKey(); return k ? { id: k.id || '', name: k.name || '' } : null; };
   const net = () => readNet(home);
 
+  function readTemplate(targets) {
+    const input = {};
+    function read(file) {
+      const obj = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      if (!object(obj)) throw new Error('配置格式错误');
+      return obj;
+    }
+    if (targets.includes('claude')) {
+      const file = path.join(claudeDir, 'settings.json');
+      input.claude = fs.existsSync(file) ? claudeModels(read(file).env ?? {}) : null;
+    }
+    if (targets.includes('opencode')) {
+      const file = path.join(ocDir, 'opencode.json');
+      const oc = fs.existsSync(file) ? read(file) : null;
+      input.opencode = oc?.providers?.magpie ? opencodeModels(oc) : null;
+    }
+    return portable(input);
+  }
+
   function claude({ gateway, secret, models = {}, manageModels, checkOnly }) {
     const file = path.join(claudeDir, 'settings.json');
     let j = {};
@@ -82,7 +102,7 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     atomic(file, JSON.stringify({ ...j, env: e }, null, 2) + '\n');
     return { file, backup: b, msg, changed: true };
   }
-  function opencode({ gateway, secret, template, checkOnly }) {
+  function opencode({ gateway, secret, template, checkOnly, source }) {
     const dir = ocDir;
     const keyPath = path.join(dir, '.secrets', 'magpie-nas.key');
     const keyChanged = !fs.existsSync(keyPath) || fs.readFileSync(keyPath, 'utf8') !== secret + '\n';
@@ -104,11 +124,24 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
     const tpl = object(template) && object(template.providers) && object(template.providers.magpie) && template.providers.magpie;
     // the server's configuration is the one for every computer: the Magpie provider, the default model and the
     // agents' models are replaced by it (no per-computer models); MCP, plugins and other providers stay
-    if (tpl) {
-      providers.magpie = JSON.parse(JSON.stringify(tpl));
-      for (const k of ['model', 'small_model', 'agents']) {
-        if (template[k] !== undefined) j[k] = JSON.parse(JSON.stringify(template[k])); else delete j[k];
+    const keepProvider = source && providers.magpie;
+    if (tpl && (!keepProvider || !isDeepStrictEqual(opencodeModels(j), opencodeModels(template)))) {
+      if (keepProvider) providers.magpie.models = structuredClone(tpl.models);
+      else providers.magpie = structuredClone(tpl);
+      for (const k of ['model', 'small_model']) {
+        if (template[k] === undefined) delete j[k]; else j[k] = template[k];
       }
+      // Only the model belongs to Fleet. Prompts and permissions stay local even after a source switch.
+      const agents = object(j.agents) ? j.agents : {};
+      for (const [k, agent] of Object.entries(agents)) {
+        if (!object(agent) || !Object.hasOwn(agent, 'model') || template.agents?.[k]?.model) continue;
+        delete agent.model;
+        if (!Object.keys(agent).length) delete agents[k];
+      }
+      for (const [k, agent] of Object.entries(template.agents || {})) {
+        if (agent?.model && k !== '__proto__') agents[k] = { ...agents[k], model: agent.model };
+      }
+      if (Object.keys(agents).length) j.agents = agents; else delete j.agents;
     }
     const mag = object(providers.magpie) ? providers.magpie : (providers.magpie = { name: 'Magpie', package: '@opencode/ai/providers/openai-compatible', models: {} });
     mag.settings = { ...(object(mag.settings) ? mag.settings : {}), baseURL: base, apiKey: ref };
@@ -150,13 +183,18 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
       atomic(keyFile, JSON.stringify(key, null, 2));
     }
     if (!key && targets.some((t) => KEYED.includes(t))) return { ok: false, msg: '这台电脑还没有 Magpie 密钥', needKey: true };
+    if (d.expectedTemplate) {
+      try {
+        if (!isDeepStrictEqual(readTemplate(targets), d.expectedTemplate)) return { ok: false, stale: true, key: keyInfo() };
+      } catch { return { ok: false, msg: '范本文件无法读取，未覆盖', key: keyInfo() }; }
+    }
     const results = [];
     for (const t of targets) {
       if (!WRITERS[t]) { results.push({ target: t, ok: false, msg: '不支持' }); continue; }
       try {
         results.push({ target: t, ok: true, ...WRITERS[t]({ gateway, secret: key && key.secret, proxy: proxy || net().proxy, fallback,
           models: object(d.models) ? d.models : {}, manageModels: d.manageModels === true && object(d.models),
-          template: object(d.template) ? d.template : null }) });
+          template: object(d.template) ? d.template : null, source: !!d.expectedTemplate }) });
       } catch (e) { results.push({ target: t, ok: false, msg: e.message }); }
     }
     return { ok: results.every((r) => r.ok), key: key ? { id: key.id, name: key.name } : null, results };
@@ -171,13 +209,13 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
       const key = storedKey();
       const targets = [...dirty];
       dirty.clear();
-      if (!key) return;
       for (const target of targets) {
         const config = desired.get(target);
         if (!config) continue;
+        if (config.failed || !key) { notify(); break; }
         try {
           const result = WRITERS[target]({ ...config, secret: key.secret, checkOnly: true });
-          if (!result.changed && !config.failed && !result.skipped) continue;
+          if (!result.changed && !result.skipped) continue;
         } catch {
           // Let the normal server request report invalid JSON, without overwriting it.
         }
@@ -213,7 +251,7 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
       for (const r of response.results || []) {
         if (!KEYED.includes(r.target)) continue;
         desired.set(r.target, { gateway: d.gateway, models: d.models, manageModels: d.manageModels,
-          template: d.template, failed: !r.ok || !!r.skipped });
+          template: d.template, source: !!d.expectedTemplate, failed: !r.ok || !!r.skipped });
         if (r.target === 'claude') listen(claudeDir, ['settings.json'], 'claude');
         else {
           listen(ocDir, ['opencode.json', 'opencode.jsonc'], 'opencode');
@@ -226,10 +264,17 @@ function createAgentConfig({ home = os.homedir(), env = process.env } = {}) {
       for (const { watcher } of dirs.values()) watcher.close();
       dirs.clear(); dirty.clear(); desired.clear();
     }
-    return { update, close };
+    function retain(installed) {
+      for (const t of desired.keys()) if (!installed.includes(t)) desired.delete(t);
+      for (const [dir, entry] of dirs) {
+        for (const [file, t] of entry.targets) if (!installed.includes(t)) entry.targets.delete(file);
+        if (!entry.targets.size) { entry.watcher.close(); dirs.delete(dir); }
+      }
+    }
+    return { update, close, retain };
   }
 
-  return { apply, keyInfo, net, watch };
+  return { apply, keyInfo, net, watch, readTemplate };
 }
 
 module.exports = { createAgentConfig, withBypass, KEYED };

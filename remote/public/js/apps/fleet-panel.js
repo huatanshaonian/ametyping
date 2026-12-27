@@ -172,7 +172,7 @@ export function panel({ machine: initialMachine = '' } = {}) {
     const eff = m.effective || {};
     const proxy = h('input', { class: 'field', type: 'url', value: m.proxy || '', size: 30,
       placeholder: eff.proxy && !m.proxy ? `不填：${eff.proxy}（${eff.source}）` : data.settings.proxy ? '默认 ' + data.settings.proxy : PROXY_HINT });
-    const reissue = h('input', { type: 'checkbox', checked: !(m.version && m.version.magpieKey && m.version.magpieKey.id) });
+    const reissue = h('input', { type: 'checkbox', checked: false });
     const out = h('div');
     const go = h('button', { class: 'btn go', type: 'button', text: '写入配置', onclick: async () => {
       const targets = checks.map((l) => l.querySelector('input')).filter((c) => c.checked).map((c) => c.dataset.t);
@@ -190,7 +190,7 @@ export function panel({ machine: initialMachine = '' } = {}) {
       h('div', { class: 'mcp-h' }, h('b', { text: '配置 ' + m.name }), h('small', { text: `网关 ${data.settings.gateway || '（未填）'}` })),
       h('div', { class: 'fleet-checks' }, ...checks),
       h('label', { class: 'fleet-row' }, h('span', { text: '这台电脑的代理' }), proxy),
-      h('label', {}, reissue, m.version && m.version.magpieKey && m.version.magpieKey.id ? ` 重新发一把密钥（现在用的是 ${m.version.magpieKey.name || m.version.magpieKey.id}，旧的会失效）` : ' 给这台电脑发一把自己的 Magpie 密钥'),
+      h('label', {}, reissue, m.version && m.version.magpieKey && m.version.magpieKey.id ? ` 重新发一把密钥（现在用的是 ${m.version.magpieKey.name || m.version.magpieKey.id}，旧的会失效）` : ' 同名密钥已存在时重新签发，旧密钥会失效'),
       h('p', { class: 'ghint', text: '只改各配置文件里 Magpie 相关的几项，其余保持原样；每个文件改之前都会备份到这台电脑的 ~/.ametyping/config-backups。代理不填就用自动检测到的；填了就固定用这个，也用于在这台电脑上安装、更新 harness。' }),
       go, out));
     cfgBox.scrollIntoView({ block: 'nearest' });
@@ -201,7 +201,7 @@ export function panel({ machine: initialMachine = '' } = {}) {
     const oc = o && o.providers && o.providers.magpie ? `OpenCode ${Object.keys(o.providers.magpie.models || {}).length} 个模型，主模型 ${o.model || '—'}` : 'OpenCode 用内置默认模板';
     const cl = Object.keys(m).length ? 'Claude ' + Object.entries(m).map(([k, v]) => `${k}=${v}`).join('，') : 'Claude 用自带模型名';
     const c = data.client || {}, last = (c.log || [])[0];
-    return oc + '；' + cl + (data.settings.pinOpus ? '（已锁定 Opus 版本）' : '') + '。' + (c.rev ? ` 第 ${c.rev} 版` : '') + (last ? `，最近一次（${ago(new Date(last.at).toISOString())}，${last.by === 'auto' ? '跟随 Magpie' : last.by === 'init' ? '初始配置' : '手动保存'}）：${(last.changes || []).join('；') || '模型选择有改动'}` : '')
+    return (data.settings.clientSource ? '范本机 ' + data.settings.clientSource + '，' : '') + oc + '；' + cl + (!data.settings.clientSource && data.settings.pinOpus ? '（已锁定 Opus 版本）' : '') + '。' + (c.rev ? ` 第 ${c.rev} 版` : '') + (last ? `，最近一次（${ago(new Date(last.at).toISOString())}，${last.by === 'auto' ? '跟随 Magpie' : last.by === 'init' ? '初始配置' : last.by === 'source' ? '范本同步' : '手动保存'}）：${(last.changes || []).join('；') || '模型选择有改动'}` : '')
       + ((c.behind || []).length ? `。还没写到：${c.behind.join('、')}` : '');
   }
   function settingsBox() {
@@ -223,7 +223,7 @@ export function panel({ machine: initialMachine = '' } = {}) {
       save,
       h('p', { class: 'ghint' }, '写进各电脑的模型（OpenCode 的模型列表、主模型，Claude Code 的模型映射）统一在 ',
         h('a', { href: '#ai?tab=clients', text: 'AI 与额度 › 客户端配置与入口' }), ' 设定：' + summary()),
-      h('p', { class: mag.ok ? 'ghint' : 'ghint bad', text: mag.ok ? 'Magpie 管理密钥已配置：配置一台电脑时自动给它发一把自己的网关密钥（名字是 windose-电脑名）。'
+      h('p', { class: mag.ok ? 'ghint' : 'ghint bad', text: mag.ok ? '已连接且允许控制的电脑会按安装情况自动同步 Claude Code 和 OpenCode。首次接入会领取独立网关密钥。'
         : '自动发密钥还不能用：' + (mag.msg || '') }),
       mag.ok ? '' : h('pre', { text: '# 在 NAS 上（Magpie 要是有管理接口的新版本）\nsudo docker exec magpie magpie gateway-key add "Windose 管理"   # 记下打印出来的 id 和密钥\nsudo docker exec magpie magpie gateway-key admin <id> local\n# 把密钥存进文件（chmod 600），在看板 config.json 里加：\n#   "magpie": { "baseURL": "http://127.0.0.1:3425/v1", "adminKeyFile": "/path/to/magpie-admin.key" }\n# 然后重启看板服务器' }));
   }
@@ -251,7 +251,9 @@ export function panel({ machine: initialMachine = '' } = {}) {
     if (!data || !data.machines) { say('读不到设备信息（看板服务器版本太旧？）'); return; }
     const b = data.bundle;
     const rows = data.machines.map((m) => h('tr', { dataset: { machine: m.name } },
-      h('td', {}, h('b', { text: m.name }), h('small', { text: m.online ? ' 在线' : ' 离线' })),
+      h('td', {}, h('b', { text: m.name }), h('small', { text: m.online ? ' 在线' : ' 离线' }),
+        m.name === data.settings.clientSource ? h('b', { text: ' · 模型范本机' }) : '',
+        m.clientError ? h('small', { class: 'bad', text: m.clientError }) : ''),
       h('td', {}, versionCell(m)), h('td', {}, runCell(m)), h('td', {}, harnessCell(m)), h('td', {}, netCell(m)), h('td', {}, actions(m))));
     const anyHarness = data.machines.some((m) => m.online && m.version && m.version.control && (m.version.harnesses || []).some((x) => x.installed));
     const anyControllable = data.machines.some((m) => m.online && m.version && m.version.control);

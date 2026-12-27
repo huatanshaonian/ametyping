@@ -154,6 +154,49 @@ function createHarness({ home = os.homedir(), env = process.env, platform = proc
     }
     return '';
   }
+  // Installs outside the dashboard also change the set of managed clients. Watch
+  // executable names only, never recursively; watch an existing parent for a new bin directory.
+  function watchClients(onChange, { debounceMs = 800 } = {}) {
+    const ids = ['claude', 'opencode'];
+    const signature = () => ids.map((id) => find(id)).join('\n');
+    let previous = signature(), timer, closed = false;
+    const watchers = [];
+    const stop = () => { for (const w of watchers.splice(0)) w.close(); };
+    function changed() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (closed) return;
+        const current = signature();
+        stop(); listen();
+        if (current !== previous) { previous = current; onChange(); }
+      }, debounceMs);
+      timer.unref();
+    }
+    function listen() {
+      const names = new Map();
+      for (const bin of searchDirs()) {
+        if (!path.isAbsolute(bin) || /^[/\\]{2}/.test(bin)) continue;
+        let dir = path.normalize(bin), child;
+        while (!fs.existsSync(dir) && path.dirname(dir) !== dir) {
+          child = path.basename(dir); dir = path.dirname(dir);
+        }
+        if (dir === path.dirname(dir)) continue;
+        const filter = names.get(dir) || new Set();
+        if (child) filter.add(child.toLowerCase());
+        else for (const id of ids) for (const suffix of win ? ['', '.exe', '.cmd', '.bat'] : ['']) filter.add(id + suffix);
+        names.set(dir, filter);
+      }
+      for (const [dir, filter] of names) {
+        try {
+          const w = fs.watch(dir, { persistent: false }, (_, file) => { if (!file || filter.has(file.toLowerCase())) changed(); });
+          w.on('error', () => w.close());
+          watchers.push(w);
+        } catch {} // PATH may contain inaccessible entries; inventory still runs on connect and harness actions.
+      }
+    }
+    listen();
+    return () => { closed = true; clearTimeout(timer); stop(); };
+  }
   // how it was installed: 'npm' (a global npm package), or 'self' (its own installer, which updates it)
   function methodOf(id, bin) {
     if (!bin) return '';
@@ -299,7 +342,7 @@ function createHarness({ home = os.homedir(), env = process.env, platform = proc
       return { ok: r.ok && !behind, id, action, before: before.version, after: after.version, target, behind, msg, notes, log };
     } finally { busy.delete(id); }
   }
-  return { inventory, run, commandFor, find, methodOf, detectNet, candidates, childEnv, proxyFor: (tool) => proxyFor(tool, home) };
+  return { inventory, run, commandFor, find, watchClients, methodOf, detectNet, candidates, childEnv, proxyFor: (tool) => proxyFor(tool, home) };
 }
 
 module.exports = { createHarness, SPEC, IDS, TARGETS, readNet, writeNet, proxyFor, netFile, PROXY_URL, NO_PROXY, older, plain, proxyUrlOf, get };

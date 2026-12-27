@@ -397,6 +397,7 @@ test('Magpie keys: made through the management API with no browser headers; the 
     assert.equal(k.available().ok, true);
     const a = await k.issue('windose-pc');
     assert.equal(a.secret, 'sk-magpie-new2'); assert.equal(a.name, 'windose-pc'); assert.equal(a.rotated, false);
+    await assert.rejects(k.issue('windose-pc', { rotate: false }), /同名设备密钥/);
     const b = await k.issue('windose-pc');
     assert.equal(b.rotated, true); assert.equal(b.id, a.id); assert.equal(b.secret, 'sk-magpie-rotated');
     assert.equal(await k.usable(a.id), true); assert.equal(await k.usable('nope'), false);
@@ -441,6 +442,10 @@ function setup({ agentCfg = {}, edited = false, platform = 'linux', env = { INVO
     else if (d.t === 'fleet-files') { try { reply('fleet-ack', { n: agent.stage(d.run, d.items) }); } catch (e) { reply('fleet-result', { ok: false, msg: e.message }); } }
     else if (d.t === 'fleet-apply') agent.apply(d).then((r) => reply('fleet-result', r));
     else if (d.t === 'agent-config') reply('agent-config-result', conf.apply(d));
+    else if (d.t === 'fleet-client-read') {
+      try { reply('fleet-client-read-result', { ok: true, template: conf.readTemplate(d.targets) }); }
+      catch { reply('fleet-client-read-result', { ok: false }); }
+    }
     else if (d.t === 'harness-run') setTimeout(() => reply('harness-result', { ok: true, id: d.id, before: '1.0', after: '1.1', msg: '已更新：1.1', notes: [] }), 20);
   } };
   const m = { name: 'dell97', online: true, sockets: new Set([ws]) };
@@ -450,7 +455,8 @@ function setup({ agentCfg = {}, edited = false, platform = 'linux', env = { INVO
     templateFile: path.join(dataDir, 'none.json') });
   const harnesses = [{ id: 'claude', installed: true, version: '1.0' }, { id: 'codex', installed: true, version: '1.0' },
     { id: 'opencode', installed: false }, { id: 'agy', installed: false }];
-  const hello = async (clientReconcile = false) => fleet.fromAgent(m, { t: 'fleet-version', ...(await agent.version()), control: true, magpieKey: conf.keyInfo(), harnesses, clientReconcile }, ws);
+  const hello = async (clientReconcile = false, clientTargets = undefined) => fleet.fromAgent(m, { t: 'fleet-version', ...(await agent.version()), control: true,
+    magpieKey: conf.keyInfo(), harnesses, clientReconcile, clientTargets, clientTemplateVersion: 1 }, ws);
   return { fleet, agent, root, home, ws, hello, guards: () => guards, dataDir, mach: m };
 }
 const until = async (f, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await new Promise((r) => setTimeout(r, 20)); } return false; };
@@ -497,7 +503,7 @@ test('一键配置: a key made for the computer goes to its agent once; the serv
   const issued = [];
   const s = setup({ magpieKeys: { available: () => ({ ok: true }), usable: async (id) => id === 'k-1', issue: async (name) => { issued.push(name); return { id: 'k-1', name, secret: 'sk-machine-secret', rotated: false }; } } });
   s.agent.apply = async () => ({ ok: false, msg: 'not in this test' });
-  await s.hello();
+  await s.hello(false, []); // manual setup before any harness has been installed
   assert.match((await s.fleet.configure('dell97', { targets: ['codex'] })).msg, /代理/);
   assert.deepEqual(issued, []);                                        // (Codex alone needs no key)
   const r = await s.fleet.configure('dell97', { targets: ['claude', 'codex'], proxy: 'http://127.0.0.1:10808' });
@@ -520,6 +526,8 @@ test('统一配置: the saved OpenCode configuration and Claude models go to eve
   const s = setup({ magpieKeys: { available: () => ({ ok: true }), usable: async () => true, issue: async (name) => ({ id: 'k-' + name, name, secret: 'sk-machine-secret', rotated: false }) } });
   await s.hello();
   const post = async (url, body) => { const a = {}; await s.fleet.handle({ method: 'POST' }, null, new URL('http://x' + url), '', (_r, _c, v) => Object.assign(a, v), async () => JSON.stringify(body), () => true); return a; };
+  await s.hello(true, ['claude', 'opencode']);
+  await until(() => !!s.fleet.view().machines[0].key);
   const leaky = { providers: { magpie: { settings: { apiKey: 'sk-raw' }, models: {} } } };
   assert.equal((await post('/api/fleet/settings', { opencode: leaky })).ok, false);
   assert.equal((await post('/api/fleet/settings', { opencode: { model: 'x' } })).ok, false);
@@ -620,7 +628,7 @@ test('same revision: repair CC and OC locally, without key reissue, extra backup
   t.after(() => s.fleet.close());
   const opencode = { model: 'magpie/group/main', agents: { general: { model: 'magpie/group/main' } },
     providers: { magpie: { models: { 'group/main': {} } } } };
-  await s.hello();
+  await s.hello(false, []);
   assert.ok((await saveClients(s.fleet, { opencode, models: { opus: 'cc/opus' } })).ok);
   assert.equal(s.ws.sent.filter((d) => d.t === 'agent-config').length, 0);
   assert.ok((await s.fleet.configure('dell97', { targets: ['opencode', 'claude'] })).ok);
@@ -637,7 +645,7 @@ test('same revision: repair CC and OC locally, without key reissue, extra backup
   const changed = () => s.fleet.fromAgent(s.mach, { t: 'fleet-client-changed' }, s.ws);
   changed(); // old agent
   assert.equal(attempts().length, 0);
-  await s.hello(true);
+  await s.hello(true, ['claude', 'opencode']);
   assert.ok(await until(() => read(cc).env.ANTHROPIC_DEFAULT_OPUS_MODEL === 'cc/opus'));
   assert.equal(attempts().length, 1);
   assert.equal(attempts()[0].key, undefined);
@@ -652,7 +660,7 @@ test('same revision: repair CC and OC locally, without key reissue, extra backup
   assert.equal(before.length, 2);
   for (const f of files) fs.utimesSync(f, 123456789, 123456789);
   time += 24 * 3600e3;
-  await s.hello(true); // repeated inventory report on the same connection
+  await s.hello(true, ['claude', 'opencode']); // repeated inventory report on the same connection
   assert.equal(attempts().length, 1);
   changed();
   assert.ok(await until(() => attempts().length === 2));
@@ -681,8 +689,9 @@ test('客户端配置跟随 Magpie: an upgrade goes to every configured computer
   const post = async (url, body) => { const a = {}; await s.fleet.handle({ method: 'POST' }, null, new URL('http://x' + url), '', (_r, _c, v) => Object.assign(a, v), async () => JSON.stringify(body), () => true); return a; };
   const oc = { model: 'magpie/kiro/claude-opus-5.5', providers: { magpie: { settings: { apiKey: '{file:~/k}' }, models: { 'kiro/claude-opus-5.5': { name: 'Opus' }, 'group/x': {} } } } };
   assert.equal((await post('/api/fleet/settings', { opencode: oc })).ok, true);
-  assert.equal(s.fleet.view().client.rev, 1); assert.deepEqual(s.fleet.view().client.behind, []);   // (never configured: not pushed)
-  assert.equal((await s.fleet.configure('dell97', { targets: ['opencode'] })).ok, true);
+  assert.equal(s.fleet.view().client.rev, 1);
+  await s.hello(true, ['opencode']);
+  assert.ok(await until(() => !s.fleet.view().client.behind.length));
   const file = path.join(s.home, '.config', 'opencode', 'opencode.json');
   // nothing new offered: nothing changes
   assert.equal(s.fleet.syncClientModels({ opencode: ['magpie/kiro/claude-opus-5.5', 'magpie/group/x'] }), null);
@@ -696,7 +705,7 @@ test('客户端配置跟随 Magpie: an upgrade goes to every configured computer
   s.mach.sockets.clear();
   s.fleet.syncClientModels({ opencode: ['magpie/kiro/claude-opus-5.7', 'magpie/kiro/claude-opus-5.6', 'magpie/group/x'] });
   assert.equal(s.fleet.view().client.rev, 3);
-  s.mach.sockets.add(s.ws); await s.hello();
+  s.mach.sockets.add(s.ws); await s.hello(true, ['opencode']);
   assert.ok(await until(() => JSON.parse(fs.readFileSync(file)).model === 'magpie/kiro/claude-opus-5.7', 15000));
 });
 

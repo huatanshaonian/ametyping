@@ -60,10 +60,11 @@ function createMagpieKeys({ config = {}, request = httpJSON } = {}) {
   function available() { try { connection(); return { ok: true }; } catch (e) { return { ok: false, msg: e.message }; } }
   async function list() { return keysOf(await call('gateway-keys')); }
   // the computer's key: a new one, or a new secret for the one of that name (the old secret stops working)
-  async function issue(name) {
+  async function issue(name, { rotate = true } = {}) {
     const before = await list();
     const same = before.find((k) => k.name === name);
     if (same) {
+      if (!rotate) throw new Error('同名设备密钥已存在，本机缺少凭据。请核对设备后手动重新签发');
       const r = await call('gateway-keys/rotate-key', { key: same.id });
       if (!r.secret) throw new Error('Magpie 没有返回新密钥');
       if (same.off) await call('gateway-keys/on-key', { key: same.id });

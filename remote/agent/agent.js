@@ -20,7 +20,7 @@ const { createAgentMemoryVerifier } = require('./memory-verify');
 const { createOpenCodeExport } = require('./opencode-export');
 const { createArtifacts } = require('./artifacts');
 const { createFleet } = require('./fleet');
-const { createAgentConfig } = require('./agent-config');
+const { createAgentConfig, KEYED } = require('./agent-config');
 const { createHarness } = require('./harness');
 const { createCollector, stateSignature } = require('./infra-probe');
 const { createQuotaNotices } = require('./quota-notices');
@@ -153,6 +153,12 @@ const fleet = createFleet({ cfg, log: console.error });
 const agentConfig = createAgentConfig();
 const clientWatch = CONTROL ? agentConfig.watch(() => sendJSON({ t: 'fleet-client-changed' })) : null;
 const harness = createHarness();
+const installedClients = () => KEYED.filter((id) => harness.find(id));
+let clientTargets = [], stopInstallWatch;
+function detectClients() {
+  clientTargets = installedClients();
+  clientWatch?.retain(clientTargets);
+}
 const modelCatalog = createModelCatalog({ send: sendJSON, harness, log: console.error });
 const memoryVerifier = createAgentMemoryVerifier({ harness, control: CONTROL });
 
@@ -205,6 +211,8 @@ function sendFleetVersion({ pull = false } = {}) {
         control: CONTROL,
         magpieKey: agentConfig.keyInfo() || undefined,
         clientReconcile: true,
+        clientTemplateVersion: 1,
+        clientTargets,
         harnesses: harnessList || undefined,
         hooks: fleet.hookStatus(),
         proxy: agentConfig.net().proxy || undefined,
@@ -222,6 +230,7 @@ function sendFleetVersion({ pull = false } = {}) {
 }
 
 function refreshHarnesses() {
+  detectClients();
   harness.inventory({ fresh: true }).then((l) => { harnessList = l; }, () => {}).finally(sendFleetVersion);
 }
 
@@ -235,6 +244,7 @@ function onFleetMessage(d) {
     : d.t === 'fleet-sync-permissions' ? 'fleet-sync-permissions-result'
     : d.t === 'fleet-export-review-policy' ? 'fleet-export-review-policy-result'
     : d.t === 'fleet-inspect-permissions' ? 'fleet-inspect-permissions-result'
+    : d.t === 'fleet-client-read' ? 'fleet-client-read-result'
     : d.t === 'fleet-import-template' ? 'fleet-import-template-result'
     : 'fleet-result';
   if (!CONTROL) return reply(failType, { ok: false, msg: '这台电脑没开远程控制（agent.json "control": true）' });
@@ -272,6 +282,15 @@ function onFleetMessage(d) {
     reply('fleet-inspect-permissions-result', r);
     return;
   }
+  if (d.t === 'fleet-client-read') {
+    try {
+      reply('fleet-client-read-result', { ok: true, template: agentConfig.readTemplate(d.targets) });
+    } catch {
+      clientWatch.update({}, { results: clientTargets.map((target) => ({ target, ok: false })) });
+      reply('fleet-client-read-result', { ok: false, msg: '无法读取范本，请检查模型映射和 JSON 格式。未覆盖原文件。' });
+    }
+    return;
+  }
   if (d.t === 'fleet-import-template') {
     let r;
     try { r = fleet.importTemplate(); }
@@ -305,7 +324,7 @@ function onFleetMessage(d) {
     try { r = agentConfig.apply(d); } catch (e) { r = { ok: false, msg: e.message }; }
     clientWatch?.update(d, r);
     reply('agent-config-result', r);
-    if (!d.reconcile) sendFleetVersion();
+    if (!d.reconcile || d.key) sendFleetVersion();
   }
 }
 
@@ -371,7 +390,7 @@ setInterval(() => { if (ws) modelCatalog.report().catch(() => {}); }, 10 * 60e3)
 
 // ---- Server WebSocket connection ----
 const FLEET_MSG_TYPES = new Set([
-  'fleet-check', 'fleet-files', 'fleet-apply', 'agent-config',
+  'fleet-check', 'fleet-files', 'fleet-apply', 'agent-config', 'fleet-client-read',
   'harness-run', 'harness-net-probe', 'fleet-sync-hooks', 'fleet-sync-skills',
   'fleet-sync-permissions', 'fleet-export-review-policy', 'fleet-inspect-permissions', 'fleet-import-template',
 ]);
@@ -519,6 +538,8 @@ function onSocketOpen(socket) {
     lanIps: listLocalLanIps(),
   }));
   sendCommands(true);
+  detectClients();
+  if (CONTROL) stopInstallWatch = harness.watchClients(refreshHarnesses);
   sendFleetVersion({ pull: true });
   sessionScanner.resetConnection();
   computeDispatcher.resetConnection();
@@ -532,11 +553,13 @@ function onSocketOpen(socket) {
 }
 
 function attachSocket(socket) {
+  stopInstallWatch?.();
   clientWatch?.close();
   ws = socket;
   socket.on('message', (raw, isBinary) => handleServerMessage(socket, raw, isBinary));
   socket.on('close', () => {
     if (socket !== ws) return;
+    stopInstallWatch?.();
     clientWatch?.close();
     ws = null;
     wsIsLan = false;
@@ -595,6 +618,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopInstallWatch?.();
     clientWatch?.close();
     sendJSON({ t: 'agent-draining', signal: sig });
     Promise.resolve(computeDispatcher.shutdownColabJobs(15000))
