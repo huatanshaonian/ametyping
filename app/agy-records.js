@@ -18,6 +18,7 @@ const short = (s, n = 80) => {
   const str = String(s || '').replace(/\s+/g, ' ').trim();
   return str.length > n ? str.slice(0, n - 1) + '…' : str;
 };
+const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
 
 function agyRoots(home = os.homedir()) {
   const h = home || os.homedir();
@@ -462,7 +463,7 @@ function metadataOf(file, home) {
     try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
     const head = buf.toString('utf8', 0, n);
     const reqM = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(head);
-    if (reqM) fileTitle = reqM[1].replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (reqM) fileTitle = reqM[1].replace(/\\[rnt]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     const scanned = scanTranscriptModels(file, st.size, head);
     modelName = scanned.modelName;
     cliModel = scanned.cliModel;
@@ -475,6 +476,11 @@ function metadataOf(file, home) {
   const title = (db && db.title) || (hist && hist.title) || fileTitle || null;
   const cwd = (db && db.cwd) || (hist && hist.cwd) || (subDesc && subDesc.cwd) || fileCwd || null;
   const modelObj = modelName ? { providerID: providerOfModel(modelName), id: modelName } : null;
+  const internal = Boolean(
+    INTERNAL_VERIFY_RE.test(fileTitle || '')
+    || INTERNAL_VERIFY_RE.test((hist && hist.title) || '')
+    || INTERNAL_VERIFY_RE.test((db && db.title) || '')
+  );
 
   const meta = {
     id,
@@ -486,6 +492,7 @@ function metadataOf(file, home) {
     sub: Boolean(parent),
     parent: parent || null,
     agentName: agentName || null,
+    ...(internal ? { internal: true } : {}),
   };
 
   metaCache.set(file, { mtime: st.mtimeMs, meta });
@@ -506,6 +513,7 @@ function metaOf(file, home) {
     sub: m.sub,
     parent: m.parent,
     agentName: m.agentName,
+    ...(m.internal ? { internal: true } : {}),
   };
 }
 
@@ -549,7 +557,7 @@ function titleOf(id, home) {
       try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
       const head = buf.toString('utf8', 0, n);
       const reqM = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(head);
-      if (reqM) return short(reqM[1], 80);
+      if (reqM) return short(reqM[1].replace(/\\[rnt]/g, ' '), 80);
     } catch {}
   }
 

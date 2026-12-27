@@ -12,6 +12,8 @@ const DEFAULT_TIMEOUT_MS = 120e3;
 const MAX_TIMEOUT_MS = 180e3;
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const VALID_VERDICTS = new Set(['confirmed', 'outdated', 'false', 'unverifiable']);
+const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const isInternalVerifyText = (s) => typeof s === 'string' && INTERNAL_VERIFY_RE.test(s);
 
 const CLAUDE_READONLY_TOOLS = [
   'Read',
@@ -264,7 +266,8 @@ function createAgentMemoryVerifier({
     }
 
     const proxy = harness && typeof harness.proxyFor === 'function' ? harness.proxyFor(harnessId) : '';
-    const env = harness && typeof harness.childEnv === 'function' ? harness.childEnv(proxy) : { ...process.env };
+    const baseEnv = harness && typeof harness.childEnv === 'function' ? harness.childEnv(proxy) : { ...process.env };
+    const env = { ...baseEnv, AME_INTERNAL_SESSION: '1' };
     const timeoutMs = Math.max(15e3, Math.min(MAX_TIMEOUT_MS, Number(req.timeoutMs) || DEFAULT_TIMEOUT_MS));
 
     const t0 = Date.now();
@@ -327,4 +330,6 @@ module.exports = {
   normalizeVerifyResult,
   isQuotaError,
   CLAUDE_READONLY_TOOLS,
+  INTERNAL_VERIFY_RE,
+  isInternalVerifyText,
 };

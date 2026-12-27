@@ -1,14 +1,52 @@
-/* 糖糖看板 as a desktop window: session list (left) + conversation, permission cards, keys and reply box (right).
+/* 糖糖看板 as a desktop window: full-width top toolbar + left provider rail + session list (按项目 / 按机器) + right conversation pane.
    Everything is scoped under .dash; narrow windows (.dash.narrow) show one side at a time. */
-.dash { position: absolute; inset: 0; display: flex; color: var(--ink); font-size: var(--fs-body); }
-.dash .side { width: 250px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 2px solid var(--border); background: var(--tint-soft); }
+.dash { position: absolute; inset: 0; display: flex; flex-direction: column; color: var(--ink); font-size: var(--fs-body); overflow: hidden; }
+.dash-body { flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; overflow: hidden; }
+.dash .side { width: 244px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 2px solid var(--border); background: var(--tint-soft); }
 .dash .list { flex: 1; min-height: 0; overflow-y: auto; }
-/* 活动 / 全部 and the search box (dash-filter.js) */
-.dash .ltool { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--edge); }
-.dash .segs { flex: none; display: flex; }
-.dash .seg { padding: 1px 8px; font-size: var(--fs-ui); border: 1px solid var(--border); background: var(--surface); color: var(--border); }
+/* Top full-width toolbar (dash-filter.js): search + 活动 / 全部 + 运行中 / 待确认 + 角色 dropdown */
+.dash .dash-topbar { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: var(--bg-panel); border-bottom: 2px solid var(--line-strong); position: relative; z-index: 4; }
+.dash .dash-topbar .lsearch { flex: 0 1 240px; min-width: 110px; height: 24px; padding: 2px 8px; font: inherit; font-size: var(--fs-ui); border: 1px solid var(--edge); background: var(--surface); color: var(--ink); outline: none; }
+.dash .dash-topbar .lsearch:focus { border-color: var(--border); }
+.dash .tb-sep-v { width: 1px; height: 16px; background: var(--edge); flex: none; }
+.dash .segs { flex: none; display: inline-flex; }
+.dash .seg { height: 24px; padding: 0 9px; display: inline-flex; align-items: center; font-size: var(--fs-ui); border: 1px solid var(--border); background: var(--surface); color: var(--border); }
 .dash .seg + .seg { border-left: 0; }
 .dash .seg.on { background: var(--fill); color: var(--on-fill); }
+.dash .tb-right { margin-left: auto; display: flex; align-items: center; gap: 5px; flex: none; }
+.dash .dbar-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; font-size: var(--fs-ui); border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; white-space: nowrap; }
+.dash .dbar-btn:hover { border-color: var(--line-strong); background: var(--hover); }
+.dash .dbar-btn.on { background: var(--fill); color: var(--on-fill); border-color: var(--line-strong); font-weight: bold; }
+.dash .dbar-btn.warn-hit { color: var(--warn-fg); background: var(--warn-bg); border-color: var(--warn-line); font-weight: bold; }
+.dash .dbar-btn.warn-hit.on { background: var(--warn-solid); color: var(--on-solid); border-color: var(--warn-solid); }
+.dash .dbar-btn .cnt { font-size: var(--fs-xs); padding: 0 4px; line-height: 14px; background: var(--warn-solid); color: var(--on-solid); }
+.dash .dbar-btn.warn-hit.on .cnt { background: var(--on-solid); color: var(--warn-solid); }
+/* Role-only dropdown menu */
+.dash .role-wrap { position: relative; }
+.dash .role-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 132px; padding: 4px; background: var(--bg-window); border: 2px solid var(--line-strong); box-shadow: var(--shadow-pop-sm); display: flex; flex-direction: column; gap: 2px; }
+.dash .role-opt { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border: 1px solid transparent; background: transparent; color: var(--ink); font-size: var(--fs-ui); text-align: left; cursor: pointer; white-space: nowrap; }
+.dash .role-opt:hover { background: var(--hover); border-color: var(--line); }
+.dash .role-opt.on { background: var(--accent-wash); color: var(--line-strong); font-weight: bold; }
+.dash .role-opt .rk { display: inline-block; width: 11px; text-align: center; font-size: var(--fs-meta); }
+.dash .role-opt.on .rk::before { content: '✓'; }
+.dash .role-sep { height: 1px; margin: 2px 4px; background: var(--edge); }
+/* Left vertical provider icon rail (Plan C) */
+.dash .dash-rail { flex: none; width: 38px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; background: var(--bg-panel); border-right: 1px solid var(--line-strong); }
+.dash .rail-btn { position: relative; width: 28px; height: 28px; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid transparent; background: transparent; color: var(--ink); font-size: var(--fs-meta); font-weight: bold; cursor: pointer; }
+.dash .rail-btn:hover { background: var(--hover); border-color: var(--line); }
+.dash .rail-btn.on { background: var(--surface); border-color: var(--line-strong); color: var(--line-strong); box-shadow: inset 2px 0 0 var(--fill); }
+.dash .rail-btn .prov { margin-right: 0; width: 15px; height: 15px; }
+.dash .rail-sep { width: 20px; height: 1px; background: var(--edge); margin: 2px 0; flex: none; }
+.dash .rail-spacer { flex: 1; }
+.dash .rail-btn.star-btn { font-size: 14px; color: var(--muted); }
+.dash .rail-btn.star-btn.on { color: var(--star-gold); }
+/* View tabs directly over the session list: 按项目 / 按机器 */
+.dash .dash-vtabs { flex: none; display: flex; align-items: flex-end; gap: 2px; padding: 4px 6px 0; background: var(--bg-panel); border-bottom: 1px solid var(--line-strong); }
+.dash .dash-vtab { flex: 1; justify-content: center; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; margin-bottom: -1px; font-size: var(--fs-ui); color: var(--muted); background: var(--bg-tint); border: 1px solid var(--line); border-bottom-color: var(--line-strong); cursor: pointer; white-space: nowrap; }
+.dash .dash-vtab:hover { color: var(--line-strong); background: var(--hover); }
+.dash .dash-vtab.on { color: var(--line-strong); background: var(--tint-soft); font-weight: bold; border-color: var(--line-strong); border-bottom-color: var(--tint-soft); padding-top: 4px; box-shadow: inset 0 2px 0 var(--line-strong); }
+.dash .dash-vtab .vcnt { font-size: var(--fs-xs); padding: 0 4px; background: var(--accent-wash); color: var(--muted); }
+.dash .dash-vtab.on .vcnt { background: var(--fill); color: var(--on-fill); }
 .dash .lsearch { flex: 1; min-width: 0; padding: 2px 6px; font: inherit; font-size: var(--fs-ui); border: 1px solid var(--edge); background: var(--surface); color: var(--ink); outline: none; }
 .dash .lsearch:focus { border-color: var(--border); }
 .dash .card .sm.hit { color: var(--ink); background: var(--accent-wash); }
@@ -263,7 +301,17 @@
 .dash .m.cmd .cmore { margin-top: 3px; padding: 0; border: 0; background: none; color: var(--border); font-size: var(--fs-meta); text-decoration: underline; }
 .dash .m .tm { font-size: var(--fs-xs); color: var(--accent-muted); margin-left: 6px; }
 /* a narrow window: the list, or (after picking a session) the conversation */
-.dash.narrow .side { width: 100%; }
+.dash.narrow .dash-topbar { flex-wrap: wrap; row-gap: 4px; gap: 4px; padding: 5px 6px; }
+.dash.narrow .dash-topbar .lsearch { flex: 1 1 110px; min-width: 80px; }
+.dash.narrow .dash-topbar .tb-sep-v { display: none; }
+.dash.narrow .dash-topbar .seg { padding: 0 7px; font-size: var(--fs-meta); }
+.dash.narrow .dash-topbar .tb-right { margin-left: 0; width: 100%; justify-content: space-between; gap: 4px; }
+.dash.narrow .dash-topbar .dbar-btn { padding: 0 7px; font-size: var(--fs-meta); }
+.dash.narrow .dash-rail { width: 34px; padding: 5px 3px; }
+.dash.narrow .rail-btn { width: 26px; height: 26px; }
+.dash.narrow .side { flex: 1; width: auto; min-width: 0; border-right: 0; }
+.dash.narrow.viewing .dash-topbar,
+.dash.narrow.viewing .dash-rail,
 .dash.narrow.viewing .side { display: none; }
 .dash.narrow:not(.viewing) .right { display: none; }
 .dash.narrow .back { display: inline-block; }

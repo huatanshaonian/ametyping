@@ -64,6 +64,7 @@ function cleanX(x) {
 // records stored before the agent told a compaction summary from what you said: Claude Code writes it as a "user"
 // message that always begins with this sentence. Read as the note the agent sends now (the files are left as they are).
 const COMPACTED = 'This session is being continued from a previous conversation that ran out of context.';
+const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
 const asRead = (r) => (r && r.role === 'user' && typeof r.text === 'string' && r.text.startsWith(COMPACTED) ? { ...r, role: 'sys', text: '（上下文已压缩）' } : r);
 // the model a session runs on (OpenCode): { providerID, id }, and the provider mark for its badge { slug, name }
 const cleanModel = (m) => (m && typeof m === 'object' && /^[A-Za-z0-9._-]{1,40}$/.test(String(m.providerID || ''))
@@ -78,6 +79,7 @@ function createStore(dir) {
   let state = loadedState && typeof loadedState === 'object' && !Array.isArray(loadedState) ? loadedState : {}; // machine -> id -> { off, project, title, cwd, days[], first, last }
   const pending = new Map();                         // file -> [lines]
   const tails = new Map();                           // "machine|id" -> { msgs, used }
+  const internalCache = new Map();                   // "machine|id" -> boolean
   let dirty = false;
 
   const entry = (m, id) => ((state[m] = state[m] || {})[id] = state[m][id] || { off: 0, project: '', title: '', days: [], last: 0 });
@@ -120,6 +122,10 @@ function createStore(dir) {
       }
       // the permission mode is written around every message: keep only changes
       if (r.role === 'mode') { if (!r.text || r.text === e.mode) continue; e.mode = r.text.slice(0, 24); modeChanged = true; }
+      if (r.role === 'user' && !e.first && typeof r.text === 'string' && INTERNAL_VERIFY_RE.test(r.text)) {
+        e.internal = true;
+        internalCache.set(`${m}|${d.id}`, true);
+      }
       const day = dayOf(r.t);
       if (!e.days.includes(day)) { e.days.push(day); e.days.sort(); }
       const f = fileOf(day, m, d.id);
@@ -129,7 +135,10 @@ function createStore(dir) {
     }
     e.off = d.to;
     if (typeof d.project === 'string' && d.project) e.project = d.project.slice(0, 60);
-    if (typeof d.title === 'string' && d.title) e.title = d.title.slice(0, 80);
+    if (typeof d.title === 'string' && d.title) {
+      e.title = d.title.slice(0, 80);
+      if (INTERNAL_VERIFY_RE.test(e.title)) { e.internal = true; internalCache.set(`${m}|${d.id}`, true); }
+    }
     if (typeof d.cwd === 'string' && d.cwd) e.cwd = d.cwd.slice(0, 500);
     if (d.model) { const m = cleanModel(d.model); if (m) e.model = m; }
     if (d.ai) { const a = cleanAi(d.ai); if (a) e.ai = a; }
@@ -234,12 +243,44 @@ function createStore(dir) {
     if (changed) dirty = true;
     return { changed, title: e.title && e.title !== named ? e.title : undefined };
   }
+  // Detect AmeTyping's own background memory-verification sessions (including pre-existing stored ones whose title
+  // may have been auto-summarized by agy/LLM). Reads at most the first 16 KB of the earliest day's jsonl once.
+  function isInternal(m, id) {
+    const key = `${m}|${id}`;
+    const e = state[m] && state[m][id];
+    if (!e) return false;
+    if (e.internal === true) return true;
+    if (internalCache.has(key)) return internalCache.get(key);
+    let hit = Boolean(e.title && INTERNAL_VERIFY_RE.test(e.title));
+    if (!hit && Array.isArray(e.days) && e.days.length) {
+      try {
+        const f = fileOf(e.days[0], m, id);
+        const fd = fs.openSync(f, 'r');
+        const buf = Buffer.alloc(16384);
+        let n = 0;
+        try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+        for (const line of buf.toString('utf8', 0, n).split('\n')) {
+          if (!line) continue;
+          let r;
+          try { r = JSON.parse(line); } catch { continue; }
+          if (r && r.role === 'user' && typeof r.text === 'string' && r.text.trim()) {
+            hit = INTERNAL_VERIFY_RE.test(r.text);
+            break;
+          }
+        }
+      } catch {}
+    }
+    internalCache.set(key, hit);
+    if (hit) { e.internal = true; dirty = true; }
+    return hit;
+  }
+
   // every stored session that has said something: machine -> [{ id, project, title, cwd, first, last }]
   function sessions() {
     const out = {};
     for (const [m, ids] of Object.entries(state)) {
       out[m] = Object.entries(ids).filter(([, e]) => e.last > 0)
-        .map(([id, e]) => ({ id, project: e.project, title: e.title, cwd: e.cwd || '', first: e.first || e.last, last: e.last, mode: e.mode || '', ctx: e.ctx || null, api: e.api || '', model: e.model || null, ai: e.ai || null }));
+        .map(([id, e]) => ({ id, project: e.project, title: e.title, cwd: e.cwd || '', first: e.first || e.last, last: e.last, mode: e.mode || '', ctx: e.ctx || null, api: e.api || '', model: e.model || null, ai: e.ai || null, ...(e.internal ? { internal: true } : {}) }));
     }
     return out;
   }
@@ -272,7 +313,7 @@ function createStore(dir) {
   const has = (m, id) => !!(state[m] && state[m][id]);
   // a session's context fill, name, and working directory
   const info = (m, id) => { const e = state[m] && state[m][id]; return e ? { ctx: e.ctx || null, title: e.title || e.project || '', cwd: e.cwd || undefined } : null; };
-  return { accept, extra, meta, flush, tail, offsets, has, info, sessions, records, lastActivity, onAppend };
+  return { accept, extra, meta, flush, tail, offsets, has, info, sessions, records, lastActivity, onAppend, isInternal };
 }
 
 module.exports = { createStore, cleanModel, cleanAi };

@@ -9,6 +9,15 @@ const ACTION_MAX = 60;
 const ACTION_WIN = 60e3;
 const MODES = new Set(['auto', 'manual', 'acceptEdits', 'plan', 'bypassPermissions']);
 const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const isInternalVerifyText = (v) => typeof v === 'string' && INTERNAL_VERIFY_RE.test(v);
+const isInternalLive = (s) => Boolean(
+  s && (
+    s.internal === true
+    || isInternalVerifyText(s.label)
+    || (Array.isArray(s.lines) && s.lines.some((l) => l && isInternalVerifyText(String(l.text || '').replace(/^收到：\s*/, ''))))
+  )
+);
 
 // How to continue a session on its machine (Windows paths get PowerShell syntax)
 function resumeCmd(cwd, id, api = '') {
@@ -173,7 +182,11 @@ function createSessionControl({
       const m = machines.get(name) || { name, online: false, since: 0, sessions: new Map() };
       const ctl = control && m.online && !!m.control;
       const saved = new Map((stored[name] || []).map((e) => [e.id, e]));
-      const list = [...m.sessions.values()].map((s) => {
+      const list = [...m.sessions.values()].filter((s) => {
+        if (isInternalLive(s)) return false;
+        if (typeof store.isInternal === 'function' && store.isInternal(name, s.id)) return false;
+        return true;
+      }).map((s) => {
         const e = saved.get(s.id);
         const last = Math.max(s.last, e ? e.last : 0);
         return {
@@ -201,6 +214,8 @@ function createSessionControl({
       });
       for (const e of saved.values()) {
         if (m.sessions.has(e.id)) continue;
+        if (e.internal === true || isInternalVerifyText(e.title)) continue;
+        if (typeof store.isInternal === 'function' && store.isInternal(name, e.id)) continue;
         const rawLabel = e.title || e.project || (
           e.id.startsWith('codex:') ? 'Codex'
           : e.id.startsWith('opencode:') ? 'OpenCode'

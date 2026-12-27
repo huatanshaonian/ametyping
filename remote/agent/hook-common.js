@@ -130,6 +130,12 @@ function runJsonHook({
   formatOutput = (v) => (typeof v === 'string' ? v : JSON.stringify(v)),
   onPayload,
 }) {
+  // Silent bypass for AmeTyping's own internal background sessions (e.g. read-only memory verification)
+  if (process.env.AME_INTERNAL_SESSION === '1') {
+    const outStr = formatOutput(fallbackOutput);
+    process.stdout.write(outStr, () => process.exit(0));
+    return;
+  }
   const eventAt = Date.now();
   const deadline = eventAt + initialTimeoutMs;
   let finished = false;

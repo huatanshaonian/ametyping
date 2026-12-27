@@ -6,6 +6,8 @@
 const fs = require('fs');
 const path = require('path');
 const { aiOf } = require('../../app/ai-providers');
+const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const isInternalText = (s) => typeof s === 'string' && INTERNAL_VERIFY_RE.test(s);
 
 // deps: claudeFiles() -> [{ id, file, mtime }], codex (app/codex-records.js), opencode (app/opencode-records.js),
 //       agy (app/agy-records.js), projectOf(file), live(id) -> bool, stored(id) -> the server's byte offset (undefined: nothing stored)
@@ -27,9 +29,11 @@ function createArchive({ days = 30, claudeFiles, codex, opencode, agy, kiro, pro
       if (st.mtimeMs < since) continue;
       const m = codex.metaOf(file);
       if (!m || m.sub) continue;                        // sub-threads are not sessions
+      const title = codex.titleOf(m.id);
+      if (isInternalText(title)) continue;
       const id = 'codex:' + m.id;
       if (live(id) || map.has(id) || !behind(id, file)) continue;
-      map.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id) });
+      map.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title });
     }
     if (opencode) {
       for (const f of opencode.allFiles()) {
@@ -48,10 +52,12 @@ function createArchive({ days = 30, claudeFiles, codex, opencode, agy, kiro, pro
         if (!mtime) { try { mtime = fs.statSync(file).mtimeMs; } catch { continue; } }
         if (mtime < since) continue;
         const m = agy.metaOf(file);
-        if (!m || m.sub) continue;
+        if (!m || m.sub || m.internal) continue;
+        const title = agy.titleOf(m.id) || m.title;
+        if (isInternalText(title) || isInternalText(m.title)) continue;
         const id = 'agy:' + m.id;
         if (live(id) || map.has(id) || !behind(id, file)) continue;
-        map.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: agy.titleOf(m.id) || m.title, model: m.model || null, ai: aiOf(m.model) });
+        map.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title, model: m.model || null, ai: aiOf(m.model) });
       }
     }
     if (kiro) {

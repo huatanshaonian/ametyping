@@ -238,8 +238,9 @@ function mount(current) {
   }
   const right = h('div', { class: 'right' }, h('div', { class: 'head' }, h('span', { style: 'min-width:0;display:flex;align-items:center' }, back, hname), h('span', { class: 'hr' }, hmeta, notesBtn)),
     meshBar, resume, agents.el, notes.el, convEl, btw.el, cmdOut.el, protoPicker.el, permsEl, note, term.el, keys, compose);
-  const side = h('div', { class: 'side' }, list);              // (the list's 活动 / 全部 and search bar go on top)
-  const root = h('div', { class: 'dash' }, side, right);
+  const side = h('div', { class: 'side' }, list);              // (view tabs go on top of list)
+  const body = h('div', { class: 'dash-body' }, side, right);
+  const root = h('div', { class: 'dash' }, body);
   // file paths in what was said (dash-paths.js): a click opens the file on that session's computer; the menu also
   // shows it in its folder, or copies the path
   const pathCtx = (folder) => {
@@ -281,9 +282,11 @@ function mount(current) {
 
   const allSessions = () => net.state.sessions.flatMap((m) => m.sessions.map((s) => ({ ...s, machine: m.machine, online: m.online })));
   const find = (key) => { if (!key) return null; const [machine, id] = key.split('|'); return allSessions().find((x) => x.machine === machine && x.id === id) || null; };
-  // ---- list (js/apps/dash-list.js: groups, pinned / starred / hidden, right-click menus) ----
+  // ---- list (js/apps/dash-list.js: topbar, provider rail, 按项目/按机器 tabs, groups & menus) ----
   const sessionList = createList({ el: list, current, selected: () => sel, onSelect: select, onNote: (m, bad) => showNote(m, bad) });
-  side.prepend(sessionList.tool);
+  root.prepend(sessionList.topbar);
+  body.prepend(sessionList.rail);
+  side.prepend(sessionList.vtabs);
   const renderList = () => sessionList.render();
   // a phone's back gesture (js/backnav.js): a conversation open in the narrow layout is one level; back shows the list
   const navLevel = () => backnav.level('dash', root.isConnected && root.classList.contains('narrow') && root.classList.contains('viewing') ? 1 : 0);

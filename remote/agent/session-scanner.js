@@ -19,6 +19,19 @@ const agyAgents = require('./agy-subagents');
 const opencodeAgents = require('./opencode-subagents');
 
 const TAIL_WORK_STALE_MS = 10 * 60e3;
+const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const isInternalText = (s) => typeof s === 'string' && INTERNAL_VERIFY_RE.test(s);
+const isInternalMsgs = (msgs) => {
+  if (!Array.isArray(msgs)) return false;
+  const firstUser = msgs.find((m) => m && m.role === 'user' && typeof m.text === 'string' && m.text.trim());
+  return !!(firstUser && INTERNAL_VERIFY_RE.test(firstUser.text));
+};
+const isInternalPet = (p) => {
+  if (!p) return false;
+  if (isInternalText(p.label)) return true;
+  if (Array.isArray(p.lines) && p.lines.some((l) => l && isInternalText(String(l.text || '').replace(/^收到：\s*/, '')))) return true;
+  return false;
+};
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const lineOf = (m) => ({ text: m.role === 'tool' ? '⚙ ' + (m.items || []).slice(-1)[0] : (m.text || '').slice(0, 200), t: m.t, type: m.role });
 const tailT = (s) => (s.lines.length ? s.lines[s.lines.length - 1].t : 0);
@@ -110,7 +123,9 @@ function createSessionScanner({
     const seen = new Set();
     for (const f of mod.recentFiles(Math.max(idleDropMs, 6 * 3600e3))) {
       const m = mod.metaOf(f.file);
-      if (!m || (skipSub && m.sub)) continue;
+      if (!m || (skipSub && m.sub) || m.internal) continue;
+      const resolvedTitle = mod.titleOf(m.id) || m.title;
+      if (isInternalText(m.title) || isInternalText(resolvedTitle)) continue;
       const id = `${prefix}:${m.id}`;
       if (now - f.mtime > idleDropMs && !petMap.has(id)) continue;
       seen.add(id);
@@ -118,7 +133,7 @@ function createSessionScanner({
         file: f.file,
         project: m.cwd ? path.basename(m.cwd) : '',
         cwd: m.cwd,
-        title: mod.titleOf(m.id) || m.title,
+        title: resolvedTitle,
         model: m.model || null,
         ai: aiOf(m.model),
         mtime: f.mtime,
@@ -128,13 +143,15 @@ function createSessionScanner({
       if (!id.startsWith(`${prefix}:`) || seen.has(id)) continue;
       const file = mod.fileOf(id);
       const m = file && mod.metaOf(file);
-      if (!m || (skipSub && m.sub)) continue;
+      if (!m || (skipSub && m.sub) || m.internal) continue;
+      const resolvedTitle = mod.titleOf(id) || m.title;
+      if (isInternalText(m.title) || isInternalText(resolvedTitle)) continue;
       seen.add(id);
       targetMap.set(id, {
         file,
         project: m.cwd ? path.basename(m.cwd) : '',
         cwd: m.cwd,
-        title: mod.titleOf(id) || m.title,
+        title: resolvedTitle,
         model: m.model || null,
         ai: aiOf(m.model),
         mtime: now,
@@ -160,6 +177,11 @@ function createSessionScanner({
         sess.set(f.id, c);
       }
       try { transcript.poll(c); } catch {}
+      if (isInternalText(c.title) || isInternalMsgs(c.msgs)) {
+        sess.delete(f.id);
+        seen.delete(f.id);
+        continue;
+      }
       c.mtime = f.mtime;
     }
     for (const id of [...sess.keys()]) {
@@ -175,12 +197,14 @@ function createSessionScanner({
       if (!m) { m = codex.metaOf(f.file); if (m) codexMeta.set(f.file, m); }
       if (!m) continue;
       if (m.sub) { subs.push(f); continue; }
+      const ctitle = codex.titleOf(m.id);
+      if (isInternalText(ctitle)) continue;
       const id = 'codex:' + m.id;
       if (now - f.mtime > idleDropMs && !petMap.has(id)) continue;
       cseen.add(id);
       const cliMod = codex.resumeModelOf(f.file);
       const modObj = cliMod ? { providerID: 'openai', id: cliMod } : null;
-      codexSess.set(id, { file: f.file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id), model: modObj, ai: aiOf(modObj) });
+      codexSess.set(id, { file: f.file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: ctitle, model: modObj, ai: aiOf(modObj) });
     }
     codexAgentRows = codexAgents.scan(subs);
     for (const [id] of petMap) {
@@ -297,7 +321,7 @@ function createSessionScanner({
     });
 
     for (const [id, p] of petMap) {
-      if (sess.has(id) || line.parked.has(id)) continue;
+      if (sess.has(id) || line.parked.has(id) || isInternalPet(p)) continue;
       const cx = codexSess.get(id), oc = opencodeSess.get(id), ag = agySess.get(id), ki = kiroSess.get(id);
       const defaultName = id.startsWith('codex:') ? 'Codex' : id.startsWith('opencode:') ? 'OpenCode' : id.startsWith('agy:') ? 'Antigravity' : id.startsWith('kiro:') ? 'Kiro' : 'Claude';
       out.push({
