@@ -142,6 +142,7 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
   function fromAgent(m, d, ws) {
     if (d.t === 'mcp-status') {
       const clients = (Array.isArray(d.clients) ? d.clients : []).slice(0, 10).map((c) => ({ id: String(c.id || '').slice(0, 20), label: String(c.label || '').slice(0, 40), present: !!c.present,
+        ...(typeof c.installed === 'boolean' ? { installed: c.installed } : {}),
         servers: (Array.isArray(c.servers) ? c.servers : []).map(String).filter((x) => /^[\w-]{1,40}$/.test(x)).slice(0, 10), error: c.error ? String(c.error).slice(0, 120) : '' }));
       m.mcpStatus = { clients, forward: d.forward !== false, auto: !!d.auto, at: Date.now() };
       return true;

@@ -9,6 +9,8 @@ const {
   uncWorkspaceOf,
   codexCandidateKeys,
   classifyLaunchFailure,
+  isClientInstalled,
+  hasMachineHarnessInventory,
   MODEL_REQUIRED_TOOLS,
   toolModelsByPool,
   toolPoolHint,
@@ -100,7 +102,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
   function machineHarnesses(machineName) {
     const m = machines && machines.get(machineName);
     const clients = Array.isArray(m && m.mcpStatus && m.mcpStatus.clients) ? m.mcpStatus.clients : [];
-    return clients.filter((c) => c && c.present && c.id).map((c) => c.id);
+    return clients.filter((c) => isClientInstalled(c)).map((c) => c.id);
   }
 
   async function spawnWorker(rawParams = {}) {
@@ -534,14 +536,16 @@ function createSwarmSpawn(ctx, { postBoard }) {
       };
     };
 
+    const targetMach = machines && machines.get(machine);
+    if (hasMachineHarnessInventory(targetMach) && !machineHarnesses(machine).length) {
+      return { ok: false, msg: `目标电脑「${machine}」未安装任何可用的编码 Agent（Harness），不支持在此机器拉起协同节点（算力/网关机请改用 mesh_run 或 hpc_submit）。` };
+    }
+
     if (effectivePool) {
       // Codex cannot reach an SMB share from its Windows sandbox: skip every Codex candidate of the pool.
       const exclude = uncPath ? codexCandidateKeys(modelRouter.getPools(), effectivePool) : [];
-      let nr = null;
-      let lastErr = '';
-      let launchPrompt = '';
-      let launched = false;
-      let aborted = false;
+      const failReasons = [];
+      let nr = null, lastErr = '', launchPrompt = '', launched = false, aborted = false;
 
       const allowedOverride = toolInPool ? [cleanTool]
         : Array.isArray(rawParams && rawParams._allowedHarnesses) && rawParams._allowedHarnesses.length
@@ -637,47 +641,28 @@ function createSwarmSpawn(ctx, { postBoard }) {
         }
 
         lastErr = (launchRes && launchRes.msg) || '启动失败';
+        failReasons.push(`${cand.harness}|${attemptModel || '默认'}: ${cleanStr(lastErr, 80)}`);
         const failureKind = classifyLaunchFailure(lastErr);
-        if (failureKind === 'abort') {
-          aborted = true;
-          break;
-        }
+        if (failureKind === 'abort') { aborted = true; break; }
         if (failureKind === 'quota') modelRouter.markCooldown(cand.harness, cand.model || '', lastErr);
         exclude.push(`${cand.harness}|${cand.model || ''}`);
       }
 
       if (!launched) {
         const rem = (pendingSpawns.get(spKey) || []).filter((x) => x.nodeId !== workerNodeId);
-        if (rem.length) pendingSpawns.set(spKey, rem);
-        else pendingSpawns.delete(spKey);
-        if (nr && nr.node) {
-          nr.node.reviewStatus = 'blocked';
-          nr.node.lastAct = '启动失败：' + lastErr;
-        }
+        if (rem.length) pendingSpawns.set(spKey, rem); else pendingSpawns.delete(spKey);
+        const detailErr = failReasons.length ? `${lastErr}（逐候选失败：${failReasons.slice(0, 6).join('；')}）` : lastErr;
+        if (nr && nr.node) { nr.node.reviewStatus = 'blocked'; nr.node.lastAct = '启动失败：' + detailErr; }
         if (aborted) {
           save();
-          return {
-            ok: false,
-            exhausted: false,
-            msg: lastErr || '在目标机器启动会话失败',
-            ...(nr && nr.node ? { node: nr.node } : {}),
-            project: enrichProject(proj),
-          };
+          return { ok: false, exhausted: false, msg: detailErr || '在目标机器启动会话失败', ...(nr && nr.node ? { node: nr.node } : {}), project: enrichProject(proj) };
         }
         await postBoard({
-          projectId: proj.id,
-          agent: '模型路由',
-          kind: 'watchdog',
-          text: `${masterMention}[模型池耗尽] 为节点 ${cleanAlias || workerNodeId} 选型失败，模型池「${effectivePool}」所有候选均不可用（${cleanStr(lastErr, 120)}）。`,
+          projectId: proj.id, agent: '模型路由', kind: 'watchdog',
+          text: `${masterMention}[模型池耗尽] 为节点 ${cleanAlias || workerNodeId} 选型失败，模型池「${effectivePool}」所有候选均不可用（${cleanStr(detailErr, 220)}）。`,
         });
         save();
-        return {
-          ok: false,
-          exhausted: true,
-          msg: lastErr || `模型池「${effectivePool}」内所有候选均不可用`,
-          ...(nr && nr.node ? { node: nr.node } : {}),
-          project: enrichProject(proj),
-        };
+        return { ok: false, exhausted: true, msg: detailErr || `模型池「${effectivePool}」内所有候选均不可用`, ...(nr && nr.node ? { node: nr.node } : {}), project: enrichProject(proj) };
       }
     }
 

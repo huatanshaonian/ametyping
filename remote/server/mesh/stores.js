@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { readJsonSafe, writeJsonAtomic, writeFileAtomic } = require('../lib/json-store');
 const { machinePhysicalSummary } = require('../compute-health');
-const { cleanStr, normFolderPath } = require('./helpers');
+const { cleanStr, normFolderPath, isClientInstalled } = require('./helpers');
 
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
@@ -260,9 +260,9 @@ function createMeshStores(ctx) {
       for (const m of machines.values()) {
         seen.add(m.name);
         const clients = Array.isArray(m.mcpStatus && m.mcpStatus.clients) ? m.mcpStatus.clients : [];
-        const harnesses = clients.filter((c) => c && c.present && c.id).map((c) => c.id);
+        const harnesses = clients.filter((c) => isClientInstalled(c)).map((c) => c.id);
         const meshReadyHarnesses = clients
-          .filter((c) => c && c.present && c.id && Array.isArray(c.servers) && c.servers.includes('ame-mesh'))
+          .filter((c) => isClientInstalled(c) && Array.isArray(c.servers) && c.servers.includes('ame-mesh'))
           .map((c) => c.id);
         const prof = machineProfiles[m.name] || {};
         list.push({
