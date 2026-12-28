@@ -10,7 +10,7 @@ const {createMemoryGit}=require('./memory-git');
 const {createMemoryHealth}=require('./health');
 const {mineAndRefreshBrief,retroMeshProject}=require('./auto-brief');
 const drain=res=>new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});
-function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null}){
+function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null,addTodo=null}){
   const vault=openVault(dir),memory=createMemory(vault,{linked}),memoryGit=createMemoryGit(dir);
   const verifier=createMemoryVerifier({machines,memory,getModelRouter,log});
   // Linked 项目管理 workspaces live outside SQLite, so their signature is part of the published version.
@@ -24,7 +24,7 @@ function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',lo
     if(ws)try{ws.send(JSON.stringify({t:'memory-bundle',...memory.bundle(name)}));}catch{log('记忆下发连接中断，重连后同步：'+name);}
   }
   const publishAll=()=>{for(const name of machines.keys())publish(name);publishedVersion=version();};
-  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,verifier,
+  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,verifier,addTodo,
     onAutoApplied:outcome=>{if(outcome.autoApplied>0){publishAll();try{memoryGit.syncCommit(memory.list(),`[${outcome.kind||'auto'}] 自动应用 ${outcome.autoApplied} 条记忆`);}catch{}}if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
   const health=createMemoryHealth({vault,memory,review,auditLogPath:auditLogPath||path.resolve(dir,'..','audit.log')});
   // Also notice migrations performed through the same memory module by an administrator on the NAS.

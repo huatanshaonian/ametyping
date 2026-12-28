@@ -43,17 +43,20 @@ function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
     '【第一步：给正文里的每个说法分类】',
     'A 目录可查：代码、配置、文件路径、命令、脚本行为，以及某提交是否存在、是否已合入某分支（用 git 查）等，能在当前目录直接核对。逐条去查。',
     'B 目录外的运行状态：NAS 或各设备上实际运行的版本、「已部署/已同步/已上线」、定时任务是否真的在跑、远端仓库、其他机器上的文件。当前目录查不到，不要猜。',
-    'C 记录类：用户的决定、偏好和规则（「用户要求…」「以后默认…」「L1 允许…」），以及一次性实测结果（测得的数字、当时的结论）。这些是记录，不是待核对的现状。',
+    'C 记录类：用户的决定、偏好和规则（「用户要求…」「以后默认…」「L1 允许…」），一次性实测结果（测得的数字、当时的结论），以及任何带日期的历史记录（「2026-11-25 探针上报 1140 CCU」「12-14 已切到 86a19a2」）。这些是记录，不是待核对的现状。',
+    '分不清 B 还是 C 时按 C 处理：带日期、带数值的句子一律是 C。B 只指不带日期、断言「现在」的运行状态。',
     '',
     '【第二步：写 suggestedBody】',
     '- 写成「现在是什么」的陈述句，给下一个会话直接使用，不写核查经过。',
     '- A 类：与现状不符的直接改正，已不存在的删掉；查不到依据的保留原文。',
-    '- B 类：从正文中删去对当前状态的断言，被删的说法列进 unverifiable。',
-    '- C 类：原样保留，前后都不追加任何说明（包括「注意与代码不一致」之类的提醒）。规则与代码落实不一致时（例如规则允许、代码里的提示仍然禁止），不改规则，只把不一致写进 discrepancies。',
+    '- B 类：只删去不带日期、断言「现在」的运行状态（如「已部署到各设备」），被删的说法列进 unverifiable；带日期的记录属于 C 类，不删。',
+    '- C 类：原样保留（数字、日期、账号、路径一个都不能删），前后都不追加任何说明（包括「注意与代码不一致」之类的提醒）。规则与代码落实不一致时（例如规则允许、代码里的提示仍然禁止），不改规则，只把不一致写进 discrepancies。',
+    '- 当前目录与这条记忆无关（例如账号、硬件、其他机器的事实，目录里没有相关代码）时，verdict 写 unverifiable，suggestedBody 留空。',
     '- discrepancies 只放「C 类规则与代码落实不一致」；A 类说法的更正直接改进正文，写进 summary，不放进 discrepancies。',
-    '- 文件行号、提交号等证据只写进 evidence，不写进正文。正文里的日期只保留事实本身需要的（版本、「自某日起」等）。',
+    '- 文件行号、提交号等证据只写进 evidence，不写进正文。',
+    '- evidence 每条写成「相对路径:行号 `该行附近的原文片段`：说明」或「提交号：说明」。系统会自动打开文件核对行号和片段，对不上的证据会让结论降级为人工审阅，所以行号要先读文件确认，片段要逐字照抄。',
     '- 正文中不要出现：「截至某日核查」「本次核查未读取…」「不能作为…的证据」「之前…，现在可能…」「仍需进一步确认」。',
-    '- 通常比原文更短。无需修改时 suggestedBody 留空字符串。',
+    '- 只改有 A 类证据的句子，其余句子逐字保留。无需修改时 suggestedBody 留空字符串。',
     '',
     '【verdict 与 lowRisk】',
     '- confirmed：A 类说法与现状相符（可能只删了 B 类断言或理顺了措辞）。',
@@ -67,7 +70,7 @@ function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
     '好：正文只保留规则本身；discrepancies：["tools/ame-mesh.js:808 的 MCP 初始化说明仍写「严禁擅自 git commit」，与 L1 允许验证后提交不一致"]；unverifiable：["两份 Skill 是否已同步到各设备"]。',
     '',
     '【输出】最后只输出一个 JSON 对象，不要附加解释：',
-    '{"verdict":"confirmed|outdated|false|unverifiable","summary":"一句话结论","evidence":["文件:行号 或 提交号：说明"],"discrepancies":["规则与代码落实不一致之处"],"unverifiable":["从正文删去或目录里无法核对的说法"],"suggestedBody":"修订后的正文（不含来源段）","lowRisk":true}',
+    '{"verdict":"confirmed|outdated|false|unverifiable","summary":"一句话结论","evidence":["路径:行号 `原文片段`：说明 或 提交号：说明"],"discrepancies":["规则与代码落实不一致之处"],"unverifiable":["从正文删去或目录里无法核对的说法"],"suggestedBody":"修订后的正文（不含来源段）","lowRisk":true}',
     '',
     `当前目录：${cwd}`,
     `记忆名称：${memory.name || '未命名'}（${scopeDesc}）`,
@@ -178,6 +181,112 @@ function normalizeVerifyResult(obj) {
   return { verdict, summary, evidence, discrepancies, unverifiable, suggestedBody, lowRisk };
 }
 
+// ---- Hard checks run by the agent after the model answers (no model judgement involved) ----
+
+function defaultGitRun(args, cwd, timeoutMs = 15e3) {
+  const { spawnSync } = require('child_process');
+  try {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    return { code: r.status == null ? -1 : r.status, out: String(r.stdout || '').trim() };
+  } catch { return { code: -1, out: '' }; }
+}
+
+// Is the checked-out tree the newest code? Compares HEAD with the newest local branch/remote ref and with the
+// upstream branch on the remote (git ls-remote: read-only). Unknown when offline or not a git repo.
+function inspectRepo(cwd, gitRun = defaultGitRun) {
+  const top = gitRun(['rev-parse', '--show-toplevel'], cwd);
+  if (top.code !== 0 || !top.out) return { git: false };
+  const head = gitRun(['rev-parse', 'HEAD'], cwd).out;
+  const branch = gitRun(['rev-parse', '--abbrev-ref', 'HEAD'], cwd).out;
+  const headDate = Number(gitRun(['log', '-1', '--format=%ct', 'HEAD'], cwd).out) || 0;
+  const has = (sha) => gitRun(['cat-file', '-e', sha + '^{commit}'], cwd).code === 0;
+  const contains = (sha) => gitRun(['merge-base', '--is-ancestor', sha, 'HEAD'], cwd).code === 0;
+  const out = { git: true, top: top.out, head, branch, headDate, stale: false, staleReasons: [] };
+  const newest = gitRun(['for-each-ref', '--sort=-committerdate', '--count=1', '--format=%(objectname) %(committerdate:unix) %(refname:short)', 'refs/heads', 'refs/remotes'], cwd).out.split(' ');
+  if (newest[0] && newest[0] !== head && Number(newest[1]) > headDate && !contains(newest[0])) {
+    out.stale = true;
+    out.staleReasons.push(`本地有更新的分支 ${newest[2]}（${newest[0].slice(0, 8)}）未包含在当前检出中`);
+  }
+  const up = gitRun(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], cwd).out;
+  const m = /^([^/]+)\/(.+)$/.exec(up || '');
+  const remote = m ? m[1] : 'origin';
+  const ref = m ? m[2] : (branch && branch !== 'HEAD' ? branch : '');
+  if (ref) {
+    const ls = gitRun(['ls-remote', remote, 'refs/heads/' + ref], cwd, 20e3);
+    const remoteSha = ls.code === 0 ? (ls.out.split(/\s+/)[0] || '') : '';
+    out.remote = remoteSha ? { name: `${remote}/${ref}`, sha: remoteSha } : { name: `${remote}/${ref}`, sha: '', unknown: true };
+    if (remoteSha && remoteSha !== head && (!has(remoteSha) || !contains(remoteSha))) {
+      out.stale = true;
+      out.staleReasons.push(`远端 ${remote}/${ref} 为 ${remoteSha.slice(0, 8)}，当前检出 ${head.slice(0, 8)} 落后于它`);
+    }
+  }
+  return out;
+}
+
+const EVIDENCE_PATH_RE = /((?:[A-Za-z]:[\\/]|~[\\/]|\/)?[\w.@~\-]+(?:[\\/][\w.@\-]+)*\.[A-Za-z0-9]{1,8}):(\d+)(?:\s*[-–~]\s*(\d+))?/;
+const SNIPPET_RE = /`([^`\n]{3,200})`|「([^」\n]{3,200})」|“([^”\n]{3,200})”/;
+const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+// Open every cited file:line and commit. A citation passes when the file has that line and (if a snippet or
+// identifiers are given) the text appears within ±15 lines. Items citing neither are not counted.
+function checkEvidence(evidence, { cwd, top = '', home = os.homedir(), gitRun = defaultGitRun } = {}) {
+  const res = { checked: 0, passed: 0, failed: [] };
+  const fileCache = new Map();
+  const readLines = (p) => {
+    if (!fileCache.has(p)) { let v = null; try { v = fs.readFileSync(p, 'utf8').split(/\r?\n/); } catch {} fileCache.set(p, v); }
+    return fileCache.get(p);
+  };
+  const resolvePath = (p) => {
+    if (/^~[\\/]/.test(p)) return [path.join(home, p.slice(2))];
+    if (path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p)) return [p];
+    return [path.join(cwd, p), ...(top ? [path.join(top, p)] : [])];
+  };
+  for (const raw of Array.isArray(evidence) ? evidence : []) {
+    const item = String(raw || '');
+    const fm = EVIDENCE_PATH_RE.exec(item);
+    if (fm) {
+      res.checked++;
+      const line = Number(fm[2]), end = Number(fm[3] || fm[2]);
+      const file = resolvePath(fm[1]).find((p) => readLines(p));
+      const lines = file ? readLines(file) : null;
+      if (!lines) { res.failed.push({ item: item.slice(0, 200), why: `文件不存在：${fm[1]}` }); continue; }
+      if (line < 1 || line > lines.length) { res.failed.push({ item: item.slice(0, 200), why: `${fm[1]} 只有 ${lines.length} 行，没有第 ${line} 行` }); continue; }
+      const win = norm(lines.slice(Math.max(0, line - 16), Math.min(lines.length, end + 15)).join('\n'));
+      const rest = item.slice(fm.index + fm[0].length);
+      const sm = SNIPPET_RE.exec(rest);
+      const snippet = sm ? norm(sm[1] || sm[2] || sm[3]) : '';
+      if (snippet) {
+        if (!win.includes(snippet)) { res.failed.push({ item: item.slice(0, 200), why: `${fm[1]}:${line} 附近找不到片段「${snippet.slice(0, 60)}」` }); continue; }
+      } else {
+        const ids = [...new Set((rest.match(/[A-Za-z_][A-Za-z0-9_]{4,}/g) || []))].slice(0, 6);
+        if (ids.length && !ids.some((t) => win.includes(t))) { res.failed.push({ item: item.slice(0, 200), why: `${fm[1]}:${line} 附近没有 ${ids.slice(0, 3).join('/')}` }); continue; }
+      }
+      res.passed++;
+      continue;
+    }
+    const cm = /(?:^|[^0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])/.exec(item);
+    if (cm && /[a-f]/.test(cm[1]) && /\d/.test(cm[1])) {
+      res.checked++;
+      if (gitRun(['cat-file', '-e', cm[1] + '^{commit}'], cwd).code === 0) res.passed++;
+      else res.failed.push({ item: item.slice(0, 200), why: `提交 ${cm[1]} 在当前仓库不存在` });
+    }
+  }
+  return res;
+}
+
+// Hard gates that keep a result out of low-risk auto-approval.
+function gateResult(parsed, { repo, evidence }) {
+  const reasons = [];
+  if (repo && repo.stale) reasons.push(...repo.staleReasons);
+  if (evidence && evidence.checked && evidence.failed.length / evidence.checked > 0.25) {
+    reasons.push(`证据核对未过：${evidence.failed.length}/${evidence.checked} 条对不上`);
+  }
+  if ((parsed.verdict === 'outdated' || parsed.verdict === 'false') && (!evidence || !evidence.checked)) {
+    reasons.push('结论为过时/有误，但没有可核对的文件行号或提交号证据');
+  }
+  return reasons;
+}
+
 function isQuotaError(text) {
   return /(quota|rate.?limit|429|exhausted|credit|capacity|too many requests|limit reached)/i.test(String(text || ''));
 }
@@ -233,6 +342,7 @@ function createAgentMemoryVerifier({
   control = false,
   home = os.homedir(),
   exec = defaultSpawnExec,
+  gitRun = defaultGitRun,
   log = console.error,
 } = {}) {
   async function verify(req = {}) {
@@ -309,6 +419,17 @@ function createAgentMemoryVerifier({
     if (parsed.suggestedBody) {
       parsed.suggestedBody = joinProvenance(splitProvenance(req.memory && req.memory.body).provenance, parsed.suggestedBody);
     }
+    // Hard checks: is the tree current, do the cited lines and commits exist. Any failure removes lowRisk.
+    let repo = { git: false }, evidence = { checked: 0, passed: 0, failed: [] };
+    try { repo = inspectRepo(cwd, gitRun); } catch {}
+    try { evidence = checkEvidence(parsed.evidence, { cwd, top: repo.top || '', home, gitRun }); } catch {}
+    const gates = gateResult(parsed, { repo, evidence });
+    if (gates.length) parsed.lowRisk = false;
+    parsed.checks = {
+      repo: repo.git ? { head: repo.head, branch: repo.branch, headDate: repo.headDate, remote: repo.remote || null, stale: repo.stale, staleReasons: repo.staleReasons } : { git: false },
+      evidence: { checked: evidence.checked, passed: evidence.passed, failed: evidence.failed.slice(0, 8) },
+      gates,
+    };
     return {
       ok: true,
       harness: harnessId,
@@ -329,6 +450,9 @@ module.exports = {
   extractJsonPayload,
   normalizeVerifyResult,
   isQuotaError,
+  inspectRepo,
+  checkEvidence,
+  gateResult,
   CLAUDE_READONLY_TOOLS,
   INTERNAL_VERIFY_RE,
   isInternalVerifyText,

@@ -35,6 +35,9 @@ function findAmbiguousMatch(text) {
 
 // 默认核查重点：点出触发核实的原句，其余规则（A/B/C 分类、正文写法）由 Agent 端提示词统一规定。
 function defaultVerifyQuestion(mem) {
+  if (mem && mem.suspect === 1 && mem.suspect_reason) {
+    return `这条记忆被标黄：「${String(mem.suspect_reason).slice(0, 300)}」。按目录可查的现状核对该说法，正文写成当前事实`;
+  }
   const hit = findAmbiguousMatch(mem && mem.body) || findAmbiguousMatch(mem && mem.name);
   return hit
     ? `原文「${hit}」一类的说法需要核对：目录可查的按现状改正，目录外的运行状态从正文删去，正文写成当前事实`
@@ -86,32 +89,36 @@ function resolveVerifyTarget(mem, memory, machines) {
     return { machine: mem.owner, cwd: hinted || '', source: hinted ? 'body-path' : 'machine-home' };
   }
 
-  // Global memory: try matching any registered project path or project id mentioned in the memory
-  const text = `${mem.name || ''}\n${mem.body || ''}`;
+  // Global memory: only when it names a registered project directory explicitly. A bare project name is not
+  // enough (an account or hardware fact that mentions "AmeTyping" has nothing to check in that repo).
+  const text = `${mem.name || ''}\n${mem.body || ''}`.replace(/\\/g, '/');
   for (const d of projects) {
     if (!d.machine || !d.path) continue;
     if (!pickOnlineSocket(machines, d.machine)) continue;
-    const normPath = d.path.replace(/\\/g, '/');
-    if (text.includes(d.path) || text.includes(normPath) || (d.id && d.id.length >= 3 && new RegExp(`\\b${d.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text))) {
-      return { machine: d.machine, cwd: d.path, source: 'global-hint' };
+    const normPath = d.path.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normPath.length >= 4 && text.includes(normPath)) {
+      return { machine: d.machine, cwd: d.path, source: 'global-path' };
     }
   }
   return null;
 }
 
-function detectAmbiguousMemories(memories, memory, machines) {
+// Candidates: ambiguous phrasing, flagged (suspect) memories, and memories that a pending review marked outdated.
+function detectAmbiguousMemories(memories, memory, machines, { extraIds = new Map() } = {}) {
   const out = [];
   for (const m of memories || []) {
-    if (!m || !m.enabled) continue;
+    if (!m || !m.enabled || (m.tier || 'rule') === 'brief') continue;
     const matched = findAmbiguousMatch(m.body) || findAmbiguousMatch(m.name);
-    if (!matched) continue;
+    const why = matched ? 'ambiguous' : m.suspect === 1 ? 'suspect' : extraIds.has(m.id) ? 'outdated-proposal' : '';
+    if (!why) continue;
     const target = resolveVerifyTarget(m, memory, machines);
     out.push({
       id: m.id,
       name: m.name,
       scope: m.scope,
       owner: m.owner,
-      matched,
+      matched: matched || (why === 'suspect' ? '标黄：' + String(m.suspect_reason || '').slice(0, 80) : String(extraIds.get(m.id) || '').slice(0, 80)),
+      why,
       target,
     });
   }
@@ -192,7 +199,7 @@ function createMemoryVerifier({
     return null;
   }
 
-  async function verifyMemory(mem, { question = '', machine = '', cwd = '', maxAttempts = 3 } = {}) {
+  async function verifyMemory(mem, { question = '', machine = '', cwd = '', maxAttempts = 3, exclude: initialExclude = [] } = {}) {
     const target = machine
       ? { machine, cwd: cwd || '', source: 'explicit' }
       : resolveVerifyTarget(mem, memory, machines);
@@ -206,7 +213,8 @@ function createMemoryVerifier({
     }
 
     const router = typeof getModelRouter === 'function' ? getModelRouter() : null;
-    const exclude = [];
+    // A cross-check passes the first run's "harness|model" here so a different model answers.
+    const exclude = [...initialExclude];
     let lastErr = null;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -236,6 +244,7 @@ function createMemoryVerifier({
           harness: res.harness || cand.harness,
           model: res.model || cand.model,
           pool: cand.fromPool,
+          candidateKey: candKey,
           durationMs: res.durationMs || 0,
           result: res.result,
         };
@@ -282,7 +291,7 @@ function createMemoryVerifier({
     handleMessage,
     verifyMemory,
     resolveVerifyTarget: (mem) => resolveVerifyTarget(mem, memory, machines),
-    detectAmbiguous: () => detectAmbiguousMemories(memory.list(), memory, machines),
+    detectAmbiguous: (opts = {}) => detectAmbiguousMemories(memory.list(), memory, machines, opts),
     close,
   };
 }

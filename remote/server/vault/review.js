@@ -26,7 +26,14 @@ const TIER_GUIDE='层级口径：tier="rule"（L0，每次对话静态加载）�
 const DEDUP_GUIDE='去重口径：讲同一件事的多条记忆（含跨 global/machine/project 的重复）合并为一条：选作用域最贴切、内容最新最全的一条 update 为合并稿，其余 disable，放在同一组（category="duplicate"）。不要新建第三条。';
 const REF_GUIDE='引用口径：正文提到其他记忆时写成「[8位ID] 标题」（ID 取数据里的 shortId），不要只写标题。';
 const SUSPECT_GUIDE='标黄条目：数据里 suspect=1 的条目附有 suspectReason（实测与记忆冲突的说明）。按该说明给出 category="outdated" 的 update，把正文改到与实测一致，不要只降权或保留旧口径。';
-function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null,verifier=null}){
+// Facts a verification rewrite must not silently drop: dates and numbers with units. Commit/line references are
+// excluded on purpose (the prompt moves them into evidence).
+const FACT_RE=/\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}(?=\s|[，。；、）)]|$)|\d+(?:\.\d+)?\s*(?:CCU|GB|MB|KB|TB|GiB|MiB|ms|dB|GHz|MHz|Mbps|KB\/s|MB\/s|%|核|行|次|条|小时|分钟|天)/g;
+function lostFacts(before,after){
+  const a=new Set((String(after||'').match(FACT_RE)||[]).map(s=>s.replace(/\s+/g,'')));
+  return [...new Set((String(before||'').match(FACT_RE)||[]).map(s=>s.replace(/\s+/g,'')))].filter(s=>!a.has(s));
+}
+function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null,verifier=null,addTodo=null}){
   const {db,transaction}=vault;let closed=false;
   db.exec(`CREATE TABLE IF NOT EXISTS memory_reviews(id TEXT PRIMARY KEY,status TEXT NOT NULL,kind TEXT NOT NULL,
     snapshot TEXT NOT NULL,result TEXT NOT NULL,error TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
@@ -495,7 +502,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const outcome={ok:true,skipped:false,kind:'auto',id:pendingReviewId||id,autoApplied,pendingManual:manualGroups.length,summary:result.summary};
       try{onAutoApplied(outcome);}catch{}
       if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
-        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true}).catch(()=>{});});
+        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,limit:20}).catch(()=>{});});
       }
       return outcome;
     }catch(e){
@@ -547,7 +554,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
     try{onAutoApplied(outcome);}catch{}
     if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
-      setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true}).catch(()=>{});});
+      setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,limit:20}).catch(()=>{});});
     }
     return outcome;
   }
@@ -1063,6 +1070,25 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   const verifyStateKey=id=>'verify_state:'+id;
   function lastVerify(id){try{return JSON.parse(db.prepare('SELECT value FROM vault_meta WHERE key=?').get(verifyStateKey(id))?.value||'null');}catch{return null;}}
   function recordVerify(row,verdict){db.prepare('INSERT OR REPLACE INTO vault_meta VALUES(?,?)').run(verifyStateKey(row.id),JSON.stringify({rev:row.revision,at:Date.now(),verdict}));}
+  // Rule-vs-code discrepancies are work items, not memory edits: file each one once as a todo so it survives
+  // even when the revision proposal is discarded.
+  function reportDiscrepancies(row,list){
+    if(typeof addTodo!=='function'||!Array.isArray(list)||!list.length)return 0;
+    let n=0;
+    for(const d of list){
+      const text=String(d||'').replace(/\s+/g,' ').trim();
+      if(!text)continue;
+      const key='verify_disc:'+crypto.createHash('sha256').update(row.id+'\0'+text).digest('hex').slice(0,24);
+      if(db.prepare('SELECT 1 FROM vault_meta WHERE key=?').get(key))continue;
+      try{
+        const r=addTodo({text:`记忆核实发现规则与代码不一致（${row.name}）：${text}`.slice(0,300),project:row.scope==='project'?row.owner:''});
+        if(r&&r.ok===false)continue;
+        db.prepare('INSERT OR REPLACE INTO vault_meta VALUES(?,?)').run(key,JSON.stringify({id:row.id,at:Date.now()}));
+        n++;
+      }catch{}
+    }
+    return n;
+  }
   function pendingVerifyReview(id){
     for(const r of db.prepare("SELECT snapshot FROM memory_reviews WHERE kind='verify' AND status='ready'").all()){
       try{if((JSON.parse(r.snapshot).items||[]).some(x=>x&&(x.ref?.id||x.id)===id))return true;}catch{}
@@ -1094,6 +1120,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const res=v.result;
       recordVerify(row,res.verdict);
       const discrepancies=Array.isArray(res.discrepancies)?res.discrepancies:[];
+      const todosAdded=reportDiscrepancies(row,discrepancies);
       const unverifiable=Array.isArray(res.unverifiable)?res.unverifiable:[];
       const extra={discrepancies,unverifiable};
       const evidenceText=res.evidence&&res.evidence.length?`实测依据：${res.evidence.join('；')}`:'';
@@ -1102,17 +1129,46 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const metaTag=`[只读核实 · ${v.machine}${v.cwd?':'+v.cwd:''} · ${v.harness}/${v.model}${v.pool?' ('+v.pool+')':''}]`;
       const withDisc=(text)=>discrepancies.length?`${text}；另有 ${discrepancies.length} 处规则与代码不一致：${discrepancies.join('；')}`:text;
       if(res.verdict==='unverifiable'){
-        return {ok:true,id:mid,name:row.name,verdict:'unverifiable',changed:false,summary:withDisc(res.summary||'当前目录未找到足够证据'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+        return {ok:true,id:mid,name:row.name,verdict:'unverifiable',changed:false,todosAdded,summary:withDisc(res.summary||'当前目录未找到足够证据'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
       }
       // 来源段由 Agent 接回；旧版 Agent 若丢了来源，这里再接一次（已带来源开头时不重复）。
       const nextBody=joinProvenance(splitProvenance(row.body).provenance,String(res.suggestedBody||'').trim());
       const hasBodyChange=Boolean(nextBody&&normalize(nextBody)!==normalize(row.body));
       if(!hasBodyChange){
-        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,summary:withDisc(res.summary||'已现场核实准确，无需修改'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,todosAdded,summary:withDisc(res.summary||'已现场核实准确，无需修改'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
       }
       const freshItems=snapshot([{kind:'memory',id:row.id,revision:row.revision}]);
       const targetLabel=freshItems[0].label;
-      const reason=[`${metaTag} ${res.summary||'基于目标目录只读实测修正模棱两可/过时表述'}`,evidenceText,discText,unverText].filter(Boolean).join('\n');
+      // Hard gates (no model judgement): agent-side repo/evidence checks, dropped dates/numbers, large deletions.
+      const checks=res.checks||null;
+      const gates=[];
+      if(!checks)gates.push('核实 agent 版本过旧，没有回报代码版本与证据核对结果');
+      else gates.push(...(Array.isArray(checks.gates)?checks.gates:[]));
+      const dropped=lostFacts(splitProvenance(row.body).body,splitProvenance(nextBody).body);
+      if(dropped.length)gates.push(`修订稿删掉了原文的日期或数值：${dropped.slice(0,8).join('、')}`);
+      const oldLen=splitProvenance(row.body).body.length,newLen=splitProvenance(nextBody).body.length;
+      if(oldLen>200&&newLen<oldLen*0.6)gates.push(`修订稿比原文短 ${Math.round((1-newLen/oldLen)*100)}%`);
+      // Cross-check: a verdict that rewrites facts (outdated/false) needs a second, different model to agree.
+      let cross=null;
+      if(!gates.length&&(res.verdict==='outdated'||res.verdict==='false')&&autoApprove!==false&&getAutoApproveEnabled()){
+        try{
+          const v2=await verifier.verifyMemory(row,{question:String(question||'').trim().slice(0,1000),machine:v.machine,cwd:v.cwd,maxAttempts:2,
+            exclude:[v.candidateKey||`${v.harness}|${v.model}`]});
+          if(v2&&v2.ok&&v2.result){
+            const r2=v2.result;
+            const agree=(r2.verdict==='outdated'||r2.verdict==='false');
+            cross={harness:v2.harness,model:v2.model,verdict:r2.verdict,summary:String(r2.summary||'').slice(0,300),agree};
+            if(!agree)gates.push(`复核模型 ${v2.harness}/${v2.model} 不同意：${r2.verdict}（${String(r2.summary||'').slice(0,120)}）`);
+          }else gates.push('复核模型没有给出结论：'+String((v2&&v2.msg)||'无可用候选').slice(0,120));
+        }catch(e){gates.push('复核失败：'+String(e&&e.message||e).slice(0,120));}
+      }
+      const checkText=[
+        checks&&checks.repo&&checks.repo.head?`代码版本：${checks.repo.branch||''} ${String(checks.repo.head).slice(0,8)}${checks.repo.remote&&checks.repo.remote.sha?`（远端 ${checks.repo.remote.name} ${checks.repo.remote.sha.slice(0,8)}）`:''}`:'',
+        checks&&checks.evidence?`证据核对：${checks.evidence.passed}/${checks.evidence.checked} 条对得上${(checks.evidence.failed||[]).length?'；对不上：'+checks.evidence.failed.map(f=>f.why).join('；'):''}`:'',
+        cross?`复核：${cross.harness}/${cross.model} → ${cross.verdict}${cross.agree?'（同意）':'（不同意）'}`:'',
+        gates.length?`⚠️ 不自动放行：${gates.join('；')}`:'',
+      ].filter(Boolean).join('\n');
+      const reason=[`${metaTag} ${res.summary||'基于目标目录只读实测修正模棱两可/过时表述'}`,checkText,evidenceText,discText,unverText].filter(Boolean).join('\n');
       const proposalResult={
         summary:`【只读核实】${row.name}：${res.summary||res.verdict}`,
         groups:[{
@@ -1131,11 +1187,11 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       };
       validate(proposalResult,freshItems);
       const reviewId=crypto.randomUUID(),now=Date.now();
-      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict:res.verdict,evidence:res.evidence||[],discrepancies,unverifiable}};
+      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict:res.verdict,evidence:res.evidence||[],discrepancies,unverifiable,checks,cross,gates}};
       db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(reviewId,'ready','verify',JSON.stringify(snap),JSON.stringify(proposalResult),'',now,now);
 
-      let autoApproved=false,approvalNote='';
-      if(autoApprove!==false&&getAutoApproveEnabled()&&res.lowRisk!==false&&ask){
+      let autoApproved=false,approvalNote=gates.length?'未自动放行：'+gates[0]:'';
+      if(autoApprove!==false&&getAutoApproveEnabled()&&res.lowRisk!==false&&!gates.length&&ask){
         try{
           const ap=await autoApproveProposal({id:reviewId,group:0,apiOnly:false});
           if(ap&&ap.approved){
@@ -1159,6 +1215,9 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         changed:true,
         autoApproved,
         approvalNote,
+        gates,
+        cross,
+        todosAdded,
         summary:withDisc(res.summary||''),
         evidence:res.evidence||[],
         ...extra,
@@ -1174,7 +1233,15 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
 
   // 批量核实的候选：模糊记忆中能定位到在线目录、且未被去重规则跳过的条目。
   function planVerifyBatch(){
-    const candidates=verifier&&typeof verifier.detectAmbiguous==='function'?verifier.detectAmbiguous():[];
+    // Memories a pending (non-verify) review wants to update as outdated also get a read-only check.
+    const extraIds=new Map();
+    try{
+      for(const p of listPendingProposals().proposals){
+        if(p.category!=='outdated'||p.kind==='verify')continue;
+        for(const op of p.operations||[])if(op.action==='update'&&op.before&&op.before.id&&!extraIds.has(op.before.id))extraIds.set(op.before.id,'待审过时提案：'+p.title);
+      }
+    }catch{}
+    const candidates=verifier&&typeof verifier.detectAmbiguous==='function'?verifier.detectAmbiguous({extraIds}):[];
     const located=candidates.filter(c=>c.target);
     const skippedDuplicate=[];
     const actionable=located.filter(c=>{

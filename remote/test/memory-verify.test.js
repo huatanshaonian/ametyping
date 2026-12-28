@@ -125,16 +125,19 @@ test('server verifier reuses AmeTeam fast-coder pool, falls back on quota, and i
     const poolCandidates = [
       { harness: 'agy', model: 'claude-sonnet-5-5-medium' },
       { harness: 'claude', model: 'sonnet' },
+      { harness: 'codex', model: 'gpt-6.2-sol' },
     ];
+    const cooled = new Set();
     const fakeModelRouter = {
       selectCandidate(poolName, { exclude = [] } = {}) {
         assert.equal(poolName, VERIFY_POOL);
         const ex = new Set(exclude);
-        const next = poolCandidates.find((c) => !ex.has(`${c.harness}|${c.model}`) && !ex.has(c.harness));
+        const next = poolCandidates.find((c) => !ex.has(`${c.harness}|${c.model}`) && !ex.has(c.harness) && !cooled.has(`${c.harness}|${c.model}`));
         return next ? { ok: true, pool: poolName, candidate: next } : { ok: false, exhausted: true };
       },
       markCooldown(harness, model, reason) {
         cooldownCalls.push({ harness, model, reason });
+        cooled.add(`${harness}|${model}`);
       },
     };
 
@@ -175,6 +178,8 @@ test('server verifier reuses AmeTeam fast-coder pool, falls back on quota, and i
                   evidence: ['remote/server/vault/verify.js:1'],
                   suggestedBody: '新记忆模块已合入 main 并部署运行（依据：remote/server/vault/verify.js:1）。',
                   lowRisk: true,
+                  // a current agent reports its hard checks
+                  checks: { repo: { head: 'a'.repeat(40), branch: 'main', stale: false, staleReasons: [] }, evidence: { checked: 1, passed: 1, failed: [] }, gates: [] },
                 },
               });
             }
@@ -219,9 +224,11 @@ test('server verifier reuses AmeTeam fast-coder pool, falls back on quota, and i
     assert.equal(batch.autoApproved, 1);
     assert.equal(cooldownCalls.length, 1);
     assert.equal(cooldownCalls[0].harness, 'agy');
-    assert.equal(sent.length, 2);
+    // agy (quota) -> claude answers -> outdated verdict is cross-checked by a different model (codex)
+    assert.equal(sent.length, 3);
     assert.equal(sent[1].harness, 'claude');
     assert.equal(sent[1].model, 'sonnet');
+    assert.equal(sent[2].harness, 'codex');
 
     const updated = memory.list().find((x) => x.id === m1.id);
     assert.match(updated.body, /已合入 main 并部署运行/);
