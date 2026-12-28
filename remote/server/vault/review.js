@@ -869,10 +869,15 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   function mergeMissing(p){
     const ops=Array.isArray(p.operations)?p.operations:[];
     const updates=ops.filter(o=>o.action==='update'&&o.before),disables=ops.filter(o=>o.action==='disable'&&o.before);
-    if(!updates.length||!disables.length)return ['不是“改一条 + 停用其余”的合并'];
+    if(!disables.length)return ['不是“保留一条 + 停用其余”的合并'];
     const miss=[];
     for(const u of updates)for(const t of factTokens(u.before.currentBody))if(!textHas(u.body,t))miss.push(`「${u.name}」删掉了 ${t.replace(/^[`@]/,'')}`);
-    const merged=updates.map(u=>u.body).join('\n');
+    // The kept entry may stay untouched (only the others are disabled): count every enabled memory the group
+    // names by [shortId] and does not disable as part of the merged text.
+    const disabledIds=new Set(disables.map(d=>d.before.id));
+    const named=new Set([...String(`${p.title||''}\n${p.reason||''}`).matchAll(/\[([0-9a-f]{8})\]/g)].map(m=>m[1]));
+    const kept=memory.list().filter(m=>m.enabled&&!disabledIds.has(m.id)&&named.has(m.id.slice(0,8))).map(m=>m.body);
+    const merged=[...updates.map(u=>u.body),...kept].join('\n');
     for(const d of disables)for(const t of factTokens(d.before.currentBody))if(!textHas(merged,t))miss.push(`停用的「${d.name}」里的 ${t.replace(/^[`@]/,'')} 没并进合并稿`);
     return miss;
   }
@@ -1034,13 +1039,16 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       }
 
       // Phase 2: Run Maker-Checker auto-approval across all fresh reviewable proposals (including newly rebased ones)
-      const seenKeys=new Set();
+      // A group keeps its content but changes key when a sibling is applied (it moves to a new review id), so
+      // remember groups by content too: each one reaches the approver at most once per sweep.
+      const seenKeys=new Set(),seenSig=new Set();
+      const sigOf=p=>crypto.createHash('sha256').update(JSON.stringify([p.category,p.title,(p.operations||[]).map(o=>[o.action,o.name,o.body,o.before&&o.before.id])])).digest('hex');
       for(let guard=0;guard<200;guard++){
         if(closed)break;
         const {proposals}=listPendingProposals();
-        const next=proposals.find(p=>inScope(p)&&!seenKeys.has(p.key)&&isLowRiskCandidate(p));
+        const next=proposals.find(p=>inScope(p)&&!seenKeys.has(p.key)&&!seenSig.has(sigOf(p))&&isLowRiskCandidate(p));
         if(!next)break;
-        seenKeys.add(next.key);
+        seenKeys.add(next.key);seenSig.add(sigOf(next));
         try{
           const res=await autoApproveProposal({id:next.reviewId,group:next.groupIndex,apiOnly});
           if(res.approved){
@@ -1060,7 +1068,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       }
       // Groups the deterministic gate holds back never reach the approver; say why, so the queue is explainable.
       for(const p of listPendingProposals().proposals){
-        if(!inScope(p)||seenKeys.has(p.key)||isLowRiskCandidate(p))continue;
+        if(!inScope(p)||seenKeys.has(p.key)||seenSig.has(sigOf(p))||isLowRiskCandidate(p))continue;
         keptItems.push({title:p.title,category:p.category,why:'按规则留给人工：'+humanOnlyReason(p)});
       }
       try{db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_sweep',?)").run(JSON.stringify({at:Date.now(),rebased,resolved,approved,kept,items,keptItems:keptItems.slice(0,200)}));}catch{}
