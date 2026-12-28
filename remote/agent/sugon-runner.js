@@ -945,7 +945,8 @@ async function updateSugonProfileKey({
   let verified = true;
   let verifyMsg = '';
   if (updatedKey) {
-    const chk = await execFn('ssh', ['-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', prof.sshHost, 'echo AME_KEY_OK'], { timeoutMs: 14000 });
+    // ControlPath=none: a key check must log in afresh, never ride an existing shared connection (ssh config may set one)
+    const chk = await execFn('ssh', ['-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', '-o', 'ControlPath=none', prof.sshHost, 'echo AME_KEY_OK'], { timeoutMs: 14000 });
     verified = Boolean(chk.ok && /AME_KEY_OK/.test(chk.stdout));
     verifyMsg = verified ? 'SSH 免密实测通过' : cleanStr(stripClusterBanner(chk.stderr || '').trim() || chk.error || 'SSH 验证未通过', 160);
   }
@@ -1151,7 +1152,7 @@ async function addSugonProfile({
 
   // Immediately verify SSH connectivity and auto-detect default partition if not specified
   const chk = await execFn('ssh', [
-    '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
+    '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', '-o', 'ControlPath=none', // fresh login, see updateSugonProfileKey
     sshHostChk.value,
     "echo AME_KEY_OK; sinfo -h -o '%P' 2>/dev/null | head -n 1",
   ], { timeoutMs: 14000 });

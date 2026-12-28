@@ -618,6 +618,7 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
       assert.match(bad.msg, /PEM/);
 
       const fakePem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYDATA\n-----END RSA PRIVATE KEY-----\n';
+      const keyCheckArgs = [];
       const okRes = await updateSugonProfileKey({
         profileId: 'hf-acc',
         keyContent: fakePem,
@@ -626,9 +627,10 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         configPath: cfgFile,
         sshDir,
         sshConfPath: sshConf,
-        execFn: async () => ({ ok: true, stdout: 'AME_KEY_OK\n', stderr: '' }),
+        execFn: async (_c, args) => { keyCheckArgs.push(args.join(' ')); return { ok: true, stdout: 'AME_KEY_OK\n', stderr: '' }; },
       });
       assert.equal(okRes.ok, true);
+      assert.ok(keyCheckArgs.length && keyCheckArgs.every((a) => a.includes('ControlPath=none')), 'key check logs in afresh');
       assert.equal(okRes.keyExpireAt, '2027-03-01 10:00:00');
       assert.match(fs.readFileSync(sshConf, 'utf8'), /RsaKeyExpireTime_2027-03-01_10-00-00\.txt/);
       const saved = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
@@ -720,6 +722,7 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
       assert.equal(badHost.ok, false);
 
       // Initialize from scratch + parse filename + auto-detect partition
+      const addCheckArgs = [];
       const res1 = await addSugonProfile({
         id: 'hrb-huatan',
         label: '哈尔滨 · huatan',
@@ -732,9 +735,10 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         sshDir,
         sshConfPath: sshConf,
         sshMainConfigPath: sshMain,
-        execFn: async () => ({ ok: true, stdout: 'AME_KEY_OK\nhebhcnormal01*\n', stderr: '' }),
+        execFn: async (_c, args) => { addCheckArgs.push(args.join(' ')); return { ok: true, stdout: 'AME_KEY_OK\nhebhcnormal01*\n', stderr: '' }; },
       });
       assert.equal(res1.ok, true);
+      assert.ok(addCheckArgs.length && addCheckArgs.every((a) => a.includes('ControlPath=none')), 'new-profile check logs in afresh');
       assert.equal(res1.added, true);
       assert.equal(res1.profileId, 'hrb-huatan');
       assert.equal(res1.defaultPartition, 'hebhcnormal01');
