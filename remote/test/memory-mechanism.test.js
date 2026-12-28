@@ -183,6 +183,25 @@ describe('memory mechanism hardening', () => {
     } finally { f.close(); }
   });
 
+  it('a duplicate merge may disable or rewrite rules only when no fact is lost', () => {
+    const f = setup();
+    try {
+      const keep = f.memory.save({ scope: 'project', owner: 'cem', name: 'keep', tier: 'rule', body: 'dell97 用 `git fetch origin`，2026-12-14 起经 192.168.114.1:7890' });
+      const drop = f.memory.save({ scope: 'project', owner: 'cem', name: 'drop', tier: 'rule', body: 'dell97 拉代码：`git fetch origin` 后 merge --ff-only（2026-12-14）' });
+      const before = (m) => ({ id: m.id, tier: 'rule', scope: m.scope, stale: false, currentRev: m.revision, currentBody: m.body });
+      const group = (mergedBody) => ({ category: 'duplicate', stale: false, rebasing: false, operations: [
+        { action: 'update', scope: 'project', owner: 'cem', name: 'keep', body: mergedBody, before: before(keep) },
+        { action: 'disable', scope: 'project', owner: 'cem', name: 'drop', body: drop.body, before: before(drop) },
+      ] });
+      f.memory.project({ id: 'cem', name: 'CEM', paths: [] });
+      assert.equal(f.review.isLowRiskCandidate(group('dell97 用 `git fetch origin` 后 merge --ff-only，2026-12-14 起经 192.168.114.1:7890')), true);
+      // the merged text drops the disabled entry's command -> held
+      assert.equal(f.review.isLowRiskCandidate(group('dell97 用 `git fetch origin`，2026-12-14 起经代理')), false);
+      // a non-duplicate rewrite of a rule is still human-only
+      assert.equal(f.review.isLowRiskCandidate({ ...group('x'), category: 'expression', operations: [group('x').operations[0]] }), false);
+    } finally { f.close(); }
+  });
+
   it('tier proposals may only demote to wiki', () => {
     const f = setup();
     try {

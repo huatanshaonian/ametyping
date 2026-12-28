@@ -849,6 +849,33 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return {enabled:val==='1'};
   }
 
+  // Checkable facts of a text: dates and numbers with units, `code`, paths, commit hashes, machine names.
+  function factTokens(text){
+    const s=splitProvenance(String(text||'')).body;
+    const out=new Set();
+    for(const m of s.match(FACT_RE)||[])out.add(m.replace(/\s+/g,''));
+    for(const m of s.matchAll(/`([^`\n]{2,120})`/g))out.add('`'+m[1].trim());
+    for(const m of s.match(/(?:[A-Za-z]:[\\/]|~\/|\/)[\w.@\-]+(?:[\\/][\w.@\-]+)+/g)||[])out.add(m.replace(/\\/g,'/').replace(/[.,;:]+$/,''));
+    for(const m of s.match(/\b[0-9a-f]{7,40}\b/g)||[])if(/\d/.test(m)&&/[a-f]/.test(m))out.add(m.slice(0,7));
+    for(const n of machines())if(n&&n.length>=3&&s.includes(n))out.add('@'+n);
+    for(const m of s.match(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g)||[])out.add(m);       // IPs, host:port
+    for(const m of s.match(/(?:^|\s)--[a-z][\w-]{2,}/g)||[])out.add(m.trim());               // command flags
+    return out;
+  }
+  const textHas=(text,tok)=>{const s=String(text||'').replace(/\\/g,'/');const t=tok.startsWith('`')?tok.slice(1):tok.startsWith('@')?tok.slice(1):tok;return s.replace(/\s+/g,'').includes(t.replace(/\s+/g,''));};
+  // A duplicate merge is mechanically lossless when: every memory it rewrites keeps all its own facts, and every
+  // memory it disables has all its facts present in some rewritten (merged) body of the same group.
+  function mergeMissing(p){
+    const ops=Array.isArray(p.operations)?p.operations:[];
+    const updates=ops.filter(o=>o.action==='update'&&o.before),disables=ops.filter(o=>o.action==='disable'&&o.before);
+    if(!updates.length||!disables.length)return ['不是“改一条 + 停用其余”的合并'];
+    const miss=[];
+    for(const u of updates)for(const t of factTokens(u.before.currentBody))if(!textHas(u.body,t))miss.push(`「${u.name}」删掉了 ${t.replace(/^[`@]/,'')}`);
+    const merged=updates.map(u=>u.body).join('\n');
+    for(const d of disables)for(const t of factTokens(d.before.currentBody))if(!textHas(merged,t))miss.push(`停用的「${d.name}」里的 ${t.replace(/^[`@]/,'')} 没并进合并稿`);
+    return miss;
+  }
+  const mergeKeepsFacts=p=>mergeMissing(p).length===0;
   // Plain-language reason why isLowRiskCandidate() holds a proposal for a human.
   function humanOnlyReason(p){
     if(!p)return '未知';
@@ -861,8 +888,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const prev=(op.before&&op.before.tier)||'rule',next=opTier(op,op.before);
       if(op.action==='create'&&next==='rule')return '新建 L0 规则';
       if(op.action==='update'&&prev!=='rule'&&next==='rule')return '把 wiki 升为 rule';
-      if(prev==='rule'&&op.action==='disable')return `停用 rule「${op.name}」`;
-      if(prev==='rule'&&op.action==='update'&&op.before&&normalize(op.body)!==normalize(op.before.currentBody||''))return `改动 rule「${op.name}」的正文`;
+      const ruleTouch=prev==='rule'&&(op.action==='disable'||(op.action==='update'&&op.before&&normalize(op.body)!==normalize(op.before.currentBody||'')));
+      if(ruleTouch&&p.category==='duplicate'){const miss=mergeMissing(p);if(miss.length)return '合并会丢事实：'+miss.slice(0,4).join('；');}
+      if(prev==='rule'&&op.action==='disable'&&p.category!=='duplicate')return `停用 rule「${op.name}」`;
+      if(ruleTouch&&p.category!=='duplicate')return `改动 rule「${op.name}」的正文`;
       if(op.scope==='project'&&op.owner&&!registeredProjects().has(op.owner))return `未登记的项目 ${op.owner}`;
     }
     return '不满足自动放行条件';
@@ -890,10 +919,12 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       if(op.action==='create'&&nextTier==='rule')return false;
       if(op.action==='update'&&prevTier!=='rule'&&nextTier==='rule')return false;
       // L0 rules were approved by the user: auto-approval may only move them down to wiki unchanged.
-      // Disabling a rule, or rewriting its text (merge, polish, verification fix), always waits for a human.
+      // Disabling a rule, or rewriting its text (polish, verification fix), waits for a human -- except inside a
+      // duplicate merge that provably loses nothing (mergeKeepsFacts: user decision 2026-12-29).
       if(prevTier==='rule'&&op.before){
-        if(op.action==='disable')return false;
-        if(op.action==='update'&&normalize(op.body)!==normalize(op.before.currentBody||''))return false;
+        const merge=proposal.category==='duplicate'&&mergeKeepsFacts(proposal);
+        if(op.action==='disable'&&!merge)return false;
+        if(op.action==='update'&&normalize(op.body)!==normalize(op.before.currentBody||'')&&!merge)return false;
       }
       if(op.action==='update'&&nextTier==='rule'&&op.scope==='global'&&op.before&&op.before.scope!=='global')return false;
     }
