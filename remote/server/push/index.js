@@ -17,7 +17,7 @@ const wp = require('./webpush');
 const { createNotices } = require('./notices');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 
-const KINDS = ['approval', 'done', 'ctx', 'mail', 'mesh', 'infra'];
+const KINDS = ['approval', 'done', 'ctx', 'mail', 'mesh', 'infra', 'memory'];
 const MAX_SUBS = 20;
 const VISIBLE_MS = 45e3;                  // a page that said "I am on screen" counts as such this long (it repeats every 20 s)
 

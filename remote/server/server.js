@@ -193,12 +193,12 @@ const knowledge = createVaultService({dir:path.resolve(path.dirname(CONFIG),cfg.
   // rule-vs-code discrepancies found by memory verification: a notice in the 通知中心, not a plan in 重要计划
   onDiscrepancy:d=>{try{
     if(!push)return {ok:false,msg:'通知未启用'};
-    push.notify('infra',{title:'记忆核实：规则与代码不一致',body:d.text,tag:'memory-disc:'+d.key,url:'/#knowledge?tab=review'}).catch(()=>{});
+    push.notify('memory',{title:'记忆核实：规则与代码不一致',body:d.text,tag:'memory-disc:'+d.key,url:'/#knowledge?tab=review'}).catch(()=>{});
     return {ok:true};
   }catch(e){return {ok:false,msg:e.message};}},
   fresh:isFreshSession,audit,log:console.error,
   ask:(...args)=>{if(!summary)throw Error('AI 功能未启用');return summary.ai.ask(...args);},model:()=>summary?summary.ai.pick('memory'):null,
-  onAutoReview:r=>{broadcast({t:'knowledge-review',...r});if(r.pendingManual>0&&push)push.notify('infra',{title:r.kind==='monthly'?`月度记忆体检待确认 (${r.month||''})`:'记忆自动审阅待裁决',body:r.kind==='monthly'?`月度记忆整理已生成 ${r.pendingManual} 组修订建议（过度防御/表达润色/过时更新），未自动修改，请手动审阅确认。`:`已自动入库 ${r.autoApplied||0} 条无争议记忆；另有 ${r.pendingManual} 组存在矛盾或需确认归属，请在「记忆与存档」中审阅。`,tag:'knowledge-review',url:'/#knowledge?tab=review'});}});
+  onAutoReview:r=>{broadcast({t:'knowledge-review',...r});if(r.pendingManual>0&&push)push.notify('memory',{title:r.kind==='monthly'?`月度记忆体检待确认 (${r.month||''})`:'记忆自动审阅待裁决',body:r.kind==='monthly'?`月度记忆整理已生成 ${r.pendingManual} 组修订建议（过度防御/表达润色/过时更新），未自动修改，请手动审阅确认。`:`已自动入库 ${r.autoApplied||0} 条无争议记忆；另有 ${r.pendingManual} 组存在矛盾或需确认归属，请在「记忆与存档」中审阅。`,tag:'knowledge-review',url:'/#knowledge?tab=review'});}});
 // Opt-in for the server host so disposable/test servers never inspect the invoking user's home.
 const hostKnowledge=cfg.knowledge&&cfg.knowledge.local===true?attachLocal({service:knowledge,machine:machine('nas'),control:CONTROL,
   archive:cfg.knowledge.archive!==false,memory:cfg.knowledge.memory!==false,confirmedDir:cfg.knowledge.confirmedDir||''}):null;
@@ -288,7 +288,7 @@ push = createPush({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || '
 // One-time move: rule-vs-code discrepancies that an earlier version filed as plans in 重要计划 become notices.
 try {
   for (const t of todos.list().filter((x) => !x.done && /^记忆核实发现规则与代码不一致/.test(x.text || ''))) {
-    push.notify('infra', { title: '记忆核实：规则与代码不一致', body: t.text.replace(/^记忆核实发现规则与代码不一致/, ''), tag: 'memory-disc:todo-' + t.id, url: '/#knowledge?tab=review' }).catch(() => {});
+    push.notify('memory', { title: '记忆核实：规则与代码不一致', body: t.text.replace(/^记忆核实发现规则与代码不一致/, ''), tag: 'memory-disc:todo-' + t.id, url: '/#knowledge?tab=review' }).catch(() => {});
     todos.remove(t.id);
   }
 } catch (e) { console.error('记忆核实待办迁移失败：' + e.message); }

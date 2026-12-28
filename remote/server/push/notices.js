@@ -40,6 +40,8 @@ function createNotices({ file, onChange = () => {}, onClear = null }) {
   let items = [];                                   // oldest first
   const d = readJsonSafe(file);
   if (d && Array.isArray(d.items)) items = d.items.filter((x) => x && x.id);
+  // memory notices were filed under 'infra' (设备与算力) before the 'memory' kind existed
+  for (const x of items) if (x.kind === 'infra' && /^(memory-disc:|knowledge-review$)/.test(String(x.tag || ''))) x.kind = 'memory';
   let timer = null;
   const flush = () => { if (timer) { clearTimeout(timer); timer = null; } try { writeJsonAtomic(file, { items }, { mode: 0o600 }); } catch {} };
   const changed = () => {

@@ -9,7 +9,7 @@ import * as router from './router.js';
 import { alertBox } from './dialog.js';
 import { kindOf as mailKindOf, due as mailDue } from './apps/mail-alerts.js';
 
-const KIND = { approval: '待确认', done: '完成', ctx: '上下文', mail: '邮件', mesh: '蜂群', infra: '设备与算力' };
+const KIND = { approval: '待确认', done: '完成', ctx: '上下文', mail: '邮件', mesh: '蜂群', infra: '设备与算力', memory: '记忆' };
 const ALARM = new Set(['approval', 'mesh', 'infra']);
 const isAlarm = (n) => ALARM.has(n.kind) && n.tag !== 'infra-recovered';
 const CLEARED = { user: '已清除', auto: '已自动解除', replaced: '已被新通知替换' };
@@ -17,6 +17,7 @@ const FILTERS = [
   ['all', '全部'],
   ['mail', '邮件'],
   ['alert', '蜂群/设备'],
+  ['memory', '记忆'],
   ['done', '完成'],
 ];
 const BALLOON_MS = 7000;
@@ -48,6 +49,7 @@ const expanded = new Set();   // notices shown in full (a click toggles)
 function matchFilter(n, f = filter) {
   if (f === 'all') return true;
   if (f === 'mail') return n.kind === 'mail';
+  if (f === 'memory') return n.kind === 'memory';
   if (f === 'alert') return n.kind === 'approval' || n.kind === 'mesh' || n.kind === 'infra';
   if (f === 'done') return n.kind === 'done' || n.kind === 'ctx';
   return true;
@@ -172,6 +174,7 @@ function openLabel(url) {
   if (/^proj/.test(hash)) return '打开项目';
   if (/^s=/.test(hash)) return '打开会话';
   if (/^mail/.test(hash)) return '打开邮件';
+  if (/^knowledge/.test(hash)) return '打开记忆审阅';
   return '打开';
 }
 
