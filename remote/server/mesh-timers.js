@@ -111,10 +111,18 @@ function createMeshTimers(ctx, { now = () => Date.now() } = {}) {
         if (!node || node.archived) continue;
         const text = `[AmeMesh 定时唤醒 | 项目：${proj.name}]\n${t.text}\n（定时器 ${t.id}，登记于 ${fmtClock(t.createdAt)}；需要继续等待请再调用 mesh_trigger(action="timer")，不要用 sleep。）`;
         let r = null;
-        try { r = typeof ctx.deliverToNode === 'function' ? await ctx.deliverToNode(proj, node, text, {}) : null; } catch {}
+        try {
+          r = typeof ctx.deliverToNode === 'function'
+            ? await ctx.deliverToNode(proj, node, text, {
+                holdWhenWatchdogPaused: true,
+                isEvent: true,
+                eventSummary: `定时唤醒「${node.alias || node.id}」：${t.text.slice(0, 60)}`,
+              })
+            : null;
+        } catch {}
         ctx.recordEvent(proj, {
           source: 'timer', kind: 'TIMER_FIRED', machine: node.machine, nodeId: node.id,
-          summary: `定时唤醒「${node.alias || node.id}」${r && r.held ? '（项目已暂停，已存入收件箱）' : ''}`,
+          summary: `定时唤醒「${node.alias || node.id}」${r && r.held ? '（暂停中，已暂存待恢复后投递）' : ''}`,
           payload: { timerId: t.id, held: Boolean(r && r.held), delivered: Boolean(r && r.delivered) },
         });
       }

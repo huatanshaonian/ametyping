@@ -21,6 +21,7 @@ const { createMeshTransfer } = require('./mesh/transfer');
 const { createMeshSwarm } = require('./mesh/swarm');
 const { createMeshRoutes } = require('./mesh/routes');
 const { createLastReply } = require('./mesh/last-reply');
+const { releaseHeldForProjects } = require('./mesh/held-events');
 
 function createMesh({
   dataDir,
@@ -214,6 +215,7 @@ function createMesh({
     onResumeNode: (proj, node) => ctx.resumeNodeTerminal(proj.id, node.id),
     onIdleReply: (proj, node) => lastReply.forwardLastReply(proj, node),
     onL3Idle: (proj, masterNode) => ctx.handleL3Idle(proj, masterNode),
+    onProjectResumed: () => releaseHeldForProjects(ctx),
   });
   ctx.watchdog.start(15000);
 

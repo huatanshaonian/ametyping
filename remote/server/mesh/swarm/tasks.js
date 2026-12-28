@@ -1,6 +1,7 @@
 // AmeMesh Swarm tracks & tasks: track records, track management and task board.
 'use strict';
 const { cleanStr, normalizeStrArray, idGen, mentionTokenOf } = require('../helpers');
+const { recordHistoricalBoundaries } = require('../git-baseline-sync');
 
 function createSwarmTasks(ctx, { boardProxies, postBoard }) {
   const {
@@ -21,7 +22,10 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
   function adoptTaskContract(proj, task, rawBaseline) {
     const owner = (proj.nodes || []).find((n) => n && n.id === task.ownerNodeId && !n.archived);
     if (!owner) return;
-    if (task.boundaries && task.boundaries.length) owner.boundaries = [...task.boundaries];
+    if (task.boundaries && task.boundaries.length) {
+      recordHistoricalBoundaries(owner, task.boundaries);
+      owner.boundaries = [...task.boundaries];
+    }
     if (task.doneWhen && task.doneWhen.length) owner.doneWhen = [...task.doneWhen];
     if (task.checks && task.checks.length) owner.checks = [...task.checks];
     if (task.verifierNodeId) owner.verifierNodeId = task.verifierNodeId;

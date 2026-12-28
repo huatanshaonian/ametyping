@@ -6,6 +6,7 @@ const { pausedBy, looksLikeQuotaError, looksLikeErrorLine, sessionModelString, a
 const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards');
 const { createSwarmStall } = require('./mesh/watchdog-stall');
 const { createPinnedQuotaWatcher } = require('./mesh/pin-quota');
+const { createTransportRecovery } = require('./mesh/watchdog-transport');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -107,14 +108,14 @@ function createWatchdog({
   onSpawnTimeout = null,
   onResumeNode = null, // (proj, node) -> { ok } reopen a closed session's terminal (mesh: resumeNodeTerminal)
   onIdleReply = null, // (proj, node) -> { ok } a worker stopped unreported: hand its last reply to the Master (W1)
+  onProjectResumed = null, // (proj) -> release held events/messages once watchdog pause lifts
 }) {
   const { getConfig, updateConfig } = loadMeshConfig(dataDir);
-  const nodeTrack = new Map(); // key: "projectId|nodeId" -> tracking object
-  const projTrack = new Map(); // key: projectId -> { stallSince, stallAlerted }
-  const machOfflineSince = new Map(); // machineName -> timestamp when first noticed offline
-  const machReconnectedAt = new Map(); // machineName -> timestamp when machine came back online
+  const nodeTrack = new Map();
+  const projTrack = new Map();
+  const machOfflineSince = new Map();
+  const machReconnectedAt = new Map();
   const startedAt = now();
-  // W5 reopens a closed session's window (the same resume every wake uses); without a hook, a plain resume request
   const resumeNode = onResumeNode || ((p, n) => {
     const mod = n.model && !String(n.sessionId || '').startsWith('opencode:') ? sessionModelString(n.model, n.sessionId) : '';
     return sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), ...(mod ? { model: mod } : {}), ...(n.api ? { api: { id: n.api, local: true } } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id } });
@@ -123,6 +124,7 @@ function createWatchdog({
     recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   const pinQuota = createPinnedQuotaWatcher({ checkQuota, deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(), now });
+  const transport = createTransportRecovery({ deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   let timer = null;
 
   function recordEvent(proj, event) {
@@ -239,6 +241,10 @@ function createWatchdog({
       save();
     }
 
+    if (!nextPaused && prevPaused && !byProject && typeof onProjectResumed === 'function') {
+      try { onProjectResumed(proj); } catch {}
+    }
+
     return {
       ok: true,
       projectId: proj.id,
@@ -328,34 +334,26 @@ function createWatchdog({
         guards.noteCategory(track, category, curTime);
 
         if (track.stateCategory !== category) {
-          // Leaving idle
+          if (category === 'working') {
+            transport.resetTrack(track);
+            track.activeAlerts.delete('W1_TRANSPORT_STALLED');
+            if (node.watchdogAlert && /^W1_TRANSPORT_/.test(node.watchdogAlert.code)) node.watchdogAlert = null;
+          }
           if (track.stateCategory === 'idle') {
             track.idleNudged = false;
             track.replyForwarded = false;
             track.activeAlerts.delete('W1_IDLE');
-            if (node.watchdogAlert && (node.watchdogAlert.code === 'W1_NUDGE' || node.watchdogAlert.code === 'W1_IDLE')) {
-              node.watchdogAlert = null;
-            }
+            if (node.watchdogAlert && (node.watchdogAlert.code === 'W1_NUDGE' || node.watchdogAlert.code === 'W1_IDLE')) node.watchdogAlert = null;
           }
-          // Leaving asking
           if (track.stateCategory === 'asking') {
             track.activeAlerts.delete('W2_ASKING');
-            if (node.watchdogAlert && node.watchdogAlert.code === 'W2_ASKING') {
-              node.watchdogAlert = null;
-            }
+            if (node.watchdogAlert && node.watchdogAlert.code === 'W2_ASKING') node.watchdogAlert = null;
           }
-          // Re-activating from ended
-          if (track.stateCategory === 'ended' && ['working', 'idle', 'asking'].includes(category)) {
-            track.handlingExit = false;
-          }
-          // Recovering from offline
+          if (track.stateCategory === 'ended' && ['working', 'idle', 'asking'].includes(category)) track.handlingExit = false;
           if (track.stateCategory === 'offline' && category !== 'offline') {
             track.activeAlerts.delete('W6_OFFLINE');
-            if (node.watchdogAlert && node.watchdogAlert.code === 'W6_OFFLINE') {
-              node.watchdogAlert = null;
-            }
+            if (node.watchdogAlert && node.watchdogAlert.code === 'W6_OFFLINE') node.watchdogAlert = null;
           }
-
           track.stateCategory = category;
           track.state = liveState;
           track.stateSince = curTime;
@@ -595,12 +593,10 @@ function createWatchdog({
                   summary: `点名 #${lastMentionedSeq} 未回帖，已发送第 ${track.mentionNudgeCount}/2 次催醒`,
                   payload: { mentionedSeq: lastMentionedSeq, nudgeCount: track.mentionNudgeCount },
                 });
-                sendToAgent(node.machine, {
-                  t: 'send',
-                  id: node.sessionId,
-                  text: `[AmeMesh Watchdog 催醒 (${track.mentionNudgeCount}/2)] 你在黑板 #${lastMentionedSeq} 被 @，看起来还没处理（之后没有醒来工作过，也没有任何回应）。请 mesh_board_read 看一下：需要回应或动手的就处理，不需要就忽略。`,
-                  deferIfBusy: true,
-                });
+                const w7Text = `[AmeMesh Watchdog 催醒 (${track.mentionNudgeCount}/2)] 你在黑板 #${lastMentionedSeq} 被 @，看起来还没处理（之后没有醒来工作过，也没有任何回应）。请 mesh_board_read 看一下：需要回应或动手的就处理，不需要就忽略。`;
+                Promise.resolve(sendToAgent(node.machine, { t: 'send', id: node.sessionId, text: w7Text, deferIfBusy: true })).then((r) => {
+                  if ((!r || !r.ok) && !(r && r.busy)) deliverToNode(proj, node, w7Text, { seq: lastMentionedSeq }).catch(() => {});
+                }).catch(() => {});
                 save();
               }
             } else if (!track.activeAlerts.has('W7_UNANSWERED_MENTION')) {
@@ -641,22 +637,28 @@ function createWatchdog({
           }
         }
 
-        // W1: 干完忘了汇报 (仅适用于非主控执行节点)
-        const hasInboxWork = (node.inbox && node.inbox.some((m) => !m.needsManualWake)) || (proj.timers || []).some((t) => t && t.nodeId === node.id); // a timer = waiting on purpose
-        if (node.role !== 'master' && isIdle && !hasInboxWork && !guards.skipW1(proj, node, track)) { // posted / job running / idle verifier
+        // W1-Transport & W1: 瞬态传输中断快速自动续跑 / 干完忘了汇报
+        const hasInboxWork = Boolean((node.inbox && node.inbox.some((m) => !m.needsManualWake && !m.held)) || (proj.timers || []).some((t) => t && t.nodeId === node.id));
+        const handledTransport = !isQuotaWaiting && !hasQuotaErr && transport.checkNode({
+          proj, node, live, track, isIdle, curTime,
+          busyWaiting: hasInboxWork || hasPendingJobs(proj, node),
+          isCowork,
+        });
+        if (!handledTransport && node.role !== 'master' && isIdle && !hasInboxWork && !guards.skipW1(proj, node, track)) {
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
             track.idleNudged = true;
             const nudge = () => {
+              const w1Text = '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。';
               node.watchdogAlert = { code: 'W1_NUDGE', label: '已提醒汇报', at: curTime };
               recordEvent(proj, { source: 'watchdog', kind: 'W1_NUDGE', machine: node.machine, nodeId: node.id,
                 summary: '已提醒节点提交阶段汇报', payload: { idleDurationMin: Math.round(idleDuration / 60e3) } });
-              sendToAgent(node.machine, {
-                t: 'send',
-                id: node.sessionId,
-                text: '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。',
-                deferIfBusy: true,
-              });
+              Promise.resolve(sendToAgent(node.machine, { t: 'send', id: node.sessionId, text: w1Text, deferIfBusy: true })).then((r) => {
+                if ((!r || !r.ok) && !(r && r.busy)) {
+                  track.idleNudged = false;
+                  deliverToNode(proj, node, w1Text, {}).catch(() => {});
+                }
+              }).catch(() => { track.idleNudged = false; });
               save();
             };
             // Its last reply goes to the Master/peer instead (mesh/last-reply.js); cowork only forwards, never nudges mesh_report.
@@ -776,24 +778,7 @@ function createWatchdog({
     }
   }
 
-  return {
-    getConfig,
-    updateConfig,
-    dismissAlert,
-    clearProjectTracking,
-    setProjectPaused,
-    onNodeReport,
-    onNodeCommand,
-    tick,
-    start,
-    stop,
-    nodeTrack,
-  };
+  return { getConfig, updateConfig, dismissAlert, clearProjectTracking, setProjectPaused, onNodeReport, onNodeCommand, tick, start, stop, nodeTrack };
 }
 
-module.exports = {
-  DEFAULT_CONFIG,
-  loadMeshConfig,
-  createWatchdog,
-  normalizeErrorSig,
-};
+module.exports = { DEFAULT_CONFIG, loadMeshConfig, createWatchdog, normalizeErrorSig };

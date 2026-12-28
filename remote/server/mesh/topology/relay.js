@@ -26,12 +26,17 @@ function createTopologyRelay(ctx) {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' });
     }
     const launchPid = opts && Number.isInteger(opts.launchPid) && opts.launchPid > 0 ? opts.launchPid : 0;
+    const sessionId = opts && typeof opts.sessionId === 'string' ? opts.sessionId.trim().slice(0, 120) : '';
+    const closeOpts = {
+      ...(launchPid ? { launchPid } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
     if (machines && typeof machines.closeNodeForMachine === 'function') {
-      return machines.closeNodeForMachine(machineName, nodeId, role, launchPid ? { launchPid } : {});
+      return machines.closeNodeForMachine(machineName, nodeId, role, closeOpts);
     }
     if (typeof dispatchControl === 'function') {
       const id = 'mcn-' + crypto.randomBytes(8).toString('hex');
-      return Promise.resolve(dispatchControl(machineName, { t: 'mesh-close-node', id, nodeId, ...(launchPid ? { launchPid } : {}) })).then((r) => ({
+      return Promise.resolve(dispatchControl(machineName, { t: 'mesh-close-node', id, nodeId, ...closeOpts })).then((r) => ({
         ok: !!(r && r.ok),
         closed: Boolean(r && r.closed),
         count: +(r && r.count) || 0,
@@ -55,7 +60,7 @@ function createTopologyRelay(ctx) {
       if (timer.unref) timer.unref();
       pendingActions.set(id, { machine: machineName, resolve, timer });
       try {
-        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId, ...(launchPid ? { launchPid } : {}) }));
+        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId, ...closeOpts }));
       } catch {
         clearTimeout(timer);
         pendingActions.delete(id);

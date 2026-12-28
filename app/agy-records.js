@@ -404,15 +404,18 @@ function scanTranscriptModels(file, size, head) {
     displayModel = modM[1].trim();
     cliModel = agyDisplayToSlug(displayModel) || (AGY_SLUG_RE.test(displayModel) ? displayModel : '');
   }
-  const scanChunk = (text) => {
+  const scanChunk = (text, skipFirstLine = false) => {
     if (!text) return;
-    for (const line of text.split('\n')) {
+    const lines = text.split('\n');
+    const startIdx = skipFirstLine && lines.length > 1 ? 1 : 0;
+    for (let i = startIdx; i < lines.length; i++) {
+      const line = lines[i];
       if (!line) continue;
       if (line.includes('PLANNER_RESPONSE') && line.includes('"model"')) {
         const pm = PLANNER_MODEL_RE.exec(line) || PLANNER_MODEL_REV_RE.exec(line);
         if (pm && pm[1]) {
           cliModel = pm[1].trim();
-          if (!displayModel) displayModel = cliModel;
+          displayModel = cliModel;
         }
       }
       if (line.includes('Model Selection') && /"type"\s*:\s*"USER_INPUT"/.test(line)) {
@@ -429,16 +432,18 @@ function scanTranscriptModels(file, size, head) {
       }
     }
   };
-  scanChunk(head);
+  scanChunk(head, false);
   if (size > 131072) {
     try {
       const fd = fs.openSync(file, 'r');
-      const len = Math.min(262144, size - 131072), buf = Buffer.alloc(len);
-      try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
-      scanChunk(buf.toString('utf8'));
+      const len = Math.min(524288, size - 131072), buf = Buffer.alloc(len);
+      const offset = size - len;
+      try { fs.readSync(fd, buf, 0, len, offset); } finally { fs.closeSync(fd); }
+      scanChunk(buf.toString('utf8'), offset > 131072);
     } catch {}
   }
-  return { modelName: displayModel || cliModel, cliModel: cliModel || agyDisplayToSlug(displayModel) };
+  const resolvedCli = cliModel || agyDisplayToSlug(displayModel);
+  return { modelName: resolvedCli || displayModel, cliModel: resolvedCli };
 }
 
 function metadataOf(file, home) {

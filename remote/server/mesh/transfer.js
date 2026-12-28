@@ -347,7 +347,11 @@ function createMeshTransfer(ctx) {
     if (d.rid === st.readRid) {
       if (d.t === 'fs-res') {
         if (!d.ok) {
-          failTransfer(st, '读取源文件失败：' + (d.msg || ''));
+          const rawMsg = String(d.msg || '');
+          const hint = /不在允许浏览的范围内/.test(rawMsg)
+            ? `${rawMsg}（请检查源机器「${st.fromMachine}」本地 agent.json 的 files.roots 是否已包含该路径）`
+            : rawMsg;
+          failTransfer(st, '读取源文件失败：' + hint);
           return true;
         }
         const sz = Number(d.size) || 0;
@@ -396,7 +400,11 @@ function createMeshTransfer(ctx) {
       if (d.t === 'fs-res') {
         if (!d.ok) {
           sendAgentFs(st.fromMachine, false, { t: 'fs-cancel', rid: st.readRid });
-          failTransfer(st, '目标写入失败：' + (d.msg || ''));
+          const rawMsg = String(d.msg || '');
+          const hint = /不在允许浏览的范围内/.test(rawMsg)
+            ? `${rawMsg}（请检查目标机器「${st.toMachine}」本地 agent.json 的 files.roots 是否已包含该路径）`
+            : rawMsg;
+          failTransfer(st, '目标写入失败：' + hint);
           return true;
         }
         st.have = Number.isSafeInteger(d.have) && d.have > 0 ? d.have : 0;

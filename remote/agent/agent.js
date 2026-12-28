@@ -29,7 +29,7 @@ const { createPetClient } = require('./pet-client');
 const { createComputeDispatcher } = require('./compute-dispatcher');
 const { createMeshBridge } = require('./mesh-bridge');
 const { writeMasterGuardRules } = require('./master-guard');
-const { closeNodeTerminal } = require('./worktree');
+const { closeNodeTerminal, collectGitAudit } = require('./worktree');
 const { createGitBaselines } = require('./git-baselines');
 
 const CFG = process.env.AME_AGENT_CONFIG || path.join(__dirname, 'agent.json');
@@ -497,22 +497,53 @@ function handleServerMessage(socket, raw, isBinary) {
       sendJSON({ t: 'mesh-close-node-res', id: d.id, closed: false, count: 0, detail: '这台电脑没开远程控制' });
       return;
     }
-    closeNodeTerminal({ nodeId: d.nodeId, role: d.role, launchPid: d.launchPid })
-      .then((r) => sendJSON({
+    const sid = typeof d.sessionId === 'string' ? d.sessionId.trim() : '';
+    (async () => {
+      if (sid && !petClient.pet.has(sid) && petClient.isPetUp()) {
+        try { await petClient.pollPet(); } catch {}
+      }
+      const petEntry = sid ? petClient.pet.get(sid) : null;
+      const sessionPid = petEntry && Number.isInteger(petEntry.pid) && petEntry.pid > 0 ? petEntry.pid : 0;
+      const sessionLiveInPet = Boolean(petEntry && petEntry.state !== 'ended');
+      const r = await closeNodeTerminal({
+        nodeId: d.nodeId,
+        role: d.role,
+        launchPid: d.launchPid,
+        sessionId: sid,
+        sessionPid,
+        petUp: petClient.isPetUp(),
+        sessionLiveInPet,
+      });
+      sendJSON({
         t: 'mesh-close-node-res',
         id: d.id,
         closed: !!r.closed,
         count: +r.count || 0,
-        gone: !!r.closed || (r.ok !== false && r.gone !== false),   // closed, or looked and found nothing of it left
+        gone: !!r.closed || r.gone === true,
         detail: String(r.detail || '').slice(0, 200),
-      }))
-      .catch((e) => sendJSON({
-        t: 'mesh-close-node-res',
-        id: d.id,
-        closed: false,
-        count: 0,
-        detail: String((e && e.message) || '关闭节点终端出错').slice(0, 200),
-      }));
+      });
+    })().catch((e) => sendJSON({
+      t: 'mesh-close-node-res',
+      id: d.id,
+      closed: false,
+      count: 0,
+      gone: false,
+      detail: String((e && e.message) || '关闭节点终端出错').slice(0, 200),
+    }));
+    return;
+  }
+  if (d.t === 'mesh-git-baseline' && typeof d.rid === 'string') {
+    const rawCwd = typeof d.cwd === 'string' ? d.cwd.trim() : '';
+    const snap = rawCwd ? collectGitAudit(rawCwd) : null;
+    if (snap && snap.isGit && snap.headSha && gitBaselines && typeof d.nodeId === 'string' && d.nodeId) {
+      gitBaselines.record(d.nodeId, snap.headSha);
+    }
+    sendJSON({
+      t: 'result',
+      rid: d.rid,
+      ok: Boolean(snap && snap.isGit),
+      ...(snap && snap.isGit ? { gitBaseline: snap } : { msg: '无法读取目录 Git 状态' }),
+    });
     return;
   }
   if (CONTROL_MSG_TYPES.has(d.t) && typeof d.rid === 'string') {

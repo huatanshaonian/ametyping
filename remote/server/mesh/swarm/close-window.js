@@ -22,7 +22,10 @@ function createSwarmCloseWindow(ctx) {
     if (!target.machine || typeof closeNodeForMachine !== 'function') {
       return { closed: false, exitSent, detail: exitSent ? '已发送 /exit，但无法确认窗口已关闭' : '无法关闭（没有机器信息）' };
     }
-    const k = await closeNodeForMachine(target.machine, target.id, target.role, target.launchPid ? { launchPid: target.launchPid } : {});
+    const k = await closeNodeForMachine(target.machine, target.id, target.role, {
+      ...(target.launchPid ? { launchPid: target.launchPid } : {}),
+      ...(target.sessionId ? { sessionId: target.sessionId } : {}),
+    });
     const killed = Boolean(k && k.closed);
     const nothingLeft = Boolean(k && k.ok && !k.closed && k.gone === true);   // the agent looked and found none of it
     const closed = killed || nothingLeft;

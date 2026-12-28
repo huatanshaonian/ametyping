@@ -2,6 +2,8 @@
 // workspace security fence, node and edge CRUD.
 'use strict';
 const { normalizeRoleAlias, EDGE_TYPES } = require('../../mesh-repair');
+const { recordHistoricalBoundaries } = require('../git-baseline-sync');
+const { releaseHeldForProjects } = require('../held-events');
 const {
   MAX_PROJECTS,
   MAX_NODES,
@@ -164,13 +166,15 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     const workspaces = effectiveWorkspaces;
     const nodes = (proj.nodes || []).map((n) => {
       const live = liveSessionOf(n.machine, n.sessionId);
+      const liveMod = n.tool !== 'claude' && live && live.online && live.model ? live.model : '';
+      if (liveMod && n.model !== liveMod) n.model = liveMod;
       return {
         ...n,
         key: n.sessionId ? `${n.machine}|${n.sessionId}` : '',
         liveState: live ? live.state : (n.sessionId ? 'offline' : 'spawning'),
         asking: live ? live.asking : false,
         label: (live && live.label) || n.alias || n.id,
-        model: n.model || (live && live.model) || '',
+        model: liveMod || n.model || (live && live.model) || '',
         lastAct: (live && live.lastAct) || n.lastAct || '',
         last: (live && live.last) || n.updatedAt || proj.createdAt,
       };
@@ -390,24 +394,8 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
     };
   }
 
-  // After a user pause ends, deliver what it held back: every project that is no longer held (sub-projects held only by
-  // their parent included) gets each node's held messages as one delivery, through the normal idle/busy/closed rules.
   function releaseHeld() {
-    for (const p of data.projects) {
-      if (!p || p.status === 'completed' || pausedBy(p, data.projects)) continue;
-      for (const n of p.nodes || []) {
-        const held = n && !n.archived && Array.isArray(n.inbox) ? n.inbox.filter((m) => m && m.held) : [];
-        if (!held.length) continue;
-        n.inbox = n.inbox.filter((m) => !(m && m.held));
-        const maxSeq = (own) => held.filter((m) => (!m.projectId || m.projectId === p.id) === own).reduce((mx, m) => Math.max(mx, m.seq || 0), 0);
-        if (maxSeq(true)) n.lastNudgedSeq = Math.max(n.lastNudgedSeq || 0, maxSeq(true));
-        if (maxSeq(false)) n.parentLastNudgedSeq = Math.max(n.parentLastNudgedSeq || 0, maxSeq(false));
-        const text = held.map((m) => m.text).join('\n\n---\n\n');
-        if (typeof ctx.deliverToNode === 'function') Promise.resolve(ctx.deliverToNode(p, n, text, {})).catch(() => {});
-        else n.inbox.push({ id: idGen('msg'), text, at: Date.now(), projectId: p.id });
-      }
-    }
-    save();
+    releaseHeldForProjects(ctx);
   }
 
   function setProjectStatus(projectId, nextStatus, opts = {}) {
@@ -685,7 +673,11 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (typeof d.worktreeBranch === 'string') node.worktreeBranch = cleanStr(d.worktreeBranch, 120);
       if (typeof d.worktreeParentRepo === 'string') node.worktreeParentRepo = cleanStr(d.worktreeParentRepo, 500);
       if (typeof d.worktreePath === 'string') node.worktreePath = cleanStr(d.worktreePath, 500);
-      if (Array.isArray(d.boundaries)) node.boundaries = normalizeStrArray(d.boundaries, 40, 300);
+      if (Array.isArray(d.boundaries)) {
+        const nextB = normalizeStrArray(d.boundaries, 40, 300);
+        recordHistoricalBoundaries(node, nextB);
+        node.boundaries = nextB;
+      }
       if (Array.isArray(d.doneWhen)) node.doneWhen = normalizeStrArray(d.doneWhen, 30, 400);
       if (Array.isArray(d.checks)) node.checks = normalizeStrArray(d.checks, 20, 300);
       if (typeof d.verifierNodeId === 'string') node.verifierNodeId = cleanStr(d.verifierNodeId, 60);

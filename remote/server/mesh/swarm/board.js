@@ -12,6 +12,7 @@ const {
   advanceReadCursorOnOwnPost,
 } = require('../helpers');
 const { parseStatusTag, HANDIN_HINT } = require('../post-status');
+const { refreshNodeBaseline } = require('../git-baseline-sync');
 
 function createSwarmBoard(ctx, { deliverToNode }) {
   const {
@@ -56,8 +57,12 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       if (n.machine !== node.machine) continue;
       if (!n.cwd || normFolderPath(n.cwd) !== targetCwd) continue;
       if (n.archived && (n.updatedAt || 0) < nodeStartAt) continue;
-      if (!Array.isArray(n.boundaries) || !n.boundaries.length) continue;
-      for (const b of n.boundaries) {
+      const peerLists = [
+        ...(Array.isArray(n.boundaries) ? n.boundaries : []),
+        ...(Array.isArray(n.historicalBoundaries) ? n.historicalBoundaries : []),
+      ];
+      if (!peerLists.length) continue;
+      for (const b of peerLists) {
         const s = String(b || '').trim();
         if (s && !seen.has(s)) {
           seen.add(s);
@@ -284,6 +289,16 @@ function createSwarmBoard(ctx, { deliverToNode }) {
         }
       }
       if (d.skipWake !== true) {
+        const startsNewRound = !proxy && actualNode.role !== 'master' && actualNode.role !== 'discuss'
+          && (isUiOrigin || (fromNode && fromNode.role === 'master'))
+          && kind !== 'watchdog' && kind !== 'system' && !isAutoForward
+          && (actualNode.reviewStatus === 'done' || actualNode.reviewStatus === 'approved'
+            || (actualNode.role === 'verifier' && actualNode.reviewStatus === 'waiting_review'));
+        if (startsNewRound) {
+          actualNode.reviewStatus = 'running';
+          actualNode.updatedAt = Date.now();
+          await refreshNodeBaseline({ sendToAgent: ctx.sendToAgent, save, node: actualNode });
+        }
         let wakePrompt = formatWakePrompt({ project: proj, entry, targetNode });
         if (proxy) wakePrompt += `\n不传 projectId 默认作用于本子局；回复或读取父黑板请显式传 projectId="${proj.id}" 或 "parent"。`;
         const deliv = await deliverToNode(actualProject, actualNode, wakePrompt, { seq: entry.seq, boardProjectId: proj.id, forceWake: internal.forceWake === true, userAction: isUiOrigin });

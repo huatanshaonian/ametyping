@@ -91,6 +91,7 @@ function createSessionControl({
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' });
     }
     const launchPid = opts && Number.isInteger(opts.launchPid) && opts.launchPid > 0 ? opts.launchPid : 0;
+    const sessionId = opts && typeof opts.sessionId === 'string' ? opts.sessionId.trim().slice(0, 120) : '';
     if (!control) {
       return Promise.resolve({ ok: false, closed: false, count: 0, detail: '服务器关闭了远程控制' });
     }
@@ -112,7 +113,13 @@ function createSessionControl({
       if (timer.unref) timer.unref();
       closeNodePending.set(id, { machine: m.name, resolve, timer });
       try {
-        sock.send(JSON.stringify({ t: 'mesh-close-node', id, nodeId, ...(launchPid ? { launchPid } : {}) }));
+        sock.send(JSON.stringify({
+          t: 'mesh-close-node',
+          id,
+          nodeId,
+          ...(launchPid ? { launchPid } : {}),
+          ...(sessionId ? { sessionId } : {}),
+        }));
       } catch {
         clearTimeout(timer);
         closeNodePending.delete(id);

@@ -428,11 +428,14 @@ function createSessionScanner({
           ai: c.ai || undefined,
         });
         r.sentTitle = c.title || '';
+        r.sentModel = (c.model && c.model.id) || '';
       } else {
         const cwdChanged = typeof c.cwd === 'string' && c.cwd.length > 0 && c.cwd !== r.cwd;
         const titleChanged = isAlt && r.sentTitle !== (c.title || '');
+        const curModelId = (c.model && c.model.id) || '';
+        const modelChanged = isAlt && curModelId && r.sentModel !== curModelId;
         if (cwdChanged) r.cwd = c.cwd;
-        if (cwdChanged || titleChanged) {
+        if (cwdChanged || titleChanged || modelChanged) {
           sendJSON({
             t: 'meta',
             id,
@@ -444,6 +447,7 @@ function createSessionScanner({
             ai: c.ai || undefined,
           });
           r.sentTitle = c.title || '';
+          r.sentModel = curModelId;
         }
       }
       for (let k = 0; k < 8; k++) {

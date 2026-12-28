@@ -412,7 +412,7 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
     wdPaused ? h('button', {
       class: 'btn',
       type: 'button',
-      title: 'Master 在等待外部算例或文件时暂停了看门狗；外部事件到达会自动恢复，也可以现在手动恢复',
+      title: '看门狗暂停期间所有外部事件与定时唤醒均已记录暂存，点击恢复巡检并立即合并投递暂存事件',
       text: '▶ 结束静默等待',
       onclick: async () => {
         const r = await mesh.setWatchdogPaused(proj.id, false);
@@ -421,7 +421,7 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
     }) : null,
     h('button', { class: 'btn go', type: 'button', text: '＋ 添加目录文件触发器…', onclick: () => openAddTriggerDialog(proj) }),
     h('button', { class: 'btn', type: 'button', text: '看门狗参数配置 (W1~W8)…', onclick: openWatchdogConfigDialog }),
-    h('span', { class: 'pm-hint', text: '说明：看门狗自动巡检各节点状态（W1~W6 基础巡检 + W7 点名未回帖 + W8 全组停滞）；目录触发器与 ame-mesh run 进程结束事件会自动唤醒目标节点；Master 静默等待时事件到达会自动恢复巡检，用户暂停项目时事件只记录、消息进收件箱。' })
+    h('span', { class: 'pm-hint', text: '说明：看门狗自动巡检各节点状态（W1~W6 基础巡检 + W7 点名未回帖 + W8 全组停滞）；看门狗暂停或项目暂停期间，所有外部事件（后台计算回调、目录触发、定时唤醒）均完整记录暂存、不会自动解除暂停，待恢复时一次性合并投递。' })
   );
 
   const completedBanner = isCompleted ? h('div', { class: 'pm-wd-done-banner' },
@@ -440,14 +440,16 @@ export function renderEventsTab(mainBody, proj, { openAddTriggerDialog, openWatc
     ) : null
   ) : null;
 
-  const heldCount = held ? (proj.nodes || []).reduce((s, n) => s + ((n.inbox || []).filter((m) => m && m.held).length), 0) : 0;
+  const heldCount = (held || wdPaused)
+    ? (proj.nodes || []).reduce((s, n) => s + ((n.inbox || []).filter((m) => m && m.held).length), 0) + ((proj.heldEvents || []).length)
+    : 0;
   const pausedBanner = held ? h('div', { class: 'pm-wd-paused-banner' },
     h('b', { text: '⏸ 本项目已暂停' }),
-    h('span', { text: `${proj.pausedAt ? `（${ago(proj.pausedAt)}暂停）` : ''}${proj.pauseReason ? ` 原因：${proj.pauseReason}。` : ' '}${heldCount ? `收件箱已暂存 ${heldCount} 条消息。` : ''}${PAUSE_HELP}` })
+    h('span', { text: `${proj.pausedAt ? `（${ago(proj.pausedAt)}暂停）` : ''}${proj.pauseReason ? ` 原因：${proj.pauseReason}。` : ' '}${heldCount ? `收件箱已暂存 ${heldCount} 条消息/事件。` : ''}${PAUSE_HELP}` })
   ) : wdPaused ? h('div', { class: 'pm-wd-paused-banner' },
-    h('b', { text: '⏸ 看门狗静默等待中（Master 发起）' }),
+    h('b', { text: '⏸ 看门狗静默等待中' }),
     h('span', {
-      text: `${proj.watchdogPausedAt ? `（${ago(proj.watchdogPausedAt)}暂停）` : ''}${proj.watchdogPauseReason ? ` 原因：${proj.watchdogPauseReason}。` : ' '}只停看门狗巡检与 L3 自动判官，节点间消息照常投递；外部触发器（目录监控、后台计算回调）到达时自动恢复。`,
+      text: `${proj.watchdogPausedAt ? `（${ago(proj.watchdogPausedAt)}暂停）` : ''}${proj.watchdogPauseReason ? ` 原因：${proj.watchdogPauseReason}。` : ' '}${heldCount ? `期间已记录暂存 ${heldCount} 条外部事件。` : ''}暂停期间看门狗停止巡检催促且不会因后台作业结束自动恢复；所有到达的外部事件均完整记录暂存，结束静默等待后一次性合并投递。`,
     })
   ) : null;
 

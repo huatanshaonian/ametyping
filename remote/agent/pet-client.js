@@ -237,7 +237,7 @@ function createPetClient({
       ...(r.picker && typeof r.picker === 'object' ? { picker: r.picker } : {}),
       ...(r.ok && wtMeta ? wtMeta : {}),
       ...(r.ok && wtFallbackMsg ? { worktreeFallback: true, worktreeFallbackReason: wtFallbackMsg } : {}),
-      ...(r.ok && d.t === 'launch' && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
+      ...(r.ok && (d.t === 'launch' || d.t === 'resume') && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
       ...(r.ok && gitBaseline && gitBaseline.isGit ? { gitBaseline } : {}),
     };
   }

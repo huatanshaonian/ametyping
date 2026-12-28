@@ -2,6 +2,7 @@
 // inbox flush and interactive-terminal resume.
 'use strict';
 const { MAX_INBOX, idGen, deliverPromptFor, pausedBy, sessionModelString, isStaleReadInboxItem } = require('../helpers');
+const { pushHeldInbox } = require('../held-events');
 
 function createSwarmDelivery(ctx) {
   const {
@@ -38,7 +39,7 @@ function createSwarmDelivery(ctx) {
 
   // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working.
   // While the user has the project paused, everything but a direct UI action (userAction) is held in the inbox.
-  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false, hpcKey = '' } = {}) {
+  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false, hpcKey = '', holdWhenWatchdogPaused = false, isEvent = false, eventSummary = '' } = {}) {
     const effectiveBoardId = boardProjectId || (proj && proj.id) || '';
     if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
       return { ok: true, skippedRead: true, msg: '目标节点已主动读过该黑板楼层，跳过重复唤醒与收件箱排队' };
@@ -53,11 +54,18 @@ function createSwarmDelivery(ctx) {
       ...extra,
     });
     const holder = userAction ? null : pausedBy(proj, data.projects);
-    if (holder) {
-      targetNode.inbox = targetNode.inbox || [];
-      if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ held: true }));
+    const holdForWatchdog = !userAction && !holder && Boolean(proj && proj.watchdogPaused && holdWhenWatchdogPaused);
+    if (holder || holdForWatchdog) {
+      pushHeldInbox(targetNode, inboxItem(isEvent ? { isEvent: true, summary: eventSummary } : {}));
       save();
-      return { ok: true, queued: true, held: true, msg: `项目「${holder.name || holder.id}」已暂停，消息已存入收件箱，恢复项目后投递` };
+      return {
+        ok: true,
+        queued: true,
+        held: true,
+        msg: holder
+          ? `项目「${holder.name || holder.id}」已暂停，消息已存入收件箱，恢复项目后投递`
+          : `项目「${proj.name || proj.id}」看门狗已暂停，事件已记录暂存，恢复后统一投递`,
+      };
     }
 
     if (!targetNode.sessionId) {
@@ -110,6 +118,7 @@ function createSwarmDelivery(ctx) {
       }
       const resRes = await sendToAgent(targetNode.machine, buildResumeRequest(proj, targetNode, live));
       if (resRes && resRes.ok) {
+        if (Number.isInteger(resRes.launchPid) && resRes.launchPid > 0) targetNode.launchPid = resRes.launchPid;
         resumingNodes.set(targetNode.id, now);
         targetNode.inbox = targetNode.inbox || [];
         if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
@@ -199,6 +208,7 @@ function createSwarmDelivery(ctx) {
     if (!r || !r.ok) {
       return { ok: false, msg: (r && r.msg) || '在目标电脑拉起原会话终端失败' };
     }
+    if (Number.isInteger(r.launchPid) && r.launchPid > 0) node.launchPid = r.launchPid;
     resumingNodes.set(node.id, now);
     node.updatedAt = now;
     save();

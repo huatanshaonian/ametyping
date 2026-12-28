@@ -9,6 +9,31 @@ const path = require('path');
 const GIT_EXEC_OPTS = { timeout: 10000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,80}$/;
 const NODE_ID_RE = /^node_[a-zA-Z0-9_-]{4,40}$/;
+const PLATFORM_INTERNAL_GIT_RE = /^\.ame-worktrees(?:\/|$)/;
+
+function isPlatformInternalGitPath(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  return PLATFORM_INTERNAL_GIT_RE.test(norm);
+}
+
+function ensureGitInfoExclude(repoRoot, entry = '/.ame-worktrees/') {
+  try {
+    const rel = execGit(['-C', repoRoot, 'rev-parse', '--git-path', 'info/exclude'], {
+      timeout: 1500,
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (!rel) return;
+    const excludeFile = path.resolve(repoRoot, rel);
+    fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
+    const cur = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
+    const lines = cur.split(/\r?\n/).map((l) => l.trim());
+    if (lines.includes(entry) || lines.includes('.ame-worktrees') || lines.includes('.ame-worktrees/')) return;
+    const prefix = cur.length > 0 && !cur.endsWith('\n') ? '\n' : '';
+    fs.writeFileSync(excludeFile, `${cur}${prefix}${entry}\n`, 'utf8');
+  } catch {}
+}
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const pidAlive = (pid) => {
@@ -49,6 +74,7 @@ function createGitWorktree(repoDir, alias = 'worker', requestedBranch = '') {
   const wtBase = path.join(repoRoot, '.ame-worktrees');
   const wtPath = path.join(wtBase, `${slug}-${shortId}`);
   try {
+    ensureGitInfoExclude(repoRoot);
     fs.mkdirSync(wtBase, { recursive: true });
     execGit(['-C', repoRoot, 'worktree', 'add', '-b', branch, wtPath]);
   } catch (e) {
@@ -256,7 +282,7 @@ function collectGitAudit(cwd, opts = {}) {
           p = p.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
         }
         p = p.replace(/\\/g, '/');
-        if (p && !seenCommitted.has(p)) {
+        if (p && !isPlatformInternalGitPath(p) && !seenCommitted.has(p)) {
           seenCommitted.add(p);
           committedFiles.push(p);
         }
@@ -276,7 +302,7 @@ function collectGitAudit(cwd, opts = {}) {
       p = p.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
     }
     p = p.replace(/\\/g, '/');
-    if (p) {
+    if (p && !isPlatformInternalGitPath(p)) {
       files.push(p);
       if (files.length <= 200) {
         try {
@@ -354,7 +380,7 @@ function collectSubtreePids(rootPids, childrenOf, protectedPids) {
   return ordered;
 }
 
-async function closeNodeTerminalWin32(nodeId) {
+async function closeNodeTerminalWin32(nodeId, { sessionPid = 0, sessionId = '' } = {}) {
   const psCmd = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
   const { err, stdout } = await execFileAsync(
     'powershell.exe',
@@ -362,7 +388,7 @@ async function closeNodeTerminalWin32(nodeId) {
     { timeout: 10000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
   );
   if (err && !stdout.trim()) {
-    return { ok: false, closed: false, count: 0, detail: '枚举 Windows 进程列表失败' };
+    return { ok: false, closed: false, gone: false, count: 0, detail: '枚举 Windows 进程列表失败' };
   }
   let rows = [];
   try {
@@ -372,7 +398,7 @@ async function closeNodeTerminalWin32(nodeId) {
       rows = Array.isArray(parsed) ? parsed : [parsed];
     }
   } catch {
-    return { ok: false, closed: false, count: 0, detail: '解析 Windows 进程列表失败' };
+    return { ok: false, closed: false, gone: false, count: 0, detail: '解析 Windows 进程列表失败' };
   }
 
   const byPid = new Map();
@@ -392,20 +418,35 @@ async function closeNodeTerminalWin32(nodeId) {
   }
 
   const protectedPids = buildAncestorSet(process.pid, byPid);
-  const rootPids = [];
+  const rootSet = new Set();
+  const agyUuidM = /^agy:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(String(sessionId || '').trim());
+  const agyConvRe = agyUuidM ? new RegExp(`--conversation(?:=|\\s+["']?)${escapeRegExp(agyUuidM[1])}(?=["'\\s]|$)`, 'i') : null;
+
   for (const proc of byPid.values()) {
     if (protectedPids.has(proc.pid)) continue;
     if (commandMatchesNodeId(proc.cmd, nodeId)) {
-      rootPids.push(proc.pid);
+      rootSet.add(proc.pid);
+    } else if (agyConvRe && /^agy(?:\.exe)?$/i.test(proc.name) && agyConvRe.test(proc.cmd) && !/(?:^|\s)-p(?:\s|$)/.test(proc.cmd)) {
+      rootSet.add(proc.pid);
     }
   }
 
-  const targetPids = collectSubtreePids(rootPids, childrenOf, protectedPids);
-  if (!targetPids.length) {
-    return { ok: true, closed: false, count: 0, pids: [], detail: '未找到匹配 AME_NODE_ID 的终端进程' };
+  if (Number.isInteger(sessionPid) && sessionPid > 0 && byPid.has(sessionPid) && !protectedPids.has(sessionPid)) {
+    rootSet.add(sessionPid);
+    const sInfo = byPid.get(sessionPid);
+    const pInfo = sInfo && sInfo.ppid > 0 ? byPid.get(sInfo.ppid) : null;
+    if (pInfo && !protectedPids.has(pInfo.pid) && /^(powershell|pwsh|cmd)\.exe$/i.test(pInfo.name)) {
+      const sibs = childrenOf.get(pInfo.pid) || [];
+      if (sibs.length <= 2) rootSet.add(pInfo.pid);
+    }
   }
 
-  const rootSet = new Set(rootPids);
+  const rootPids = [...rootSet];
+  const targetPids = collectSubtreePids(rootPids, childrenOf, protectedPids);
+  if (!targetPids.length) {
+    return { ok: true, closed: false, gone: false, count: 0, pids: [], detail: '未找到匹配节点或会话的终端进程' };
+  }
+
   const directChildren = [];
   for (const rpid of rootPids) {
     for (const cpid of childrenOf.get(rpid) || []) {
@@ -431,23 +472,26 @@ async function closeNodeTerminalWin32(nodeId) {
     }
   }
 
-  const deadline = Date.now() + 500;
+  const deadline = Date.now() + 800;
   while (Date.now() < deadline && targetPids.some((p) => pidAlive(p))) {
     await sleepMs(50);
   }
 
   const closedCount = targetPids.filter((p) => !pidAlive(p)).length;
+  const allDead = closedCount === targetPids.length;
   return {
     ok: true,
-    closed: closedCount > 0,
+    closed: allDead && closedCount > 0,
+    gone: allDead && closedCount > 0,
     count: closedCount,
-    ...(closedCount > 0 ? {} : { gone: false }),
     pids: targetPids,
-    detail: closedCount > 0 ? `已按 AME_NODE_ID 终止 ${closedCount} 个节点进程` : '未能终止目标节点进程',
+    detail: allDead && closedCount > 0
+      ? `已终止 ${closedCount} 个节点进程`
+      : `目标节点仍有 ${targetPids.length - closedCount} 个进程未能终止`,
   };
 }
 
-async function closeNodeTerminalUnix(nodeId) {
+async function closeNodeTerminalUnix(nodeId, { sessionPid = 0 } = {}) {
   const byPid = new Map();
   const childrenOf = new Map();
   const rootCandidates = [];
@@ -526,10 +570,13 @@ async function closeNodeTerminalUnix(nodeId) {
   }
 
   const protectedPids = buildAncestorSet(process.pid, byPid);
+  if (Number.isInteger(sessionPid) && sessionPid > 0 && byPid.has(sessionPid) && !protectedPids.has(sessionPid)) {
+    if (!rootCandidates.includes(sessionPid)) rootCandidates.push(sessionPid);
+  }
   const rootPids = rootCandidates.filter((p) => !protectedPids.has(p));
   const targetPids = collectSubtreePids(rootPids, childrenOf, protectedPids);
   if (!targetPids.length) {
-    return { ok: true, closed: false, count: 0, pids: [], detail: '未找到匹配 AME_NODE_ID 的终端进程' };
+    return { ok: true, closed: false, gone: false, count: 0, pids: [], detail: '未找到匹配节点或会话的终端进程' };
   }
 
   for (const pid of [...targetPids].reverse()) {
@@ -550,13 +597,14 @@ async function closeNodeTerminalUnix(nodeId) {
   }
 
   const closedCount = targetPids.filter((p) => !pidAlive(p)).length;
+  const allDead = closedCount === targetPids.length;
   return {
     ok: true,
-    closed: closedCount > 0,
+    closed: allDead && closedCount > 0,
+    gone: allDead && closedCount > 0,
     count: closedCount,
-    ...(closedCount > 0 ? {} : { gone: false }),
     pids: targetPids,
-    detail: closedCount > 0 ? `已按 AME_NODE_ID 终止 ${closedCount} 个节点进程` : '未能终止目标节点进程',
+    detail: allDead && closedCount > 0 ? `已终止 ${closedCount} 个节点进程` : '未能终止目标节点进程',
   };
 }
 
@@ -573,39 +621,45 @@ function parseTasklistImage(stdout) {
 
 async function closeByLaunchPidWin32(launchPid, { exec = execFileAsync, alive = pidAlive } = {}) {
   if (!Number.isInteger(launchPid) || launchPid <= 0 || launchPid === process.pid || launchPid === process.ppid) {
-    return { ok: false, closed: false, count: 0, detail: '无有效的启动窗口 PID' };
+    return { ok: false, closed: false, gone: false, count: 0, detail: '无有效的启动窗口 PID' };
   }
   const q = await exec('tasklist.exe', ['/FI', `PID eq ${launchPid}`, '/FO', 'CSV', '/NH'], { timeout: 5000, windowsHide: true });
   const image = parseTasklistImage(q.stdout);
-  if (!image) return { ok: true, closed: false, count: 0, detail: `启动窗口进程 ${launchPid} 已不存在` };
+  if (!image) return { ok: true, closed: false, processMissing: true, count: 0, detail: `启动窗口进程 ${launchPid} 已不存在` };
   if (!LAUNCH_IMAGES.has(image)) {
-    return { ok: true, closed: false, count: 0, detail: `PID ${launchPid} 现为 ${image}，不是启动的终端，已跳过` };
+    return { ok: true, closed: false, processReused: true, count: 0, detail: `PID ${launchPid} 现为 ${image}，不是启动的终端，已跳过` };
   }
   await exec('taskkill.exe', ['/PID', String(launchPid), '/T', '/F'], { timeout: 5000, windowsHide: true });
   const deadline = Date.now() + 1000;
   while (Date.now() < deadline && alive(launchPid)) await sleepMs(50);
   const closed = !alive(launchPid);
-  return { ok: true, closed, count: closed ? 1 : 0, ...(closed ? {} : { gone: false }), detail: closed ? `已按启动窗口 PID ${launchPid} 关闭终端` : `未能关闭启动窗口 PID ${launchPid}` };
+  return { ok: true, closed, gone: closed, count: closed ? 1 : 0, detail: closed ? `已按启动窗口 PID ${launchPid} 关闭终端` : `未能关闭启动窗口 PID ${launchPid}` };
 }
 
-async function closeNodeTerminal({ nodeId, role = '', launchPid = 0 } = {}) {
+async function closeNodeTerminal({ nodeId, role = '', launchPid = 0, sessionId = '', sessionPid = 0, petUp = false, sessionLiveInPet = false } = {}) {
   if (role === 'master') {
-    return { ok: false, closed: false, count: 0, detail: '安全保护：禁止关闭主控会话终端' };
+    return { ok: false, closed: false, gone: false, count: 0, detail: '安全保护：禁止关闭主控会话终端' };
   }
   if (typeof nodeId !== 'string' || !NODE_ID_RE.test(nodeId)) {
-    return { ok: false, closed: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' };
+    return { ok: false, closed: false, gone: false, count: 0, detail: '安全拦截：非法的 nodeId 格式' };
   }
+  const verifiedNoLiveSession = Boolean(petUp && !sessionLiveInPet && (sessionId || launchPid > 0));
   if (process.platform === 'win32') {
-    const r = await closeNodeTerminalWin32(nodeId);
-    // No process carries AME_NODE_ID (or the process list could not be read): fall back to the window PID
-    // recorded at launch, so a window that never bound a session can still be closed.
-    if (!r.closed && Number.isInteger(launchPid) && launchPid > 0) {
+    const r = await closeNodeTerminalWin32(nodeId, { sessionPid, sessionId });
+    if (r.closed) return r;
+    if (Array.isArray(r.pids) && r.pids.length > 0) return { ...r, gone: false };
+    if (Number.isInteger(launchPid) && launchPid > 0) {
       const byPid = await closeByLaunchPidWin32(launchPid);
-      return byPid.closed ? byPid : { ...r, ...(byPid.gone === false || byPid.ok === false ? { gone: false } : {}), detail: `${r.detail}；${byPid.detail}` };
+      if (byPid.closed) return byPid;
+      const confirmedGone = Boolean((byPid.processMissing || byPid.processReused) && (!sessionId || (petUp && !sessionLiveInPet)));
+      return { ...r, gone: confirmedGone, detail: `${r.detail}；${byPid.detail}` };
     }
-    return r;
+    return { ...r, gone: verifiedNoLiveSession };
   }
-  return closeNodeTerminalUnix(nodeId);
+  const ru = await closeNodeTerminalUnix(nodeId, { sessionPid });
+  if (ru.closed) return ru;
+  if (Array.isArray(ru.pids) && ru.pids.length > 0) return { ...ru, gone: false };
+  return { ...ru, gone: Boolean(sessionId && petUp && !sessionLiveInPet) };
 }
 
 module.exports = {

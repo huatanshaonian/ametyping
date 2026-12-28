@@ -486,7 +486,7 @@ function createSessionRuntime({
     }
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; if (type === 'message' && s.lines.length) s.lines.push({ sep: true, t }); }
     if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
-    s.state = type; s.last = t;
+    s.state = (type === 'error' && d.turnEnded === true) ? 'idle' : type; s.last = t;
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];
     if (text && !(lastLine && lastLine.text === text)) s.lines.push({ text, t, type });

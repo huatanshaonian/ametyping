@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { checkBoundaries } = require('../mesh-board');
+const { isPlatformInternalGitPath } = require('./git-baseline-sync');
 
 const MAX_PROJECTS = 50;
 const MAX_NODES = 60;
@@ -380,7 +381,8 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
     : (node && Array.isArray(node.boundaries) ? node.boundaries : []);
   const boundaries = normalizeBoundariesForRepo(rawBoundaries, repoRoots);
   const normPeerBoundaries = normalizeBoundariesForRepo(peerBoundaries, repoRoots);
-  const rawChangedFiles = Array.isArray(gitAudit.changedFiles) ? gitAudit.changedFiles : [];
+  const rawChangedFiles = (Array.isArray(gitAudit.changedFiles) ? gitAudit.changedFiles : [])
+    .filter((f) => !isPlatformInternalGitPath(f));
   const curFingerprints = (gitAudit.fingerprints && typeof gitAudit.fingerprints === 'object') ? gitAudit.fingerprints : null;
   const baseline = node && node.gitBaseline && Array.isArray(node.gitBaseline.files) ? node.gitBaseline : null;
   let changedFiles = rawChangedFiles;
@@ -398,7 +400,8 @@ function evaluateGitAudit(node, gitAudit, explicitBoundaries, peerBoundaries) {
       return false;
     });
   }
-  const rawCommitted = Array.isArray(gitAudit.committedFiles) ? gitAudit.committedFiles : [];
+  const rawCommitted = (Array.isArray(gitAudit.committedFiles) ? gitAudit.committedFiles : [])
+    .filter((f) => !isPlatformInternalGitPath(f));
   if (rawCommitted.length || changedFiles.length) {
     const merged = [];
     const seen = new Set();

@@ -2,6 +2,7 @@
 // folder/run trigger sync and event emission.
 'use strict';
 const { formatWakePrompt } = require('../../mesh-board');
+const { isEventPaused, holdProjectOrphanEvent } = require('../held-events');
 const {
   MAX_INBOX,
   cleanStr,
@@ -137,9 +138,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
               }
               dirty = true;
             }
-            autoMsgs = node.inbox.filter((m) => !m.needsManualWake);
+            autoMsgs = node.inbox.filter((m) => !m.needsManualWake && !m.held);
             if (autoMsgs.length > 0) {
-              node.inbox = node.inbox.filter((m) => m.needsManualWake);
+              node.inbox = node.inbox.filter((m) => m.needsManualWake || m.held);
               parts.push(...autoMsgs.map((m) => m.text));
               const maxFlushedSeq = autoMsgs.filter((m) => !m.projectId || m.projectId === found.project.id).reduce((mx, m) => Math.max(mx, m.seq || 0), 0);
               if (maxFlushedSeq) node.lastNudgedSeq = Math.max(node.lastNudgedSeq || 0, maxFlushedSeq);
@@ -187,7 +188,8 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
             const combined = parts.join('\n\n---\n\n');
             sendToAgent(machineName, { t: 'send', id: s.id, text: combined, deferIfBusy: true }).then((r) => {
               if (r?.ok) {
-                ctx.hpcAlerts?.inboxDelivered(found.project, node, autoMsgs);
+                const hpcItems = autoMsgs.flatMap((m) => Array.isArray(m.hpcKeys) ? m.hpcKeys.map((k) => ({ hpcKey: k })) : [m]);
+                ctx.hpcAlerts?.inboxDelivered(found.project, node, hpcItems);
               } else {
                 const fallbackMsgs = [...autoMsgs.map((m) => ({ ...m, ...(r && r.busy ? {} : { needsManualWake: true }) }))];
                 if (unreadWakeText) {
@@ -384,16 +386,6 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     const instruction = failed && proj.status !== 'completed' ? ctx.hpcAlerts.track(proj, targetNode, evt, job) : '';
     recordEvent(proj, evt);
 
-    // 外部事件（目录触发 / 后台计算完成回调）到达时，自动恢复 Master 的静默等待（watchdog_pause）；
-    // 用户在项目管理里「暂停项目」时不自动恢复，事件照常记录，投递进收件箱等恢复后再发
-    if (proj.status !== 'completed' && proj.watchdogPaused && !pausedBy(proj, data.projects) && ctx.watchdog && typeof ctx.watchdog.setProjectPaused === 'function') {
-      ctx.watchdog.setProjectPaused(proj.id, false, {
-        auto: true,
-        reason: summary,
-        by: d.source || 'event',
-      });
-    }
-
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');
     if (d.source === 'run') {
@@ -408,15 +400,36 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       envelopeText = `[AmeMesh 外部事件 | 项目：${proj.name}]\n${summary}`;
     }
 
+    const eventPaused = isEventPaused(proj, data.projects);
+    const hpcKey = instruction ? (job?.id || evt.id) : '';
+    let delivRes = null;
     if (targetNode) {
-      if (targetNode.reviewStatus === 'blocked' || targetNode.reviewStatus === 'waiting') {
+      if (!eventPaused && (targetNode.reviewStatus === 'blocked' || targetNode.reviewStatus === 'waiting')) {
         targetNode.reviewStatus = 'running';
         targetNode.waitingUntil = 0;
       }
-      await deliverToNode(proj, targetNode, envelopeText, instruction ? { hpcKey: job?.id || evt.id } : {});
+      delivRes = await deliverToNode(proj, targetNode, envelopeText, {
+        ...(hpcKey ? { hpcKey } : {}),
+        holdWhenWatchdogPaused: true,
+        isEvent: true,
+        eventSummary: summary,
+      });
+    } else if (eventPaused) {
+      holdProjectOrphanEvent(proj, {
+        id: idGen('msg'),
+        at: nowTs,
+        projectId: proj.id,
+        source: d.source || 'run',
+        kind: d.kind || '',
+        summary,
+        text: envelopeText,
+        isEvent: true,
+        ...(hpcKey ? { hpcKey } : {}),
+      });
+      delivRes = { ok: true, queued: true, held: true };
     }
 
-    if (d.source === 'run' && typeof notify === 'function') {
+    if (!eventPaused && d.source === 'run' && typeof notify === 'function') {
       if (d.exitCode === 0 && (!targetNode || !targetNode.sessionId)) {
         notify({
           title: `后台作业已完成 · ${d.label || '后台作业'}`,
@@ -428,7 +441,12 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     }
 
     save();
-    return { ok: true, event: evt, delivered: !!targetNode };
+    return {
+      ok: true,
+      event: evt,
+      ...(delivRes && delivRes.held ? { held: true } : {}),
+      delivered: Boolean(targetNode && !(delivRes && delivRes.held)),
+    };
   }
 
   return { onMachineState, onSessionMeta, syncAgentTriggers, upsertTrigger, removeTrigger, emitEvent };

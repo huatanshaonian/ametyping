@@ -3,6 +3,7 @@
 const path = require('path');
 const { normalizeRoleAlias } = require('../../mesh-repair');
 const { resolveConcurrencyCaps, projectCapHit, capLabel } = require('../../mesh-model-router');
+const { recordHistoricalBoundaries, refreshNodeBaseline } = require('../git-baseline-sync');
 const {
   TOOLS,
   SPAWN_ALLOWED_KEYS,
@@ -313,7 +314,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
         if (stopCondition) targetNode.stopCondition = cleanStr(stopCondition, 1000);
         if (resolvedModel) targetNode.model = sessionModelString(resolvedModel, normResumeSid) || resolvedModel;
         if (typeof pinModel === 'boolean') targetNode.pinModel = pinModel;
-        if (normBoundariesR.length) targetNode.boundaries = normBoundariesR;
+        if (normBoundariesR.length) {
+          recordHistoricalBoundaries(targetNode, normBoundariesR);
+          targetNode.boundaries = normBoundariesR;
+        }
         if (normDoneWhenR.length) targetNode.doneWhen = normDoneWhenR;
         if (normChecksR.length) targetNode.checks = normChecksR;
         if (verifierNodeId) targetNode.verifierNodeId = cleanStr(verifierNodeId, 60);
@@ -370,6 +374,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       targetNode.lastMentionedAt = briefEntry.ts;
 
       const targetClosed = !liveInfo || liveInfo.state === 'history' || liveInfo.state === 'ended';
+      await refreshNodeBaseline({ sendToAgent, save, node: targetNode });
       const deliv = typeof ctx.deliverToNode === 'function'
         ? await ctx.deliverToNode(proj, targetNode, resumePromptLines, { forceWake: targetClosed, seq: briefEntry.seq, userAction: isUiOrigin })
         : { ok: false, msg: '投递通道未就绪' };

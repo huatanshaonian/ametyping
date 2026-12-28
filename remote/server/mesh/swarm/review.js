@@ -3,6 +3,7 @@
 const { formatWakePrompt } = require('../../mesh-board');
 const { archiveGate } = require('../federation');
 const { checkSentArtifacts } = require('../transfer-notify');
+const { refreshNodeBaseline } = require('../git-baseline-sync');
 const {
   cleanStr,
   formatEnvelope,
@@ -66,6 +67,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
         masterNotified = true;
       }
       save();
+      refreshNodeBaseline({ sendToAgent, save, node: target }).catch(() => {});
       return {
         ok: true,
         projectId: proj.id,
@@ -268,6 +270,9 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       let terminalRes = null;
       let deliveryRes = null;
       let boardSeq = 0;
+      if (cleanNote) {
+        await refreshNodeBaseline({ sendToAgent, save, node: target });
+      }
 
       if (cleanNote) {
         const fromLabel = callerNode ? (callerNode.alias || callerNode.id) : (isUiOrigin ? '管理员' : '主控会话');
@@ -533,9 +538,13 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       });
     }
 
+    const prevToStatus = toNode.reviewStatus;
     if (typeof goal === 'string' && goal.trim()) toNode.goal = cleanStr(goal, 1000);
     if (typeof stopCondition === 'string' && stopCondition.trim()) toNode.stopCondition = cleanStr(stopCondition, 1000);
     toNode.reviewStatus = 'running';
+    if (autoUnarchived || ['done', 'approved'].includes(prevToStatus) || (toNode.role === 'verifier' && prevToStatus === 'waiting_review')) {
+      await refreshNodeBaseline({ sendToAgent, save, node: toNode });
+    }
 
     const edge = fromNode && proj.edges.find((e) =>
       (e.from === fromNode.id && e.to === toNode.id) || (e.from === toNode.id && e.to === fromNode.id)

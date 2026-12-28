@@ -343,7 +343,7 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
         return ret('/event/paused', { ...base, text: '已打断' });
       }
       if (d.terminationReason === 'ERROR' || (typeof d.error === 'string' && d.error.trim())) {
-        return ret('/event/error', { ...base, text: '出错: ' + short(d.error || '运行异常', 40) });
+        return ret('/event/error', { ...base, turnEnded: true, text: '出错: ' + short(d.error || '运行异常', 80) });
       }
       const stopPrompt = cleanUserRequest(d.lastUserInput || d.prompt || '');
       if (d.terminationReason === 'MAX_TOKEN_BUDGET_EXCEEDED' || /compact/i.test(String(d.terminationReason || '')) || COMPACT_CMD_RE.test(stopPrompt)) {

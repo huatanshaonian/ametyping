@@ -816,13 +816,28 @@ describe('mesh-watchdog', () => {
       assert.equal(notifs.length, 0);
     });
 
-    it('auto-resumes paused watchdog when external trigger event arrives and supports Master-only MCP control', async () => {
+    it('keeps paused watchdog paused when external trigger events arrive, records & holds all events, and delivers them together on resume', async () => {
+      const delivered = [];
+      const machines = new Map([['pc-1', {
+        name: 'pc-1',
+        online: true,
+        control: true,
+        files: true,
+        sessions: new Map([
+          ['sess-master', { id: 'sess-master', state: 'idle', lines: [], perms: [] }],
+          ['sess-worker', { id: 'sess-worker', state: 'idle', lines: [], perms: [] }],
+        ]),
+      }]]);
       const mesh = createMesh({
         dataDir: tmpDir,
-        machines: new Map(),
+        machines,
+        dispatchControl: async (m, payload) => {
+          delivered.push({ m, payload });
+          return { ok: true };
+        },
       });
       try {
-        const pRes = mesh.saveProject({ name: 'MCP暂停与触发恢复项目' });
+        const pRes = mesh.saveProject({ name: 'MCP暂停与触发暂存恢复项目' });
         const projId = pRes.project.id;
         const mRes = mesh.upsertNode(projId, { role: 'master', alias: '主控', machine: 'pc-1', sessionId: 'sess-master' });
         const wRes = mesh.upsertNode(projId, { role: 'worker', alias: '工人', machine: 'pc-1', sessionId: 'sess-worker' });
@@ -853,19 +868,49 @@ describe('mesh-watchdog', () => {
         assert.equal(st.watchdogPaused, true);
         assert.equal(st.watchdogPauseReason, '等待算例');
 
-        // External event arrives -> auto-resumes watchdog
-        const evRes = await mesh.emitEvent({
+        // External events arrive while paused -> MUST stay paused, MUST NOT wake nodes yet, MUST record & hold all events
+        const ev1 = await mesh.emitEvent({
           projectId: projId,
+          nodeId: masterId,
           source: 'run',
           kind: 'exit_ok',
-          label: 'FEKO求解',
+          label: 'FEKO求解-1',
           exitCode: 0,
           durationMs: 5000,
         });
-        assert.equal(evRes.ok, true);
+        const ev2 = await mesh.emitEvent({
+          projectId: projId,
+          nodeId: masterId,
+          source: 'run',
+          kind: 'exit_ok',
+          label: 'CST求解-2',
+          exitCode: 0,
+          durationMs: 8000,
+        });
+        assert.equal(ev1.ok, true);
+        assert.equal(ev1.held, true);
+        assert.equal(ev2.ok, true);
+        assert.equal(ev2.held, true);
+
+        const projDuring = mesh.getProject(projId);
+        assert.equal(projDuring.watchdogPaused, true, 'watchdogPaused must NOT be lifted by mesh_run completion');
+        assert.equal(delivered.filter((d) => d.payload.t === 'send').length, 0, 'no wake sent during pause');
+        assert.equal(projDuring.nodes.find((n) => n.id === masterId).inbox.filter((m) => m.held).length, 2);
+
+        // Explicit resume delivers all accumulated events together without loss
+        const resumeRes = await callRpc({ op: 'trigger', action: 'watchdog_resume', projectId: projId, fromNodeId: masterId });
+        assert.equal(resumeRes.ok, true);
+        assert.equal(resumeRes.watchdogPaused, false);
+        await new Promise((r) => setTimeout(r, 30));
+
         const projAfter = mesh.getProject(projId);
         assert.equal(projAfter.watchdogPaused, false);
-        assert.ok(projAfter.events.some((e) => e.kind === 'WATCHDOG_RESUMED' && e.payload && e.payload.auto === true));
+        assert.ok(projAfter.events.some((e) => e.kind === 'WATCHDOG_RESUMED'));
+        const sends = delivered.filter((d) => d.payload.t === 'send' && d.payload.id === 'sess-master');
+        assert.equal(sends.length, 1);
+        assert.match(sends[0].payload.text, /共记录 2 条事件/);
+        assert.match(sends[0].payload.text, /FEKO求解-1/);
+        assert.match(sends[0].payload.text, /CST求解-2/);
       } finally {
         mesh.watchdog.stop();
       }
