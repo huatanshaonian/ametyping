@@ -176,6 +176,79 @@ test('a rewrite that drops facts about other machines is held for review', async
   } finally { f.close(); }
 });
 
+test('agent claims mode keeps a contradiction only when its fleet snapshot evidence checks out', async () => {
+  const dir = tmp('ame-mvclaims-');
+  try {
+    const harness = { find: () => '/fake/claude', proxyFor: () => '', childEnv: () => ({ ...process.env }) };
+    let prompt = '';
+    const exec = async (_b, _a, o) => { prompt = o.stdin; return { ok: true, code: 0, err: '', timedOut: false, out: JSON.stringify({ summary: 's', claims: [
+      { text: 'dell211 上是 npm 装的', verdict: 'contradicted', correction: 'dell211 上是独立安装器装的', evidence: ['fleet:dell211.codex `独立安装器`：快照'] },
+      { text: 'dell211 用 0.170', verdict: 'contradicted', correction: 'dell211 用 0.180', evidence: ['fleet:dell211.codex `0.999.0`：编的'] },
+      { text: 'dell211 有 E 盘', verdict: 'confirmed', evidence: [] },
+    ] }) }; };
+    const v = createAgentMemoryVerifier({ harness, control: true, exec, home: dir });
+    const facts = { dell211: { online: true, platform: 'win32', harnesses: { codex: { installed: true, version: '0.180.0', method: '独立安装器', path: 'C:/x' } } } };
+    const r = await v.verify({ mode: 'claims', focusMachine: 'dell211', harness: 'claude', model: 'sonnet', facts,
+      memory: { name: 'm', scope: 'machine', owner: 'dell211', body: 'dell211 上是 npm 装的；dell211 用 0.170' } });
+    assert.equal(r.ok, true);
+    assert.match(prompt, /^你是只读的「记忆核查员」/, 'internal-session prefix keeps it off the dashboard');
+    assert.match(prompt, /各机实测快照/);
+    const [a, b, c] = r.result.claims;
+    assert.equal(a.verdict, 'contradicted');
+    assert.equal(b.verdict, 'unverifiable');
+    assert.match(b.note, /0\.999\.0/);
+    assert.equal(c.verdict, 'confirmed');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('server fans a cross-machine memory out to each named machine and merges contradictions by sentence', async () => {
+  const dir = tmp('ame-mvfan-');
+  const vault = openVault(dir);
+  try {
+    const memory = createMemory(vault, { linked: () => [] });
+    memory.project({ id: 'ametyping', name: 'AmeTyping', paths: [{ machine: 'dell97', path: '/home/dell/ametyping' }] });
+    const sent = [];
+    let ref = null;
+    const mkSock = (name) => ({ readyState: 1, memoryAllowed: true, send(raw) {
+      const msg = JSON.parse(raw); if (msg.t !== 'memory-verify') return; sent.push({ machine: name, msg });
+      const result = msg.mode === 'claims'
+        ? { verdict: 'claims', claims: name === 'dell211'
+          ? [{ text: '本机和 dell211 上是 npm 装的', verdict: 'contradicted', correction: '本机和 dell211 上是 npm 装的（dell211 已核）', evidence: ['fleet:dell211.codex `npm`'] }]
+          : [{ text: '本机和 dell211 上是 npm 装的', verdict: 'confirmed', evidence: [] }] }
+        : { verdict: 'unverifiable', summary: '仓库里查不到', evidence: [], suggestedBody: '', lowRisk: true, checks: okChecks };
+      setImmediate(() => ref.handleMessage(name, { t: 'memory-verify-result', rid: msg.rid, ok: true, harness: msg.harness, model: msg.model, cwd: msg.cwd, result }));
+    } });
+    const fleet = (method) => ({ platform: 'linux', commit: 'c'.repeat(40), harnesses: [{ id: 'codex', installed: true, version: '0.180.0', path: '/x', method }] });
+    const machines = new Map([
+      ['dell97', { name: 'dell97', online: true, sockets: [mkSock('dell97')], fleet: fleet('self') }],
+      ['dell211', { name: 'dell211', online: true, sockets: [mkSock('dell211')], fleet: fleet('npm') }],
+      ['huatanshaonian', { name: 'huatanshaonian', online: true, sockets: [mkSock('huatanshaonian')], fleet: fleet('npm') }],
+      ['remote3080', { name: 'remote3080', online: false, sockets: [] }],
+    ]);
+    const pool = [{ harness: 'claude', model: 'sonnet' }];
+    ref = createMemoryVerifier({ machines, memory, log: () => {}, getModelRouter: () => ({ selectCandidate(_p, { exclude = [] } = {}) { const c = pool.find((x) => !exclude.includes(`${x.harness}|${x.model}`)); return c ? { ok: true, candidate: c } : { ok: false }; }, markCooldown() {} }) });
+    const review = createReview({ vault, memory, verifier: ref, machines: () => [...machines.keys()], ask: async () => ({ summary: '', groups: [] }) });
+    const m = memory.save({ scope: 'project', owner: 'ametyping', name: 'harness 安装来源', tier: 'wiki',
+      body: '来源：huatanshaonian:C:/x.md\n\n- Codex：dell97 上是独立安装器装的。本机和 dell211 上是 npm 装的。remote3080 未装。' });
+    const r = await review.verifyMemory({ id: m.id });
+    // primary on dell97 (project dir) + claims on dell211 and huatanshaonian ("本机"); remote3080 is offline
+    assert.deepEqual(sent.map((s) => `${s.machine}:${s.msg.mode || 'verify'}`), ['dell97:verify', 'dell211:claims', 'huatanshaonian:claims']);
+    assert.equal(sent[0].msg.facts.dell211.harnesses.codex.method, 'npm');
+    assert.equal(sent[0].msg.facts.dell97.harnesses.codex.method, '独立安装器');
+    assert.equal(sent[1].msg.memory.scope, 'machine');
+    assert.equal(sent[1].msg.cwd, '');
+    assert.equal(r.changed, true);
+    assert.equal(r.fixesApplied.length, 1);
+    assert.equal(r.autoApproved, false);
+    assert.match(r.gates.join(''), /跨机器更正/);
+    const p = review.listPendingProposals().proposals.find((x) => x.reviewId === r.reviewId);
+    assert.match(p.operations[0].body, /dell211 已核/);
+    assert.match(p.operations[0].body, /dell97 上是独立安装器装的/, 'other sentences untouched');
+    assert.match(p.reason, /remote3080：未核/);
+    review.close();
+  } finally { vault.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('discrepancies are filed once as todos', async () => {
   const f = serverFixture(() => ({ verdict: 'confirmed', summary: 's', evidence: [], suggestedBody: '', lowRisk: true, checks: okChecks,
     discrepancies: ['tools/x.js:8 仍写严禁提交，与 L1 允许提交不一致'] }));

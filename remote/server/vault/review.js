@@ -1173,14 +1173,34 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const unverText=unverifiable.length?`目录内无法核对（原样保留）：${unverifiable.join('；')}`:'';
       const metaTag=`[只读核实 · ${v.machine}${v.cwd?':'+v.cwd:''} · ${v.harness}/${v.model}${v.pool?' ('+v.pool+')':''}]`;
       const withDisc=(text)=>discrepancies.length?`${text}；另有 ${discrepancies.length} 处规则与代码不一致：${discrepancies.join('；')}`:text;
-      if(res.verdict==='unverifiable'){
-        return {ok:true,id:mid,name:row.name,verdict:'unverifiable',changed:false,todosAdded,summary:withDisc(res.summary||'当前目录未找到足够证据'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+      // Cross-machine: each other machine the memory names judged its own sentences. Apply a contradiction
+      // only by exact sentence replacement (the agent already dropped any whose evidence did not check out).
+      const subChecks=Array.isArray(v.subChecks)?v.subChecks:[];
+      const primaryBody=res.verdict!=='unverifiable'&&String(res.suggestedBody||'').trim()
+        // 来源段由 Agent 接回；旧版 Agent 若丢了来源，这里再接一次（已带来源开头时不重复）。
+        ?joinProvenance(splitProvenance(row.body).provenance,String(res.suggestedBody||'').trim()):row.body;
+      let nextBody=primaryBody;
+      const fixesApplied=[],fixesSkipped=[];
+      for(const s of subChecks){
+        if(!s||!s.ok)continue;
+        for(const c of s.claims||[]){
+          if(c.verdict!=='contradicted'||!c.text||!c.correction)continue;
+          if(nextBody.includes(c.text)){nextBody=nextBody.replace(c.text,c.correction);fixesApplied.push({machine:s.machine,text:c.text,correction:c.correction,evidence:c.evidence||[]});}
+          else fixesSkipped.push({machine:s.machine,text:c.text,why:'原句已被改写或不在正文里'});
+        }
       }
-      // 来源段由 Agent 接回；旧版 Agent 若丢了来源，这里再接一次（已带来源开头时不重复）。
-      const nextBody=joinProvenance(splitProvenance(row.body).provenance,String(res.suggestedBody||'').trim());
+      const subText=subChecks.map(s=>{
+        if(!s.ok)return `${s.machine}：未核（${String(s.msg||s.code||'').slice(0,80)}）`;
+        const cl=s.claims||[],n=k=>cl.filter(c=>c.verdict===k).length;
+        return `${s.machine}（${s.harness}/${s.model}）：核 ${cl.length} 句，相符 ${n('confirmed')}，矛盾 ${n('contradicted')}，查不到 ${n('unverifiable')}`;
+      }).join('；');
+      const fixText=fixesApplied.length?`跨机器更正：${fixesApplied.map(f=>`[${f.machine}]「${f.text.slice(0,60)}」→「${f.correction.slice(0,60)}」（${(f.evidence||[]).join('；').slice(0,160)}）`).join('；')}`:'';
+      const crossInfo={subChecks:subChecks.map(s=>({machine:s.machine,ok:s.ok,harness:s.harness,model:s.model,msg:s.msg,claims:s.claims})),fixesApplied,fixesSkipped};
+      const verdict=fixesApplied.length&&(res.verdict==='unverifiable'||res.verdict==='confirmed')?'outdated':res.verdict;
       const hasBodyChange=Boolean(nextBody&&normalize(nextBody)!==normalize(row.body));
       if(!hasBodyChange){
-        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,todosAdded,summary:withDisc(res.summary||'已现场核实准确，无需修改'),evidence:res.evidence||[],...extra,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
+        const summary=res.verdict==='unverifiable'&&!subChecks.some(s=>s.ok)?(res.summary||'当前目录未找到足够证据'):(res.summary||'已现场核实准确，无需修改');
+        return {ok:true,id:mid,name:row.name,verdict:res.verdict,changed:false,todosAdded,summary:withDisc(summary+(subText?`；${subText}`:'')),evidence:res.evidence||[],...extra,...crossInfo,machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model};
       }
       const freshItems=snapshot([{kind:'memory',id:row.id,revision:row.revision}]);
       const targetLabel=freshItems[0].label;
@@ -1198,12 +1218,13 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       if(goneMachines.length)gates.push(`修订稿删掉了涉及这些机器的内容：${goneMachines.slice(0,6).join('、')}`);
       const oldLen=splitProvenance(row.body).body.length,newLen=splitProvenance(nextBody).body.length;
       if(oldLen>200&&newLen<oldLen*0.6)gates.push(`修订稿比原文短 ${Math.round((1-newLen/oldLen)*100)}%`);
+      if(fixesApplied.length)gates.push(`跨机器更正改动了 ${[...new Set(fixesApplied.map(f=>f.machine))].join('、')} 上的说法，先人工确认`);
       // Cross-check: a verdict that rewrites facts (outdated/false) needs a second, different model to agree.
       let cross=null;
       if(!gates.length&&(res.verdict==='outdated'||res.verdict==='false')&&autoApprove!==false&&getAutoApproveEnabled()){
         try{
           const v2=await verifier.verifyMemory(row,{question:String(question||'').trim().slice(0,1000),machine:v.machine,cwd:v.cwd,maxAttempts:2,
-            exclude:[v.candidateKey||`${v.harness}|${v.model}`]});
+            exclude:[v.candidateKey||`${v.harness}|${v.model}`],crossMachine:false});
           if(v2&&v2.ok&&v2.result){
             const r2=v2.result;
             const agree=(r2.verdict==='outdated'||r2.verdict==='false');
@@ -1216,6 +1237,9 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         checks&&checks.repo&&checks.repo.head?`代码版本：${checks.repo.branch||''} ${String(checks.repo.head).slice(0,8)}${checks.repo.remote&&checks.repo.remote.sha?`（远端 ${checks.repo.remote.name} ${checks.repo.remote.sha.slice(0,8)}）`:''}`:'',
         checks&&checks.evidence?`证据核对：${checks.evidence.passed}/${checks.evidence.checked} 条对得上${(checks.evidence.failed||[]).length?'；对不上：'+checks.evidence.failed.map(f=>f.why).join('；'):''}`:'',
         cross?`复核：${cross.harness}/${cross.model} → ${cross.verdict}${cross.agree?'（同意）':'（不同意）'}`:'',
+        subText?`各机自核：${subText}`:'',
+        fixText,
+        fixesSkipped.length?`未套用的跨机器更正：${fixesSkipped.map(f=>`[${f.machine}]「${f.text.slice(0,40)}」${f.why}`).join('；')}`:'',
         gates.length?`⚠️ 不自动放行：${gates.join('；')}`:'',
       ].filter(Boolean).join('\n');
       const reason=[`${metaTag} ${res.summary||'基于目标目录只读实测修正模棱两可/过时表述'}`,checkText,evidenceText,discText,unverText].filter(Boolean).join('\n');
@@ -1237,7 +1261,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       };
       validate(proposalResult,freshItems);
       const reviewId=crypto.randomUUID(),now=Date.now();
-      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict:res.verdict,evidence:res.evidence||[],discrepancies,unverifiable,checks,cross,gates}};
+      const snap={items:freshItems,instruction:`[只读核实] ${question||row.name}`,verifyMeta:{machine:v.machine,cwd:v.cwd,harness:v.harness,model:v.model,pool:v.pool,verdict,evidence:res.evidence||[],discrepancies,unverifiable,checks,cross,gates,...crossInfo}};
       db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(reviewId,'ready','verify',JSON.stringify(snap),JSON.stringify(proposalResult),'',now,now);
 
       let autoApproved=false,approvalNote=gates.length?'未自动放行：'+gates[0]:'';
@@ -1261,13 +1285,14 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         id:mid,
         name:row.name,
         reviewId,
-        verdict:res.verdict,
+        verdict,
         changed:true,
         autoApproved,
         approvalNote,
         gates,
         cross,
         todosAdded,
+        ...crossInfo,
         summary:withDisc(res.summary||''),
         evidence:res.evidence||[],
         ...extra,

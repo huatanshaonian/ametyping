@@ -27,9 +27,74 @@ const CLAUDE_READONLY_TOOLS = [
   'Bash(git show:*)',
   'Bash(git diff:*)',
   'Bash(git rev-parse:*)',
+  // cross-machine claims: where a command lives and which version is installed (read-only)
+  'Bash(which:*)',
+  'Bash(where:*)',
+  'Bash(ls:*)',
+  'Bash(npm ls:*)',
 ].join(',');
 
-function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
+// Fleet snapshot section shared by both prompts: facts each machine's own agent reported, usable as evidence.
+function factsSection(facts) {
+  const names = facts && typeof facts === 'object' ? Object.keys(facts) : [];
+  if (!names.length) return [];
+  const lines = names.map((n) => {
+    const f = facts[n] || {};
+    const hs = Object.entries(f.harnesses || {}).map(([id, h]) => `${id}=${h.installed ? `${h.version || '已装'}${h.method ? '/' + h.method : ''}${h.path ? ' @ ' + h.path : ''}` : '未装'}`).join('；');
+    return `- ${n}（${f.online ? '在线' : '离线'}${f.platform ? '，' + f.platform : ''}${f.agentCommit ? '，agent ' + f.agentCommit : ''}${f.proxy ? '，代理 ' + f.proxy : ''}）：${hs || '无 harness 上报'}`;
+  });
+  return [
+    '',
+    '【各机实测快照（各机器自己的 agent 刚上报的数据，可直接作为证据）】',
+    ...lines,
+    '引用快照时 evidence 写成「fleet:机器名.harness名 `快照里的原值`：说明」，例如「fleet:dell97.codex `独立安装器`：dell97 的 Codex 由独立安装器安装」。快照里没有的机器或项目，不要猜。',
+  ];
+}
+
+// Claims mode (cross-machine check): this agent runs on one machine the memory names and judges only the
+// sentences about that machine, sentence by sentence; the server merges the corrections.
+function buildClaimsPrompt({ memory = {}, focusMachine = '', focusAlias = '', facts = null, cwd = '' }) {
+  const { body } = splitProvenance(memory.body);
+  const who = focusAlias ? `${focusMachine}（正文里写作「${focusAlias}」）` : focusMachine;
+  return [
+    `你是只读的「记忆核查员」，现在运行在机器 ${who} 上。下面这条长期记忆讲到了多台机器，你只负责核对其中讲 ${who} 的句子。`,
+    '',
+    '【只读】不修改、创建、删除任何文件，不执行写入型命令、不安装或更新软件、不重启服务。可以读文件、列目录、查命令路径和版本（which / where / ls / npm ls -g / <命令> --version）。',
+    '',
+    '【怎么做】',
+    `- 从正文里逐字摘出讲 ${who} 的每一句（或每个分句），放进 claims；讲其他机器的句子不要碰。`,
+    '- 对每句在本机实际查一下：相符为 confirmed；本机证据与它直接矛盾为 contradicted；查不到为 unverifiable。',
+    '- contradicted 时在 correction 里给出改正后的整句，只改错的部分，其余字词照抄原句。',
+    '- 带日期的历史记录（「2026-11-25 时…」）是当时的记录，不算矛盾。',
+    '- evidence 写成「路径:行号 `原文片段`：说明」「命令 `输出片段`：说明」或「fleet:机器名.harness名 `原值`：说明」。',
+    ...factsSection(facts),
+    '',
+    '【输出】最后只输出一个 JSON 对象：',
+    '{"claims":[{"text":"逐字照抄的原句","verdict":"confirmed|contradicted|unverifiable","correction":"改正后的整句（仅 contradicted）","evidence":["…"]}],"summary":"一句话"}',
+    '',
+    `当前目录：${cwd}`,
+    `记忆名称：${memory.name || '未命名'}`,
+    '',
+    '【记忆正文】',
+    String(body || '').slice(0, 12000),
+  ].join('\n');
+}
+
+function normalizeClaims(obj) {
+  if (!obj || typeof obj !== 'object' || !Array.isArray(obj.claims)) return null;
+  const claims = obj.claims.slice(0, 30).map((c) => {
+    const verdict = ['confirmed', 'contradicted', 'unverifiable'].includes(c && c.verdict) ? c.verdict : 'unverifiable';
+    return {
+      text: String((c && c.text) || '').trim().slice(0, 2000),
+      verdict,
+      correction: verdict === 'contradicted' ? String((c && c.correction) || '').trim().slice(0, 2000) : '',
+      evidence: (Array.isArray(c && c.evidence) ? c.evidence : []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8).map((x) => x.slice(0, 400)),
+    };
+  }).filter((c) => c.text);
+  return { verdict: 'claims', summary: String(obj.summary || '').trim().slice(0, 600), claims };
+}
+
+function buildVerifyPrompt({ memory = {}, question = '', cwd = '', facts = null }) {
   const scopeDesc = memory.scope === 'project'
     ? `项目 ${memory.owner || ''}`
     : memory.scope === 'machine'
@@ -80,6 +145,8 @@ function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
     `记忆名称：${memory.name || '未命名'}（${scopeDesc}）`,
     `核查重点：${question || '逐条核对 A 类说法，无法核对的保留原文，把正文写成当前事实'}`,
     ...(provenance ? ['', '【来源说明（只用来判断时间背景；不要改写，也不要放进 suggestedBody）】', provenance.slice(0, 2000)] : []),
+    ...factsSection(facts),
+    ...(facts && Object.keys(facts).length > 1 ? ['讲其他机器的句子会另外派给那台机器自己核对，你这里按快照能核就核，核不了就原样保留。'] : []),
     '',
     '【记忆正文】',
     String(body || '').slice(0, 12000),
@@ -137,25 +204,26 @@ function buildReadonlyCommand(harnessId, bin, model, prompt, opts = {}) {
   throw Error(`不支持的只读核查 harness：${h}`);
 }
 
-function tryParseResultObj(text) {
+const hasVerdict = (obj) => typeof obj.verdict === 'string';
+function tryParseResultObj(text, accept = hasVerdict) {
   try {
     const obj = JSON.parse(text);
-    if (obj && typeof obj === 'object' && !Array.isArray(obj) && typeof obj.verdict === 'string') {
+    if (obj && typeof obj === 'object' && !Array.isArray(obj) && accept(obj)) {
       return obj;
     }
   } catch {}
   return null;
 }
 
-function extractJsonPayload(raw) {
+function extractJsonPayload(raw, accept = hasVerdict) {
   const s = String(raw || '').trim();
   if (!s) return null;
-  const direct = tryParseResultObj(s);
+  const direct = tryParseResultObj(s, accept);
   if (direct) return direct;
   // Try fenced ```json ... ``` blocks from last to first
   const blocks = [...s.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1].trim());
   for (let i = blocks.length - 1; i >= 0; i--) {
-    const parsed = tryParseResultObj(blocks[i]);
+    const parsed = tryParseResultObj(blocks[i], accept);
     if (parsed) return parsed;
   }
   // Scan balanced JSON objects from the end
@@ -175,7 +243,7 @@ function extractJsonPayload(raw) {
     } else if (ch === '{') {
       depth--;
       if (depth === 0 && end > i) {
-        const parsed = tryParseResultObj(s.slice(i, end + 1));
+        const parsed = tryParseResultObj(s.slice(i, end + 1), accept);
         if (parsed) return parsed;
         end = -1;
       }
@@ -251,7 +319,7 @@ const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 // Open every cited file:line and commit. A citation passes when the file has that line and (if a snippet or
 // identifiers are given) the text appears within ±15 lines. Items citing neither are not counted.
-function checkEvidence(evidence, { cwd, top = '', home = os.homedir(), gitRun = defaultGitRun } = {}) {
+function checkEvidence(evidence, { cwd, top = '', home = os.homedir(), gitRun = defaultGitRun, facts = null } = {}) {
   const res = { checked: 0, passed: 0, failed: [] };
   const fileCache = new Map();
   const readLines = (p) => {
@@ -265,6 +333,18 @@ function checkEvidence(evidence, { cwd, top = '', home = os.homedir(), gitRun = 
   };
   for (const raw of Array.isArray(evidence) ? evidence : []) {
     const item = String(raw || '');
+    // fleet:<machine>.<harness> `value` -- must exist in the snapshot the server sent, with that value in it.
+    const fl = /fleet:([A-Za-z0-9_.-]+?)\.([a-z]+)\b/.exec(item);
+    if (fl) {
+      res.checked++;
+      const h = facts && facts[fl[1]] && facts[fl[1]].harnesses ? facts[fl[1]].harnesses[fl[2]] : null;
+      const sm = SNIPPET_RE.exec(item.slice(fl.index + fl[0].length));
+      const snippet = sm ? norm(sm[1] || sm[2] || sm[3]) : '';
+      if (!h) res.failed.push({ item: item.slice(0, 200), why: `快照里没有 ${fl[1]} 的 ${fl[2]}` });
+      else if (snippet && !JSON.stringify(h).includes(snippet)) res.failed.push({ item: item.slice(0, 200), why: `快照里 ${fl[1]}.${fl[2]} 不含「${snippet.slice(0, 40)}」` });
+      else res.passed++;
+      continue;
+    }
     const fm = EVIDENCE_PATH_RE.exec(item);
     if (fm) {
       res.checked++;
@@ -390,7 +470,11 @@ function createAgentMemoryVerifier({
       return { ok: false, code: 'harness_not_installed', harness: harnessId, msg: `本机未安装 ${harnessId}` };
     }
 
-    const prompt = buildVerifyPrompt({ memory: req.memory, question: req.question, cwd });
+    const claimsMode = req.mode === 'claims';
+    const facts = req.facts && typeof req.facts === 'object' ? req.facts : null;
+    const prompt = claimsMode
+      ? buildClaimsPrompt({ memory: req.memory, focusMachine: String(req.focusMachine || ''), focusAlias: String(req.focusAlias || ''), facts, cwd })
+      : buildVerifyPrompt({ memory: req.memory, question: req.question, cwd, facts });
     let cmdSpec;
     try {
       cmdSpec = buildReadonlyCommand(harnessId, bin, model, prompt, harnessId === 'agy' ? { agyStyle: agyStyle(bin) } : {});
@@ -426,6 +510,30 @@ function createAgentMemoryVerifier({
       };
     }
 
+    if (claimsMode) {
+      const claimsObj = normalizeClaims(extractJsonPayload(res.out, (o) => Array.isArray(o.claims)));
+      if (!claimsObj) {
+        log && log(`[memory-verify] claims 输出解析失败 (${harnessId}:${model}): ${String(res.out || '').slice(0, 240)}`);
+        return { ok: false, code: 'bad_output', harness: harnessId, model, durationMs, msg: '只读核查 Agent 未返回合法的 claims JSON' };
+      }
+      // A contradiction counts only when every cited file/commit/snapshot item checks out.
+      let ev = { checked: 0, passed: 0, failed: [] };
+      for (const c of claimsObj.claims) {
+        if (c.verdict !== 'contradicted') continue;
+        let e1 = { checked: 0, passed: 0, failed: [] };
+        try { e1 = checkEvidence(c.evidence, { cwd, home, gitRun, facts }); } catch {}
+        const cmdEvidence = c.evidence.filter((x) => /命令\s*`/.test(x)).length;
+        ev.checked += e1.checked; ev.passed += e1.passed; ev.failed.push(...e1.failed);
+        if (e1.failed.length || (!e1.checked && !cmdEvidence) || !c.correction) {
+          c.verdict = 'unverifiable';
+          c.note = e1.failed.length ? '证据对不上：' + e1.failed.map((f) => f.why).join('；') : !c.correction ? '没有给出改正句' : '没有可核对的证据';
+          c.correction = '';
+        }
+      }
+      claimsObj.checks = { evidence: { checked: ev.checked, passed: ev.passed, failed: ev.failed.slice(0, 8) } };
+      return { ok: true, harness: harnessId, model, cwd, durationMs, result: claimsObj };
+    }
+
     const rawObj = extractJsonPayload(res.out);
     const parsed = normalizeVerifyResult(rawObj);
     if (!parsed) {
@@ -447,7 +555,7 @@ function createAgentMemoryVerifier({
     // Hard checks: is the tree current, do the cited lines and commits exist. Any failure removes lowRisk.
     let repo = { git: false }, evidence = { checked: 0, passed: 0, failed: [] };
     try { repo = inspectRepo(cwd, gitRun); } catch {}
-    try { evidence = checkEvidence(parsed.evidence, { cwd, top: repo.top || '', home, gitRun }); } catch {}
+    try { evidence = checkEvidence(parsed.evidence, { cwd, top: repo.top || '', home, gitRun, facts }); } catch {}
     const gates = gateResult(parsed, { repo, evidence });
     if (gates.length) parsed.lowRisk = false;
     parsed.checks = {
@@ -478,6 +586,8 @@ module.exports = {
   inspectRepo,
   checkEvidence,
   gateResult,
+  buildClaimsPrompt,
+  normalizeClaims,
   CLAUDE_READONLY_TOOLS,
   INTERNAL_VERIFY_RE,
   isInternalVerifyText,

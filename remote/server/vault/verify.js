@@ -4,6 +4,7 @@
 // and falls back across pool candidates (marking cooldowns on quota exhaustion).
 'use strict';
 const crypto = require('crypto');
+const { splitProvenance } = require('../../agent/memory-provenance');
 
 const VERIFY_POOL = 'fast-coder';
 // only when the model router is not there; normally the fast-coder pool decides (AI 与额度 › 模型路由)
@@ -104,6 +105,27 @@ function resolveVerifyTarget(mem, memory, machines) {
   return null;
 }
 
+// Which known machines a memory talks about. "本机" means the machine the memory came from: its owner for a
+// machine memory, else the machine in its provenance line ("来源：huatanshaonian:..."). Longest names first so
+// "dell97-ts" style aliases do not double count.
+function mentionedMachines(mem, machines) {
+  // names are taken from the body proper; the provenance line only tells which machine "本机" is
+  const raw = String((mem && mem.body) || '');
+  const { provenance, body } = splitProvenance(raw);
+  const names = [...(machines ? machines.keys() : [])].filter((n) => n && n.length >= 3).sort((a, b) => b.length - a.length);
+  const out = [], seen = new Set();
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const n of names) {
+    if (seen.has(n)) continue;
+    if (new RegExp(`(^|[^A-Za-z0-9_-])${esc(n)}(?![A-Za-z0-9_])`, 'i').test(body)) { seen.add(n); out.push({ name: n, via: 'name' }); }
+  }
+  if (/本机/.test(body)) {
+    const self = mem && mem.scope === 'machine' ? mem.owner : ((/来源：\s*([A-Za-z0-9_.-]+):/.exec(provenance || raw) || [])[1] || '');
+    if (self && machines && machines.has(self) && !seen.has(self)) out.push({ name: self, via: '本机' });
+  }
+  return out;
+}
+
 // Candidates: ambiguous phrasing, or flagged (suspect) memories. Nothing else.
 function detectAmbiguousMemories(memories, memory, machines) {
   const out = [];
@@ -200,7 +222,65 @@ function createMemoryVerifier({
     return null;
   }
 
-  async function verifyMemory(mem, { question = '', machine = '', cwd = '', maxAttempts = 3, exclude: initialExclude = [] } = {}) {
+  // ① Fleet snapshot of the machines a memory talks about: what each machine's own agent last reported
+  // (harness installed / version / path / install method, agent commit, proxy). Given to the model as evidence.
+  function machineFacts(names) {
+    const out = {};
+    for (const name of names) {
+      const m = machines && machines.get(name);
+      if (!m) continue;
+      const f = m.fleet || {};
+      const sock = [...(m.sockets || [])].find((s) => s && s.fleet) || null;
+      const fl = sock ? sock.fleet : f;
+      const harnesses = {};
+      for (const h of (fl && Array.isArray(fl.harnesses) ? fl.harnesses : [])) {
+        harnesses[h.id] = { installed: !!h.installed, version: h.version || '', path: h.path || '', method: h.method === 'npm' ? 'npm' : h.method === 'self' ? '独立安装器' : '' };
+      }
+      out[name] = {
+        online: !!m.online,
+        platform: (fl && fl.platform) || '',
+        agentCommit: fl && fl.commit ? String(fl.commit).slice(0, 12) : '',
+        proxy: (fl && fl.proxy) || '',
+        harnesses,
+      };
+    }
+    return out;
+  }
+
+  // One read-only job on one machine, falling back across pool candidates.
+  async function dispatch(machineName, payload, { maxAttempts = 3, exclude: initialExclude = [] } = {}) {
+    const router = typeof getModelRouter === 'function' ? getModelRouter() : null;
+    // A cross-check passes the first run's "harness|model" here so a different model answers.
+    const exclude = [...initialExclude];
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const cand = pickNextCandidate(exclude, machineName);
+      if (!cand) break;
+      const candKey = `${cand.harness}|${cand.model}`;
+      const res = await sendVerifyRpc(machineName, { ...payload, harness: cand.harness, model: cand.model });
+      if (res && res.ok && res.result) {
+        return { ok: true, machine: machineName, cwd: res.cwd || payload.cwd, harness: res.harness || cand.harness, model: res.model || cand.model,
+          pool: cand.fromPool, candidateKey: candKey, durationMs: res.durationMs || 0, result: res.result };
+      }
+      lastErr = res;
+      if (res && res.code === 'harness_not_installed') { exclude.push(cand.harness); continue; }
+      if (res && (res.quota || res.code === 'quota')) {
+        if (router && typeof router.markCooldown === 'function') {
+          try { router.markCooldown(cand.harness, cand.model, res.msg || 'memory-verify quota'); } catch {}
+        }
+        exclude.push(candKey);
+        continue;
+      }
+      // Fatal environment errors (offline, no_control, missing_dir) shouldn't retry other models
+      if (res && ['offline', 'no_control', 'missing_dir', 'no_cwd'].includes(res.code)) break;
+      exclude.push(candKey);
+    }
+    return { ok: false, machine: machineName, code: (lastErr && lastErr.code) || 'exhausted', msg: (lastErr && lastErr.msg) || `模型池「${poolName}」暂无可用候选` };
+  }
+
+  const memPayload = (mem, over = {}) => ({ id: mem.id, name: mem.name, scope: mem.scope, owner: mem.owner, body: mem.body, ...over });
+
+  async function verifyMemory(mem, { question = '', machine = '', cwd = '', maxAttempts = 3, exclude: initialExclude = [], crossMachine = true } = {}) {
     const target = machine
       ? { machine, cwd: cwd || '', source: 'explicit' }
       : resolveVerifyTarget(mem, memory, machines);
@@ -212,72 +292,37 @@ function createMemoryVerifier({
         msg: '无法定位该记忆对应的在线机器或项目目录（机器可能离线或未登记项目路径）',
       };
     }
+    const mentioned = mentionedMachines(mem, machines);
+    const facts = machineFacts([...new Set([target.machine, ...mentioned.map((x) => x.name)])]);
+    const primary = await dispatch(target.machine, {
+      cwd: target.cwd,
+      memory: memPayload(mem),
+      question: question || defaultVerifyQuestion(mem),
+      facts,
+    }, { maxAttempts, exclude: initialExclude });
 
-    const router = typeof getModelRouter === 'function' ? getModelRouter() : null;
-    // A cross-check passes the first run's "harness|model" here so a different model answers.
-    const exclude = [...initialExclude];
-    let lastErr = null;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const cand = pickNextCandidate(exclude, target.machine);
-      if (!cand) break;
-      const candKey = `${cand.harness}|${cand.model}`;
-
-      const res = await sendVerifyRpc(target.machine, {
-        cwd: target.cwd,
-        harness: cand.harness,
-        model: cand.model,
-        memory: {
-          id: mem.id,
-          name: mem.name,
-          scope: mem.scope,
-          owner: mem.owner,
-          body: mem.body,
-        },
-        question: question || defaultVerifyQuestion(mem),
-      });
-
-      if (res && res.ok && res.result) {
-        return {
-          ok: true,
-          machine: target.machine,
-          cwd: res.cwd || target.cwd,
-          harness: res.harness || cand.harness,
-          model: res.model || cand.model,
-          pool: cand.fromPool,
-          candidateKey: candKey,
-          durationMs: res.durationMs || 0,
-          result: res.result,
-        };
+    // ② Each other machine the memory names checks only its own sentences, on that machine, read-only.
+    const subChecks = [];
+    if (crossMachine) {
+      for (const { name, via } of mentioned) {
+        if (name === target.machine) continue;
+        if (!pickOnlineSocket(machines, name)) { subChecks.push({ machine: name, ok: false, code: 'offline', msg: `机器「${name}」离线或不能运行只读核实` }); continue; }
+        const r = await dispatch(name, {
+          cwd: '',
+          mode: 'claims',
+          focusMachine: name,
+          focusAlias: via === '本机' ? '本机' : '',
+          memory: memPayload(mem, { scope: 'machine', owner: name }),
+          facts,
+        }, { maxAttempts: 2 });
+        subChecks.push(r.ok ? { machine: name, ok: true, harness: r.harness, model: r.model, claims: (r.result && r.result.claims) || [], checks: r.result && r.result.checks }
+          : { machine: name, ok: false, code: r.code, msg: r.msg });
       }
-
-      lastErr = res;
-      if (res && res.code === 'harness_not_installed') {
-        exclude.push(cand.harness);
-        continue;
-      }
-      if (res && (res.quota || res.code === 'quota')) {
-        if (router && typeof router.markCooldown === 'function') {
-          try { router.markCooldown(cand.harness, cand.model, res.msg || 'memory-verify quota'); } catch {}
-        }
-        exclude.push(candKey);
-        continue;
-      }
-      // Fatal environment errors (offline, no_control, missing_dir) shouldn't retry other models
-      if (res && ['offline', 'no_control', 'missing_dir', 'no_cwd'].includes(res.code)) {
-        break;
-      }
-      exclude.push(candKey);
     }
 
-    log && log(`[memory-verify] 核查失败 (${mem.name} @ ${target.machine}): ${(lastErr && lastErr.msg) || '无可用模型候选'}`);
-    return {
-      ok: false,
-      machine: target.machine,
-      cwd: target.cwd,
-      code: (lastErr && lastErr.code) || 'exhausted',
-      msg: (lastErr && lastErr.msg) || `模型池「${poolName}」暂无可用候选`,
-    };
+    if (primary.ok) return { ...primary, facts, subChecks };
+    log && log(`[memory-verify] 核查失败 (${mem.name} @ ${target.machine}): ${primary.msg || '无可用模型候选'}`);
+    return { ok: false, machine: target.machine, cwd: target.cwd, code: primary.code, msg: primary.msg, facts, subChecks };
   }
 
   function close() {
@@ -304,6 +349,7 @@ module.exports = {
   isAmbiguousMemory,
   resolveVerifyTarget,
   detectAmbiguousMemories,
+  mentionedMachines,
   VERIFY_POOL,
   READONLY_HARNESSES,
   defaultVerifyQuestion,
