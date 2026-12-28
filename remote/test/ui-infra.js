@@ -149,6 +149,28 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => { cons
     await evalJs("document.querySelector('.infra-hub .inf-comp-hf[data-hf=failed]').click()"); await sleep(300);
     ok('history filter 失败', JSON.stringify(await histRows()) === JSON.stringify(['qjob_colab01']), await histRows());
     await shot('35-infra-compute-cloud.png');
+
+    // 曙光 并发上限: a gateway agent reports three centers; the dialog shows own / default / effective caps and saves to the gateway
+    const gw = new WebSocket(`ws://127.0.0.1:${PORT}/agent`, { headers: { Authorization: 'Bearer ' + tok } });
+    await new Promise((r, j) => { gw.once('open', r); gw.once('error', j); });
+    const gwQueries = [];
+    gw.on('message', (raw) => { const m = JSON.parse(raw); if (m.t === 'sugon-query') { gwQueries.push(m); gw.send(JSON.stringify({ t: 'sugon-query-res', rid: m.rid, ok: true, msg: '已更新并发上限：测试' })); } });
+    gw.send(JSON.stringify({ t: 'hello', control: true }));
+    await sleep(300);
+    gw.send(JSON.stringify({ t: 'sugon-status', status: { available: true, mode: 'ssh', defaultProfile: 'hf-huatan', maxConcurrent: 10, onlineCount: 3, totalCount: 3, profiles: [
+      { id: 'hf-huatan', label: '合肥 · huatan', available: true }, { id: 'ks-acc', label: '昆山 · acc', available: true, maxConcurrent: 4 }, { id: 'xa-acc', label: '西安 · acc', available: true },
+    ] } }));
+    await sleep(800);
+    await evalJs("document.querySelector('.infra-hub .inf-comp-hf[data-hf=all]').click()"); await sleep(600);
+    await evalJs("[...document.querySelectorAll('.infra-hub .inf-comp-provider .btn')].find(b => b.textContent === '并发上限').click()"); await sleep(500);
+    const capTxt = await evalJs("(() => { const d = [...document.querySelectorAll('.dlgbox')].reverse().find(x => /并发上限/.test(x.textContent)); return d ? d.innerText : null; })()");
+    ok('并发上限 dialog: default 10, ks own 4, effective caps per center', !!capTxt && /生效 10/.test(capTxt) && /生效 4/.test(capTxt) && /昆山/.test(capTxt), capTxt);
+    await shot('37-infra-compute-sugon-concurrency.png');
+    await evalJs("(() => { const d = [...document.querySelectorAll('.dlgbox')].reverse().find(x => /并发上限/.test(x.textContent)); const ins = d.querySelectorAll('input[type=number]'); ins[0].value = '8'; ins[1].value = '12'; ins[2].value = ''; ins[0].dispatchEvent(new Event('input')); d.querySelector('[type=submit]').click(); })()");
+    await sleep(1200);
+    const q0 = gwQueries.find((m) => m.op === 'update-concurrency');
+    ok('save sends default 8, hf 12, ks cleared, xa follows default', !!q0 && q0.args.defaultMax === 8 && q0.args.perProfile['hf-huatan'] === 12 && q0.args.perProfile['ks-acc'] === null && q0.args.perProfile['xa-acc'] === null, q0);
+    gw.close();
     // a failure notice link: back to the local side, that job opened
     await evalJs("document.querySelector('.infra-hub .inf-comp-hf[data-hf=all]').click()");
     await evalJs("location.hash = '#infra?tab=compute&job=qjob_colab01'"); await sleep(1500);

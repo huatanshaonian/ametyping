@@ -1091,6 +1091,50 @@ export function createComputeView({ say = () => {} } = {}) {
     document.body.append(wrap);
   }
 
+  // Mini-Slurm slot caps per Sugon center (written to sugon.json on the gateway; empty = fall back)
+  function openSugonConcurrencyDialog(sugonMeta = {}) {
+    const profs = Array.isArray(sugonMeta.profiles) ? sugonMeta.profiles : [];
+    const builtin = Number(sugonMeta.builtinMaxConcurrent) || 8;
+    const keyOf = (j) => j.sugonProfile || sugonMeta.defaultProfile || 'default';
+    const running = (id) => (Array.isArray(data.jobs) ? data.jobs : [])
+      .filter((j) => j.providerType === 'sugon' && j.status === 'running' && keyOf(j) === id).length;
+    const numIn = (val, ph) => h('input', { class: 'field', type: 'number', min: '1', max: '256', step: '1', value: val != null ? String(val) : '', placeholder: ph, style: 'width:90px' });
+    const defIn = numIn(sugonMeta.maxConcurrent, `内置 ${builtin}`);
+    const rows = profs.map((pf) => ({ pf, input: numIn(pf.maxConcurrent, '跟随默认'), eff: h('span', { class: 'inf-comp-muted' }) }));
+    const effOf = (r) => Number(r.input.value) || Number(defIn.value) || builtin;
+    const sync = () => { for (const r of rows) r.eff.textContent = `运行中 ${running(r.pf.id)} / 生效 ${effOf(r)}`; };
+    defIn.addEventListener('input', sync);
+    for (const r of rows) r.input.addEventListener('input', sync);
+    sync();
+    const grid = 'display:grid;grid-template-columns:150px 100px 150px;gap:8px;align-items:center;margin:4px 0;white-space:nowrap';
+    const submitBtn = h('button', { class: 'btn go', type: 'submit', text: '保存' });
+    const done = () => wrap.remove();
+    const form = h('form', { class: 'dlgbox xnote-dlg', style: 'width:460px;max-width:95vw', autocomplete: 'off' },
+      h('div', { class: 'dlgt' }, h('span', { text: '曙光超算并发上限（按中心计数）' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
+      h('div', { class: 'dlgb' },
+        h('div', { class: 'inf-comp-muted', style: 'margin-bottom:6px', text: `每个中心单独计数。中心自己的值优先，留空跟随「全部中心默认」，默认也留空则用内置 ${builtin}。写入网关机 sugon.json，已在跑的作业不受影响。` }),
+        h('div', { style: grid }, h('b', { text: '全部中心默认' }), defIn, h('span')),
+        ...rows.map((r) => h('div', { style: grid }, h('span', { text: r.pf.label || r.pf.id, title: r.pf.id }), r.input, r.eff)),
+        h('div', { class: 'dlga' },
+          h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
+          submitBtn
+        )
+      )
+    );
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const bad = [defIn, ...rows.map((r) => r.input)].find((el) => el.value.trim() && !/^\d+$/.test(el.value.trim()));
+      if (bad) { say('上限须为 1–256 的整数，留空表示不单独设置'); return; }
+      const perProfile = {};
+      for (const r of rows) perProfile[r.pf.id] = r.input.value.trim() || null;
+      submitBtn.disabled = true;
+      const r = await net.post('/api/mesh/sugon/update-concurrency', { defaultMax: defIn.value.trim() || null, perProfile });
+      if (r && r.ok) { done(); say(r.msg || '已更新并发上限'); await refresh(); } else { submitBtn.disabled = false; say((r && r.msg) || '更新并发上限失败'); }
+    });
+    const wrap = h('div', { class: 'dlg' }, form);
+    document.body.append(wrap);
+  }
+
   // a job asked for by link (#infra?tab=compute&job=...): show its side (local / cloud), its machine or platform, and open it
   function applyJobFocus() {
     if (!pendingJobFocus || !loaded) return;
@@ -1236,7 +1280,7 @@ export function createComputeView({ say = () => {} } = {}) {
               h('span', { class: 'inf-comp-tag', text: `${statusTxt} · ${modeLabel}${totalCnt > 1 ? ` · ${onlineCnt}/${totalCnt} 入口` : ''}` }),
               rfCnt > 0 ? h('span', { class: 'inf-comp-tag', text: `快传 ${rfCnt}` }) : null,
               expiredProfs.length ? h('span', { class: 'inf-comp-tag', style: 'color:#b91c1c;border-color:#fca5a5', text: `已过期 ${expiredProfs.length}` }) : null,
-              h('div', { style: 'margin-left:auto;display:flex;gap:4px' },
+              h('div', { class: 'inf-sugon-btns', style: 'margin-left:auto;display:flex;flex-wrap:wrap;gap:4px' },
                 h('button', {
                   class: 'btn',
                   type: 'button',
@@ -1257,6 +1301,13 @@ export function createComputeView({ say = () => {} } = {}) {
                   style: 'padding:1px 6px;font-size:10px',
                   text: '快传管理',
                   onclick: () => openSugonRayfileDialog(meta),
+                }),
+                h('button', {
+                  class: 'btn',
+                  type: 'button',
+                  style: 'padding:1px 6px;font-size:10px',
+                  text: '并发上限',
+                  onclick: () => openSugonConcurrencyDialog(meta),
                 }),
                 p.status === 'active'
                   ? h('button', {

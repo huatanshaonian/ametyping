@@ -21,6 +21,7 @@ const {
   updateSugonProfileKey,
   addSugonProfile,
   updateSugonRayfile,
+  updateSugonConcurrency,
   runSugonJob,
 } = require('../agent/sugon-runner');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
@@ -220,10 +221,11 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         ],
       }));
       const probe = await probeSugonStatus({ configPath: cfgFile, execFn: async () => ({ ok: true, stdout: 'normal*|up|1\n---JOBS---\n' }) });
-      assert.deepEqual(probe.profiles.map((p) => [p.id, p.maxConcurrent]), [['hf', 3], ['ks', 2], ['xa', 3]]);
+      assert.equal(probe.maxConcurrent, 3);
+      assert.deepEqual(probe.profiles.map((p) => [p.id, p.maxConcurrent]), [['hf', undefined], ['ks', 2], ['xa', undefined]]);
 
       const q = createComputeQueue({ dataDir: tmp, onDispatchRemote: () => {} });
-      q.registerProvider({ id: 'sugon', status: 'active', meta: { machine: 'ubuntu_hpc', defaultProfile: 'hf', profiles: probe.profiles } });
+      q.registerProvider({ id: 'sugon', status: 'active', meta: { machine: 'ubuntu_hpc', defaultProfile: 'hf', maxConcurrent: probe.maxConcurrent, profiles: probe.profiles } });
       const sub = (sugonProfile) => q.enqueue({ machine: 'ubuntu_hpc', providerType: 'sugon', mode: 'remote', resource: 'cpu', command: 'true', sugonProfile });
       const res = [sub('hf'), sub(''), sub('hf'), sub('hf'), sub('ks'), sub('ks'), sub('ks'), sub('xa')];
       assert.deepEqual(res.map((r) => r.granted), [true, true, true, false, true, true, false, true]);
@@ -239,6 +241,30 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         if (q2.enqueue({ machine: 'ubuntu_hpc', providerType: 'sugon', mode: 'remote', resource: 'cpu', command: 'true', sugonProfile: p }).granted) granted[p]++;
       }
       assert.deepEqual(granted, { a: 8, b: 8 });
+
+      // Panel write path: set default 10, ks 12, clear ks again; bad values are refused and the file stays intact
+      const before = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      let w = await updateSugonConcurrency({ configPath: cfgFile, defaultMax: 10, perProfile: { ks: 12, xa: null } });
+      assert.equal(w.ok, true);
+      let after = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      assert.equal(after.maxConcurrent, 10);
+      assert.deepEqual(after.profiles.map((p) => p.maxConcurrent), [undefined, 12, undefined]);
+      assert.equal(after.profiles[0].sshHost, before.profiles[0].sshHost);
+      w = await updateSugonConcurrency({ configPath: cfgFile, defaultMax: null, perProfile: { ks: '' } });
+      after = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      assert.equal(w.ok, true);
+      assert.equal('maxConcurrent' in after, false);
+      assert.equal('maxConcurrent' in after.profiles[1], false);
+      for (const bad of [{ defaultMax: 1.5 }, { defaultMax: 999 }, { perProfile: { ks: 'x' } }, { perProfile: { nope: 3 } }]) {
+        assert.equal((await updateSugonConcurrency({ configPath: cfgFile, ...bad })).ok, false);
+      }
+      assert.deepEqual(JSON.parse(fs.readFileSync(cfgFile, 'utf8')), after);
+
+      // Single-profile file: the top-level key is the profile's own cap and is not wiped by an empty default
+      const single = path.join(tmp, 'single.json');
+      fs.writeFileSync(single, JSON.stringify({ mode: 'ssh', sshHost: 'h', maxConcurrent: 5 }));
+      assert.equal((await updateSugonConcurrency({ configPath: single, defaultMax: null, perProfile: { default: 6 } })).ok, true);
+      assert.equal(JSON.parse(fs.readFileSync(single, 'utf8')).maxConcurrent, 6);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

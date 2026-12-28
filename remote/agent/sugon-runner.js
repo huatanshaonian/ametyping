@@ -123,17 +123,16 @@ function loadSugonConfig(configPath = DEFAULT_CONFIG_PATH) {
 
     const rayfileBin = expandHome(raw.rayfileBin) || DEFAULT_RAYFILE_BIN;
     if (Array.isArray(raw.profiles) && raw.profiles.length) {
-      const topMax = normalizeMaxConcurrent(raw.maxConcurrent);
       const profiles = raw.profiles
         .map((p, idx) => normalizeProfile(p, `profile-${idx + 1}`))
-        .filter(Boolean)
-        .map((p) => (p.maxConcurrent == null && topMax != null ? { ...p, maxConcurrent: topMax } : p));
+        .filter(Boolean);
       if (!profiles.length) return null;
       const defaultProfileId = cleanStr(raw.defaultProfile, 60);
       const def = profiles.find((p) => p.id === defaultProfileId) || profiles[0];
       return {
         ...def,
         defaultProfile: def.id,
+        defaultMaxConcurrent: normalizeMaxConcurrent(raw.maxConcurrent),
         rayfileBin,
         profiles,
       };
@@ -447,6 +446,7 @@ async function probeSugonStatus({ configPath = DEFAULT_CONFIG_PATH, execFn = def
     host: primary.host,
     ...(primary.clusterId ? { clusterId: primary.clusterId, clusterName: primary.clusterName || '' } : {}),
     defaultProfile: primary.id,
+    ...(cfg.defaultMaxConcurrent != null ? { maxConcurrent: cfg.defaultMaxConcurrent } : {}),
     defaultPartition: primary.defaultPartition,
     partitions: primary.partitions || [],
     onlineCount: online.length,
@@ -1422,6 +1422,45 @@ async function updateSugonRayfile({
   };
 }
 
+// Mini-Slurm per-center slot caps in sugon.json. defaultMax -> top-level maxConcurrent (all centers);
+// perProfile[id] -> that profile's own maxConcurrent. Empty / null / 0 removes the key (falls back);
+// an omitted key is left unchanged.
+async function updateSugonConcurrency({ defaultMax, perProfile = {}, configPath = DEFAULT_CONFIG_PATH } = {}) {
+  if (!loadSugonConfig(configPath)) return { ok: false, msg: `未找到曙光超算配置文件 ${configPath}` };
+  const parse = (v, what) => {
+    if (v === null || v === '' || v === 0 || v === '0') return { clear: true };
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > 256) return { error: `${what} 必须是 1–256 的整数（留空表示不单独设置）` };
+    return { value: n };
+  };
+  const rawJson = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const list = Array.isArray(rawJson.profiles) ? rawJson.profiles : null;
+  const apply = (obj, r) => { if (r.clear) delete obj.maxConcurrent; else obj.maxConcurrent = r.value; };
+  const changes = [];
+  const entries = Object.entries(perProfile && typeof perProfile === 'object' ? perProfile : {});
+  // single-profile file: the top-level key is that profile's own cap; its explicit value wins over defaultMax
+  const singleOwn = !list && entries.find(([, v]) => v !== null && v !== '' && v !== undefined);
+  if (defaultMax !== undefined && !singleOwn) {
+    const r = parse(defaultMax, '全部中心默认上限');
+    if (r.error) return { ok: false, msg: r.error };
+    apply(rawJson, r);
+    changes.push(`默认 ${r.clear ? '清除' : r.value}`);
+  }
+  for (const [id, v] of entries) {
+    const target = list ? list.find((p) => p && (p.id === id || p.sshHost === id)) : rawJson;
+    if (!target) return { ok: false, msg: `配置中找不到入口 ${id}` };
+    const r = parse(v, `${id} 的上限`);
+    if (r.error) return { ok: false, msg: r.error };
+    if (!list && !singleOwn) continue;
+    apply(target, r);
+    changes.push(`${id} ${r.clear ? '清除' : r.value}`);
+  }
+  const tmpCfg = configPath + '.tmp-' + process.pid;
+  fs.writeFileSync(tmpCfg, JSON.stringify(rawJson, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmpCfg, configPath);
+  return { ok: true, msg: changes.length ? `已更新并发上限：${changes.join('，')}` : '并发上限无变化' };
+}
+
 module.exports = {
   DEFAULT_CONFIG_PATH,
   DEFAULT_RAYFILE_BIN,
@@ -1447,5 +1486,6 @@ module.exports = {
   updateSugonProfileKey,
   addSugonProfile,
   updateSugonRayfile,
+  updateSugonConcurrency,
   runSugonJob,
 };

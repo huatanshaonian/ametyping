@@ -140,6 +140,8 @@
 /* 本地 / 云端切换、点卡片筛选、历史作业表与展开的作业记录 */
 .inf-comp-scope { display:inline-flex; gap:0; margin-right:4px; }
 .inf-comp-scope .btn { font-weight:700; }
+.inf-sugon-btns { justify-content:flex-end; }
+.inf-sugon-btns .btn { white-space:nowrap; }
 .inf-comp-card.pick, .inf-comp-provider.pick { cursor:pointer; }
 .inf-comp-card.pick:hover, .inf-comp-provider.pick:hover { border-color:var(--fill); }
 .inf-comp-card.sel, .inf-comp-provider.sel { outline:2px solid var(--fill); border-color:var(--fill); background:var(--head-bg); }

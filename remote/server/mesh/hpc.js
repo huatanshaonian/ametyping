@@ -2,6 +2,7 @@
 'use strict';
 const crypto = require('crypto');
 const { createComputeQueue } = require('../mesh-compute-queue');
+const { SUGON_DEFAULT_PER_PROFILE } = require('../compute-health');
 const { diagnoseSugonFailure } = require('../mesh-sugon-advisor');
 const { createColabStats } = require('./colab-stats');
 const { cleanStr } = require('./helpers');
@@ -119,6 +120,8 @@ function createMeshHpc(ctx) {
         mode,
         host,
         defaultProfile: cleanStr(status.defaultProfile || '', 60),
+        ...(Number(status.maxConcurrent) >= 1 ? { maxConcurrent: Math.trunc(Number(status.maxConcurrent)) } : {}),
+        builtinMaxConcurrent: SUGON_DEFAULT_PER_PROFILE,
         defaultPartition: cleanStr(status.defaultPartition || '', 60),
         partitions,
         onlineCount: Number.isFinite(Number(status.onlineCount)) ? Number(status.onlineCount) : profiles.filter((x) => x && x.available).length,
@@ -594,6 +597,19 @@ async function handleSugonKeyRoute({ p, d = {}, ip = '', querySugon, audit = () 
     }, 25000);
     if (r && r.ok) audit('mesh-sugon-rayfile', ip, cleanStr(d.profileId, 60), cleanStr(d.action || 'save', 20));
     return r || { ok: false, msg: '更新快传配置失败' };
+  }
+  if (p === '/api/mesh/sugon/update-concurrency') {
+    const cap = (v) => (v === null || v === '' ? null : Number(v));
+    const perProfile = {};
+    if (d.perProfile && typeof d.perProfile === 'object') {
+      for (const [k, v] of Object.entries(d.perProfile).slice(0, 32)) perProfile[cleanStr(k, 60)] = cap(v);
+    }
+    const r = await querySugon('update-concurrency', {
+      ...(d.defaultMax !== undefined ? { defaultMax: cap(d.defaultMax) } : {}),
+      perProfile,
+    }, 25000);
+    if (r && r.ok) audit('mesh-sugon-concurrency', ip, '', cleanStr(r.msg, 200));
+    return r || { ok: false, msg: '更新并发上限失败' };
   }
   return null;
 }
