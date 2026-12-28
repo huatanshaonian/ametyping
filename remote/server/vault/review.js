@@ -675,8 +675,12 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         });
       }
     }
-    const running=db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n;
-    return {proposals,running,rebasing:activeRebases.size,verifying:activeVerifies.size+(batchVerifying?1:0)};
+    const runningRows=db.prepare("SELECT kind,snapshot,created FROM memory_reviews WHERE status='running' ORDER BY created").all();
+    // What is running, so the panel can show "第 2/3 批 · 已 4 分钟" instead of a bare count.
+    const runningDetail=runningRows.map(r=>{let s={};try{s=JSON.parse(r.snapshot||'{}');}catch{}
+      return {kind:r.kind,started:r.created,items:Array.isArray(s.items)?s.items.length:0,
+        ...(s.batch?{batch:{index:Number(s.batch.index)||0,total:Number(s.batch.total)||1}}:{})};});
+    return {proposals,running:runningRows.length,runningDetail,rebasing:activeRebases.size,verifying:activeVerifies.size+(batchVerifying?1:0)};
   }
 
   // Re-draft a single stale/selected group against the latest memory revisions.

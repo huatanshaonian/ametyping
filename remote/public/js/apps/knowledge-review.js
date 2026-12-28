@@ -453,7 +453,15 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
     const busy = Boolean(q.running || q.rebasing || q.sweeping || q.verifying);
     if (!busy) return '仅展示需人工确认的提案；低风险项可交由独立审批官自动放行，所有变更可一键回滚。';
     const parts = [];
-    if (q.running) parts.push(`分析 ${q.running}`);
+    if (q.running) {
+      const kindName = { monthly: '全量体检', auto: '增量审阅', ai: '智能整理', suspect: '标黄修订' };
+      const details = (q.runningDetail || []).map((d) => {
+        const mins = Math.max(0, Math.round((Date.now() - (d.started || Date.now())) / 60000));
+        const batch = d.batch && d.batch.total > 1 ? ` 第 ${d.batch.index + 1}/${d.batch.total} 批` : '';
+        return `${kindName[d.kind] || '分析'}${batch}（${d.items} 条，已 ${mins} 分钟）`;
+      });
+      parts.push(details.length ? details.join('、') : `分析 ${q.running}`);
+    }
     if (q.rebasing) parts.push(`重对齐 ${q.rebasing}`);
     if (q.verifying) parts.push(`只读核实 ${q.verifying}`);
     if (q.sweeping || ap?.sweeping) parts.push('自动过筛中');
