@@ -372,7 +372,8 @@ async function retroMeshProject({ memory, project, boardEntries = [], ask = null
   const target = resolveVaultProjectId(memory, project);
   const briefScope = target.scope;
   const briefOwner = target.owner;
-  const briefName = briefScope === 'project' ? '项目态势简报' : `协同项目复盘 · ${projectName}`;
+  // Always a separate retro brief: writing into '项目态势简报' would overwrite the nightly rolling project brief.
+  const briefName = `协同项目复盘 · ${projectName}`;
 
   if (typeof ask === 'function' && matched.length) {
     try {

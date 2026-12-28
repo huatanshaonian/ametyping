@@ -136,6 +136,19 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
     } catch {}
     const rollbackRate = autoTotal > 0 ? Number(((autoRolledBack / autoTotal) * 100).toFixed(1)) : 0;
 
+    // Drift signals that previously went unnoticed: near-duplicate pairs, flags left without a revision, rule-tier inflation.
+    let duplicatePairs = null;
+    try {
+      const d = review && typeof review.semanticDuplicates === 'function' ? review.semanticDuplicates({ threshold: 0.85 }) : null;
+      if (d && d.semantic === 'ok') duplicatePairs = d.pairs.length;
+    } catch {}
+    const suspectTargets = new Set();
+    for (const p of queue) for (const op of p.operations || []) if (op.before && op.before.id) suspectTargets.add(op.before.id);
+    const unhandledSuspects = suspects.filter((m) => !suspectTargets.has(m.id));
+    const oldestSuspectDays = unhandledSuspects.reduce((mx, m) => Math.max(mx, m.suspect_at ? (cur - m.suspect_at) / DAY_MS : 0), 0);
+    const nonBrief = enabled.filter((m) => tierOf(m) !== 'brief');
+    const ruleSharePct = nonBrief.length ? Number(((nonBrief.filter((m) => tierOf(m) === 'rule').length / nonBrief.length) * 100).toFixed(1)) : 0;
+
     return {
       at: cur,
       targets: {
@@ -145,6 +158,9 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
         maxPendingCount: 20,
         maxPendingDays: 7,
         maxRollbackPct: 10,
+        maxDuplicatePairs: 5,
+        maxUnhandledSuspects: 0,
+        maxRuleSharePct: 40,
       },
       usage: { w7, w28 },
       l0: {
@@ -160,6 +176,8 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
         wikiBytes: wikis.reduce((s, m) => s + Buffer.byteLength(m.body || '', 'utf8'), 0),
         briefCount: briefs.length,
         suspectCount: suspects.length,
+        ruleSharePct,
+        duplicatePairs,
       },
       governance: {
         pendingCount: queue.length,
@@ -167,6 +185,8 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
         autoApprovals30d: autoTotal,
         autoRolledBack30d: autoRolledBack,
         rollbackPct30d: rollbackRate,
+        unhandledSuspects: unhandledSuspects.length,
+        oldestUnhandledSuspectDays: Number(oldestSuspectDays.toFixed(1)),
       },
     };
   }

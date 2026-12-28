@@ -12,6 +12,7 @@ const categories = {
   defensive: '过度防御修正',
   expression: '生硬/奇怪表达润色',
   outdated: '过时/待更新核对',
+  tier: '层级调整（rule→wiki）',
 };
 const statuses = { running: '分析中', ready: '待审阅', failed: '失败', applied: '已应用', discarded: '已丢弃' };
 const EFFORT = { low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '极高' };
@@ -208,7 +209,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
     try {
       const r = (await get('/review?id=' + encodeURIComponent(id))).item;
       if (dead || !r) return;
-      const kindBadge = r.kind === 'monthly' ? '📅 月度记忆体检（需手动确认）' : r.kind === 'verify' ? '🔍 只读 Agent 实测核查' : r.kind === 'auto' ? '⚡ 每日增量审阅待裁决' : r.kind === 'ai' ? '🤖 智能整理方案' : '✏️ 手动对齐方案';
+      const kindBadge = r.kind === 'monthly' ? '📅 月度记忆体检（需手动确认）' : r.kind === 'suspect' ? '⚠️ 标黄修订' : r.kind === 'verify' ? '🔍 只读 Agent 实测核查' : r.kind === 'auto' ? '⚡ 每日增量审阅待裁决' : r.kind === 'ai' ? '🤖 智能整理方案' : '✏️ 手动对齐方案';
       const box = h('div', { class: 'knowledge-card' },
         h('div', { class: 'knowledge-card-head' },
           h('h3', { class: 'knowledge-section-title', text: `${kindBadge} · ${statuses[r.status] || r.status}` }),
@@ -422,7 +423,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       await loadHistory(false);
     } catch (e) { if (!dead) notify(e.message, true); }
   }
-  const kindLbl = k => k === 'monthly' ? '📅 月度体检' : k === 'verify' ? '🔍 只读核实' : k === 'auto' ? '⚡ 增量审阅' : k === 'rebase' ? '🔄 自动重对齐' : k === 'ai' ? '智能整理' : '手动对齐';
+  const kindLbl = k => k === 'monthly' ? '📅 月度体检' : k === 'suspect' ? '⚠️ 标黄修订' : k === 'verify' ? '🔍 只读核实' : k === 'auto' ? '⚡ 增量审阅' : k === 'rebase' ? '🔄 自动重对齐' : k === 'ai' ? '智能整理' : '手动对齐';
 
   function isUserEditingQueue() {
     if (!report) return false;
@@ -802,7 +803,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       if (r.skipped) {
         notify('当前没有可体检的启用记忆或已有整理任务运行中');
       } else if (r.status === 'running' || r.async) {
-        notify('月度全量记忆体检已在后台启动（预计 2~3 分钟），队列将自动轮询刷新，无需守候…');
+        notify('月度全量记忆体检已在后台启动（全库按约 100 条一批依次体检，每批约 2~3 分钟），队列将自动轮询刷新，无需守候…');
       } else {
         notify(`月度记忆体检完成：共发现 ${r.pendingManual || 0} 条修订建议，已加入统一待审阅队列`);
       }

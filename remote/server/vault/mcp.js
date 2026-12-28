@@ -6,7 +6,8 @@ const { stripProvenance } = require('../../agent/memory-provenance');
 const INSTRUCTIONS = [
   'Windose 统一记忆 MCP（windose-memory）。',
   '记忆仅作历史快照与避坑索引，当前源码、实时命令输出与实测数据永远高于记忆。',
-  '若实测与记忆冲突，以实测为准并调用 memory_flag 标黄该条目；踩坑、被用户纠正或得出实证结论时，可调 memory_propose 提交待审候选。',
+  '若实测与记忆冲突，以实测为准并调用 memory_flag 标黄该条目（reason 写实测值与出处，suggestedFix 给完整新正文）；踩坑、被用户纠正或得出实证结论时，可调 memory_propose 提交待审候选。',
+  '补充已有条目时 memory_propose 传 updates=<该条 ID>，不要另起一条；memory_search 只有 relevance=weak 的结果时，按库里没有相关记录处理。',
 ].join('\n');
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -15,7 +16,7 @@ const MUTATING = { readOnlyHint: false, destructiveHint: false, idempotentHint: 
 const TOOLS = [
   {
     name: 'memory_brief',
-    description: '获取全局与指定项目的 L1 近期态势简报（tier=brief 且已启用），含更新时间与疑似过时提醒。',
+    description: '获取 L1 近期态势简报（tier=brief 且已启用），含更新时间与疑似过时提醒。传 project 时返回该项目简报与全局「近期态势简报」，其他协同项目复盘只在 otherBriefs 里列标题（需要时用 memory_get 读）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -27,11 +28,12 @@ const TOOLS = [
   },
   {
     name: 'memory_search',
-    description: '混合检索记忆（语义向量 + SQLite 关键词匹配）。对 suspect=1 的条目自动降权（score*0.4）并附带过时警告。',
+    description: '混合检索记忆（语义向量 + SQLite 关键词匹配）。每条结果标 relevance=strong/weak；没有 strong 结果时返回 note，表示库里大概率没有相关记录。语义近似重复的条目折叠进首条的 similar 列表。对 suspect=1 的条目降权（score*0.4）并附带过时警告。',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: '检索关键词或自然语言问题' },
+        summary: { type: 'boolean', description: '可选：true 时只返回正文摘要（约 240 字），先粗看再用 memory_get 取全文，节省上下文' },
         scope: { type: 'string', enum: ['global', 'machine', 'project'], description: '可选：按作用域过滤' },
         project: { type: 'string', description: '可选：按项目 ID 过滤' },
         tier: { type: 'string', enum: ['rule', 'brief', 'wiki'], description: '可选：按记忆层级过滤' },
@@ -44,7 +46,7 @@ const TOOLS = [
   },
   {
     name: 'memory_get',
-    description: '按记忆 ID（支持完整 UUID 或 L2 索引中的 8 位短 ID 前缀）读取单条完整记忆正文与元数据（含 memory_brief / memory_search 中省略的开头来源说明）。',
+    description: '按记忆 ID（支持完整 UUID 或 L2 索引中的 8 位短 ID 前缀）读取单条完整记忆正文与元数据（含 memory_brief / memory_search 中省略的开头来源说明）。正文里以「标题」或 [8位ID] 形式引用的其他记忆解析在 refs 里。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -71,7 +73,7 @@ const TOOLS = [
   },
   {
     name: 'memory_propose',
-    description: '提交待审记忆候选到采集区（memory_observed，provider=agent-propose），绝不直接改写正式 memory 表。用户偏好/纠正标 kind="preference"/"correction"（将进人工审批入 L0），实测结论/踩坑/环境事实默认进 L2 wiki。',
+    description: '提交待审记忆候选到采集区（memory_observed，provider=agent-propose），绝不直接改写正式 memory 表。用户偏好/纠正标 kind="preference"/"correction"（将进人工审批入 L0），实测结论/踩坑/环境事实默认进 L2 wiki。补充或修正已有条目时传 updates=<已有记忆 ID>，整理时会合并进那条而不是新建；返回的 similarExisting 列出语义相近的已有条目，若讲同一件事请改用 updates 重新提交。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -83,6 +85,7 @@ const TOOLS = [
         evidence: { type: 'string', description: '可选：实测依据（文件:行号、提交号、命令输出或用户原话）' },
         tier: { type: 'string', enum: ['rule', 'brief', 'wiki'], description: '可选：建议层级（省略时按 kind 自动推导：preference/correction -> rule，其余 -> wiki）' },
         reason: { type: 'string', description: '可选：提议原因或补充背景' },
+        updates: { type: 'string', description: '可选：本候选是对哪条已有记忆的补充或修正（UUID 或 ≥6 位短 ID）；整理时合并进该条' },
       },
       required: ['scope', 'title', 'body'],
       additionalProperties: false,
@@ -91,7 +94,7 @@ const TOOLS = [
   },
   {
     name: 'memory_flag',
-    description: '当实测结果与某条记忆冲突时，将其标黄为疑似过时/有误（suspect=1）并记录原因与建议修正。',
+    description: '当实测结果与某条记忆冲突时，将其标黄为疑似过时/有误（suspect=1）并记录原因与建议修正。标黄后系统会据 suggestedFix（或按原因起草）生成修订提案进入审阅队列，所以 reason 要写清实测值与出处，suggestedFix 尽量给出完整的新正文。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -106,7 +109,15 @@ const TOOLS = [
   },
 ];
 
-function createTools({ vault, memory, getEmbed = () => null, now = () => Date.now() }) {
+// Search relevance: below STRONG_SCORE a hit is only loosely related (measured 2026-12-28: real hits scored 0.73–0.82,
+// the best hit for a topic with no record scored 0.60). Pairs above COLLAPSE_SCORE are treated as the same fact.
+const STRONG_SCORE = 0.65;
+const COLLAPSE_SCORE = 0.85;
+const SIMILAR_PROPOSE_SCORE = 0.8;
+const RETRO_PREFIX = '协同项目复盘 · ';
+const excerpt = (s, n = 240) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
+
+function createTools({ vault, memory, getEmbed = () => null, now = () => Date.now(), onFlag = () => {} }) {
   const proposeBuckets = new Map(); // "scope:owner" -> number[] timestamps within last 1h
   const PROPOSE_LIMIT_PER_HOUR = 15;
   const normBody = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
@@ -177,8 +188,20 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
   async function memoryBrief(args = {}, caller = {}) {
     const resolvedProject = resolveProjectOwner(args.project, caller);
     const allBriefs = memory.list().filter((m) => m.enabled && (m.tier || 'rule') === 'brief');
+    const isRetro = (m) => String(m.name || '').startsWith(RETRO_PREFIX);
+    // With a project: that project's briefs first, then global non-retro briefs. Retros of other mesh projects
+    // are listed by title only so they do not crowd out the project's own state.
+    const keep = (m) => {
+      if (resolvedProject) return (m.scope === 'project' && m.owner === resolvedProject) || (m.scope === 'global' && !isRetro(m));
+      return m.scope === 'global';
+    };
+    const rank = (m) => (m.scope === 'project' ? (isRetro(m) ? 1 : 0) : 2);
+    const otherBriefs = resolvedProject
+      ? allBriefs.filter((m) => m.scope === 'global' && isRetro(m)).map((m) => ({ id: m.id, name: m.name, updated: m.updated }))
+      : undefined;
     const items = allBriefs
-      .filter((m) => m.scope === 'global' || (resolvedProject && m.scope === 'project' && m.owner === resolvedProject))
+      .filter(keep)
+      .sort((a, b) => rank(a) - rank(b) || b.updated - a.updated)
       .map((m) => ({
         id: m.id,
         scope: m.scope,
@@ -197,6 +220,7 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
       count: items.length,
       items,
       ...(availableProjects && availableProjects.length ? { availableProjects } : {}),
+      ...(otherBriefs && otherBriefs.length ? { otherBriefs } : {}),
     };
   }
 
@@ -248,29 +272,82 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
       if (!m) continue;
       const isSuspect = m.suspect === 1;
       const score = Number((isSuspect ? rawScore * 0.4 : rawScore).toFixed(4));
+      const body = stripProvenance(m.body);
       items.push({
         id: m.id,
         scope: m.scope,
         owner: m.owner,
         name: m.name,
         tier: m.tier || 'rule',
-        body: stripProvenance(m.body),
+        body: args.summary === true ? excerpt(body) : body,
         score,
+        relevance: score >= STRONG_SCORE ? 'strong' : 'weak',
         suspect: m.suspect || 0,
+        // A flagged entry keeps its full reason so the newest measured value is still visible after down-weighting.
         ...(isSuspect ? { warning: '⚠️ 疑似过时/有误：' + (m.suspect_reason || '') } : {}),
         updated: m.updated,
       });
     }
     items.sort((a, b) => b.score - a.score || b.updated - a.updated);
-    return { query, semantic, count: Math.min(items.length, limit), items: items.slice(0, limit) };
+
+    // Fold semantic near-duplicates into the best-ranked member so one fact does not fill the result list.
+    let ranked = items.slice(0, Math.min(items.length, limit * 3));
+    if (embed && typeof embed.similarMemoryPairs === 'function' && ranked.length > 1) {
+      try {
+        const pos = new Map(ranked.map((x, i) => [x.id, i]));
+        const head = ranked.map((_, i) => i);
+        const find = (i) => { while (head[i] !== i) i = head[i]; return i; };
+        const pairs = embed.similarMemoryPairs(ranked.map((x) => ({ label: x.id, kind: 'memory', key: x.id })), { threshold: COLLAPSE_SCORE });
+        for (const p of pairs) {
+          const a = find(pos.get(p.left)), b = find(pos.get(p.right));
+          if (a === b) continue;
+          if (a < b) head[b] = a; else head[a] = b;
+        }
+        const out = [];
+        ranked.forEach((x, i) => {
+          const r = find(i);
+          if (r === i) { out.push(x); return; }
+          const lead = ranked[r];
+          (lead.similar || (lead.similar = [])).push({ id: x.id, name: x.name, scope: x.scope, owner: x.owner, score: x.score });
+        });
+        ranked = out;
+      } catch {}
+    }
+    const shown = ranked.slice(0, limit);
+    const strongCount = shown.filter((x) => x.relevance === 'strong').length;
+    return {
+      query,
+      semantic,
+      count: shown.length,
+      strongCount,
+      ...(!strongCount ? { note: `没有强相关记忆（最高分 ${shown.length ? shown[0].score : 0} < ${STRONG_SCORE}）；以下只是沾边结果，可按“库里没有这条记录”处理。` } : {}),
+      items: shown,
+    };
+  }
+
+  // Resolve cross-references in a body: [8-hex] short IDs and 「title」 mentions that match another memory's name.
+  function resolveRefs(m) {
+    const enabled = memory.list().filter((x) => x.enabled && x.id !== m.id);
+    const out = [], seen = new Set();
+    const push = (text, x) => { if (x && !seen.has(x.id)) { seen.add(x.id); out.push({ text, id: x.id, shortId: x.id.slice(0, 8), name: x.name, suspect: x.suspect || 0 }); } };
+    const body = String(m.body || '');
+    for (const r of body.matchAll(/\[([0-9a-f]{8})\]/g)) push(r[0], enabled.find((x) => x.id.startsWith(r[1])));
+    for (const r of body.matchAll(/「([^」\n]{4,120})」/g)) {
+      const t = r[1].trim();
+      const hit = enabled.find((x) => x.name === t) || enabled.find((x) => x.name.startsWith(t)) || enabled.find((x) => t.startsWith(x.name) && x.name.length >= 6);
+      push(r[0], hit);
+    }
+    return out;
   }
 
   function memoryGet(args = {}) {
     const m = resolveMemoryRow(args.id);
+    const refs = resolveRefs(m);
     return {
       ...m,
       tier: m.tier || 'rule',
       ...(m.suspect === 1 ? { warning: '⚠️ 疑似过时/有误：' + (m.suspect_reason || '') } : {}),
+      ...(refs.length ? { refs } : {}),
     };
   }
 
@@ -295,7 +372,21 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
     return { count: items.length, items };
   }
 
-  function memoryPropose(args = {}) {
+  async function similarExisting(text) {
+    const embed = typeof getEmbed === 'function' ? getEmbed() : null;
+    if (!embed || !embed.search || typeof embed.search.queryMemories !== 'function') return [];
+    try {
+      const r = await embed.search.queryMemories(text.slice(0, 4000), { topK: 5, kinds: ['memory'] });
+      if (!r || !r.ok || !Array.isArray(r.items)) return [];
+      const byId = new Map(memory.list().filter((m) => m.enabled && (m.tier || 'rule') !== 'brief').map((m) => [m.id, m]));
+      return r.items.filter((h) => byId.has(h.key) && Number(h.score) >= SIMILAR_PROPOSE_SCORE).slice(0, 3).map((h) => {
+        const m = byId.get(h.key);
+        return { id: m.id, shortId: m.id.slice(0, 8), name: m.name, scope: m.scope, owner: m.owner, tier: m.tier || 'rule', score: Number(Number(h.score).toFixed(4)) };
+      });
+    } catch { return []; }
+  }
+
+  async function memoryPropose(args = {}) {
     const scope = String(args.scope || '').trim();
     if (!['global', 'machine', 'project'].includes(scope)) throw Error('scope 必须是 global / machine / project');
     const owner = scope === 'global' ? '' : String(args.owner || '').trim();
@@ -317,6 +408,13 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
       return { ok: true, duplicate: true, existingId: dup.id, scope: dup.scope, owner: dup.owner, tier: dup.tier || 'rule' };
     }
 
+    let updatesRow = null;
+    if (typeof args.updates === 'string' && args.updates.trim()) {
+      updatesRow = resolveMemoryRow(args.updates);
+      if (!updatesRow.enabled) throw Error('updates 指向的记忆已停用：' + updatesRow.name);
+    }
+    const similar = updatesRow ? [] : await similarExisting(`${title}\n${body}`);
+
     // Per-scope hourly rate limit
     const cur = now();
     const bucketKey = `${scope}:${owner}`;
@@ -333,6 +431,9 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
     if (kind) metaParts.push(`类型：${kind}`);
     if (evidence) metaParts.push(`实测依据：${evidence}`);
     if (reason) metaParts.push(`提议说明：${reason}`);
+    // review.js reads these two markers to put the target memory into the same review snapshot.
+    if (updatesRow) metaParts.push(`建议更新：${updatesRow.id}`);
+    if (similar.length) metaParts.push('相似已有记忆：' + similar.map((s) => `[${s.shortId}] ${s.name} (${s.score})`).join('；'));
     const obsBody = [
       `# ${title}`,
       `> ${metaParts.join(' | ')}`,
@@ -345,7 +446,14 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
     memory.observe('mcp', {
       items: [{ path: obsPath, scope, owner, provider: 'agent-propose', body: obsBody }],
     });
-    return { ok: true, machine: 'mcp', path: obsPath, provider: 'agent-propose', scope, owner, tier, ...(kind ? { kind } : {}) };
+    return {
+      ok: true, machine: 'mcp', path: obsPath, provider: 'agent-propose', scope, owner, tier, ...(kind ? { kind } : {}),
+      ...(updatesRow ? { updates: updatesRow.id } : {}),
+      ...(similar.length ? {
+        similarExisting: similar,
+        hint: '已有语义相近的记忆。若讲的是同一件事，请用 updates=<其 ID> 重新提交补充内容，整理时会合并进原条目；本次候选仍已入待审区。',
+      } : {}),
+    };
   }
 
   function memoryFlag(args = {}) {
@@ -354,7 +462,8 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
     if (!reason) throw Error('id 与 reason 不能为空');
     const suggestedFix = typeof args.suggestedFix === 'string' ? args.suggestedFix.trim() : '';
     const item = memory.flag(resolved.id, { reason, suggestedFix, by: 'mcp' });
-    return { ok: true, item };
+    try { onFlag(item.id); } catch {}
+    return { ok: true, item, queuedFix: true };
   }
 
   async function call(name, args = {}, caller = {}) {

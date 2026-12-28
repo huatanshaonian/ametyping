@@ -216,7 +216,10 @@ function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',lo
         }
         else if(p==='/api/knowledge/review/discard')review.discard(d.id);
       else if(p==='/api/knowledge/promote')result=memory.promoted(d);
-      else if(p==='/api/knowledge/flag')result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
+      else if(p==='/api/knowledge/flag'){
+        result=memory.flag(d.id,{reason:d.reason,suggestedFix:d.suggestedFix,by:d.by||'dashboard'});
+        if(d.queueFix!==false)setImmediate(()=>{review.queueSuspectFix({id:result.id}).catch(()=>{});});
+      }
       else if(p==='/api/knowledge/unflag')result=memory.unflag(d.id);
       else if(p==='/api/knowledge/tier')result=memory.setTier(d.id,d.tier);
       else if(p==='/api/knowledge/project')memory.project(d);

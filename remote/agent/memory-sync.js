@@ -166,7 +166,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
     '',
     '- **实测压倒记忆（单一真源）**：长期记忆唯一真源为 NAS 统一库；当前代码与实测输出永远高于历史记忆，发现过时或冲突立即调 `memory_flag(id="...", reason="...")`。',
     '- **windose-memory 写入触发规则（调 `memory_propose`，Hook 已物理拦截直接写本地记忆文件）**：',
-    '  - **应当提交**：① 用户纠正做法或明确表达偏好（传 `kind="correction"` 或 `"preference"`，由用户审批进 L0）；② 实测得出可复用结论（参数、版本兼容、性能数据，传 `kind="fact"` 或 `"pitfall"` 并附 `evidence` 文件行号/提交号，入 L2 wiki）；③ 发现环境事实（路径、机器配置、服务地址，传 `kind="reference"`）；④ 同一坑第二次出现。',
+    '  - **应当提交**：① 用户纠正做法或明确表达偏好（传 `kind="correction"` 或 `"preference"`，由用户审批进 L0）；② 实测得出可复用结论（参数、版本兼容、性能数据，传 `kind="fact"` 或 `"pitfall"` 并附 `evidence` 文件行号/提交号，入 L2 wiki）；③ 发现环境事实（路径、机器配置、服务地址，传 `kind="reference"`）；④ 同一坑第二次出现。已有相关条目时传 `updates="<该条 ID>"` 补充，不另起一条。',
     '  - **不应提交**：任务阶段进度/计划快照（请写到当前工作区 `.ame/state/<名称>.md` 或 AmeMesh 黑板/任务表，不进记忆库）、随代码修复即失效的临时绕过、直接读代码/git 即可查到的信息、未经确认的推测。',
     '- **按需读取记忆**：上方「L2 记忆索引」列出了可用条目，碰到相关主题调 `memory_get(id="8位ID")` 读正文；跨项目检索调 `memory_search` / `memory_brief(project="...")` / `memory_list`。',
     '- **其他 MCP 路由**：`windose-research`（历史研究档案只读追溯）、`windose-literature`（Zotero 文献检索与原文核验）、`windose-hpc`（Mini-Slurm / 曙光 / Colab 算力提交与日志）、`ame-mesh`（多机协同派活、黑板、跨机大文件直传 `mesh_transfer` 与后台长计算 `mesh_run`）。',

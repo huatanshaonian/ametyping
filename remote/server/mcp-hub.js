@@ -34,7 +34,15 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
     if (memTools) return memTools;
     const m = memMcpOf();
     if (!m || !knowledge || !knowledge.vault || !knowledge.memory) return null;
-    return (memTools = m.createTools({ vault: knowledge.vault, memory: knowledge.memory, getEmbed: knowledge.getEmbed || (() => null) }));
+    return (memTools = m.createTools({
+      vault: knowledge.vault, memory: knowledge.memory, getEmbed: knowledge.getEmbed || (() => null),
+      // A flag becomes a queued revision proposal (auto-approved when low-risk auto-approve is on).
+      onFlag: (id) => {
+        const r = knowledge.review;
+        if (r && typeof r.queueSuspectFix === 'function') setImmediate(() => { r.queueSuspectFix({ id }).catch(() => {}); });
+        if (typeof knowledge.publishAll === 'function') { try { knowledge.publishAll(); } catch {} }
+      },
+    }));
   };
   const toolNames = (s) => {
     const l = s === 'literature' && litMcpOf(), r = s === 'research' && resMcpOf(), h = s === 'hpc' && hpcMcpOf(), mem = s === 'memory' && memMcpOf();
