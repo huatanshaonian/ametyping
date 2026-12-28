@@ -5,10 +5,12 @@ const {createMemory}=require('./memory');
 const {convert}=require('./opencode');
 const {createReview}=require('./review');
 const {createMemoryVerifier}=require('./verify');
+const path=require('path');
 const {createMemoryGit}=require('./memory-git');
+const {createMemoryHealth}=require('./health');
 const {mineAndRefreshBrief,retroMeshProject}=require('./auto-brief');
 const drain=res=>new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});
-function createVaultService({dir,machines,control,fresh,audit,log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null}){
+function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null}){
   const vault=openVault(dir),memory=createMemory(vault,{linked}),memoryGit=createMemoryGit(dir);
   const verifier=createMemoryVerifier({machines,memory,getModelRouter,log});
   // Linked 项目管理 workspaces live outside SQLite, so their signature is part of the published version.
@@ -24,6 +26,7 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
   const publishAll=()=>{for(const name of machines.keys())publish(name);publishedVersion=version();};
   const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,verifier,
     onAutoApplied:outcome=>{if(outcome.autoApplied>0){publishAll();try{memoryGit.syncCommit(memory.list(),`[${outcome.kind||'auto'}] 自动应用 ${outcome.autoApplied} 条记忆`);}catch{}}if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
+  const health=createMemoryHealth({vault,memory,review,auditLogPath:auditLogPath||path.resolve(dir,'..','audit.log')});
   // Also notice migrations performed through the same memory module by an administrator on the NAS.
   const timer=setInterval(()=>{try{if(version()!==publishedVersion)publishAll();}catch(e){log('记忆版本检查失败：'+e.message);}},5000);timer.unref();
   // Ask a machine's archiving agent to rescan now and upload the given sessions first. Resolves to the agent's
@@ -85,10 +88,11 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
       if(req.method==='GET'){
         if(p==='/api/knowledge'){
           const latestReady=vault.db.prepare("SELECT id FROM memory_reviews WHERE status='ready' ORDER BY created DESC LIMIT 1").get()?.id||null;
-          json(res,200,{ok:true,stats:vault.stats(),memories:memory.list(),observed:memory.observed(),projects:memory.projects(),deployments:memory.deployments(),
+          json(res,200,{ok:true,stats:vault.stats(),health:health.compute(),memories:memory.list(),observed:memory.observed(),projects:memory.projects(),deployments:memory.deployments(),
             pendingSources:review.pendingObserved().length,pendingReviews:review.pendingReviewsCount(),latestReadyReviewId:latestReady,
             machines:[...machines.values()].map(m=>({name:m.name,online:m.online,archive:[...(m.sockets||[])].some(s=>s.vaultAllowed),memory:[...(m.sockets||[])].some(s=>s.memoryAllowed)}))});
-        }else if(p==='/api/knowledge/sources')json(res,200,{ok:true,items:vault.list(Object.fromEntries(url.searchParams))});
+        }else if(p==='/api/knowledge/health')json(res,200,{ok:true,health:health.compute()});
+        else if(p==='/api/knowledge/sources')json(res,200,{ok:true,items:vault.list(Object.fromEntries(url.searchParams))});
         else if(p==='/api/knowledge/versions')json(res,200,{ok:true,items:vault.db.prepare('SELECT * FROM sources WHERE machine=? AND key=? ORDER BY created DESC,rowid DESC LIMIT 500').all(url.searchParams.get('machine'),url.searchParams.get('key'))});
         else if(p==='/api/knowledge/observed')json(res,200,{ok:true,item:memory.readObserved(url.searchParams.get('machine'),url.searchParams.get('path'))});
         else if(p==='/api/knowledge/history')json(res,200,{ok:true,items:memory.history(url.searchParams.get('id'))});
@@ -252,6 +256,6 @@ function createVaultService({dir,machines,control,fresh,audit,log=console.error,
     mineAndRefreshBrief:({report,date}={})=>mineAndRefreshBrief({memory,report,date,ask}),
     retroMeshProject:({project,boardEntries}={})=>retroMeshProject({memory,project,boardEntries,ask}),
   };
-  return {vault,memory,getEmbed,autoBrief,review,verifier,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,rush,close:()=>{verifier.close();review.close();clearInterval(timer);vault.close();}};
+  return {vault,memory,health,getEmbed,autoBrief,review,verifier,autoReview:review.autoReview,monthlyReview:review.monthlyReview,message,handle,publish,publishAll,rush,close:()=>{verifier.close();review.close();clearInterval(timer);vault.close();}};
 }
 module.exports={createVaultService};

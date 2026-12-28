@@ -51,6 +51,10 @@ if (!remove) {
     matcher: '*',
     hooks: [{ type: 'command', command: `${q(NODE)} ${q(PERM)}`, timeout: 3660 }],
   });
+  // Disable Claude Code native auto memory so NAS unified memory (CLAUDE.md + windose-memory MCP) is the sole source of truth.
+  cfg.autoMemoryEnabled = false;
+} else if (cfg.autoMemoryEnabled === false) {
+  delete cfg.autoMemoryEnabled;
 }
 if (Object.keys(hooks).length) cfg.hooks = hooks; else delete cfg.hooks;
 

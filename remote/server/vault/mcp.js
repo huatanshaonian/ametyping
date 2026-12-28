@@ -44,11 +44,11 @@ const TOOLS = [
   },
   {
     name: 'memory_get',
-    description: '按记忆 ID 读取单条完整记忆正文与元数据（含 memory_brief / memory_search 中省略的开头来源说明）。',
+    description: '按记忆 ID（支持完整 UUID 或 L2 索引中的 8 位短 ID 前缀）读取单条完整记忆正文与元数据（含 memory_brief / memory_search 中省略的开头来源说明）。',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: '记忆 UUID' },
+        id: { type: 'string', description: '记忆 UUID 或 ≥6 位短 ID 前缀' },
       },
       required: ['id'],
       additionalProperties: false,
@@ -71,16 +71,18 @@ const TOOLS = [
   },
   {
     name: 'memory_propose',
-    description: '提交待审记忆候选到采集区（memory_observed，provider=agent-propose），绝不直接改写正式 memory 表。',
+    description: '提交待审记忆候选到采集区（memory_observed，provider=agent-propose），绝不直接改写正式 memory 表。用户偏好/纠正标 kind="preference"/"correction"（将进人工审批入 L0），实测结论/踩坑/环境事实默认进 L2 wiki。',
     inputSchema: {
       type: 'object',
       properties: {
         scope: { type: 'string', enum: ['global', 'machine', 'project'], description: '目标作用域' },
         owner: { type: 'string', description: 'project 时填项目 ID，machine 时填机器名，global 可留空' },
+        kind: { type: 'string', enum: ['preference', 'correction', 'fact', 'pitfall', 'procedure', 'reference'], description: '记忆类型：preference/correction 默认提议为 rule（人工审批），fact/pitfall/procedure/reference 默认进 L2 wiki' },
         title: { type: 'string', description: '候选记忆标题' },
         body: { type: 'string', description: '候选记忆正文' },
-        tier: { type: 'string', enum: ['rule', 'brief', 'wiki'], description: '建议层级（默认 rule）' },
-        reason: { type: 'string', description: '可选：提议原因或实证依据' },
+        evidence: { type: 'string', description: '可选：实测依据（文件:行号、提交号、命令输出或用户原话）' },
+        tier: { type: 'string', enum: ['rule', 'brief', 'wiki'], description: '可选：建议层级（省略时按 kind 自动推导：preference/correction -> rule，其余 -> wiki）' },
+        reason: { type: 'string', description: '可选：提议原因或补充背景' },
       },
       required: ['scope', 'title', 'body'],
       additionalProperties: false,
@@ -104,7 +106,25 @@ const TOOLS = [
   },
 ];
 
-function createTools({ vault, memory, getEmbed = () => null }) {
+function createTools({ vault, memory, getEmbed = () => null, now = () => Date.now() }) {
+  const proposeBuckets = new Map(); // "scope:owner" -> number[] timestamps within last 1h
+  const PROPOSE_LIMIT_PER_HOUR = 15;
+  const normBody = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+
+  function resolveMemoryRow(rawId) {
+    const id = String(rawId || '').trim();
+    if (!id) throw Error('id 不能为空');
+    const exact = vault.db.prepare('SELECT * FROM memory WHERE id=?').get(id);
+    if (exact) return exact;
+    if (/^[0-9a-f-]{6,36}$/i.test(id)) {
+      const matches = vault.db.prepare('SELECT * FROM memory WHERE id LIKE ? ORDER BY enabled DESC, updated DESC LIMIT 5').all(id.toLowerCase() + '%');
+      const enabledMatches = matches.filter((m) => m.enabled === 1);
+      if (enabledMatches.length === 1) return enabledMatches[0];
+      if (matches.length === 1) return matches[0];
+      if (matches.length > 1) throw Error(`短 ID 前缀「${id}」匹配到多条记忆，请传入更长 ID`);
+    }
+    throw Error('找不到该记忆：' + id);
+  }
   const filterRow = (m, { scope, project, tier } = {}) => {
     if (!m || !m.enabled) return false;
     if (scope && m.scope !== scope) return false;
@@ -246,10 +266,7 @@ function createTools({ vault, memory, getEmbed = () => null }) {
   }
 
   function memoryGet(args = {}) {
-    const id = String(args.id || '').trim();
-    if (!id) throw Error('id 不能为空');
-    const m = vault.db.prepare('SELECT * FROM memory WHERE id=?').get(id);
-    if (!m) throw Error('找不到该记忆：' + id);
+    const m = resolveMemoryRow(args.id);
     return {
       ...m,
       tier: m.tier || 'rule',
@@ -286,12 +303,39 @@ function createTools({ vault, memory, getEmbed = () => null }) {
     const title = String(args.title || '').trim();
     const body = String(args.body || '');
     if (!title || !body.trim()) throw Error('title 与 body 不能为空');
-    const tier = args.tier || 'rule';
+    const VALID_KINDS = ['preference', 'correction', 'fact', 'pitfall', 'procedure', 'reference'];
+    const kind = args.kind !== undefined ? String(args.kind || '').trim() : '';
+    if (kind && !VALID_KINDS.includes(kind)) throw Error('kind 必须是 ' + VALID_KINDS.join(' / '));
+    const defaultTier = (kind === 'preference' || kind === 'correction') ? 'rule' : 'wiki';
+    const tier = args.tier || defaultTier;
     if (!['rule', 'brief', 'wiki'].includes(tier)) throw Error('tier 必须是 rule / brief / wiki');
+
+    // Deduplicate against existing enabled memories so identical text does not pollute pending queue
+    const cleanTarget = normBody(body);
+    const dup = memory.list().find((m) => m.enabled && normBody(stripProvenance(m.body)) === cleanTarget);
+    if (dup) {
+      return { ok: true, duplicate: true, existingId: dup.id, scope: dup.scope, owner: dup.owner, tier: dup.tier || 'rule' };
+    }
+
+    // Per-scope hourly rate limit
+    const cur = now();
+    const bucketKey = `${scope}:${owner}`;
+    const recent = (proposeBuckets.get(bucketKey) || []).filter((t) => cur - t < 3600e3);
+    if (recent.length >= PROPOSE_LIMIT_PER_HOUR) {
+      throw Error(`同一作用域 1 小时内提交记忆候选已达上限（${PROPOSE_LIMIT_PER_HOUR} 条），请合并后再提`);
+    }
+    recent.push(cur);
+    proposeBuckets.set(bucketKey, recent);
+
     const reason = String(args.reason || '').trim();
+    const evidence = String(args.evidence || '').trim();
+    const metaParts = [`建议层级：${tier}`];
+    if (kind) metaParts.push(`类型：${kind}`);
+    if (evidence) metaParts.push(`实测依据：${evidence}`);
+    if (reason) metaParts.push(`提议说明：${reason}`);
     const obsBody = [
       `# ${title}`,
-      `> 建议层级：${tier}${reason ? ` | 提议依据：${reason}` : ''}`,
+      `> ${metaParts.join(' | ')}`,
       '',
       body,
     ].join('\n');
@@ -301,15 +345,15 @@ function createTools({ vault, memory, getEmbed = () => null }) {
     memory.observe('mcp', {
       items: [{ path: obsPath, scope, owner, provider: 'agent-propose', body: obsBody }],
     });
-    return { ok: true, machine: 'mcp', path: obsPath, provider: 'agent-propose', scope, owner, tier };
+    return { ok: true, machine: 'mcp', path: obsPath, provider: 'agent-propose', scope, owner, tier, ...(kind ? { kind } : {}) };
   }
 
   function memoryFlag(args = {}) {
-    const id = String(args.id || '').trim();
+    const resolved = resolveMemoryRow(args.id);
     const reason = String(args.reason || '').trim();
-    if (!id || !reason) throw Error('id 与 reason 不能为空');
+    if (!reason) throw Error('id 与 reason 不能为空');
     const suggestedFix = typeof args.suggestedFix === 'string' ? args.suggestedFix.trim() : '';
-    const item = memory.flag(id, { reason, suggestedFix, by: 'mcp' });
+    const item = memory.flag(resolved.id, { reason, suggestedFix, by: 'mcp' });
     return { ok: true, item };
   }
 

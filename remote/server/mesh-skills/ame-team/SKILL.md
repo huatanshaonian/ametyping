@@ -43,6 +43,7 @@ description: >
    - 用户只需确认目标与围栏，后续的 **读胶水定契约 → `mesh_task` 建表拆无碰撞 `boundaries` → 按难度选 `pool` 派生 Worker 与只读 `verifier` → 黑板 `@mention`/`#seq` 接力 → `gitAudit` + 真实证据双验收**，全部由主控按本手册自动完成。
 4. **守住主控边界（Do not do the work）**：
    - 不亲自写大段业务实现，不亲自盯死长时间跑批；
+   - **工作状态与长期记忆分离**：跨上下文压缩或跨重启的阶段进度快照写到工作区 `.ame/state/<节点别名>.md`（或用黑板与 `mesh_task`），不要写进原生记忆文件；确需沉淀可复用实测结论或用户纠正，调用 `windose-memory` 的 `memory_propose`；
    - **围栏上锁铁律**：`mesh_workspace` 配完上锁（`workspacesLocked=true`）后严禁自行扩权；确需变更目录必须先获用户明确授意再传 `userApproved=true` 与 `reason`。
 
 ---

@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
-const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession } = require('./remote/agent/hook-common');
+const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
 const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
 const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
@@ -457,6 +457,17 @@ function run() {
             return ctx.finish({
               additionalContext: `[Windose L1 近期态势简报 — 仅作参考初值，实测与当前源码永远优先]\n\n${brief}`,
             });
+          }
+        }
+        if ((p.hookEvent === 'UserPromptSubmit' || p.hookEvent === 'PreInvocation') && !p.agentId && !p.subagent && p.prompt) {
+          const sid = String(p.session || '');
+          const projBrief = matchProjectBriefForPrompt({
+            prompt: p.prompt,
+            sessionId: sid.startsWith('agy:') ? sid : (sid ? `agy:${sid}` : ''),
+            cwd: p.cwd || '',
+          });
+          if (projBrief) {
+            return ctx.finish({ additionalContext: projBrief });
           }
         }
         return ctx.finish(mapped.stdout || '{}');

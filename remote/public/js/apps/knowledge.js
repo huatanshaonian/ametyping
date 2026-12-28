@@ -103,10 +103,61 @@ export function panel(initialArg='memory'){
         h('span',{class:'knowledge-kpi-label',text:data.pendingReviews?'⚠️ 待人工裁决方案':'📥 待审阅采集来源'}),
         h('strong',{text:data.pendingReviews?(data.pendingReviews+' 份待裁决'):((data.pendingSources??data.observed.length)+' 份新增')}),
         h('small',{text:data.pendingReviews?'点击直接修改、确认或丢弃':'共 '+data.observed.length+' 份来源 · 每 5 分钟采集'})),
-      h('div',{class:'knowledge-kpi scope-archive',onclick:()=>show('archive')},
-        h('span',{class:'knowledge-kpi-label',text:'🗄️ 原生会话存档'}),
-        h('strong',{text:data.stats.versions+' 个归档文件'}),
-        h('small',{text:'NAS SQLite · '+(data.stats.bytes/1048576).toFixed(1)+' MB'}))
+      h('div',{class:'knowledge-kpi scope-archive',onclick:()=>show('health')},
+        h('span',{class:'knowledge-kpi-label',text:'🩺 记忆系统健康'}),
+        h('strong',{text:data.health?(`7天 ${data.health.usage.w7.reads} 读 / ${data.health.usage.w7.propose} 写`):(data.stats.versions+' 个归档')}),
+        h('small',{text:data.health?(`峰值 L0 ${fmtBytes(data.health.l0.maxMachineL0Bytes)} · L2 ${data.health.inventory.wikiCount} 条`):('NAS SQLite · '+(data.stats.bytes/1048576).toFixed(1)+' MB')}))
+    );
+  }
+
+  function renderHealthView(){
+    const hp=data&&data.health;
+    if(!hp){content.append(h('p',{class:'ghint',text:'暂无记忆健康统计数据'}));return;}
+    const w7=hp.usage.w7,w28=hp.usage.w28,tg=hp.targets,gov=hp.governance,inv=hp.inventory,l0=hp.l0;
+    const badge=(ok,txt)=>h('small',{class:'knowledge-badge '+(ok?'scope-global':'tier-suspect'),text:txt});
+    const kvRows=(obj,emptyTxt)=>{
+      const entries=Object.entries(obj||{}).sort((a,b)=>b[1]-a[1]);
+      if(!entries.length)return [h('small',{class:'ghint',text:emptyTxt})];
+      return entries.map(([k,v])=>h('div',{style:'display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px dotted #d4d0c8;font-size:12px'},
+        h('span',{text:k}),h('b',{text:v+' 次'})));
+    };
+    const machEntries=Object.entries(l0.byMachine||{}).sort((a,b)=>b[1].totalBytes-a[1].totalBytes);
+    content.append(
+      h('div',{class:'knowledge-banner'},
+        h('span',{text:'统一记忆框架健康指标（单一真源：NAS 统一库；L0 铁律 + 3KB L2 标题索引静态常驻，L2 wiki 正文经 MCP 按需读取，L0 仅人工审批）。'})),
+      h('div',{class:'knowledge-card-grid'},
+        h('div',{class:'knowledge-row knowledge-card'},
+          h('div',{class:'knowledge-card-head'},
+            h('b',{text:'📤 主动沉淀（memory_propose）'}),
+            badge(w7.proposePerDay>=tg.proposePerDay,`7天日均 ${w7.proposePerDay}/d（目标 ≥ ${tg.proposePerDay}/d）`)),
+          h('small',{text:`近 7 天 ${w7.propose} 次 · 近 28 天 ${w28.propose} 次（日均 ${w28.proposePerDay}/d） · 冲突标黄 ${w28.flags} 次`})),
+        h('div',{class:'knowledge-row knowledge-card'},
+          h('div',{class:'knowledge-card-head'},
+            h('b',{text:'🔍 按需读取（memory_get + memory_search）'}),
+            badge(w7.readsPerDay>=tg.readsPerDay,`7天日均 ${w7.readsPerDay}/d（目标 ≥ ${tg.readsPerDay}/d）`)),
+          h('small',{text:`近 7 天 ${w7.reads} 次 · 近 28 天 ${w28.reads} 次（日均 ${w28.readsPerDay}/d） · MCP 总调用 28天 ${w28.total} 次`})),
+        h('div',{class:'knowledge-row knowledge-card'},
+          h('div',{class:'knowledge-card-head'},
+            h('b',{text:'📏 L0 静态注入体积与分层库存'}),
+            badge(l0.maxMachineL0Bytes<=tg.maxL0Bytes,`峰值 ${fmtBytes(l0.maxMachineL0Bytes)}（目标 ≤ ${fmtBytes(tg.maxL0Bytes)}）`)),
+          h('small',{text:`共享全局 L0：${l0.globalRuleCount} 条 (${fmtBytes(l0.globalRuleBytes)}) ｜ L2 百科：${inv.wikiCount} 条 (${fmtBytes(inv.wikiBytes)}) ｜ L1 简报：${inv.briefCount} 条 ｜ 疑似过时：${inv.suspectCount} 条`})),
+        h('div',{class:'knowledge-row knowledge-card'},
+          h('div',{class:'knowledge-card-head'},
+            h('b',{text:'🛡️ 审批队列与自动放行质量'}),
+            badge(gov.pendingCount<=tg.maxPendingCount&&gov.oldestPendingDays<=tg.maxPendingDays&&gov.rollbackPct30d<=tg.maxRollbackPct,
+              `待审 ${gov.pendingCount} 份 · 最久 ${gov.oldestPendingDays} 天 · 回滚率 ${gov.rollbackPct30d}%`)),
+          h('small',{text:`近 30 天自动放行 L2/润色 ${gov.autoApprovals30d} 次，回滚 ${gov.autoRolledBack30d} 次（目标：待审 ≤ ${tg.maxPendingCount} / ≤ ${tg.maxPendingDays} 天，回滚率 ≤ ${tg.maxRollbackPct}%）`})),
+        h('div',{class:'knowledge-row knowledge-card'},
+          h('div',{class:'knowledge-card-head'},h('b',{text:'🤖 近 28 天按 Harness / 工具调用分布'})),
+          h('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:4px'},
+            h('div',{},h('small',{class:'ghint',text:'按客户端 Harness：'}),...kvRows(w28.byClient,'暂无调用')),
+            h('div',{},h('small',{class:'ghint',text:'按 MCP 工具：'}),...kvRows(w28.byTool,'暂无调用')))),
+        h('div',{class:'knowledge-row knowledge-card'},
+          h('div',{class:'knowledge-card-head'},h('b',{text:'💻 各机器 L0 体积（含 L2 标题索引）与 28 天调用'})),
+          ...(machEntries.length?machEntries.map(([mName,info])=>h('div',{style:'display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dotted #d4d0c8;font-size:12px'},
+            h('span',{text:`${mName}（L0 ${info.ruleCount} 条 + 索引 ${fmtBytes(info.indexBytes)}）`}),
+            h('b',{text:`${fmtBytes(info.totalBytes)} · 调用 ${(w28.byMachine[mName]||0)} 次`}))):[h('small',{class:'ghint',text:'暂无机器专属条目'})]))
+      )
     );
   }
 
@@ -645,6 +696,8 @@ export function panel(initialArg='memory'){
         ));
       }
       content.append(grid);
+    }else if(mode==='health'){
+      renderHealthView();
     }else{
       const version=++seq;
       try{const d=await get('/sources?limit=100&offset='+page*100);if(dead||version!==seq||mode!=='archive')return;
@@ -688,7 +741,7 @@ export function panel(initialArg='memory'){
     }
     show(opts.tab||mode||'memory');
   };
-  for(const [id,title]of [['memory','统一记忆'],['sources','记忆来源'],['review','对齐与智能整理'],['projects','项目目录'],['sync','同步状态'],['archive','完整会话']]){
+  for(const [id,title]of [['memory','统一记忆'],['sources','记忆来源'],['review','对齐与智能整理'],['projects','项目目录'],['sync','同步状态'],['health','记忆健康'],['archive','完整会话']]){
     const b=button(title,()=>{if(id==='memory'&&mode!=='memory'){scopeFilter='all';tierFilter='all';ownerFilter='';}show(id);});b.dataset.tab=id;tabBtns.push(b);tabs.append(b);
   }
   syncTabBtns();
