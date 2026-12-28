@@ -2,7 +2,7 @@
 name: ame-team
 description: >
   Lead-architect playbook and lightweight Cowork dispatcher for orchestrating local subagents
-  and cross-machine AmeMesh Swarm nodes across Claude Code, Antigravity, Codex, OpenCode, and Kiro.
+  and cross-machine AmeMesh Swarm nodes across Claude Code, Antigravity, Codex, and OpenCode.
   Activate automatically whenever the user mentions "cowork" / "轻量协同" / "拉个搭档" to spin up a
   peer collaborator (zero-ceremony auto-worktree path), OR wants to start a large/multi-file/cross-machine
   project, coordinate multiple agents, or execute a design plan (.md).
@@ -70,7 +70,7 @@ description: >
 
 > **选机参考**：`mesh_status` 会返回每台机器的在线状态、已安装 `harnesses`（以及 `meshReadyHarnesses`）和用户在 Windose「Skill 与协同」中维护的机器角色/硬件备忘，派单前先核对再选机。
 > **固定模型（`pinModel`）**：显式传 `tool + model` 且未传 `pool` 时默认 `pinModel=true`（额度耗尽/限流时不自动换模型交接，保留原窗口等待额度恢复后由看门狗自动唤醒续跑）；传 `pool` 时默认 `pinModel=false` 允许自动回落。运行中也随时可由 Master 调 `mesh_review(nodeId=..., action="pin"/"unpin")` 或在看板节点卡片勾选「固定模型」动态切换。
-> **当前 Harness 避坑**：暂不指派 `kiro`（响应极慢且静默不报错）。
+> **客户端选择**：派活时不使用 Kiro CLI（`tool="kiro"`）。允许通过 OpenCode 等其他客户端调用 Kiro 提供的模型，包括 Claude Opus。
 
 ---
 
