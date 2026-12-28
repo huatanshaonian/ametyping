@@ -164,10 +164,13 @@ function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',lo
         if(d.async===false)result=await review.monthlyReview({...d,force:d.force!==false});
         else{
           if(vault.db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n)result={skipped:true,reason:'running'};
-          else if(d.retryFailed===true&&!vault.db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE kind='monthly' AND status='failed' AND created>?").get(Date.now()-14*86400e3).n)result={skipped:true,reason:'no-failed-batches'};
           else{
-            setImmediate(()=>{review.monthlyReview({...d,force:d.force!==false}).catch(()=>{});});
-            result={status:'running',async:true};
+            const n=review.monthlyNeedsCount({full:d.full===true});
+            if(!n.needs)result={skipped:true,reason:'nothing-to-review',...n};
+            else{
+              setImmediate(()=>{review.monthlyReview({...d,force:d.force!==false}).catch(()=>{});});
+              result={status:'running',async:true,...n};
+            }
           }
         }
       }

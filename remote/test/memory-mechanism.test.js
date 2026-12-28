@@ -121,37 +121,65 @@ describe('memory mechanism hardening', () => {
     } finally { f.close(); }
   });
 
-  it('a failed batch is split and retried; retryFailed re-runs only leftover failed batches', async () => {
+  it('checks are incremental: failed batches are split and retried, then only unreviewed, changed or un-pending memories run', async () => {
     let fail = 'big';
     const sizes = [];
+    const seen = [];
     const f = setup({ ask: async (prompt) => {
-      const n = itemsOf(prompt).length;
-      sizes.push(n);
-      if (fail === 'big' && n > 15) throw Error('socket hang up');
-      if (fail === 'all') throw Error('Magpie 请求失败');
-      return { summary: 'ok', groups: [] };
+      const items = itemsOf(prompt);
+      sizes.push(items.length);
+      if (fail === 'big' && items.length > 15) throw Error('socket hang up');
+      if (fail === 'half' && items.some((x) => x.name === 'm-00')) throw Error('Magpie 请求失败');
+      seen.push(...items.map((x) => x.name));
+      const lab = (n) => (items.find((x) => x.name === n) || {}).label;
+      return { summary: 'ok', groups: lab('m-05') && fail === 'none-1' ? [{ title: 't', reason: 'r', category: 'expression', operations: [{ action: 'update', target: lab('m-05'), scope: 'global', owner: '', name: 'm-05', body: 'm-05 new' }] }] : [] };
     } });
     try {
-      for (let i = 0; i < 24; i++) f.memory.save({ scope: 'global', owner: '', name: `m-${i}`, body: 'misc ' + i });
+      // bodies without a topic word: no vectors, so no duplicate clusters pull in extra context
+      for (let i = 0; i < 24; i++) f.memory.save({ scope: 'global', owner: '', name: `m-${String(i).padStart(2, '0')}`, body: '记录 ' + i, tier: 'wiki' });
+      // 1) a 24-item batch fails, is split 12/12 and both halves succeed; the failure is marked superseded
       const r1 = await f.review.monthlyReview({ force: true });
       assert.deepEqual(sizes, [24, 12, 12]);
       assert.equal(r1.failedBatches, 0);
       assert.equal(r1.reviewed, 24);
       const st = () => f.vault.db.prepare("SELECT status,count(*) n FROM memory_reviews WHERE kind='monthly' GROUP BY status").all();
-      assert.ok(!st().some((x) => x.status === 'failed'), 'superseded failure is not left as failed');
-
-      fail = 'all'; sizes.length = 0;
-      const r2 = await f.review.monthlyReview({ force: true }).catch((e) => e);
-      assert.match(String(r2.message || r2), /Magpie/);
-      assert.ok(st().some((x) => x.status === 'failed'));
-
-      fail = 'none'; sizes.length = 0;
-      const r3 = await f.review.monthlyReview({ force: true, retryFailed: true });
-      assert.equal(r3.failedBatches, 0);
-      assert.equal(sizes.reduce((a, b) => a + b, 0) >= 24, true);
       assert.ok(!st().some((x) => x.status === 'failed'));
-      const r4 = await f.review.monthlyReview({ force: true, retryFailed: true });
-      assert.equal(r4.reason, 'no-failed-batches');
+
+      // 2) nothing changed: nothing to review, no model call
+      sizes.length = 0;
+      const r2 = await f.review.monthlyReview({ force: true });
+      assert.equal(r2.reason, 'nothing-to-review');
+      assert.equal(r2.skippedReviewed, 24);
+      assert.equal(sizes.length, 0);
+
+      // 3) two edited memories are reviewed again; one of them gets a pending proposal
+      for (const n of ['m-05', 'm-07']) { const m = f.memory.list().find((x) => x.name === n); f.memory.save({ ...m, body: m.body + ' edited' }); }
+      fail = 'none-1'; seen.length = 0;
+      const r3 = await f.review.monthlyReview({ force: true });
+      assert.deepEqual(seen.sort(), ['m-05', 'm-07']);
+      assert.equal(r3.pendingManual, 1);
+
+      // 4) m-07 edited again, m-05 edited and still pending -> only m-07 runs; full=true also skips the pending one
+      const m7 = f.memory.list().find((x) => x.name === 'm-07'); f.memory.save({ ...m7, body: m7.body + ' again' });
+      fail = 'none'; seen.length = 0;
+      const r4 = await f.review.monthlyReview({ force: true });
+      assert.deepEqual(seen, ['m-07']);
+      assert.equal(r4.skippedPending, 1);
+      seen.length = 0;
+      const r5 = await f.review.monthlyReview({ force: true, full: true });
+      assert.equal(seen.length, 23);
+      assert.ok(!seen.includes('m-05'));
+      assert.equal(r5.skippedPending, 1);
+
+      // 5) a batch that still fails after splitting is simply picked up by the next check
+      for (let i = 0; i < 24; i++) { const m = f.memory.list().find((x) => x.name === `m-${String(i).padStart(2, '0')}`); if (m.name !== 'm-05') f.memory.save({ ...m, body: m.body + ' v' }); }
+      fail = 'half'; seen.length = 0;
+      const r6 = await f.review.monthlyReview({ force: true });
+      assert.equal(r6.failedBatches, 1);
+      fail = 'none'; seen.length = 0;
+      const r7 = await f.review.monthlyReview({ force: true });
+      assert.ok(seen.includes('m-00'));
+      assert.ok(seen.length < 23, 'the half that succeeded is not reviewed again');
     } finally { f.close(); }
   });
 

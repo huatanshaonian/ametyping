@@ -22,6 +22,8 @@ const APPROVE_SCHEMA={type:'object',additionalProperties:false,properties:{appro
 const HUMAN_ONLY_CATEGORIES=new Set(['conflict','defensive']);
 // Read-only verification: no cap on how many run after a review, at most this many agents at once.
 const VERIFY_CONCURRENCY=3;
+// A memory reviewed by a successful check at its current revision within this window is not reviewed again.
+const REVIEW_WINDOW_MS=30*86400e3;
 const AUTO_REVIEWABLE_CATEGORIES=new Set(['expression','rewrite','duplicate','outdated','scope','split','tier']);
 // Shared guidance for every review prompt: which tier a memory belongs to, how to merge duplicates, how to cite other memories.
 const TIER_GUIDE='层级口径：tier="rule"（L0，每次对话静态加载）只放长期有效的行为规范与判断规则（该怎么做、不该做什么、用户偏好）；实测数据、性能数字、版本号、提交号、作业号、一次性任务状态、环境细节一律是 tier="wiki"（L2，按需检索）。已发布的 rule 若实为事实/数据，用 category="tier" 的 update 把 tier 改为 "wiki"（正文可不改）。';
@@ -223,7 +225,8 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   // Split every given memory into review batches so that a full review covers the whole library (not just the
   // first rows by scope/name), and semantically near-duplicate memories always land in the same batch.
   // Returns [{refs:[{kind:'memory',id,revision}], bytes, clustered}] in processing order.
-  function planReviewBatches(rows,{maxItems=100,maxBytes=300000,threshold=0.8}={}){
+  // keep(ids): optional filter on each duplicate cluster / single, e.g. "contains a memory that needs review".
+  function planReviewBatches(rows,{maxItems=100,maxBytes=300000,threshold=0.8,keep=null}={}){
     const n=rows.length,parent=rows.map((_,i)=>i);
     const find=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
     const embed=typeof getEmbed==='function'?getEmbed():null;
@@ -235,9 +238,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
     const groups=new Map();
     rows.forEach((m,i)=>{const r=find(i);if(!groups.has(r))groups.set(r,[]);groups.get(r).push(m);});
-    const multi=[...groups.values()].filter(g=>g.length>1).sort((a,b)=>b.length-a.length);
+    const wanted=g=>typeof keep!=='function'||keep(g.map(m=>m.id));
+    const multi=[...groups.values()].filter(g=>g.length>1&&wanted(g)).sort((a,b)=>b.length-a.length);
     // Singles keep the caller's order (memory.list() is already sorted by scope, owner, name).
-    const singles=[...groups.values()].filter(g=>g.length===1).map(g=>g[0]);
+    const singles=[...groups.values()].filter(g=>g.length===1&&wanted(g)).map(g=>g[0]);
     const size=m=>Buffer.byteLength(m.body||'')+Buffer.byteLength(m.name||'')+200;
     const batches=[];let cur=null;
     const open=()=>{cur={refs:[],bytes:0,clustered:0};batches.push(cur);};
@@ -527,21 +531,16 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     if(!enabled.length)return {skipped:true,reason:'no-memories',month};
     if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
     const apiOnly=opts.apiOnly===true;
-    let batches,retriedRows=[];
-    if(opts.retryFailed===true){
-      // Re-run only the batches of recent monthly checks that failed, against the memories' current revisions.
-      const byId=new Map(enabled.map(m=>[m.id,m]));
-      retriedRows=db.prepare("SELECT id,snapshot FROM memory_reviews WHERE kind='monthly' AND status='failed' AND created>? ORDER BY created").all(Date.now()-14*86400e3);
-      batches=retriedRows.map(r=>{let s={};try{s=JSON.parse(r.snapshot||'{}');}catch{}
-        const refs=(s.items||[]).map(x=>x&&x.ref&&byId.get(x.ref.id)).filter(Boolean).map(m=>({kind:'memory',id:m.id,revision:m.revision}));
-        return {refs,bytes:0,clustered:Number(s.batch&&s.batch.clustered)||0};}).filter(b=>b.refs.length);
-      if(!batches.length)return {skipped:true,reason:'no-failed-batches',month};
-    }else{
-      // Cover the whole library: batches of ≤100 items / ≤300 KB, near-duplicates kept in the same batch.
-      batches=planReviewBatches(enabled,{maxItems:Number(opts.batchItems)||100,maxBytes:Number(opts.batchBytes)||300000});
-    }
+    // Incremental by default: skip memories with a pending proposal and memories a check already reviewed at
+    // their current revision within the window; opts.full re-reviews everything. Near-duplicates of a memory that
+    // needs review come along as context (except ones with a pending proposal) so merges still happen.
+    const {needs,pendingIds,skippedPending,skippedReviewed}=monthlyNeeds(enabled,{full:opts.full===true});
+    if(!needs.length)return {skipped:true,reason:'nothing-to-review',month,skippedPending,skippedReviewed};
+    const needSet=new Set(needs.map(m=>m.id));
+    const batches=planReviewBatches(enabled.filter(m=>!pendingIds.has(m.id)),{maxItems:Number(opts.batchItems)||100,maxBytes:Number(opts.batchBytes)||300000,
+      keep:ids=>ids.some(id=>needSet.has(id))});
     const outcome={ok:true,skipped:false,kind:'monthly',month,id:null,ids:[],batches:batches.length,failedBatches:0,errors:[],
-      reviewed:0,autoApplied:0,pendingManual:0,summary:''};
+      reviewed:0,skippedPending,skippedReviewed,autoApplied:0,pendingManual:0,summary:''};
     const summaries=[];
     for(let bi=0;bi<batches.length;bi++){
       if(closed)return {skipped:true,reason:'closed'};
@@ -554,13 +553,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       }
       if(errors.length){outcome.failedBatches++;outcome.errors.push(...errors.map(e=>String(e&&e.message||e).slice(0,300)));}
     }
-    // Failed rows that were re-run successfully leave the "failed" list, so the retry button only shows real leftovers.
-    if(retriedRows.length&&outcome.failedBatches<batches.length){
-      for(const r of retriedRows)db.prepare("UPDATE memory_reviews SET status='discarded',error=error||' · 已重跑',updated=? WHERE id=? AND status='failed'").run(Date.now(),r.id);
-    }
-    if(outcome.failedBatches===batches.length)throw Error(outcome.errors[0]||'月度体检全部批次失败');
+
+    if(outcome.failedBatches&&!outcome.reviewed)throw Error(outcome.errors[0]||'月度体检全部批次失败');
     db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_monthly_review_month',?)").run(month);
-    outcome.summary=`【${month} 月度记忆体检】共 ${outcome.reviewed} 条、${batches.length} 批`+(outcome.failedBatches?`（${outcome.failedBatches} 批失败）`:'')+(summaries.length?'：'+summaries.join(' / '):'');
+    outcome.summary=`【${month} 月度记忆体检】审 ${outcome.reviewed} 条、${batches.length} 批`+(skippedPending||skippedReviewed?`，跳过待审 ${skippedPending} 条、已审未改 ${skippedReviewed} 条`:'')+(outcome.failedBatches?`（${outcome.failedBatches} 批失败，下次体检会自动补上）`:'')+(summaries.length?'：'+summaries.join(' / '):'');
     if(getAutoApproveEnabled()&&outcome.ids.length){
       try{
         const sw=await sweepAutoApprove({apiOnly,reviewIds:outcome.ids});
@@ -573,6 +569,32 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,concurrency:VERIFY_CONCURRENCY}).catch(()=>{});});
     }
     return outcome;
+  }
+  // Which enabled memories the next check would review (also used by the panel to say "nothing to review").
+  function monthlyNeeds(enabled=memory.list().filter(m=>m.enabled),{full=false}={}){
+    const pendingIds=pendingTargetIds();
+    const reviewed=full?new Map():reviewedRevisions(REVIEW_WINDOW_MS);
+    const needs=enabled.filter(m=>!pendingIds.has(m.id)&&!(reviewed.get(m.id)&&reviewed.get(m.id).has(m.revision)));
+    const skippedPending=enabled.filter(m=>pendingIds.has(m.id)).length;
+    return {needs,pendingIds,skippedPending,skippedReviewed:enabled.length-skippedPending-needs.length};
+  }
+  // Memories that some pending proposal wants to change.
+  function pendingTargetIds(){
+    const out=new Set();
+    // a proposal made stale by a later edit does not hold the memory back: the memory changed, so review it
+    for(const p of listPendingProposals().proposals)for(const op of p.operations||[])if(op.before&&op.before.id&&!op.before.stale)out.add(op.before.id);
+    return out;
+  }
+  // id -> Set of revisions that a successful check reviewed within the window. Derived from the check rows
+  // themselves (a failed batch has an error; a ready/applied/user-discarded one does not), so no extra marker.
+  function reviewedRevisions(windowMs){
+    const out=new Map();
+    const rows=db.prepare("SELECT snapshot FROM memory_reviews WHERE kind='monthly' AND status IN ('ready','applied','discarded') AND error='' AND created>?").all(Date.now()-windowMs);
+    for(const r of rows){
+      let s={};try{s=JSON.parse(r.snapshot||'{}');}catch{}
+      for(const x of s.items||[])if(x&&x.ref&&x.ref.kind==='memory'){if(!out.has(x.ref.id))out.set(x.ref.id,new Set());out.get(x.ref.id).add(x.ref.revision);}
+    }
+    return out;
   }
   // One batch with one recovery attempt: a failed batch of more than 10 items is split in half and each half tried
   // once; a small one is retried as is. A successful retry marks the failed attempt as superseded.
@@ -1373,6 +1395,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     listPendingProposals,rebaseGroup,onMemoryChanged,
     getAutoApproveEnabled,setAutoApproveEnabled,isLowRiskCandidate,autoApproveProposal,sweepAutoApprove,listAutoApprovals,rollbackAutoApproval,draftSuspectFix,
     queueSuspectFix,planReviewBatches,relatedExistingRefs,
+    monthlyNeedsCount:(opts={})=>{const r=monthlyNeeds(undefined,opts);return {needs:r.needs.length,skippedPending:r.skippedPending,skippedReviewed:r.skippedReviewed};},
     verifyMemory,verifyAmbiguousBatch,planVerifyBatch,
     isSweeping:()=>sweeping,
     isVerifying:()=>batchVerifying||activeVerifies.size>0,
