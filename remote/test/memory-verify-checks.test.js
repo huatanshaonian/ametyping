@@ -50,6 +50,9 @@ test('inspectRepo detects a checkout that is behind its remote; checkEvidence op
     assert.equal(fresh.stale, false);
 
     const head = git(r.work, 'rev-parse', 'HEAD');
+    // a commit cited together with its repo path is found there even when the working directory is not a repo
+    const elsewhere = checkEvidence([`${r.work.replace(/\\/g, '/')} 的 git log -1 为 ${head}`], { cwd: r.root });
+    assert.equal(elsewhere.passed, 1);
     const ev = checkEvidence([
       'src/solver.py:3 `BLOCK_RESTART = 120`：重启长度',
       'src/solver.py:4：BLOCK_MAXITER 为 800',

@@ -369,8 +369,13 @@ function checkEvidence(evidence, { cwd, top = '', home = os.homedir(), gitRun = 
     const cm = /(?:^|[^0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])/.exec(item);
     if (cm && /[a-f]/.test(cm[1]) && /\d/.test(cm[1])) {
       res.checked++;
-      if (gitRun(['cat-file', '-e', cm[1] + '^{commit}'], cwd).code === 0) res.passed++;
-      else res.failed.push({ item: item.slice(0, 200), why: `提交 ${cm[1]} 在当前仓库不存在` });
+      // the commit may live in a repo the evidence names ("E:/CEM_PO 的 git log …"), not in the working directory
+      const dirs = [cwd, ...(top ? [top] : [])];
+      for (const m of item.matchAll(/((?:[A-Za-z]:[\\/]|~[\\/]|\/)[\w.@~\-\\/]+)/g)) {
+        for (const p of resolvePath(m[1].replace(/[\\/]+$/, ''))) { try { if (fs.statSync(p).isDirectory()) dirs.push(p); } catch {} }
+      }
+      if (dirs.some((d) => gitRun(['cat-file', '-e', cm[1] + '^{commit}'], d).code === 0)) res.passed++;
+      else res.failed.push({ item: item.slice(0, 200), why: `提交 ${cm[1]} 在当前目录和证据提到的仓库里都不存在` });
     }
   }
   return res;
