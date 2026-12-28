@@ -56,7 +56,6 @@ description: >
 - **层级子泳道（Hierarchical）**：仅在子模块内部多轮试错噪音大、需隔绝主控上下文时，才开 `track_upsert` 子频道。
 
 > **选机参考**：`mesh_status` 会返回每台机器的在线状态、已安装 `harnesses`（以及 `meshReadyHarnesses`）和用户在 Windose「Skill 与协同」中维护的机器角色/硬件备忘，派单前先核对再选机。
-> **客户端选择**：派活时不使用 Kiro CLI（`tool="kiro"`）。允许通过 OpenCode 等其他客户端调用 Kiro 提供的模型，包括 Claude Opus。
 
 ---
 
