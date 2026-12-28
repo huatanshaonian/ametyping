@@ -87,7 +87,8 @@ function resolveVerifyTarget(mem, memory, machines) {
 
   if (mem.scope === 'machine' && mem.owner) {
     if (!pickOnlineSocket(machines, mem.owner)) return null;
-    const hinted = extractPathFromBody(mem.body);
+    // not from the provenance line: that names the source file, often on another machine
+    const hinted = extractPathFromBody(splitProvenance(mem.body).body);
     return { machine: mem.owner, cwd: hinted || '', source: hinted ? 'body-path' : 'machine-home' };
   }
 

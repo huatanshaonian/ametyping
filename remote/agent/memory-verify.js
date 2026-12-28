@@ -446,6 +446,7 @@ function createAgentMemoryVerifier({
   exec = defaultSpawnExec,
   gitRun = defaultGitRun,
   agyStyle = probeAgyStyle,
+  platform = process.platform,
   log = console.error,
 } = {}) {
   async function verify(req = {}) {
@@ -453,13 +454,16 @@ function createAgentMemoryVerifier({
       return { ok: false, code: 'no_control', msg: '该机器未开启远程控制，拒绝启动只读核查 Agent' };
     }
     const rawCwd = String(req.cwd || '').trim();
-    const cwd = rawCwd || (req.memory && req.memory.scope === 'machine' ? home : '');
+    const isMachineMemory = req.memory && req.memory.scope === 'machine';
+    let cwd = rawCwd || (isMachineMemory ? home : '');
     if (!cwd) {
       return { ok: false, code: 'no_cwd', msg: '缺少可核查的目标工作目录' };
     }
-    let stat;
-    try { stat = fs.statSync(cwd); } catch {}
-    if (!stat || !stat.isDirectory()) {
+    const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+    // A machine memory's directory hint comes from its text and may be stale (an old drive letter) or a file:
+    // use the file's folder, else the home directory, instead of giving up.
+    if (!isDir(cwd) && isMachineMemory) cwd = path.extname(cwd) && isDir(path.dirname(cwd)) ? path.dirname(cwd) : home;
+    if (!isDir(cwd)) {
       return { ok: false, code: 'missing_dir', msg: `目标目录不存在：${cwd}` };
     }
 
@@ -488,6 +492,15 @@ function createAgentMemoryVerifier({
     // Linux the SSH_CONNECTION hint so agy reads its file token instead of GNOME Keyring.
     const env = { ...(harnessId === 'agy' ? quietAgyEnv(baseEnv, home) : baseEnv), AME_INTERNAL_SESSION: '1' };
     const timeoutMs = Math.max(15e3, Math.min(MAX_TIMEOUT_MS, Number(req.timeoutMs) || DEFAULT_TIMEOUT_MS));
+
+    // agy on Linux: start it the way the mesh's headless sessions do -- through ~/.ametyping/launch.sh, which
+    // sources the machine's proxy setup (agy talks to Google; the agent's own env has no proxy for it).
+    const launchSh = path.join(home, '.ametyping', 'launch.sh');
+    if (harnessId === 'agy' && platform !== 'win32' && fs.existsSync(launchSh)) {
+      // `set --` before sourcing: a sourced file sees the caller's positional args, and ~/proxy.sh (sourced by
+      // launch.sh) reads them as its proxy choice -- the agy command line would make it bail out without a proxy.
+      cmdSpec = { bin: 'bash', args: ['-c', 'f=$1; shift; cmd=("$@"); set --; source "$f" >/dev/null 2>&1; exec "${cmd[@]}"', 'ame-verify', launchSh, cmdSpec.bin, ...cmdSpec.args], stdin: cmdSpec.stdin };
+    }
 
     const t0 = Date.now();
     const res = await exec(cmdSpec.bin, cmdSpec.args, { cwd, env, stdin: cmdSpec.stdin, timeoutMs });

@@ -201,6 +201,25 @@ test('agent claims mode keeps a contradiction only when its fleet snapshot evide
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('agy on Linux starts through ~/.ametyping/launch.sh like mesh sessions; a stale machine directory falls back to home', async () => {
+  const home = tmp('ame-mvagy-');
+  try {
+    fs.mkdirSync(path.join(home, '.ametyping'));
+    fs.writeFileSync(path.join(home, '.ametyping', 'launch.sh'), 'source ~/proxy.sh\n');
+    let call = null;
+    const harness = { find: () => '/home/x/.local/bin/agy', proxyFor: () => '', childEnv: () => ({ ...process.env }) };
+    const v = createAgentMemoryVerifier({ harness, control: true, home, platform: 'linux', agyStyle: () => 'mode',
+      exec: async (bin, args, o) => { call = { bin, args, cwd: o.cwd, env: o.env }; return { ok: true, code: 0, err: '', timedOut: false, out: '{"verdict":"confirmed","summary":"ok","evidence":[],"suggestedBody":"","lowRisk":true}' }; } });
+    const r = await v.verify({ cwd: 'G:\\cem_runs', harness: 'agy', model: 'claude-sonnet-5-5-medium', memory: { name: 'm', scope: 'machine', owner: 'dell211', body: 'x' } });
+    assert.equal(r.ok, true);
+    assert.equal(call.bin, 'bash');
+    assert.equal(call.args[3], path.join(home, '.ametyping', 'launch.sh'));
+    assert.deepEqual(call.args.slice(4, 7), ['/home/x/.local/bin/agy', '--mode', 'plan']);
+    assert.equal(call.cwd, home, 'missing hinted directory falls back to home');
+    assert.equal(call.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('server fans a cross-machine memory out to each named machine and merges contradictions by sentence', async () => {
   const dir = tmp('ame-mvfan-');
   const vault = openVault(dir);
