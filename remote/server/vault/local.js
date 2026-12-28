@@ -4,7 +4,8 @@ const fs=require('fs');
 const {createNativeArchive}=require('../../agent/native-archive');
 const {createMemorySync}=require('../../agent/memory-sync');
 function attachLocal({service,machine,control=true,archive=true,memory=true,confirmedDir='',home,log=console.error}){
-  const ws={readyState:1,vaultAllowed:archive,memoryAllowed:control&&memory,memoryCapture:memory};
+  // verifyAllowed:false -- this in-process connection has no harness runner, so memory verification must not target it
+  const ws={readyState:1,vaultAllowed:archive,memoryAllowed:control&&memory,memoryCapture:memory,verifyAllowed:false};
   const send=d=>service.message(machine.name,d,ws);
   const collector=createNativeArchive({send,home,enabled:archive,log});
   const sync=createMemorySync({name:machine.name,send,home,confirmedDir,enabled:memory,canWrite:()=>control&&memory,

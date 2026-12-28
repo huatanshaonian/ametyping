@@ -40,8 +40,8 @@ function defaultVerifyQuestion(mem) {
   }
   const hit = findAmbiguousMatch(mem && mem.body) || findAmbiguousMatch(mem && mem.name);
   return hit
-    ? `原文「${hit}」一类的说法需要核对：目录可查的按现状改正，目录外的运行状态从正文删去，正文写成当前事实`
-    : '逐条核对目录可查的说法，清理目录外的状态断言，把正文写成当前事实';
+    ? `原文「${hit}」一类的说法需要核对：目录可查的按现状改正，目录外的说法保留原文、列进 unverifiable`
+    : '逐条核对目录可查的说法，目录外的说法保留原文、列进 unverifiable';
 }
 
 function isAmbiguousMemory(mem) {
@@ -53,7 +53,8 @@ function pickOnlineSocket(machines, machineName) {
   if (!machines || !machineName) return null;
   const m = machines.get(machineName);
   if (!m || !m.online) return null;
-  const sockets = [...(m.sockets || [])].reverse();
+  // a connection that cannot run a read-only harness (the NAS's in-process one) never receives verification work
+  const sockets = [...(m.sockets || [])].reverse().filter((s) => s.verifyAllowed !== false);
   return sockets.find((s) => s.readyState === 1 && s.memoryAllowed)
     || sockets.find((s) => s.readyState === 1)
     || null;

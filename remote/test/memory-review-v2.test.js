@@ -299,7 +299,8 @@ describe('Memory Review V2: suspect_fix, unified queue, auto-rebase, and auto-br
     try {
       const mem = createMemory(vault);
       const mGit = createMemoryGit(dir);
-      const m1 = mem.save({ scope: 'global', owner: '', name: '代码提交规范', body: '任务完成以后并且验证没有问题之后再进行 Git 提交。' });
+      // wiki: rewriting an L0 rule's text is human-only since 2026-12-29 (see memory-mechanism.test.js)
+      const m1 = mem.save({ scope: 'global', owner: '', name: '代码提交规范', body: '任务完成以后并且验证没有问题之后再进行 Git 提交。', tier: 'wiki' });
       const m2 = mem.save({ scope: 'global', owner: '', name: '安全边界', body: '不得绕过权限检查。' });
       mGit.syncCommit(mem.list(), 'init');
 

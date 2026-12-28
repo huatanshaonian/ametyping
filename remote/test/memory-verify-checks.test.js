@@ -141,7 +141,7 @@ test('an agent without checks never auto-approves; a disagreeing second model bl
     return { verdict: 'outdated', summary: 'both', evidence: ['a.py:1'], suggestedBody: 'restart=120', lowRisk: true, checks: okChecks };
   });
   try {
-    const mk = (name) => f.memory.save({ scope: 'project', owner: 'cem', name, body: 'restart=80' });
+    const mk = (name) => f.memory.save({ scope: 'project', owner: 'cem', name, body: 'restart=80', tier: 'wiki' });
     const a = mk('a');
     const r1 = await f.review.verifyMemory({ id: a.id });
     assert.equal(r1.autoApproved, false);
@@ -162,6 +162,17 @@ test('an agent without checks never auto-approves; a disagreeing second model bl
     assert.equal(r3.cross.agree, true);
     assert.equal(r3.autoApproved, true);
     assert.equal(f.memory.list().find((x) => x.id === c.id).body, 'restart=120');
+  } finally { f.close(); }
+});
+
+test('a rewrite that drops facts about other machines is held for review', async () => {
+  const f = serverFixture(() => ({ verdict: 'outdated', summary: 's', evidence: ['a.py:1'], suggestedBody: '- Codex：npm 版用 npm 更新，独立安装版用 codex update。', lowRisk: true, checks: okChecks }));
+  try {
+    const m = f.memory.save({ scope: 'project', owner: 'cem', name: 'harness 安装来源', tier: 'wiki',
+      body: '- Codex：dell97 上是独立安装器装的，用 codex update 更新。本机和 dell211 上是 npm 装的。' });
+    const r = await f.review.verifyMemory({ id: m.id });
+    assert.equal(r.autoApproved, false);
+    assert.match(r.gates.join(''), /本机/);
   } finally { f.close(); }
 });
 

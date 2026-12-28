@@ -580,6 +580,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
         ),
         h('div', { class: 'capi-btns' },
           button('▶ 全量体检', runMonthly, 'go'),
+          button('↻ 重跑失败批次', () => runMonthly({ retryFailed: true })),
           verifyBatchBtn,
           sweepBtn,
           h('label', { class: 'knowledge-check-lbl', title: '开启后，体检与只读核实产出的常规修订由独立审批官复核放行，冲突与防御规则仍留人工' }, autoChk, '自动审批低风险'),
@@ -803,13 +804,13 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
       await loadQueue();
     } catch (e) { if (!dead) notify(e.message, true); }
   }
-  async function runMonthly() {
+  async function runMonthly({ retryFailed = false } = {}) {
     try {
-      notify('正在执行月度全量记忆体检（排查过度防御、生硬表达、过时内容，结果仅供人工确认）…');
-      const r = await send('review/monthly', { apiOnly: apiOnly.checked, force: true });
+      notify(retryFailed ? '正在重跑最近 14 天体检中失败的批次（已出结果的批次不重复）…' : '正在执行月度全量记忆体检（排查过度防御、生硬表达、过时内容，结果仅供人工确认）…');
+      const r = await send('review/monthly', { apiOnly: apiOnly.checked, force: true, ...(retryFailed ? { retryFailed: true } : {}) });
       if (dead) return;
       if (r.skipped) {
-        notify('当前没有可体检的启用记忆或已有整理任务运行中');
+        notify(r.reason === 'no-failed-batches' ? '最近 14 天没有失败的体检批次' : '当前没有可体检的启用记忆或已有整理任务运行中');
       } else if (r.status === 'running' || r.async) {
         notify('月度全量记忆体检已在后台启动（全库按约 100 条一批依次体检，每批约 2~3 分钟），队列将自动轮询刷新，无需守候…');
       } else {

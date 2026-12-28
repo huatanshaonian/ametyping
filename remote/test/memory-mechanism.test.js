@@ -100,19 +100,58 @@ describe('memory mechanism hardening', () => {
           { title: '降级 A', reason: '实测数据', category: 'tier', operations: [{ action: 'update', target: lab('rule-a'), scope: 'global', owner: '', tier: 'wiki', name: 'rule-a', body: 'A 实测 1.5 dB' }] },
           { title: '润色 B', reason: '表达', category: 'expression', operations: [{ action: 'update', target: lab('rule-b'), scope: 'global', owner: '', name: 'rule-b', body: 'B 新表述' }] },
           { title: '润色 C', reason: '表达', category: 'expression', operations: [{ action: 'update', target: lab('rule-c'), scope: 'global', owner: '', name: 'rule-c', body: 'C 新表述' }] },
+          { title: '放宽 D', reason: '表达', category: 'expression', operations: [{ action: 'update', target: lab('rule-d'), scope: 'global', owner: '', name: 'rule-d', body: 'D 需要时先问' }] },
         ] };
       },
     });
     try {
-      for (const n of ['rule-a', 'rule-b', 'rule-c']) f.memory.save({ scope: 'global', owner: '', name: n, body: n + ' 旧', tier: 'rule' });
+      // rule-a is an L0 rule demoted unchanged (allowed); b/c are wiki polish (allowed); d rewrites an L0 rule (held).
+      f.memory.save({ scope: 'global', owner: '', name: 'rule-a', body: 'A 实测 1.5 dB', tier: 'rule' });
+      for (const n of ['rule-b', 'rule-c']) f.memory.save({ scope: 'global', owner: '', name: n, body: n + ' 旧', tier: 'wiki' });
+      f.memory.save({ scope: 'global', owner: '', name: 'rule-d', body: 'D 任何时候都不要碰', tier: 'rule' });
       f.review.setAutoApproveEnabled(true);
       const res = await f.review.monthlyReview({ force: true });
       assert.equal(res.autoApplied, 3);
-      assert.equal(res.pendingManual, 0);
+      assert.equal(res.pendingManual, 1);
       const byName = Object.fromEntries(f.memory.list().map((m) => [m.name, m]));
       assert.equal(byName['rule-a'].tier, 'wiki');
       assert.equal(byName['rule-b'].body, 'B 新表述');
       assert.equal(byName['rule-c'].body, 'C 新表述');
+      assert.equal(byName['rule-d'].body, 'D 任何时候都不要碰');
+    } finally { f.close(); }
+  });
+
+  it('a failed batch is split and retried; retryFailed re-runs only leftover failed batches', async () => {
+    let fail = 'big';
+    const sizes = [];
+    const f = setup({ ask: async (prompt) => {
+      const n = itemsOf(prompt).length;
+      sizes.push(n);
+      if (fail === 'big' && n > 15) throw Error('socket hang up');
+      if (fail === 'all') throw Error('Magpie 请求失败');
+      return { summary: 'ok', groups: [] };
+    } });
+    try {
+      for (let i = 0; i < 24; i++) f.memory.save({ scope: 'global', owner: '', name: `m-${i}`, body: 'misc ' + i });
+      const r1 = await f.review.monthlyReview({ force: true });
+      assert.deepEqual(sizes, [24, 12, 12]);
+      assert.equal(r1.failedBatches, 0);
+      assert.equal(r1.reviewed, 24);
+      const st = () => f.vault.db.prepare("SELECT status,count(*) n FROM memory_reviews WHERE kind='monthly' GROUP BY status").all();
+      assert.ok(!st().some((x) => x.status === 'failed'), 'superseded failure is not left as failed');
+
+      fail = 'all'; sizes.length = 0;
+      const r2 = await f.review.monthlyReview({ force: true }).catch((e) => e);
+      assert.match(String(r2.message || r2), /Magpie/);
+      assert.ok(st().some((x) => x.status === 'failed'));
+
+      fail = 'none'; sizes.length = 0;
+      const r3 = await f.review.monthlyReview({ force: true, retryFailed: true });
+      assert.equal(r3.failedBatches, 0);
+      assert.equal(sizes.reduce((a, b) => a + b, 0) >= 24, true);
+      assert.ok(!st().some((x) => x.status === 'failed'));
+      const r4 = await f.review.monthlyReview({ force: true, retryFailed: true });
+      assert.equal(r4.reason, 'no-failed-batches');
     } finally { f.close(); }
   });
 

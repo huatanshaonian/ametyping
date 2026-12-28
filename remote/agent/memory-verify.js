@@ -49,32 +49,35 @@ function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
     '【第二步：写 suggestedBody】',
     '- 写成「现在是什么」的陈述句，给下一个会话直接使用，不写核查经过。',
     '- A 类：与现状不符的直接改正，已不存在的删掉；查不到依据的保留原文。',
-    '- B 类：只删去不带日期、断言「现在」的运行状态（如「已部署到各设备」），被删的说法列进 unverifiable；带日期的记录属于 C 类，不删。',
+    '- B 类：查不到不等于错，原文逐字保留，只把它列进 unverifiable。只有当前目录里的证据与它直接矛盾时才改，并把证据写进 evidence。其他机器上的安装方式、路径、版本都属于这一类，例如「dell97 用独立安装器，本机和 dell211 用 npm」不能因为当前目录看不到别的机器就删掉。',
+    '  （A/B/C 的分类只决定怎么核对，不决定删不删；没有矛盾证据的句子都保留。）',
     '- C 类：原样保留（数字、日期、账号、路径一个都不能删），前后都不追加任何说明（包括「注意与代码不一致」之类的提醒）。规则与代码落实不一致时（例如规则允许、代码里的提示仍然禁止），不改规则，只把不一致写进 discrepancies。',
     '- 当前目录与这条记忆无关（例如账号、硬件、其他机器的事实，目录里没有相关代码）时，verdict 写 unverifiable，suggestedBody 留空。',
+    '- 删掉原文任何一句之前，先在 evidence 里给出与它矛盾的证据；给不出就保留。',
     '- discrepancies 只放「C 类规则与代码落实不一致」；A 类说法的更正直接改进正文，写进 summary，不放进 discrepancies。',
+    '- 不要往规则正文里插入代码现状的描述（如「仓库内两份 Skill 已写入…」「MCP 说明仍要求…」）；这类发现只写进 discrepancies 或 summary。',
     '- 文件行号、提交号等证据只写进 evidence，不写进正文。',
     '- evidence 每条写成「相对路径:行号 `该行附近的原文片段`：说明」或「提交号：说明」。系统会自动打开文件核对行号和片段，对不上的证据会让结论降级为人工审阅，所以行号要先读文件确认，片段要逐字照抄。',
     '- 正文中不要出现：「截至某日核查」「本次核查未读取…」「不能作为…的证据」「之前…，现在可能…」「仍需进一步确认」。',
     '- 只改有 A 类证据的句子，其余句子逐字保留。无需修改时 suggestedBody 留空字符串。',
     '',
     '【verdict 与 lowRisk】',
-    '- confirmed：A 类说法与现状相符（可能只删了 B 类断言或理顺了措辞）。',
+    '- confirmed：A 类说法与现状相符（可能只理顺了措辞）。',
     '- outdated：有 A 类说法已过时，已在正文中更新。',
     '- false：有 A 类说法与现状矛盾，已改正。',
     '- unverifiable：正文没有 A 类说法，或当前目录找不到任何相关依据；此时 suggestedBody 留空。',
-    '- lowRisk：只改正或删除了 A/B 类说法、没有改动 C 类内容时为 true，否则为 false。',
+    '- lowRisk：只按证据改正了 A 类说法、没有改动 B/C 类内容时为 true，否则为 false。',
     '',
     '【例子】',
     '差（不要写进正文）：「**仓库核查（2026-12-16，HEAD c99390b3）：**……本次核查未读取 NAS 或 Fleet 设备的运行版本，因此这些仓库文件不能作为设备已部署的证据。」',
     '好：正文只保留规则本身；discrepancies：["tools/ame-mesh.js:808 的 MCP 初始化说明仍写「严禁擅自 git commit」，与 L1 允许验证后提交不一致"]；unverifiable：["两份 Skill 是否已同步到各设备"]。',
     '',
     '【输出】最后只输出一个 JSON 对象，不要附加解释：',
-    '{"verdict":"confirmed|outdated|false|unverifiable","summary":"一句话结论","evidence":["路径:行号 `原文片段`：说明 或 提交号：说明"],"discrepancies":["规则与代码落实不一致之处"],"unverifiable":["从正文删去或目录里无法核对的说法"],"suggestedBody":"修订后的正文（不含来源段）","lowRisk":true}',
+    '{"verdict":"confirmed|outdated|false|unverifiable","summary":"一句话结论","evidence":["路径:行号 `原文片段`：说明 或 提交号：说明"],"discrepancies":["规则与代码落实不一致之处"],"unverifiable":["目录里无法核对、原样保留的说法"],"suggestedBody":"修订后的正文（不含来源段）","lowRisk":true}',
     '',
     `当前目录：${cwd}`,
     `记忆名称：${memory.name || '未命名'}（${scopeDesc}）`,
-    `核查重点：${question || '逐条核对 A 类说法，清理 B 类状态断言，把正文写成当前事实'}`,
+    `核查重点：${question || '逐条核对 A 类说法，无法核对的保留原文，把正文写成当前事实'}`,
     ...(provenance ? ['', '【来源说明（只用来判断时间背景；不要改写，也不要放进 suggestedBody）】', provenance.slice(0, 2000)] : []),
     '',
     '【记忆正文】',
@@ -82,7 +85,23 @@ function buildVerifyPrompt({ memory = {}, question = '', cwd = '' }) {
   ].join('\n');
 }
 
-function buildReadonlyCommand(harnessId, bin, model, prompt) {
+// `agy --help` decides which read-only flag this agy understands; cached per binary path for the agent's lifetime.
+const agyStyleCache = new Map();
+function probeAgyStyle(bin) {
+  if (agyStyleCache.has(bin)) return agyStyleCache.get(bin);
+  let style = 'mode';
+  try {
+    const { spawnSync } = require('child_process');
+    const winCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+    const r = spawnSync(bin, ['--help'], { encoding: 'utf8', timeout: 20e3, windowsHide: true, shell: winCmd });
+    const text = `${r.stdout || ''}\n${r.stderr || ''}`;
+    if (/--approval-mode/.test(text) && !/^\s*--mode\b/m.test(text)) style = 'legacy';
+  } catch {}
+  agyStyleCache.set(bin, style);
+  return style;
+}
+
+function buildReadonlyCommand(harnessId, bin, model, prompt, opts = {}) {
   const h = String(harnessId || '').trim().toLowerCase();
   const m = String(model || '').trim();
   if (h === 'claude') {
@@ -107,7 +126,9 @@ function buildReadonlyCommand(harnessId, bin, model, prompt) {
     return { bin, args, stdin: prompt };
   }
   if (h === 'agy') {
-    const args = ['-p', '--approval-mode', 'plan'];
+    // agy ≥1.6.4: `--mode plan`, prompt on stdin (-p now takes the prompt as its value and --approval-mode is gone).
+    // Older agy: `-p --approval-mode plan`. The agent probes `agy --help` once and passes the style.
+    const args = opts.agyStyle === 'legacy' ? ['-p', '--approval-mode', 'plan'] : ['--mode', 'plan'];
     if (m) args.push('--model', m);
     return { bin, args, stdin: prompt };
   }
@@ -343,6 +364,7 @@ function createAgentMemoryVerifier({
   home = os.homedir(),
   exec = defaultSpawnExec,
   gitRun = defaultGitRun,
+  agyStyle = probeAgyStyle,
   log = console.error,
 } = {}) {
   async function verify(req = {}) {
@@ -370,7 +392,7 @@ function createAgentMemoryVerifier({
     const prompt = buildVerifyPrompt({ memory: req.memory, question: req.question, cwd });
     let cmdSpec;
     try {
-      cmdSpec = buildReadonlyCommand(harnessId, bin, model, prompt);
+      cmdSpec = buildReadonlyCommand(harnessId, bin, model, prompt, harnessId === 'agy' ? { agyStyle: agyStyle(bin) } : {});
     } catch (e) {
       return { ok: false, code: 'unsupported_harness', harness: harnessId, msg: e.message };
     }
