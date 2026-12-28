@@ -52,9 +52,12 @@ if (!remove) {
     hooks: [{ type: 'command', command: `${q(NODE)} ${q(PERM)}`, timeout: 3660 }],
   });
   // Disable Claude Code native auto memory so NAS unified memory (CLAUDE.md + windose-memory MCP) is the sole source of truth.
+  // Auto dream only consolidates that auto memory in the background, so it goes off with it.
   cfg.autoMemoryEnabled = false;
-} else if (cfg.autoMemoryEnabled === false) {
-  delete cfg.autoMemoryEnabled;
+  cfg.autoDreamEnabled = false;
+} else {
+  if (cfg.autoMemoryEnabled === false) delete cfg.autoMemoryEnabled;
+  if (cfg.autoDreamEnabled === false) delete cfg.autoDreamEnabled;
 }
 if (Object.keys(hooks).length) cfg.hooks = hooks; else delete cfg.hooks;
 

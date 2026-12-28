@@ -44,16 +44,25 @@ describe('Unified Memory Framework (P1 + P2 + P3)', () => {
       const claudeDir = path.join(tmp, '.claude');
       fs.mkdirSync(claudeDir, { recursive: true });
       const settingsFile = path.join(claudeDir, 'settings.json');
-      fs.writeFileSync(settingsFile, JSON.stringify({ env: { FOO: '1' } }, null, 2) + '\n');
+      fs.writeFileSync(settingsFile, JSON.stringify({ env: { FOO: '1' }, autoDreamEnabled: true }, null, 2) + '\n');
 
-      const r1 = spawnSync(process.execPath, [path.join(ROOT, 'headless', 'install-hooks.js')], {
+      const hooks = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'headless', 'install-hooks.js'), ...args], {
         env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir },
         encoding: 'utf8',
       });
+      const r1 = hooks();
       assert.equal(r1.status, 0, r1.stderr);
       const afterInstall = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
       assert.equal(afterInstall.autoMemoryEnabled, false);
+      assert.equal(afterInstall.autoDreamEnabled, false);
       assert.equal(afterInstall.env.FOO, '1');
+
+      const r2 = hooks('--remove');
+      assert.equal(r2.status, 0, r2.stderr);
+      const afterRemove = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      assert.equal(afterRemove.autoMemoryEnabled, undefined);
+      assert.equal(afterRemove.autoDreamEnabled, undefined);
+      assert.equal(afterRemove.env.FOO, '1');
 
       // Codex config.toml: adds [features] memories = false and is idempotent
       const codexDir = path.join(tmp, '.codex');
