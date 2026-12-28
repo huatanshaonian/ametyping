@@ -362,7 +362,9 @@ const summary = createSummary({ magpie, store, dir: path.resolve(path.dirname(CO
             const nextDay = new Date(d.getTime() + 86400e3);
             const targetDate = nextDay.getMonth() !== d.getMonth() ? d : new Date(d.getFullYear(), d.getMonth() - 1, 15);
             const ym = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
-            await knowledge.monthlyReview({ month: ym, force: false });
+            // the monthly run re-reviews the whole library (still skipping memories with a pending proposal);
+            // the panel's button stays incremental
+            await knowledge.monthlyReview({ month: ym, force: false, full: true });
           }
         } catch (e) { console.error('月度记忆整理失败：' + e.message); }
       })();

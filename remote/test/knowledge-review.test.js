@@ -137,13 +137,13 @@ test('monthlyReview flags defensive/expression/outdated issues without auto-modi
   try{
     const m1=f.memory.save(row('严禁任何情况下触碰此模块'));
     const m2=f.memory.save({scope:'global',owner:'',name:'z-old-task',body:'正在重构某模块'});
-    const res=await f.review.monthlyReview({month:'2026-11'});
+    const res=await f.review.monthlyReview({month:'2026-11',full:true});
     assert.equal(res.skipped,false);assert.equal(res.autoApplied,0);assert.equal(res.pendingManual,2);
     // Memory is untouched before manual confirmation
     assert.equal(f.memory.list().find(x=>x.id===m1.id).body,'严禁任何情况下触碰此模块');
     assert.equal(f.memory.list().find(x=>x.id===m2.id).enabled,1);
     // Same month does not re-run unless forced
-    assert.equal((await f.review.monthlyReview({month:'2026-11'})).skipped,true);
+    assert.equal((await f.review.monthlyReview({month:'2026-11',full:true})).reason,'already-ran-for-month');
     assert.equal(calls,1);
     // User edits group 0 AND appends a manual create operation inside group 0, applying only group 0 with keepUnselected=true
     const applied=f.review.apply({

@@ -555,7 +555,8 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
 
     if(outcome.failedBatches&&!outcome.reviewed)throw Error(outcome.errors[0]||'月度体检全部批次失败');
-    db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_monthly_review_month',?)").run(month);
+    // only a full check counts as "this month's check": an incremental run from the panel must not skip the monthly one
+    if(opts.full===true)db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_monthly_review_month',?)").run(month);
     outcome.summary=`【${month} 月度记忆体检】审 ${outcome.reviewed} 条、${batches.length} 批`+(skippedPending||skippedReviewed?`，跳过待审 ${skippedPending} 条、已审未改 ${skippedReviewed} 条`:'')+(outcome.failedBatches?`（${outcome.failedBatches} 批失败，下次体检会自动补上）`:'')+(summaries.length?'：'+summaries.join(' / '):'');
     if(getAutoApproveEnabled()&&outcome.ids.length){
       try{
