@@ -190,7 +190,7 @@ test('discrepancies are filed once as todos', async () => {
   } finally { f.close(); }
 });
 
-test('global memories need an explicit project path; suspect and outdated-proposal memories become candidates', () => {
+test('global memories need an explicit project path; only ambiguous and suspect memories become candidates', () => {
   const dir = tmp('ame-mvt-');
   const vault = openVault(dir);
   try {
@@ -204,11 +204,11 @@ test('global memories need an explicit project path; suspect and outdated-propos
 
     const sus = memory.save({ scope: 'project', owner: 'ametyping', name: '旧端口', body: '端口 3456' });
     memory.flag(sus.id, { reason: '已改 3457' });
-    const old = memory.save({ scope: 'project', owner: 'ametyping', name: '旧流程', body: '流程 A' });
-    const found = detectAmbiguousMemories(memory.list(), memory, machines, { extraIds: new Map([[old.id, '待审过时提案：x']]) });
+    memory.save({ scope: 'project', owner: 'ametyping', name: '旧流程', body: '流程 A' });
+    const found = detectAmbiguousMemories(memory.list(), memory, machines);
     const why = Object.fromEntries(found.map((x) => [x.name, x.why]));
     assert.equal(why['旧端口'], 'suspect');
-    assert.equal(why['旧流程'], 'outdated-proposal');
+    assert.equal(why['旧流程'], undefined, 'a plain memory is never a candidate');
     assert.equal(why['Colab 额度'], 'ambiguous');
   } finally { vault.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

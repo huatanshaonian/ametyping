@@ -104,13 +104,13 @@ function resolveVerifyTarget(mem, memory, machines) {
   return null;
 }
 
-// Candidates: ambiguous phrasing, flagged (suspect) memories, and memories that a pending review marked outdated.
-function detectAmbiguousMemories(memories, memory, machines, { extraIds = new Map() } = {}) {
+// Candidates: ambiguous phrasing, or flagged (suspect) memories. Nothing else.
+function detectAmbiguousMemories(memories, memory, machines) {
   const out = [];
   for (const m of memories || []) {
     if (!m || !m.enabled || (m.tier || 'rule') === 'brief') continue;
     const matched = findAmbiguousMatch(m.body) || findAmbiguousMatch(m.name);
-    const why = matched ? 'ambiguous' : m.suspect === 1 ? 'suspect' : extraIds.has(m.id) ? 'outdated-proposal' : '';
+    const why = matched ? 'ambiguous' : m.suspect === 1 ? 'suspect' : '';
     if (!why) continue;
     const target = resolveVerifyTarget(m, memory, machines);
     out.push({
@@ -118,7 +118,7 @@ function detectAmbiguousMemories(memories, memory, machines, { extraIds = new Ma
       name: m.name,
       scope: m.scope,
       owner: m.owner,
-      matched: matched || (why === 'suspect' ? '标黄：' + String(m.suspect_reason || '').slice(0, 80) : String(extraIds.get(m.id) || '').slice(0, 80)),
+      matched: matched || '标黄：' + String(m.suspect_reason || '').slice(0, 80),
       why,
       target,
     });
@@ -292,7 +292,7 @@ function createMemoryVerifier({
     handleMessage,
     verifyMemory,
     resolveVerifyTarget: (mem) => resolveVerifyTarget(mem, memory, machines),
-    detectAmbiguous: (opts = {}) => detectAmbiguousMemories(memory.list(), memory, machines, opts),
+    detectAmbiguous: () => detectAmbiguousMemories(memory.list(), memory, machines),
     close,
   };
 }

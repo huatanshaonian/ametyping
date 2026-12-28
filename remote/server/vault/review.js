@@ -20,6 +20,8 @@ const opTier=(o,old=null)=>{
 };
 const APPROVE_SCHEMA={type:'object',additionalProperties:false,properties:{approve:{type:'boolean'},risk:{type:'string',enum:['low','medium','high']},note:{type:'string'}},required:['approve','risk','note']};
 const HUMAN_ONLY_CATEGORIES=new Set(['conflict','defensive']);
+// Read-only verification: no cap on how many run after a review, at most this many agents at once.
+const VERIFY_CONCURRENCY=3;
 const AUTO_REVIEWABLE_CATEGORIES=new Set(['expression','rewrite','duplicate','outdated','scope','split','tier']);
 // Shared guidance for every review prompt: which tier a memory belongs to, how to merge duplicates, how to cite other memories.
 const TIER_GUIDE='层级口径：tier="rule"（L0，每次对话静态加载）只放长期有效的行为规范与判断规则（该怎么做、不该做什么、用户偏好）；实测数据、性能数字、版本号、提交号、作业号、一次性任务状态、环境细节一律是 tier="wiki"（L2，按需检索）。已发布的 rule 若实为事实/数据，用 category="tier" 的 update 把 tier 改为 "wiki"（正文可不改）。';
@@ -502,7 +504,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const outcome={ok:true,skipped:false,kind:'auto',id:pendingReviewId||id,autoApplied,pendingManual:manualGroups.length,summary:result.summary};
       try{onAutoApplied(outcome);}catch{}
       if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
-        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,limit:20}).catch(()=>{});});
+        setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,concurrency:VERIFY_CONCURRENCY}).catch(()=>{});});
       }
       return outcome;
     }catch(e){
@@ -568,7 +570,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     }
     try{onAutoApplied(outcome);}catch{}
     if(verifier&&typeof verifier.detectAmbiguous==='function'&&!closed){
-      setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,limit:20}).catch(()=>{});});
+      setImmediate(()=>{verifyAmbiguousBatch({autoApprove:true,concurrency:VERIFY_CONCURRENCY}).catch(()=>{});});
     }
     return outcome;
   }
@@ -1280,16 +1282,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   }
 
   // 批量核实的候选：模糊记忆中能定位到在线目录、且未被去重规则跳过的条目。
+  // Candidates are only ambiguous or flagged (suspect) memories; a pending review that merely touches a memory
+  // (e.g. fixing a reference) is not a reason to verify it.
   function planVerifyBatch(){
-    // Memories a pending (non-verify) review wants to update as outdated also get a read-only check.
-    const extraIds=new Map();
-    try{
-      for(const p of listPendingProposals().proposals){
-        if(p.category!=='outdated'||p.kind==='verify')continue;
-        for(const op of p.operations||[])if(op.action==='update'&&op.before&&op.before.id&&!extraIds.has(op.before.id))extraIds.set(op.before.id,'待审过时提案：'+p.title);
-      }
-    }catch{}
-    const candidates=verifier&&typeof verifier.detectAmbiguous==='function'?verifier.detectAmbiguous({extraIds}):[];
+    const candidates=verifier&&typeof verifier.detectAmbiguous==='function'?verifier.detectAmbiguous():[];
     const located=candidates.filter(c=>c.target);
     const skippedDuplicate=[];
     const actionable=located.filter(c=>{
@@ -1301,7 +1297,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return {candidates,actionable,skippedOffline:candidates.length-located.length,skippedDuplicate};
   }
 
-  async function verifyAmbiguousBatch({limit=0,concurrency=3,autoApprove=true}={}){
+  async function verifyAmbiguousBatch({limit=0,concurrency=VERIFY_CONCURRENCY,autoApprove=true}={}){
     if(closed)return {ok:false,skipped:true,reason:'closed'};
     if(!verifier||typeof verifier.detectAmbiguous!=='function')return {ok:false,skipped:true,reason:'no-verifier'};
     if(batchVerifying)return {ok:true,skipped:true,reason:'running'};
@@ -1310,7 +1306,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       const {candidates,actionable:allActionable,skippedOffline,skippedDuplicate}=planVerifyBatch();
       const maxCount=Number(limit)>0?Math.trunc(Number(limit)):0;
       const actionable=maxCount>0?allActionable.slice(0,maxCount):allActionable;
-      const workers=Math.max(1,Math.min(Math.trunc(Number(concurrency)||3),actionable.length||1));
+      const workers=Math.max(1,Math.min(Math.trunc(Number(concurrency)||VERIFY_CONCURRENCY),VERIFY_CONCURRENCY,actionable.length||1));
       const items=new Array(actionable.length);
       let verified=0,autoApproved=0,queued=0,unchanged=0,failed=0,nextIdx=0,poolExhausted=false;
       const runWorker=async()=>{
