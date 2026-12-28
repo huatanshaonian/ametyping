@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { splitProvenance, joinProvenance } = require('./memory-provenance');
+const { quietAgyEnv } = require('./agy-quota');
 
 const DEFAULT_TIMEOUT_MS = 120e3;
 const MAX_TIMEOUT_MS = 180e3;
@@ -93,7 +94,7 @@ function probeAgyStyle(bin) {
   try {
     const { spawnSync } = require('child_process');
     const winCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
-    const r = spawnSync(bin, ['--help'], { encoding: 'utf8', timeout: 20e3, windowsHide: true, shell: winCmd });
+    const r = spawnSync(bin, ['--help'], { encoding: 'utf8', timeout: 20e3, windowsHide: true, shell: winCmd, env: quietAgyEnv(process.env) });
     const text = `${r.stdout || ''}\n${r.stderr || ''}`;
     if (/--approval-mode/.test(text) && !/^\s*--mode\b/m.test(text)) style = 'legacy';
   } catch {}
@@ -399,7 +400,9 @@ function createAgentMemoryVerifier({
 
     const proxy = harness && typeof harness.proxyFor === 'function' ? harness.proxyFor(harnessId) : '';
     const baseEnv = harness && typeof harness.childEnv === 'function' ? harness.childEnv(proxy) : { ...process.env };
-    const env = { ...baseEnv, AME_INTERNAL_SESSION: '1' };
+    // agy: same environment as the mesh's background agy calls (agy-quota.js) -- no update check, and on headless
+    // Linux the SSH_CONNECTION hint so agy reads its file token instead of GNOME Keyring.
+    const env = { ...(harnessId === 'agy' ? quietAgyEnv(baseEnv, home) : baseEnv), AME_INTERNAL_SESSION: '1' };
     const timeoutMs = Math.max(15e3, Math.min(MAX_TIMEOUT_MS, Number(req.timeoutMs) || DEFAULT_TIMEOUT_MS));
 
     const t0 = Date.now();

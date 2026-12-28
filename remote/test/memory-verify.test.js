@@ -92,6 +92,15 @@ test('agent memory verifier enforces control gate, directory check, and quota de
       err: '',
       timedOut: false,
     });
+    // agy runs with the mesh's background environment (no update check) and the --mode plan flag style
+    let agyCall = null;
+    const agyHarness = { ...fakeHarness, find: () => '/fake/agy' };
+    const vAgy = createAgentMemoryVerifier({ harness: agyHarness, control: true, agyStyle: () => 'mode',
+      exec: async (bin, args, o) => { agyCall = { args, env: o.env }; return okExec(); } });
+    await vAgy.verify({ cwd: dir, harness: 'agy', model: 'gemini-4-neon-medium', memory: { name: 'a', body: 'b' } });
+    assert.deepEqual(agyCall.args.slice(0, 2), ['--mode', 'plan']);
+    assert.equal(agyCall.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+
     const vOk = createAgentMemoryVerifier({ harness: fakeHarness, control: true, exec: okExec });
     const rOk = await vOk.verify({ cwd: dir, harness: 'claude', model: 'sonnet', memory: { name: 'a', body: '是否部署还需实际查看' } });
     assert.equal(rOk.ok, true);
