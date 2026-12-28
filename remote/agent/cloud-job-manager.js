@@ -33,6 +33,11 @@ function buildHeartbeatMsg(j, hb) {
     if (hb.memPeakGiB != null) msg.memPeakGiB = hb.memPeakGiB;
     if (typeof hb.tail === 'string' && hb.tail) msg.tail = hb.tail.slice(-2000);
     if (Number(hb.lastOutputAt) > 0) msg.lastOutputAt = Number(hb.lastOutputAt);
+    if (hb.gpuUtilPct != null) msg.gpuUtilPct = hb.gpuUtilPct;
+    if (hb.gpuMemMiB != null) msg.gpuMemMiB = hb.gpuMemMiB;
+    if (hb.cpuSec != null) msg.cpuSec = hb.cpuSec;
+    if (typeof hb.idleSuspected === 'boolean') msg.idleSuspected = hb.idleSuspected;
+    if (Number(hb.idleSec) > 0) msg.idleSec = Number(hb.idleSec);
     if (hb.overtime) msg.overtime = true;
   } else if (j.provider === 'sugon') {
     if (hb.slurmJobId) msg.slurmJobId = hb.slurmJobId;

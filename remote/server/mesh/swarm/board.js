@@ -182,7 +182,10 @@ function createSwarmBoard(ctx, { deliverToNode }) {
 
     const isAutoForward = d.autoForward === true;
     if (fromNode) {
-      if (!proxySource && !isUiOrigin) ctx.hpcAlerts?.acknowledge(proj, fromNode, entry);
+      if (!proxySource && !isUiOrigin) {
+        ctx.hpcAlerts?.acknowledge(proj, fromNode, entry);
+        ctx.hpcIdle?.acknowledge(proj, fromNode, entry);
+      }
       const postKey = proxySource ? 'parentLastPostSeq' : 'lastPostSeq';
       const readKey = proxySource ? 'parentLastReadSeq' : 'lastReadSeq';
       fromNode[postKey] = entry.seq;

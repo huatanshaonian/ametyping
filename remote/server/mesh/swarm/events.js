@@ -190,6 +190,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
               if (r?.ok) {
                 const hpcItems = autoMsgs.flatMap((m) => Array.isArray(m.hpcKeys) ? m.hpcKeys.map((k) => ({ hpcKey: k })) : [m]);
                 ctx.hpcAlerts?.inboxDelivered(found.project, node, hpcItems);
+                ctx.hpcIdle?.inboxDelivered(found.project, node, autoMsgs);
               } else {
                 const fallbackMsgs = [...autoMsgs.map((m) => ({ ...m, ...(r && r.busy ? {} : { needsManualWake: true }) }))];
                 if (unreadWakeText) {
@@ -366,7 +367,11 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     }
 
     const isOvertime = d.source === 'run' && d.kind === 'overtime';
-    const summary = d.summary || (isOvertime
+    const isIdleWarn = d.source === 'run' && d.kind === 'idle_warn';
+    const isNonTerminalRun = isOvertime || isIdleWarn;
+    const summary = d.summary || (isIdleWarn
+      ? `计算作业「${d.label || '后台作业'}」连续 ${d.idleMin || 5}m 无计算活动（${d.graceMin || 10}m 未保留将自动停表）`
+      : isOvertime
       ? `计算作业「${d.label || '后台作业'}」已达巡检时长 (${d.maxDurationMin || '?'}m，仍在运行)`
       : d.source === 'run'
       ? `计算作业「${d.label || '后台作业'}」退出 (${d.exitCode})`
@@ -386,13 +391,24 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     };
     // A successful last job may still carry an exit_err summary of earlier
     // failures. Their individual deadlines already exist (or were handled).
-    const failed = d.source === 'run' && !isOvertime && d.exitCode !== 0 && (!job || job.status === 'failed');
+    const failed = d.source === 'run' && !isNonTerminalRun && d.exitCode !== 0 && (!job || job.status === 'failed');
     const instruction = failed && proj.status !== 'completed' ? ctx.hpcAlerts.track(proj, targetNode, evt, job) : '';
     recordEvent(proj, evt);
 
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');
-    if (isOvertime) {
+    if (isIdleWarn) {
+      const jid = (job && job.id) || d.jobId || '';
+      const gMin = d.graceMin || 10;
+      envelopeText = `[AmeMesh 计算作业空跑预警 | 项目：${proj.name} | 机器：${machLabel}]\n` +
+        `作业名称：${d.label || '后台作业'}\n` +
+        `${d.statusLine ? d.statusLine + '\n' : ''}` +
+        `${d.tail ? '最新日志尾部：\n' + d.tail + '\n' : '（当前尚无日志尾部输出）\n'}` +
+        `【${gMin} 分钟自动关机倒计时】该作业仍在运行并消耗 CCU，但 GPU、CPU 与日志均无活动：\n` +
+        `1) 若确认卡死/空跑：请立即调 hpc_cancel${jid ? `(jobId="${jid}")` : ''} 提前终止并停表；\n` +
+        `2) 若不想关机（确认属正常等待，需继续保留运行时）：请在 ${gMin} 分钟内发保留信号——用 mesh_board_post 或在本轮回复中单独写一行「[HPC保留 ${jid || 'qjob_...'}] 保留原因」，或调 hpc_logs(${jid ? `jobId="${jid}", ` : ''}keepAlive=true)；\n` +
+        `3) 若 ${gMin} 分钟内未收到保留信号（你正在思考/执行工具期间会自动顺延等待，不会抢先关机）且作业仍无计算活动，系统将自动执行 colab stop 关机止损。`;
+    } else if (isOvertime) {
       const jid = (job && job.id) || d.jobId || '';
       envelopeText = `[AmeMesh 计算作业超时巡检提醒 | 项目：${proj.name} | 机器：${machLabel}]\n` +
         `作业名称：${d.label || '后台作业'}\n` +
@@ -415,6 +431,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
 
     const eventPaused = isEventPaused(proj, data.projects);
     const hpcKey = instruction ? (job?.id || evt.id) : '';
+    const hpcIdleKey = isIdleWarn ? (job?.id || d.jobId || '') : '';
     let delivRes = null;
     if (targetNode) {
       if (!eventPaused && (targetNode.reviewStatus === 'blocked' || targetNode.reviewStatus === 'waiting')) {
@@ -423,6 +440,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       }
       delivRes = await deliverToNode(proj, targetNode, envelopeText, {
         ...(hpcKey ? { hpcKey } : {}),
+        ...(hpcIdleKey ? { hpcIdleKey } : {}),
         holdWhenWatchdogPaused: true,
         isEvent: true,
         eventSummary: summary,
@@ -438,19 +456,27 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
         text: envelopeText,
         isEvent: true,
         ...(hpcKey ? { hpcKey } : {}),
+        ...(hpcIdleKey ? { hpcIdleKey } : {}),
       });
       delivRes = { ok: true, queued: true, held: true };
     }
 
     if (!eventPaused && d.source === 'run' && typeof notify === 'function') {
-      if (isOvertime && (!targetNode || !targetNode.sessionId)) {
+      if (isIdleWarn && (!targetNode || !targetNode.sessionId)) {
+        notify({
+          title: `⚠ Colab 作业空跑预警（${d.graceMin || 10} 分钟未保留将自动停表）· ${d.label || '后台作业'}`,
+          body: `${proj.name} (${machLabel})（未绑定可唤醒会话，${d.graceMin || 10} 分钟内无计算活动将自动停表）`,
+          tag: `run-${evt.id}`,
+          url: job?.id ? `/#infra?tab=compute&job=${encodeURIComponent(job.id)}` : `/#proj=${proj.id}`,
+        });
+      } else if (isOvertime && (!targetNode || !targetNode.sessionId)) {
         notify({
           title: `⏱ 计算作业已达巡检时长（仍在运行）· ${d.label || '后台作业'}`,
           body: `${proj.name} (${machLabel})（未绑定可唤醒会话，请到看板核查是否空跑）`,
           tag: `run-${evt.id}`,
           url: job?.id ? `/#infra?tab=compute&job=${encodeURIComponent(job.id)}` : `/#proj=${proj.id}`,
         });
-      } else if (!isOvertime && d.exitCode === 0 && (!targetNode || !targetNode.sessionId)) {
+      } else if (!isNonTerminalRun && d.exitCode === 0 && (!targetNode || !targetNode.sessionId)) {
         notify({
           title: `后台作业已完成 · ${d.label || '后台作业'}`,
           body: `${proj.name} (${machLabel})（未绑定可唤醒会话，请到看板查看结果）`,

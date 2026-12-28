@@ -422,6 +422,11 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
           ...(info && info.memPeakGiB != null ? { memPeakGiB: info.memPeakGiB } : {}),
           ...(info && typeof info.tail === 'string' && info.tail ? { tail: info.tail.slice(-2000) } : {}),
           ...(info && Number(info.lastOutputAt) > 0 ? { lastOutputAt: Number(info.lastOutputAt) } : {}),
+          ...(info && info.gpuUtilPct != null ? { gpuUtilPct: info.gpuUtilPct } : {}),
+          ...(info && info.gpuMemMiB != null ? { gpuMemMiB: info.gpuMemMiB } : {}),
+          ...(info && info.cpuSec != null ? { cpuSec: info.cpuSec } : {}),
+          ...(info && typeof info.idleSuspected === 'boolean' ? { idleSuspected: info.idleSuspected } : {}),
+          ...(info && Number(info.idleSec) > 0 ? { idleSec: Number(info.idleSec) } : {}),
           ...(info && info.overtime ? { overtime: true } : {}),
         }),
       });
@@ -437,19 +442,20 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     entry.promise = execPromise;
   }
 
-  function killRemoteColab(jobId) {
+  function killRemoteColab(jobId, reason = 'cancelled') {
     const id = String(jobId || '');
+    const r = typeof reason === 'string' && reason.trim() ? reason.trim() : 'cancelled';
     const pendingAc = pendingDetachedColab.get(id);
     if (pendingAc) {
-      try { pendingAc.abort('cancelled'); } catch {}
+      try { pendingAc.abort(r); } catch {}
     }
     if (cloudJobs && cloudJobs.has(id)) {
-      cloudJobs.kill(id, 'cancelled');
+      cloudJobs.kill(id, r);
     }
     const entry = activeColabJobs.get(id);
     if (entry) {
       entry.stopping = true;
-      try { entry.ac.abort('cancelled'); } catch {}
+      try { entry.ac.abort(r); } catch {}
     }
   }
 

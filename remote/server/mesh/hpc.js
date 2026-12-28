@@ -258,12 +258,12 @@ function createMeshHpc(ctx) {
     }
   }
 
-  function cancelRemoteComputeJob(job) {
+  function cancelRemoteComputeJob(job, reason = 'cancelled') {
     if (!job) return;
     if (job.providerType === 'colab') {
       const { sock } = resolveColabGateway(job.machine);
       if (sock) {
-        try { sock.send(JSON.stringify({ t: 'colab-kill', jobId: job.id })); } catch {}
+        try { sock.send(JSON.stringify({ t: 'colab-kill', jobId: job.id, ...(reason && reason !== 'cancelled' ? { reason } : {}) })); } catch {}
       }
       return;
     }
@@ -538,6 +538,8 @@ function createMeshHpc(ctx) {
         `作业 ID：${job.id}`,
         `预设巡检时长：${job.maxDurationMin} 分钟（已运行约 ${elapsedMin} 分钟，仍在运行，未中断）`,
         ...(job.colabGpu ? [`GPU：${job.colabGpu}`] : []),
+        ...(job.gpuUtilPct != null ? [`GPU 利用率：${job.gpuUtilPct}%`] : []),
+        ...(job.cpuSec != null ? [`累计 CPU：${job.cpuSec}s`] : []),
         ...(job.memUsedGiB != null ? [`内存：${job.memUsedGiB} GiB${job.memPeakGiB ? ` / 峰值 ${job.memPeakGiB} GiB` : ''}`] : []),
         ...(idleSec !== null ? [`距上次输出：${idleSec}s`] : []),
         ...(job.outputDir ? [`网关目录：${job.outputDir}`] : []),
@@ -558,6 +560,11 @@ function createMeshHpc(ctx) {
         } catch {}
       }
     },
+    onJobHeartbeat: (job, hb, ts) => {
+      if (ctx.hpcIdle && typeof ctx.hpcIdle.onHeartbeat === 'function') {
+        ctx.hpcIdle.onHeartbeat(job, hb, ts);
+      }
+    },
     onHealthChange: (mName, h) => {
       if (typeof notify !== 'function') return;
       if (typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName)) return; // not an HPC machine: no GPU alerts
@@ -569,6 +576,22 @@ function createMeshHpc(ctx) {
     },
   });
 
+  async function stopIdleColabJob(job, { waitedMs = 600000 } = {}) {
+    if (!job || job.status !== 'running') return { ok: false };
+    // Send colab-kill BEFORE completing queue slot so gateway awaits colab stop before starting any queued sibling.
+    cancelRemoteComputeJob(job, 'idle-timeout');
+    const waitedMin = Math.max(1, Math.round(Number(waitedMs) / 60000));
+    const reason = `连续空跑（GPU=0%/CPU无增量/日志无新增）且 ${waitedMin} 分钟内未收到 [HPC保留] 信号，已自动执行 colab stop 停表止损`;
+    await onComputeDone(job.machine, {
+      jobId: job.id,
+      exitCode: 124,
+      durationMs: Math.max(0, Date.now() - (job.startedAt || job.createdAt || Date.now())),
+      error: reason,
+      tail: job.tail ? `${job.tail}\n[hpc-idle] ${reason}` : `[hpc-idle] ${reason}`,
+    });
+    return { ok: true, stopped: true };
+  }
+
   return {
     computeQueue,
     onColabStatus,
@@ -577,6 +600,7 @@ function createMeshHpc(ctx) {
     onSugonQueryRes,
     querySugon,
     onComputeDone,
+    stopIdleColabJob,
   };
 }
 

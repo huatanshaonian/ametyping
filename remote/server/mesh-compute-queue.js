@@ -42,7 +42,7 @@ function parseSlotRequest(val, fallback, maxLimit) {
 function createComputeQueue({
   dataDir, getMachineProbe = () => null, onDispatchRemote = null, onCancelRemote = null, onStopColabSession = null,
   onChange = () => {}, onHealthChange = null, isExcluded = () => false, onJobLost = () => {}, onJobOvertime = () => {},
-  now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS,
+  onJobHeartbeat = null, now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS,
 }) {
   const file = path.join(dataDir, 'mesh-compute-queue.json');
   // slots[machine] = { gpu: n, cpu: m }; gpuBaseline[machine] = { uuids: [...], maxCount, ackXidAt } (the GPUs it should have)
@@ -679,12 +679,17 @@ function createComputeQueue({
       noteSlurm(job, mem);
       if (typeof mem.tail === 'string' && mem.tail) job.tail = mem.tail.slice(-2000);
       if (Number(mem.lastOutputAt) > 0) job.lastOutputAt = Number(mem.lastOutputAt);
+      if (mem.gpuUtilPct !== undefined && mem.gpuUtilPct !== null && Number.isFinite(Number(mem.gpuUtilPct))) job.gpuUtilPct = Math.max(0, Math.trunc(Number(mem.gpuUtilPct)));
+      if (mem.gpuMemMiB !== undefined && mem.gpuMemMiB !== null && Number.isFinite(Number(mem.gpuMemMiB))) job.gpuMemMiB = Math.max(0, Math.trunc(Number(mem.gpuMemMiB)));
+      if (mem.cpuSec !== undefined && mem.cpuSec !== null && Number.isFinite(Number(mem.cpuSec))) job.cpuSec = Math.max(0, Number(mem.cpuSec));
+      if (typeof mem.idleSuspected === 'boolean') job.idleSuspected = mem.idleSuspected;
       const maxMs = job.providerType === 'colab' && Number(job.maxDurationMin) > 0 ? Number(job.maxDurationMin) * 60000 : 0;
       const elapsedMs = maxMs > 0 ? Math.max(0, t - (job.startedAt || job.createdAt || t)) : 0;
       const dueOvertime = maxMs > 0 && (Boolean(mem.overtime) || elapsedMs >= maxMs)
         && (!job.overtimeNotifiedAt || (t - job.overtimeNotifiedAt) >= Math.max(30 * 60000, maxMs));
       if (dueOvertime) job.overtimeNotifiedAt = t;
       save();
+      if (typeof onJobHeartbeat === 'function') { try { onJobHeartbeat(job, mem, t); } catch {} }
       if (dueOvertime) { try { onJobOvertime({ ...job, elapsedMs: Math.max(elapsedMs, maxMs) }); } catch {} }
       return { ok: true, job, ...(dueOvertime ? { overtimeNotified: true } : {}) };
     }
@@ -732,32 +737,22 @@ function createComputeQueue({
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job) return { ok: false, msg: '找不到作业' };
     const wasRunningRemote = job.status === 'running' && job.mode === 'remote';
-    if (job.status === 'queued' || job.status === 'running') {
-      job.status = 'cancelled';
-      job.reason = '已取消';
-      job.endedAt = now();
-    }
-    if (wasRunningRemote && typeof onCancelRemote === 'function') {
-      try { Promise.resolve(onCancelRemote(job)).catch(() => {}); } catch {}
-    }
-    reconcile();
-    save();
+    if (job.status === 'queued' || job.status === 'running') { job.status = 'cancelled'; job.reason = '已取消'; job.endedAt = now(); }
+    if (wasRunningRemote && typeof onCancelRemote === 'function') { try { Promise.resolve(onCancelRemote(job)).catch(() => {}); } catch {} }
+    reconcile(); save();
     if (typeof onChange === 'function') { try { onChange(); } catch {} }
     return { ok: true, job };
   }
-
   function requeue(jobId, waitReason = '') {
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job || job.status !== 'running') return { ok: false, msg: '仅运行中的作业可放回排队' };
-    job.status = 'queued';
-    job.startedAt = 0; job.heartbeatAt = 0; job.assignedGpus = []; job.assignedNuma = [];
+    job.status = 'queued'; job.startedAt = 0; job.heartbeatAt = 0; job.assignedGpus = []; job.assignedNuma = [];
     job.assignedCpus = ''; job.assignedCpuCount = 0; job.assignedPhysicalCpus = 0;
     job.waitReason = cleanStr(waitReason, 200) || '网关机正在重启，重连后自动派发';
     save();
     if (typeof onChange === 'function') { try { onChange(); } catch {} }
     return { ok: true, job };
   }
-
   function clearDone() {
     state.jobs = state.jobs.filter((j) => j.status === 'queued' || j.status === 'running');
     save();
@@ -778,8 +773,17 @@ function createComputeQueue({
     return result;
   }
 
+  function markKeepAlive(jobId, untilTs) {
+    const job = state.jobs.find((j) => j.id === jobId);
+    if (!job) return { ok: false, msg: '找不到作业' };
+    job.idleKeepAliveUntil = Number(untilTs) || 0;
+    job.idleSuspected = false;
+    save();
+    return { ok: true, job };
+  }
+
   return {
-    enqueue, poll, heartbeat, findSugonJob, complete, cancel, requeue, setPriority, clearDone, setSlots, list, reconcile,
+    enqueue, poll, heartbeat, markKeepAlive, findSugonJob, complete, cancel, requeue, setPriority, clearDone, setSlots, list, reconcile,
     slotsFor, defaultCpusFor, topologyFor, observeProbe, healthFor, registerProvider, getProvider, listProviders,
   };
 }

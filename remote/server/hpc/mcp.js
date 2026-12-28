@@ -134,6 +134,7 @@ const TOOLS = [
         slurmJobId: { type: 'string', description: 'Slurm 数字作业 ID（如 29317793）' },
         workDir: { type: 'string', description: '可选：作业目录（留空自动通过 sacct 查询）' },
         lines: { type: 'integer', minimum: 10, maximum: 300, description: '读取行数（默认 80）' },
+        keepAlive: { type: 'boolean', description: '可选：收到 Colab 空跑关机预警后传 true 发送保留信号，取消当前 10 分钟自动关机倒计时' },
       },
       additionalProperties: false,
     },
@@ -236,10 +237,21 @@ function createHpcTools({ mesh }) {
 
     if (name === 'hpc_logs') {
       if (args.jobId) {
+        const jid = String(args.jobId).trim();
         const q = mesh.computeQueue.list({});
-        const job = (q.jobs || []).find((j) => j.id === String(args.jobId).trim());
+        const job = (q.jobs || []).find((j) => j.id === jid);
         if (!job) throw new Error('找不到作业：' + args.jobId);
-        return { ok: true, jobId: job.id, status: job.status, exitCode: job.exitCode, reason: job.reason || '', tail: job.tail || '' };
+        const ka = args.keepAlive === true && typeof mesh.keepAliveJob === 'function'
+          ? mesh.keepAliveJob(jid, 'hpc_logs(keepAlive=true)')
+          : null;
+        return {
+          ok: true, jobId: job.id, status: job.status, exitCode: job.exitCode,
+          ...(job.gpuUtilPct != null ? { gpuUtilPct: job.gpuUtilPct } : {}),
+          ...(job.cpuSec != null ? { cpuSec: job.cpuSec } : {}),
+          ...(job.memUsedGiB != null ? { memUsedGiB: job.memUsedGiB } : {}),
+          ...(ka && ka.ok ? { keepAlive: true, keptUntil: ka.keptUntil } : {}),
+          reason: job.reason || '', tail: job.tail || '',
+        };
       }
       if (!args.slurmJobId || !/^\d{1,20}$/.test(String(args.slurmJobId).trim())) {
         throw new Error('参数无效：请提供 jobId 或有效的数字 slurmJobId');

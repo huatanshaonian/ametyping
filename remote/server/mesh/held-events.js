@@ -139,10 +139,17 @@ function releaseHeldForProjects(ctx) {
           });
         }
         const firstHpcKeys = first.items.map((x) => x && x.hpcKey).filter(Boolean);
-        Promise.resolve(ctx.deliverToNode(p, n, first.text, firstHpcKeys[0] ? { hpcKey: firstHpcKeys[0] } : {}))
+        const firstIdleKeys = first.items.map((x) => x && x.hpcIdleKey).filter(Boolean);
+        Promise.resolve(ctx.deliverToNode(p, n, first.text, {
+          ...(firstHpcKeys[0] ? { hpcKey: firstHpcKeys[0] } : {}),
+          ...(firstIdleKeys[0] ? { hpcIdleKey: firstIdleKeys[0] } : {}),
+        }))
           .then((r) => {
             if (r && r.delivered && firstHpcKeys.length) {
               ctx.hpcAlerts?.inboxDelivered(p, n, firstHpcKeys.map((k) => ({ hpcKey: k })));
+            }
+            if (r && r.delivered && firstIdleKeys.length) {
+              ctx.hpcIdle?.inboxDelivered(p, n, firstIdleKeys.map((k) => ({ hpcIdleKey: k })));
             }
           })
           .catch(() => {});

@@ -608,6 +608,141 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     assert.ok(cancelCalls.some((c) => c[0] === 'stop' && c[2] === sess2));
   });
 
+  it('implements adaptive poll backoff (45s -> 120s), 5m zero-token idle detection, thinking-aware 10m extension, [HPC保留]/keepAlive signals, and auto-shutdown', async () => {
+    // 1) VM supervisor uses proc.wait(timeout=15.0) + 60s nvidia-smi + single-pass /proc stat CPU/RSS
+    const launchSrc = buildDetachedLaunchScript({ command: 'python3 solve.py', nonce: 'sup01' });
+    assert.ok(launchSrc.includes('proc.wait(timeout=15.0)'), 'VM supervisor must wait(timeout=15.0) instead of 2s sleep');
+    assert.ok(launchSrc.includes('nvidia-smi') && launchSrc.includes('>= 60.0'), 'nvidia-smi must be sampled every 60s');
+    assert.ok(launchSrc.includes('read_pgid_stats') && launchSrc.includes('gpuUtilPct') && launchSrc.includes('cpuSec'));
+
+    // 2) Runner adaptive poll interval (45s initial -> 120s after 2 min) & 5m all-zero idle detection -> clears on activity resume
+    const sleeps = [];
+    const hbs = [];
+    let curNow = 1_000_000;
+    let pollStep = 0;
+    const nonce = 'idl01';
+    const mockExec = async (_bin, args) => {
+      if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 150.00 compute units\n', stderr: '' };
+      if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+      if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+      if (args[0] === 'exec') {
+        pollStep++;
+        if (pollStep === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce}=501\n`, stderr: '' };
+        // Poll #1 at +45s: GPU=85%, CPU=12s (active)
+        if (pollStep === 2) {
+          const p = JSON.stringify({ state: 'running', stat: { gpuUtilPct: 85, gpuMemMiB: 4096, cpuSec: 12.0, hostUsedMiB: 3000 }, logNextOffset: 0, logTotalBytes: 0 });
+          return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce}=${p}\n`, stderr: '' };
+        }
+        // Poll #2 at +165s (>2m -> switches to 120s sleep): GPU=0%, CPU unchanged (12.1s), 0 logs, idle 2m (<5m -> no idleSuspected yet)
+        if (pollStep === 3) {
+          const p = JSON.stringify({ state: 'running', stat: { gpuUtilPct: 0, gpuMemMiB: 4096, cpuSec: 12.1, hostUsedMiB: 3000 }, logNextOffset: 0, logTotalBytes: 0 });
+          return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce}=${p}\n`, stderr: '' };
+        }
+        // Poll #3 (idle >= 300s 5m threshold!): triggers idleSuspected=true
+        if (pollStep === 4) {
+          curNow += 240_000; // jump 4m so total idleMs = 330s >= 5m (300s)
+          const p = JSON.stringify({ state: 'running', stat: { gpuUtilPct: 0, gpuMemMiB: 4096, cpuSec: 12.2, hostUsedMiB: 3000 }, logNextOffset: 0, logTotalBytes: 0 });
+          return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce}=${p}\n`, stderr: '' };
+        }
+        // Poll #4: GPU resumes (gpuUtilPct=92%) -> clears idleSuspected=false, then Poll #5 completes
+        if (pollStep === 5) {
+          const p = JSON.stringify({ state: 'running', stat: { gpuUtilPct: 92, gpuMemMiB: 5120, cpuSec: 40.0, hostUsedMiB: 3200 }, logNextOffset: 0, logTotalBytes: 0 });
+          return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce}=${p}\n`, stderr: '' };
+        }
+        const done = JSON.stringify({ state: 'done', done: { exitCode: 0 }, logNextOffset: 0, logTotalBytes: 0 });
+        return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce}=${done}\n`, stderr: '' };
+      }
+      return { ok: true, code: 0, stdout: '', stderr: '' };
+    };
+
+    const rIdle = await runColabJob({
+      jobId: 'qjob_idle_probe',
+      gpu: 'T4',
+      command: 'python3 solver.py',
+      nonce,
+      now: () => curNow,
+      sleepFn: async (ms) => { sleeps.push(ms); curNow += ms; },
+      execFn: mockExec,
+      onHeartbeat: (hb) => hbs.push(hb),
+    });
+    assert.equal(rIdle.ok, true);
+    assert.equal(sleeps[0], 45000, 'first 2 min uses 45s poll');
+    assert.ok(sleeps.includes(120000), 'after 2 min backs off to 120s poll');
+    assert.ok(hbs.some((h) => h.idleSuspected === true && h.idleSec >= 300), 'emits Stage 1 idleSuspected after 5m all-zero');
+    assert.ok(hbs.some((h) => h.idleSuspected === false && h.idleSec === 0), 'clears idleSuspected when GPU/CPU/log resumes');
+
+    // 3) Server Stage 2: 5m warning -> extends while node is thinking -> cancels on [HPC保留] or keepAlive=true -> auto-stops if unacknowledged for 10m
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-hpc-idle-stage2-'));
+    try {
+      const { createMesh } = require('../server/mesh');
+      const { createHpcTools } = require('../server/hpc/mcp');
+      const { IDLE_GRACE_MS } = require('../server/mesh/hpc-idle');
+      const wsSent = [];
+      const termSent = [];
+      const ws = { readyState: 1, remoteControlAllowed: true, send: (raw) => wsSent.push(JSON.parse(raw)) };
+      const sessions = new Map([['sid_worker', { id: 'sid_worker', state: 'idle', perms: [] }]]);
+      const machines = new Map([['ubuntu_hpc', { name: 'ubuntu_hpc', online: true, control: true, sessions, sockets: new Set([ws]) }]]);
+      const mesh = createMesh({
+        dataDir: tmpDir,
+        machines,
+        dispatchControl: async (_m, p) => { termSent.push(p); return { ok: true }; },
+      });
+      mesh.onColabStatus('ubuntu_hpc', { available: true, balanceCcu: 200, activeRuntimes: 0 });
+      const proj = mesh.saveProject({ name: 'Colab-Idle-Watch' }).project;
+      const worker = mesh.upsertNode(proj.id, { role: 'worker', alias: 'w-fdtd', machine: 'ubuntu_hpc', sessionId: 'sid_worker', tool: 'claude' }).node;
+      const hpc = createHpcTools({ mesh });
+
+      // Case A: Keep-alive signal via [HPC保留 qjob_...] on blackboard cancels auto-shutdown
+      const subA = await hpc.call('hpc_submit', { providerType: 'colab', colabGpu: 'T4', projectId: proj.id, nodeId: worker.id, label: 'CaseA-Keep', command: 'python3 a.py' });
+      const jobA = subA.job;
+      const t0 = Date.now();
+      mesh.computeQueue.heartbeat(jobA.id, { providerType: 'colab', machine: 'ubuntu_hpc', gpuUtilPct: 0, cpuSec: 1.2, idleSuspected: true, idleSec: 310 });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(termSent.length, 1);
+      assert.match(termSent[0].text, /计算作业空跑预警/);
+      assert.match(termSent[0].text, new RegExp(`\\[HPC保留 ${jobA.id}\\]`));
+
+      await mesh.postBoard({ projectId: proj.id, fromNodeId: worker.id, text: `[HPC保留 ${jobA.id}] 正在等待前序大型网格合并` });
+      await mesh.hpcIdle.tick(t0 + IDLE_GRACE_MS + 60_000);
+      assert.equal(mesh.computeQueue.list({}).jobs.find((j) => j.id === jobA.id).status, 'running', '[HPC保留] must prevent auto-shutdown');
+      assert.equal(wsSent.some((m) => m.t === 'colab-kill' && m.jobId === jobA.id), false);
+
+      // Also test hpc_logs(..., keepAlive=true)
+      const logsRes = await hpc.call('hpc_logs', { jobId: jobA.id, keepAlive: true });
+      assert.equal(logsRes.keepAlive, true);
+      assert.equal(logsRes.gpuUtilPct, 0);
+      mesh.computeQueue.cancel(jobA.id);
+
+      // Case B: Thinking extension (session.state === 'thinking') delays shutdown, then once idle and unacknowledged -> auto-stops with colab-kill(idle-timeout)
+      const subB = await hpc.call('hpc_submit', { providerType: 'colab', colabGpu: 'T4', projectId: proj.id, nodeId: worker.id, label: 'CaseB-AutoStop', command: 'python3 b.py' });
+      const jobB = subB.job;
+      wsSent.length = 0;
+      const t1 = Date.now() + 2_000_000;
+      mesh.hpcIdle.onHeartbeat(mesh.computeQueue.list({}).jobs.find((j) => j.id === jobB.id), { idleSuspected: true, idleSec: 320 }, t1);
+      await new Promise((r) => setImmediate(r));
+
+      // At +10m, worker is actively thinking -> deadline is extended, NOT killed mid-thought!
+      sessions.get('sid_worker').state = 'thinking';
+      await mesh.hpcIdle.tick(t1 + IDLE_GRACE_MS + 1000);
+      assert.equal(mesh.computeQueue.list({}).jobs.find((j) => j.id === jobB.id).status, 'running', 'must NOT kill job while owner node is thinking');
+      assert.equal(wsSent.some((m) => m.t === 'colab-kill' && m.jobId === jobB.id), false);
+
+      // Worker finishes thinking (state -> 'idle') without sending [HPC保留] -> after extended deadline, auto-stops runtime!
+      sessions.get('sid_worker').state = 'idle';
+      await mesh.hpcIdle.tick(t1 + IDLE_GRACE_MS + 3 * 60_000);
+      const killMsg = wsSent.find((m) => m.t === 'colab-kill' && m.jobId === jobB.id);
+      assert.ok(killMsg, 'must send colab-kill after 10m grace expires without response');
+      assert.equal(killMsg.reason, 'idle-timeout');
+      const finalJobB = mesh.computeQueue.list({}).jobs.find((j) => j.id === jobB.id);
+      assert.equal(finalJobB.status, 'failed');
+      assert.equal(finalJobB.exitCode, 124);
+      assert.match(finalJobB.reason, /连续空跑.*colab stop/);
+      mesh.watchdog.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('builds valid wrapper script and parses download markers cleanly', () => {
     const script = buildExecWrapperScript({
       command: 'echo ok',

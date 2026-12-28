@@ -16,6 +16,7 @@ const { idGen, isSubPath, formatEnvelope } = require('./mesh/helpers');
 const { createMeshStores } = require('./mesh/stores');
 const { createMeshHpc } = require('./mesh/hpc');
 const { createHpcAlerts } = require('./mesh/hpc-alerts');
+const { createHpcIdleWatch } = require('./mesh/hpc-idle');
 const { createMeshTopology } = require('./mesh/topology');
 const { createMeshTransfer } = require('./mesh/transfer');
 const { createMeshSwarm } = require('./mesh/swarm');
@@ -182,6 +183,7 @@ function createMesh({
   });
 
   ctx.hpcAlerts = createHpcAlerts(ctx);
+  ctx.hpcIdle = createHpcIdleWatch(ctx);
   Object.assign(ctx, createMeshHpc(ctx));
   Object.assign(ctx, createMeshTopology(ctx));
   ctx.federation = createFederation(ctx);
@@ -236,7 +238,8 @@ function createMesh({
   if (timerTimer.unref) timerTimer.unref();
   const alertTimer = setInterval(() => {
     ctx.hpcAlerts.tick().catch((e) => console.error('HPC 告警检查失败：' + e.message));
-  }, 60000);
+    ctx.hpcIdle.tick().catch((e) => console.error('HPC 空跑检查失败：' + e.message));
+  }, 30000);
   alertTimer.unref();
 
   Object.assign(ctx, createMeshRoutes(ctx));
@@ -304,6 +307,8 @@ function createMesh({
     roleStore: ctx.roleStore,
     modelRouter: ctx.modelRouter,
     computeQueue: ctx.computeQueue,
+    hpcIdle: ctx.hpcIdle,
+    keepAliveJob: (jobId, by) => ctx.hpcIdle.keepAlive(jobId, by),
     listSkills: ctx.listSkills,
     skillPackages: ctx.skillPackages,
   };

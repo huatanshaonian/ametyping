@@ -41,6 +41,9 @@ const TRANSFER_RETRY_DELAY_MS = 3000;
 const STOP_MAX_RETRIES = 3;
 const STOP_RETRY_DELAY_MS = 2000;
 const DEFAULT_POLL_INTERVAL_MS = 45000;
+const DEFAULT_STABLE_POLL_INTERVAL_MS = 120000;
+const DEFAULT_STABLE_POLL_AFTER_MS = 120000;
+const DEFAULT_IDLE_WARN_MIN = 5;
 const DEFAULT_POLL_TIMEOUT_MS = 90000;
 const DEFAULT_POLL_RETRY_DELAY_MS = 15000;
 const DEFAULT_MAX_POLL_DISCONNECT_MS = 15 * 60 * 1000;
@@ -629,6 +632,9 @@ function normalizeAbortReason(signal) {
 }
 
 function describeAbortError(abortReason, stage = 'running', hasSession = true) {
+  if (abortReason === 'idle-timeout') {
+    return 'Colab 作业连续空跑（GPU/CPU/日志无活动）且 10 分钟未收到保留信号，已自动中止并释放运行时';
+  }
   if (abortReason === 'agent-shutdown') {
     if (stage === 'acquiring') {
       return hasSession
@@ -677,7 +683,10 @@ async function runColabJob({
   onHeartbeat = null,
   onAcquireEvent = null,
   heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS,
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  pollIntervalMs = undefined,
+  stablePollIntervalMs = undefined,
+  stablePollAfterMs = DEFAULT_STABLE_POLL_AFTER_MS,
+  idleWarnMin = DEFAULT_IDLE_WARN_MIN,
   pollTimeoutMs = DEFAULT_POLL_TIMEOUT_MS,
   pollRetryDelayMs = DEFAULT_POLL_RETRY_DELAY_MS,
   maxPollDisconnectMs = DEFAULT_MAX_POLL_DISCONNECT_MS,
@@ -735,9 +744,17 @@ async function runColabJob({
   const acqTimeoutMs = Number.isFinite(Number(acquireTimeoutMin)) && Number(acquireTimeoutMin) > 0
     ? Math.round(Number(acquireTimeoutMin) * 60 * 1000)
     : 0;
-  const pollMs = Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) >= 0
-    ? Number(pollIntervalMs)
-    : DEFAULT_POLL_INTERVAL_MS;
+  const hasExplicitPoll = pollIntervalMs !== undefined && pollIntervalMs !== null && Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) >= 0;
+  const pollMs = hasExplicitPoll ? Number(pollIntervalMs) : DEFAULT_POLL_INTERVAL_MS;
+  const stablePollMs = stablePollIntervalMs !== undefined && stablePollIntervalMs !== null && Number.isFinite(Number(stablePollIntervalMs)) && Number(stablePollIntervalMs) >= 0
+    ? Number(stablePollIntervalMs)
+    : (hasExplicitPoll ? pollMs : DEFAULT_STABLE_POLL_INTERVAL_MS);
+  const stableAfterMs = Number.isFinite(Number(stablePollAfterMs)) && Number(stablePollAfterMs) >= 0
+    ? Number(stablePollAfterMs)
+    : DEFAULT_STABLE_POLL_AFTER_MS;
+  const idleWarnMs = Number.isFinite(Number(idleWarnMin)) && Number(idleWarnMin) > 0
+    ? Math.round(Number(idleWarnMin) * 60 * 1000)
+    : 0;
   const pollToMs = Number.isFinite(Number(pollTimeoutMs)) && Number(pollTimeoutMs) > 0
     ? Number(pollTimeoutMs)
     : DEFAULT_POLL_TIMEOUT_MS;
@@ -771,6 +788,11 @@ async function runColabJob({
     acquireAttempts: 0,
     memUsedGiB: null,
     memPeakGiB: null,
+    gpuUtilPct: null,
+    gpuMemMiB: null,
+    cpuSec: null,
+    idleSuspected: false,
+    idleSec: 0,
   };
   const emitHeartbeat = (extra = {}) => {
     if (typeof onHeartbeat !== 'function') return;
@@ -785,6 +807,10 @@ async function runColabJob({
         acquireAttempts: hbState.acquireAttempts,
         ...(hbState.memUsedGiB != null ? { memUsedGiB: hbState.memUsedGiB } : {}),
         ...(hbState.memPeakGiB != null ? { memPeakGiB: hbState.memPeakGiB } : {}),
+        ...(hbState.gpuUtilPct != null ? { gpuUtilPct: hbState.gpuUtilPct } : {}),
+        ...(hbState.gpuMemMiB != null ? { gpuMemMiB: hbState.gpuMemMiB } : {}),
+        ...(hbState.cpuSec != null ? { cpuSec: hbState.cpuSec } : {}),
+        ...(hbState.idleSuspected ? { idleSuspected: true, idleSec: hbState.idleSec } : {}),
         ...(rolling.length ? { tail: rolling.join('\n').slice(-2000) } : {}),
         ...(lastOutputAt > 0 ? { lastOutputAt } : {}),
         ...(overtimeEmitted ? { overtime: true } : {}),
@@ -1407,6 +1433,15 @@ async function runColabJob({
         const pkMiB = peakHostMemMiB || peakProcRssMiB || 0;
         if (curMiB > 0) hbState.memUsedGiB = Math.round((curMiB / 1024) * 10) / 10;
         if (pkMiB > 0) hbState.memPeakGiB = Math.round((pkMiB / 1024) * 10) / 10;
+        if (info.gpuUtilPct !== undefined && info.gpuUtilPct !== null && Number.isFinite(Number(info.gpuUtilPct))) {
+          hbState.gpuUtilPct = Math.max(0, Math.trunc(Number(info.gpuUtilPct)));
+        }
+        if (info.gpuMemMiB !== undefined && info.gpuMemMiB !== null && Number.isFinite(Number(info.gpuMemMiB))) {
+          hbState.gpuMemMiB = Math.max(0, Math.trunc(Number(info.gpuMemMiB)));
+        }
+        if (info.cpuSec !== undefined && info.cpuSec !== null && Number.isFinite(Number(info.cpuSec))) {
+          hbState.cpuSec = Math.max(0, Number(info.cpuSec));
+        }
       };
 
       const absorbPollLog = (poll) => {
@@ -1498,6 +1533,9 @@ async function runColabJob({
         let consecutivePollErrors = 0;
         let sessionGoneErrors = 0;
         let firstPollErrorAt = 0;
+        let lastActiveAt = now();
+        let baseCpuSec = null;
+        let lastIdleLogBytes = 0;
 
         while (!execController.signal.aborted) {
           if (!overtimeEmitted && (now() - startMs) >= maxDurationMs) markOvertime();
@@ -1543,6 +1581,45 @@ async function runColabJob({
           absorbPollLog(parsed);
           absorbMem(parsed.stat);
 
+          if (parsed.state === 'running') {
+            const st = parsed.stat && typeof parsed.stat === 'object' ? parsed.stat : null;
+            const logAdvanced = logTotalBytes > lastIdleLogBytes;
+            if (logAdvanced) lastIdleLogBytes = logTotalBytes;
+            const syncAdvanced = Boolean(parsed.dl && Number(parsed.dl.changedCount) > 0);
+            const gpuActive = Boolean(st && st.gpuUtilPct != null && Number(st.gpuUtilPct) > 0);
+            let cpuActive = false;
+            if (st && st.cpuSec != null && Number.isFinite(Number(st.cpuSec))) {
+              const curCpu = Number(st.cpuSec);
+              if (baseCpuSec === null) baseCpuSec = curCpu;
+              else if (curCpu - baseCpuSec >= 0.5) {
+                cpuActive = true;
+                baseCpuSec = curCpu;
+              }
+            }
+            if (logAdvanced || syncAdvanced || gpuActive || cpuActive) {
+              lastActiveAt = now();
+              if (hbState.idleSuspected) {
+                hbState.idleSuspected = false;
+                hbState.idleSec = 0;
+                emitHeartbeat({ idleSuspected: false, idleSec: 0 });
+              }
+            } else if (st && st.gpuUtilPct !== null && st.gpuUtilPct !== undefined && Number(st.gpuUtilPct) === 0 && idleWarnMs > 0) {
+              const idleMs = Math.max(0, now() - lastActiveAt);
+              hbState.idleSec = Math.round(idleMs / 1000);
+              if (idleMs >= idleWarnMs) {
+                const firstWarn = !hbState.idleSuspected;
+                hbState.idleSuspected = true;
+                if (firstWarn) {
+                  const idleNote = `[colab-runner] 检测到连续 ${Math.max(1, Math.round(idleMs / 60000))} 分钟 GPU=0% / CPU无增量 / 日志无新增，已上报空跑预警`;
+                  rolling.push(idleNote);
+                  if (rolling.length > 40) rolling.shift();
+                  appendJobLog(idleNote + '\n');
+                  emitHeartbeat({ idleSuspected: true, idleSec: hbState.idleSec });
+                }
+              }
+            }
+          }
+
           if (wantSync && parsed.dl && parsed.state === 'running') {
             lastSyncAt = now();
             if (parsed.dl.mode !== 'empty' && parsed.dl.mode !== 'missing') {
@@ -1587,7 +1664,8 @@ async function runColabJob({
           if (logOffset < logTotalBytes) {
             continue;
           }
-          await doSleep(pollMs, execController.signal);
+          const nextPollMs = (now() - startMs) >= stableAfterMs ? stablePollMs : pollMs;
+          await doSleep(nextPollMs, execController.signal);
         }
       }
 
@@ -1694,8 +1772,9 @@ async function runColabJob({
       errMsg = `Colab 作业超过最大时长上限（${maxDurMin} 分钟），已强制终止并释放运行时`;
     } else if (cancelled) {
       ok = false;
-      exitCode = 130;
-      errMsg = describeAbortError(abortReason || normalizeAbortReason(signal), 'running', Boolean(sessionId));
+      const effReason = abortReason || normalizeAbortReason(signal);
+      exitCode = effReason === 'idle-timeout' ? 124 : 130;
+      errMsg = describeAbortError(effReason, 'running', Boolean(sessionId));
     }
 
     // Write explicit _INCOMPLETE.json marker whenever a job did not exit 0 so partial artifacts are never mistaken for complete.
@@ -1804,4 +1883,7 @@ module.exports = {
   DEFAULT_MIN_BALANCE_CCU,
   DEFAULT_ACQUIRE_WAIT_SEC,
   DEFAULT_MAX_POLL_DISCONNECT_MS,
+  DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_STABLE_POLL_INTERVAL_MS,
+  DEFAULT_IDLE_WARN_MIN,
 };
