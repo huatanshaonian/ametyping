@@ -453,45 +453,117 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     assert.ok(calls.some((c) => c[0] === 'stop' && c[1] === '--session' && c[2] === expectedSession));
   });
 
-  it('force-stops runtime on maxDurationMin timeout and on external AbortSignal cancellation', async () => {
+  it('emits overtime patrol heartbeat without killing job on maxDurationMin, and still force-stops on external AbortSignal cancellation', async () => {
     const nonce1 = 'to01';
-    const sess1 = buildSessionName('qjob_timeout', nonce1);
-    const timeoutCalls = [];
-    const slowExec = (bin, args, opts = {}) => new Promise((resolve) => {
-      timeoutCalls.push(args);
-      if (args[0] === 'usage') {
-        return resolve({ ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' });
-      }
-      if (args[0] === 'new') {
-        return resolve({ ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' });
-      }
-      if (args[0] === 'stop') {
-        return resolve({ ok: true, code: 0, stdout: 'stopped\n', stderr: '' });
-      }
+    const sess1 = buildSessionName('qjob_overtime', nonce1);
+    const overtimeCalls = [];
+    const hbs = [];
+    let execStep = 0;
+    const stepLog = Buffer.from('step 50000/60000 E_max=1.2e-4\n', 'utf8').toString('base64');
+    const doneLog = Buffer.from('step 60000/60000 converged\nSELFCHECK OK\n', 'utf8').toString('base64');
+    const slowExec = async (bin, args) => {
+      overtimeCalls.push(args);
+      if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 100.00 compute units\n', stderr: '' };
+      if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+      if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
       if (args[0] === 'exec') {
-        if (opts.signal) {
-          opts.signal.addEventListener('abort', () => {
-            resolve({ ok: false, code: 137, stdout: '', stderr: 'aborted' });
-          }, { once: true });
+        execStep++;
+        if (execStep === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce1}=321\n`, stderr: '' };
+        if (execStep === 2) {
+          await new Promise((r) => setTimeout(r, 80)); // cross maxDurationMin (~30ms) while still actively stepping
+          const p1 = JSON.stringify({ state: 'running', logB64: stepLog, logNextOffset: 30, logTotalBytes: 30 });
+          return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce1}=${p1}\n`, stderr: '' };
         }
-        return;
+        const p2 = JSON.stringify({ state: 'done', done: { exitCode: 0 }, logB64: doneLog, logNextOffset: 70, logTotalBytes: 70 });
+        return { ok: true, code: 0, stdout: `__AME_COLAB_POLL_${nonce1}=${p2}\n`, stderr: '' };
       }
-      resolve({ ok: true, code: 0, stdout: '', stderr: '' });
-    });
+      return { ok: true, code: 0, stdout: '', stderr: '' };
+    };
 
-    const rTimeout = await runColabJob({
-      jobId: 'qjob_timeout',
+    const rOvertime = await runColabJob({
+      jobId: 'qjob_overtime',
       gpu: 'T4',
-      command: 'sleep 999',
-      maxDurationMin: 0.001, // ~60ms
+      command: 'python3 fdtd_long.py',
+      maxDurationMin: 0.0005, // ~30ms soft patrol reminder
+      pollIntervalMs: 10,
       nonce: nonce1,
       execFn: slowExec,
+      onHeartbeat: (hb) => hbs.push(hb),
     });
-    assert.equal(rTimeout.ok, false);
-    assert.equal(rTimeout.timedOut, true);
-    assert.equal(rTimeout.exitCode, 124);
-    assert.equal(rTimeout.stopped, true);
-    assert.ok(timeoutCalls.some((c) => c[0] === 'stop' && c[2] === sess1));
+    assert.equal(rOvertime.ok, true, 'job must NOT be killed when maxDurationMin expires');
+    assert.equal(rOvertime.exitCode, 0);
+    assert.equal(rOvertime.timedOut, false);
+    assert.equal(rOvertime.overtime, true);
+    assert.equal(rOvertime.stopped, true);
+    assert.match(rOvertime.tail, /SELFCHECK OK/);
+    assert.ok(hbs.some((h) => h.overtime === true), 'must emit overtime heartbeat reminder');
+    assert.ok(overtimeCalls.some((c) => c[0] === 'stop' && c[2] === sess1));
+
+    // Also verify server-side MCP + queue + Mesh node wake-up: no 720-min ceiling, live hpc_logs tail, and overtime wake-up without false failure escalation
+    const tmpMeshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-overtime-mesh-'));
+    try {
+      const { createMesh } = require('../server/mesh');
+      const { createHpcTools } = require('../server/hpc/mcp');
+      const sentToWorker = [];
+      const ws = { readyState: 1, remoteControlAllowed: true, send() {} };
+      const sessions = new Map([['sid_w1', { id: 'sid_w1', state: 'idle', perms: [] }]]);
+      const machines = new Map([['ubuntu_hpc', { name: 'ubuntu_hpc', online: true, control: true, sessions, sockets: new Set([ws]) }]]);
+      const mesh = createMesh({
+        dataDir: tmpMeshDir,
+        machines,
+        dispatchControl: async (_m, p) => { sentToWorker.push(p); return { ok: true }; },
+      });
+      mesh.onColabStatus('ubuntu_hpc', { available: true, balanceCcu: 180, activeRuntimes: 0 });
+      const proj = mesh.saveProject({ name: 'CEM-Colab' }).project;
+      const worker = mesh.upsertNode(proj.id, { role: 'worker', alias: 'colab-w1', machine: 'ubuntu_hpc', sessionId: 'sid_w1', tool: 'claude' }).node;
+      const hpc = createHpcTools({ mesh });
+
+      // 1) Omitting maxDurationMin defaults to 120; values > 720 (e.g. 1440) are accepted without clamping
+      const subDefault = await hpc.call('hpc_submit', { providerType: 'colab', colabGpu: 'T4', command: 'echo 1' });
+      assert.equal(subDefault.ok, true);
+      assert.equal(subDefault.job.maxDurationMin, 120);
+      mesh.computeQueue.cancel(subDefault.job.id);
+
+      const subLong = await hpc.call('hpc_submit', {
+        providerType: 'colab', colabGpu: 'T4', maxDurationMin: 1440,
+        projectId: proj.id, nodeId: worker.id, label: 'FDTD-24h', command: 'python3 solve.py',
+      });
+      assert.equal(subLong.ok, true);
+      assert.equal(subLong.job.maxDurationMin, 1440);
+
+      // 2) Heartbeat updates live tail for hpc_logs while running, and overtime triggers patrol wake-up once without killing or escalating as failure
+      mesh.computeQueue.heartbeat(subLong.job.id, {
+        providerType: 'colab', machine: 'ubuntu_hpc', phase: 'running', colabGpuActive: 'T4',
+        memUsedGiB: 18.4, memPeakGiB: 21.0, tail: 'step 42000/80000 energy=-28.3dB', lastOutputAt: Date.now() - 5000, overtime: true,
+      });
+      await new Promise((r) => setImmediate(r));
+      const liveLogs = await hpc.call('hpc_logs', { jobId: subLong.job.id });
+      assert.equal(liveLogs.status, 'running');
+      assert.match(liveLogs.tail, /step 42000\/80000/);
+
+      const wakeMsgs = sentToWorker.filter((p) => p.t === 'send' && p.id === 'sid_w1');
+      assert.equal(wakeMsgs.length, 1);
+      assert.match(wakeMsgs[0].text, /计算作业超时巡检提醒/);
+      assert.match(wakeMsgs[0].text, /未被中断/);
+      assert.match(wakeMsgs[0].text, /step 42000\/80000/);
+      assert.match(wakeMsgs[0].text, new RegExp(`hpc_cancel\\(jobId="${subLong.job.id}"\\)`));
+
+      // Duplicate heartbeat within repeat window does NOT spam worker again
+      mesh.computeQueue.heartbeat(subLong.job.id, {
+        providerType: 'colab', machine: 'ubuntu_hpc', tail: 'step 43000/80000', overtime: true,
+      });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(sentToWorker.filter((p) => p.t === 'send' && p.id === 'sid_w1').length, 1);
+
+      // No false HPC failure escalation tracked while job is still running, and subsequent exit 0 still delivers completion cleanly
+      const persistedBeforeDone = JSON.parse(fs.readFileSync(path.join(tmpMeshDir, 'mesh-projects.json'), 'utf8'));
+      assert.deepEqual(persistedBeforeDone.hpcAlerts || {}, {});
+      await mesh.onComputeDone('ubuntu_hpc', { jobId: subLong.job.id, exitCode: 0, durationMs: 90000, tail: 'SELFCHECK OK' });
+      assert.equal(sentToWorker.filter((p) => p.t === 'send' && p.id === 'sid_w1').length, 2);
+      mesh.watchdog.stop();
+    } finally {
+      fs.rmSync(tmpMeshDir, { recursive: true, force: true });
+    }
 
     const nonce2 = 'kill02';
     const sess2 = buildSessionName('qjob_cancel', nonce2);

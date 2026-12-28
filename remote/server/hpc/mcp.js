@@ -63,7 +63,7 @@ const TOOLS = [
         acquireRetries: { type: 'integer', minimum: 0, maximum: 30, description: '可选：Colab 抢卡重试轮数（默认 0；遇 412/无库存时按退避等待重抢，遇 400 无资格自动剔除，遇 429/冷却立即停止保护账号）' },
         acquireWaitSec: { type: 'integer', minimum: 5, maximum: 300, description: '可选：Colab 抢卡基础退避间隔秒数（默认 30，逐轮 1.5x 退避上限 180s + 随机抖动）' },
         acquireTimeoutMin: { type: 'integer', minimum: 0, maximum: 360, description: '可选：Colab 抢卡最大总等待时长（分钟，0 表示仅受 acquireRetries 限制）' },
-        maxDurationMin: { type: 'integer', minimum: 1, maximum: 720, description: 'Colab 最大运行时长（分钟）' },
+        maxDurationMin: { type: 'integer', minimum: 1, description: '可选：Colab 预计时长/巡检提醒阈值（分钟，不填默认 120，无上限）。到达该时长后不会中断或掐死作业，而是唤醒提交节点核查 hpc_jobs / hpc_logs 判断是否正常推进或空跑（确认卡死空跑时再调 hpc_cancel 停表）；建议宁长不短留足余量' },
         minBalanceCcu: { type: 'number', minimum: 0, description: 'Colab 余额红线（CCU）' },
         machine: { type: 'string', description: '本地算力机名（local-agent 必填；sugon/colab 可留空自动选网关）' },
         resource: { type: 'string', enum: ['gpu', 'cpu'], description: '资源类型（local-agent 用）' },

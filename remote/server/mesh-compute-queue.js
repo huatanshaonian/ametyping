@@ -40,17 +40,9 @@ function parseSlotRequest(val, fallback, maxLimit) {
 }
 
 function createComputeQueue({
-  dataDir,
-  getMachineProbe = () => null,
-  onDispatchRemote = null,
-  onCancelRemote = null,
-  onStopColabSession = null,
-  onChange = () => {},
-  onHealthChange = null, // (machine, health, previous) -- a machine's GPUs went bad or came back
-  isExcluded = () => false, // (machine) -> true: marked "not for HPC", takes no local queue jobs
-  onJobLost = () => {}, // (job) -- a running job reclaimed for a missed heartbeat (its "done" will never come)
-  now = () => Date.now(),
-  leaseMs = DEFAULT_LEASE_MS,
+  dataDir, getMachineProbe = () => null, onDispatchRemote = null, onCancelRemote = null, onStopColabSession = null,
+  onChange = () => {}, onHealthChange = null, isExcluded = () => false, onJobLost = () => {}, onJobOvertime = () => {},
+  now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS,
 }) {
   const file = path.join(dataDir, 'mesh-compute-queue.json');
   // slots[machine] = { gpu: n, cpu: m }; gpuBaseline[machine] = { uuids: [...], maxCount, ackXidAt } (the GPUs it should have)
@@ -66,23 +58,12 @@ function createComputeQueue({
   function registerProvider(p) {
     if (!p || typeof p !== 'object' || !p.id) return { ok: false, msg: '缺少 provider.id' };
     const id = cleanStr(p.id, 40);
-    providers.set(id, {
-      id,
-      name: cleanStr(p.name, 80) || id,
-      status: cleanStr(p.status, 24) || 'planned',
-      note: cleanStr(p.note, 300),
-      meta: (p.meta && typeof p.meta === 'object') ? p.meta : undefined,
-    });
+    providers.set(id, { id, name: cleanStr(p.name, 80) || id, status: cleanStr(p.status, 24) || 'planned',
+      note: cleanStr(p.note, 300), meta: (p.meta && typeof p.meta === 'object') ? p.meta : undefined });
     return { ok: true, provider: providers.get(id) };
   }
-
-  function getProvider(id) {
-    return providers.get(cleanStr(id, 40)) || null;
-  }
-
-  function listProviders() {
-    return [...providers.values()];
-  }
+  const getProvider = (id) => providers.get(cleanStr(id, 40)) || null;
+  const listProviders = () => [...providers.values()];
 
   function load() {
     const raw = readJsonSafe(file);
@@ -586,7 +567,7 @@ function createComputeQueue({
       acquireRetries: clampInt(acquireRetries, 0, 30, 0),
       acquireWaitSec: Number.isFinite(Number(acquireWaitSec)) && Number(acquireWaitSec) > 0 ? clampInt(acquireWaitSec, 5, 300, 30) : 30,
       acquireTimeoutMin: clampInt(acquireTimeoutMin, 0, 360, 0),
-      maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0 ? clampInt(maxDurationMin, 1, 720, 120) : 120,
+      maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0 ? Math.max(1, Math.trunc(Number(maxDurationMin))) : 120,
       minBalanceCcu: Number.isFinite(Number(minBalanceCcu)) && Number(minBalanceCcu) >= 0 ? Number(minBalanceCcu) : 15,
       uploadPaths: vPayload.uploadPaths,
       downloadPath: vPayload.downloadPath,
@@ -692,11 +673,20 @@ function createComputeQueue({
       return { ok: false, msg: '找不到作业' };
     }
     if (job.status === 'running') {
-      job.heartbeatAt = now();
+      const t = now();
+      job.heartbeatAt = t;
       noteMem(job, mem);
       noteSlurm(job, mem);
+      if (typeof mem.tail === 'string' && mem.tail) job.tail = mem.tail.slice(-2000);
+      if (Number(mem.lastOutputAt) > 0) job.lastOutputAt = Number(mem.lastOutputAt);
+      const maxMs = job.providerType === 'colab' && Number(job.maxDurationMin) > 0 ? Number(job.maxDurationMin) * 60000 : 0;
+      const elapsedMs = maxMs > 0 ? Math.max(0, t - (job.startedAt || job.createdAt || t)) : 0;
+      const dueOvertime = maxMs > 0 && (Boolean(mem.overtime) || elapsedMs >= maxMs)
+        && (!job.overtimeNotifiedAt || (t - job.overtimeNotifiedAt) >= Math.max(30 * 60000, maxMs));
+      if (dueOvertime) job.overtimeNotifiedAt = t;
       save();
-      return { ok: true, job };
+      if (dueOvertime) { try { onJobOvertime({ ...job, elapsedMs: Math.max(elapsedMs, maxMs) }); } catch {} }
+      return { ok: true, job, ...(dueOvertime ? { overtimeNotified: true } : {}) };
     }
     // Re-issue colab-kill if an orphaned Colab runner keeps heartbeating after reclaim/cancel/done (e.g. post-reconnect).
     if (job.providerType === 'colab' && job.mode === 'remote' && typeof onCancelRemote === 'function') {

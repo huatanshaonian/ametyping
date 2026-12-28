@@ -205,7 +205,7 @@ export function createComputeView({ say = () => {} } = {}) {
       h('option', { value: 'L4', text: 'L4 (缺货自动降级 T4)' }),
       h('option', { value: 'T4', text: 'T4' })
     );
-    const maxDurIn = h('input', { class: 'field', type: 'number', min: '1', max: '720', value: '120', placeholder: '120' });
+    const maxDurIn = h('input', { class: 'field', type: 'number', min: '1', value: '120', placeholder: '120', title: '可选，默认 120 分钟，无上限；到点不杀作业，仅提醒发起节点或看板核查是否空跑' });
     const minCcuIn = h('input', { class: 'field', type: 'number', min: '0', step: '1', value: '15', placeholder: '15' });
     const dlPathIn = h('input', { class: 'field', type: 'text', placeholder: '远端产物路径（留空则不下载）' });
     const outDirIn = h('input', { class: 'field', type: 'text', placeholder: '网关机本地保存目录，如：/mnt/nas/colab-out' });
@@ -252,7 +252,7 @@ export function createComputeView({ say = () => {} } = {}) {
     const colabSection = h('div', {},
       h('div', { style: 'display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px' },
         h('div', {}, h('label', { class: 'xnote-lbl', text: 'Colab GPU 型号：' }), colabGpuSel),
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '最大时长 (分钟)：' }), maxDurIn),
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '巡检提醒 (分钟)：', title: '到点不中断作业，仅唤醒节点或通知看板核查是否空跑' }), maxDurIn),
         h('div', {}, h('label', { class: 'xnote-lbl', text: '余额红线 (CCU)：' }), minCcuIn)
       ),
       h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },

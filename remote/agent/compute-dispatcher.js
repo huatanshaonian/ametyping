@@ -420,6 +420,9 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
           ...(info && info.sessionId ? { colabSessionId: info.sessionId } : {}),
           ...(info && info.memUsedGiB != null ? { memUsedGiB: info.memUsedGiB } : {}),
           ...(info && info.memPeakGiB != null ? { memPeakGiB: info.memPeakGiB } : {}),
+          ...(info && typeof info.tail === 'string' && info.tail ? { tail: info.tail.slice(-2000) } : {}),
+          ...(info && Number(info.lastOutputAt) > 0 ? { lastOutputAt: Number(info.lastOutputAt) } : {}),
+          ...(info && info.overtime ? { overtime: true } : {}),
         }),
       });
     })()

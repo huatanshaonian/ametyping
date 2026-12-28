@@ -243,8 +243,9 @@ flowchart TB
 
 - **VM 后台脱离执行**：不再依赖 `colab exec --timeout 0` 单条长流式 WebSocket。启动时由短 `colab exec` 在 VM 中以 `start_new_session=True` 后台拉起守护进程与目标命令，网关机每隔 45 s 用短 `colab exec` 轮询。代理抖动或 `Connection was lost` 不会杀掉 VM 内正在算的程序，网关机自动退避重连同一会话（默认允许连续失联 **15 分钟**；仅当连续 15 分钟完全失联或连续 2 次确认会话已消失才判失败并停表）。
 - **全阶段心跳与回收止损**：从额度探测、抢卡循环到运行/下载全程周期发心跳；若仍因断网触发队列超时回收，服务端立即下发 `colab-kill`（重连时心跳也会补发），抢卡中途取消与 agent `SIGTERM` 退出同样触发 `colab stop`（含 3 次瞬态重试）。
-- **完整日志落盘**：只要指定了 `outputDir`，轮询期间实时增量写入 `<outputDir>/job.log`（不再只留尾部 40 行）。
-- **增量同步与失败抢救下载**：长作业默认每 10 分钟增量同步 `downloadPath` 中的新增/变更文件到 `outputDir`；作业结束时**不论退出码是否为 0（含 OOM 与超时）**都会尝试拉回最新产物，并在非 0/超时时写入 `<outputDir>/_INCOMPLETE.json` 标记为不完整。
+- **完整日志落盘与实时尾部**：只要指定了 `outputDir`，轮询期间实时增量写入 `<outputDir>/job.log`（不再只留尾部 40 行）；同时心跳持续回传最新日志尾部，运行期间调 `hpc_logs(jobId)` 即可查看当前进度。
+- **预计时长软巡检提醒（`maxDurationMin`，默认 120 分钟，无上限）**：到达设定时长后**不会中断或掐死正在算的作业**，而是向提交节点（或未绑定会话时的桌面通知）发送超时巡检提醒并附带实时日志尾部；由节点核查步进是否在推进，仅确认卡死/空跑时再显式调 `hpc_cancel` 执行 `colab stop` 停表止损。
+- **增量同步与失败抢救下载**：长作业默认每 10 分钟增量同步 `downloadPath` 中的新增/变更文件到 `outputDir`；作业结束时**不论退出码是否为 0（含 OOM 与异常断连）**都会尝试拉回最新产物，并在非 0 退出时写入 `<outputDir>/_INCOMPLETE.json` 标记为不完整。
 - **同批短作业会话复用（`reuseSession: true`）**：同一 `batchId`、同 `colabHighMem` 且 GPU 兼容的下一排队作业会复接已开好的运行时，省去重开卡、重复上传和几何预处理；若同批无下一排队作业、作业失败/超时、或 45 秒内未接管，网关机自动执行 `colab stop` 停表止损。
 - **专用代理与控制面兜底切换**：Colab 主通道可通过 `COLAB_PROXY` 单独指定（`ubuntu_hpc` 现已指向 OpenWrt 日本出口 `http://192.168.114.1:7891`）；另配 `COLAB_CONTROL_FALLBACK_PROXIES`（`7890,7892,7896`）。当 `usage` / 后台启动 / 轮询 / `colab stop` 在主通道断连时**立即依次切换兜底通道查询/停表**；**上传和下载大产物严格只走主通道，绝不走收费兜底代理（GCP `7896`）**。
 - **防风控限流**：`colab new` 固定传入 `COLAB_CLI_ASSIGN_RETRIES=0`（避免 CLI 内层再放大 4 倍 `POST /tun/m/assign`），且遇到 `429`、配额冷却或 `outcome: 5` / `denylist` / `suspected abusive` 时立刻停止重试并提示到网页端核查。

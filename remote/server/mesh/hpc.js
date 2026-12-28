@@ -528,6 +528,36 @@ function createMeshHpc(ctx) {
         durationMs: Math.max(0, (job.endedAt || 0) - (job.startedAt || job.createdAt || 0)),
         tail: '执行这个作业的机器长时间没有回报心跳，作业状态已丢失并按失败回收。请检查那台机器和作业的实际情况。', cwd: job.cwd || '' }, job)).catch(() => {});
     },
+    onJobOvertime: (job) => {
+      if (!job) return;
+      const nowMs = Date.now();
+      const elapsedMs = Number(job.elapsedMs) || Math.max(0, nowMs - (job.startedAt || job.createdAt || nowMs));
+      const elapsedMin = Math.max(1, Math.round(elapsedMs / 60000));
+      const idleSec = job.lastOutputAt ? Math.max(0, Math.round((nowMs - job.lastOutputAt) / 1000)) : null;
+      const statusLine = [
+        `作业 ID：${job.id}`,
+        `预设巡检时长：${job.maxDurationMin} 分钟（已运行约 ${elapsedMin} 分钟，仍在运行，未中断）`,
+        ...(job.colabGpu ? [`GPU：${job.colabGpu}`] : []),
+        ...(job.memUsedGiB != null ? [`内存：${job.memUsedGiB} GiB${job.memPeakGiB ? ` / 峰值 ${job.memPeakGiB} GiB` : ''}`] : []),
+        ...(idleSec !== null ? [`距上次输出：${idleSec}s`] : []),
+        ...(job.outputDir ? [`网关目录：${job.outputDir}`] : []),
+      ].join(' · ');
+      if (job.projectId && typeof ctx.emitEvent === 'function') {
+        Promise.resolve(ctx.emitEvent({
+          source: 'run', kind: 'overtime', machine: job.machine, projectId: job.projectId, nodeId: job.nodeId || '',
+          label: job.label || String(job.command || '').slice(0, 60), durationMs: elapsedMs,
+          maxDurationMin: job.maxDurationMin, statusLine, tail: job.tail || '', cwd: job.cwd || '',
+        }, job)).catch(() => {});
+      } else if (typeof notify === 'function') {
+        try {
+          notify({
+            title: `⏱ 计算作业已达巡检时长（仍在运行）· ${job.label || job.id}`,
+            body: `${statusLine}\n请到「算力与作业」查看日志，确认正常推进或手动取消止损。`,
+            tag: `overtime-${job.id}`, url: `/#infra?tab=compute&job=${encodeURIComponent(job.id)}`,
+          });
+        } catch {}
+      }
+    },
     onHealthChange: (mName, h) => {
       if (typeof notify !== 'function') return;
       if (typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName)) return; // not an HPC machine: no GPU alerts

@@ -759,6 +759,9 @@ async function runColabJob({
     : STOP_RETRY_DELAY_MS;
   const ctrlFallbacks = parseControlFallbackProxies(controlFallbackProxies, proxy);
 
+  const rolling = [];
+  let lastOutputAt = 0;
+  let overtimeEmitted = false;
   const hbState = {
     phase: 'probing',
     gpu: '',
@@ -782,6 +785,9 @@ async function runColabJob({
         acquireAttempts: hbState.acquireAttempts,
         ...(hbState.memUsedGiB != null ? { memUsedGiB: hbState.memUsedGiB } : {}),
         ...(hbState.memPeakGiB != null ? { memPeakGiB: hbState.memPeakGiB } : {}),
+        ...(rolling.length ? { tail: rolling.join('\n').slice(-2000) } : {}),
+        ...(lastOutputAt > 0 ? { lastOutputAt } : {}),
+        ...(overtimeEmitted ? { overtime: true } : {}),
         elapsedMs: Math.max(0, now() - startMs),
         ...extra,
       });
@@ -1052,7 +1058,6 @@ async function runColabJob({
     emitHeartbeat();
 
     // 3) Execute lifecycle inside try/finally to guarantee billing stop-loss & temp cleanup
-    const rolling = [];
     const dlRemote = cleanStr(downloadPath, 1000);
     const dlLocal = cleanStr(outputDir, 1000);
     const logDir = resolveLogDir(dlLocal);
@@ -1089,6 +1094,7 @@ async function runColabJob({
           || trimmed.includes(`__AME_COLAB_DL_MISSING_${runNonce}=`)) {
           continue;
         }
+        lastOutputAt = now();
         rolling.push(line);
         if (rolling.length > 40) rolling.shift();
       }
@@ -1124,10 +1130,17 @@ async function runColabJob({
     }
 
     const maxDurationMs = Math.max(1, Math.round(maxDurMin * 60 * 1000));
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      execController.abort();
-    }, maxDurationMs);
+    const markOvertime = () => {
+      if (overtimeEmitted || cancelled || (signal && signal.aborted)) return;
+      overtimeEmitted = true;
+      const note = `[colab-runner] 已运行达预计时长 (${maxDurMin} 分钟)，不中断计算，已发送状态巡检提醒`;
+      rolling.push(note);
+      if (rolling.length > 40) rolling.shift();
+      appendJobLog(note + '\n');
+      emitHeartbeat({ overtime: true, maxDurationMin: maxDurMin });
+    };
+    const timeoutTimer = setTimeout(markOvertime, Math.max(1, maxDurationMs - Math.max(0, now() - startMs)));
+    if (timeoutTimer.unref) timeoutTimer.unref();
 
     const runLogged = async (args, extraOpts = {}) => {
       let streamed = false;
@@ -1487,6 +1500,7 @@ async function runColabJob({
         let firstPollErrorAt = 0;
 
         while (!execController.signal.aborted) {
+          if (!overtimeEmitted && (now() - startMs) >= maxDurationMs) markOvertime();
           const wantSync = Boolean(dlRemote && dlLocal) && ((now() - lastSyncAt) >= syncMs);
           const { res, cliCode, parsed } = await runPollOnce({ prepareSync: wantSync });
 
@@ -1568,6 +1582,7 @@ async function runColabJob({
             break;
           }
 
+          if (!overtimeEmitted && (now() - startMs) >= maxDurationMs) markOvertime();
           // Drain bursty logs immediately before sleeping for the regular poll interval.
           if (logOffset < logTotalBytes) {
             continue;
@@ -1732,6 +1747,7 @@ async function runColabJob({
       sessionId,
       reusedSession,
       sessionKept,
+      overtime: overtimeEmitted,
       timedOut,
       cancelled: cancelled && (!abortReason || abortReason === 'cancelled'),
       ...(abortReason ? { abortReason } : {}),

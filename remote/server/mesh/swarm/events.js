@@ -304,11 +304,12 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     if (!d || typeof d !== 'object') return { ok: false, msg: '无效事件' };
     const nowTs = Date.now();
     const dedupeKey = `${d.projectId || ''}|${d.triggerId || ''}|${d.source || ''}|${d.machine || ''}|${d.sessionId || ''}|${d.nodeId || ''}|${d.kind || ''}|${d.label || ''}|${(d.files || []).join(',')}`;
-    const lastSeen = recentEventDebounce.get(job?.id || dedupeKey) || 0;
+    const debounceId = job?.id ? `${job.id}:${d.kind || ''}` : dedupeKey;
+    const lastSeen = recentEventDebounce.get(debounceId) || 0;
     if (nowTs - lastSeen < 5000) {
       return { ok: true, deduped: true };
     }
-    recentEventDebounce.set(job?.id || dedupeKey, nowTs);
+    recentEventDebounce.set(debounceId, nowTs);
     if (recentEventDebounce.size > 500) {
       for (const [k, v] of recentEventDebounce.entries()) {
         if (nowTs - v > 60000) recentEventDebounce.delete(k);
@@ -364,7 +365,10 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
       targetNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master') || null;
     }
 
-    const summary = d.summary || (d.source === 'run'
+    const isOvertime = d.source === 'run' && d.kind === 'overtime';
+    const summary = d.summary || (isOvertime
+      ? `计算作业「${d.label || '后台作业'}」已达巡检时长 (${d.maxDurationMin || '?'}m，仍在运行)`
+      : d.source === 'run'
       ? `计算作业「${d.label || '后台作业'}」退出 (${d.exitCode})`
       : d.source === 'folder'
       ? `目录「${d.path || ''}」检测到文件就绪 (${(d.files || []).join(', ')})`
@@ -382,13 +386,22 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     };
     // A successful last job may still carry an exit_err summary of earlier
     // failures. Their individual deadlines already exist (or were handled).
-    const failed = d.source === 'run' && d.exitCode !== 0 && (!job || job.status === 'failed');
+    const failed = d.source === 'run' && !isOvertime && d.exitCode !== 0 && (!job || job.status === 'failed');
     const instruction = failed && proj.status !== 'completed' ? ctx.hpcAlerts.track(proj, targetNode, evt, job) : '';
     recordEvent(proj, evt);
 
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');
-    if (d.source === 'run') {
+    if (isOvertime) {
+      const jid = (job && job.id) || d.jobId || '';
+      envelopeText = `[AmeMesh 计算作业超时巡检提醒 | 项目：${proj.name} | 机器：${machLabel}]\n` +
+        `作业名称：${d.label || '后台作业'}\n` +
+        `${d.statusLine ? d.statusLine + '\n' : ''}` +
+        `${d.tail ? '最新日志尾部：\n' + d.tail + '\n' : '（当前尚无日志尾部输出）\n'}` +
+        `该作业已达预计时长但【未被中断】，运行时仍在继续计费与执行。请立即调 hpc_jobs / hpc_logs${jid ? `(jobId="${jid}")` : ''}（或查看网关 outputDir/job.log）核查：\n` +
+        `1) 若步进/输出仍在正常推进，无需重投或取消，继续等待完成即可；\n` +
+        `2) 若确认进程卡死、无进展空跑或死循环，请调 hpc_cancel${jid ? `(jobId="${jid}")` : ''} 终止作业并释放运行时止损。`;
+    } else if (d.source === 'run') {
       const alreadyHandedIn = targetNode && (targetNode.reviewStatus === 'waiting_review' || targetNode.reviewStatus === 'done') && d.exitCode === 0;
       const defaultHint = alreadyHandedIn
         ? '你当前已处于已交卷/待检视状态；若本次退出符合预期，无需重复调用 mesh_report。'
@@ -430,7 +443,14 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     }
 
     if (!eventPaused && d.source === 'run' && typeof notify === 'function') {
-      if (d.exitCode === 0 && (!targetNode || !targetNode.sessionId)) {
+      if (isOvertime && (!targetNode || !targetNode.sessionId)) {
+        notify({
+          title: `⏱ 计算作业已达巡检时长（仍在运行）· ${d.label || '后台作业'}`,
+          body: `${proj.name} (${machLabel})（未绑定可唤醒会话，请到看板核查是否空跑）`,
+          tag: `run-${evt.id}`,
+          url: job?.id ? `/#infra?tab=compute&job=${encodeURIComponent(job.id)}` : `/#proj=${proj.id}`,
+        });
+      } else if (!isOvertime && d.exitCode === 0 && (!targetNode || !targetNode.sessionId)) {
         notify({
           title: `后台作业已完成 · ${d.label || '后台作业'}`,
           body: `${proj.name} (${machLabel})（未绑定可唤醒会话，请到看板查看结果）`,

@@ -31,6 +31,9 @@ function buildHeartbeatMsg(j, hb) {
     if (hb.sessionId) msg.colabSessionId = hb.sessionId;
     if (hb.memUsedGiB != null) msg.memUsedGiB = hb.memUsedGiB;
     if (hb.memPeakGiB != null) msg.memPeakGiB = hb.memPeakGiB;
+    if (typeof hb.tail === 'string' && hb.tail) msg.tail = hb.tail.slice(-2000);
+    if (Number(hb.lastOutputAt) > 0) msg.lastOutputAt = Number(hb.lastOutputAt);
+    if (hb.overtime) msg.overtime = true;
   } else if (j.provider === 'sugon') {
     if (hb.slurmJobId) msg.slurmJobId = hb.slurmJobId;
     if (hb.profileId) msg.profileId = hb.profileId;
