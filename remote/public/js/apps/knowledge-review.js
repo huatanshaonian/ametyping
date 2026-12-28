@@ -297,6 +297,14 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                 opBox.remove();
               }) : null
             ),
+            (() => {
+              const from = before ? (before.tier || 'rule') : '';
+              const to = op.action === 'create' ? (op.tier === 'rule' ? 'rule' : 'wiki') : (op.tier || from);
+              const nm = (t) => (t === 'rule' ? 'rule（L0，每次对话加载）' : t === 'wiki' ? 'wiki（L2，按需检索）' : t === 'brief' ? 'brief（L1 简报）' : t);
+              return op.action !== 'disable' && to && from !== to
+                ? h('div', { class: 'knowledge-banner', style: 'margin:4px 0', text: op.action === 'create' ? `层级：${nm(to)}` : `层级：${nm(from)} → ${nm(to)}` })
+                : null;
+            })(),
             opDiffWrap,
             h('details', { class: 'knowledge-version-item' },
               h('summary', { text: '微调字段与正文' }),
@@ -603,6 +611,13 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
             bodyIn.value = op.body || '';
             const diffWrap = h('div', { class: 'git-diff-live-wrap' });
             const beforeText = op.before ? (op.before.currentBody ?? op.before.baseBody ?? '') : '';
+            // layer change (rule = L0 静态加载, wiki = L2 按需检索): shown on its own line, since the text may not change
+            const tierFrom = op.before ? (op.before.tier || 'rule') : '';
+            const tierTo = op.action === 'create' ? (op.tier === 'rule' ? 'rule' : 'wiki') : (op.tier || tierFrom);
+            const tierName = (t) => (t === 'rule' ? 'rule（L0，每次对话加载）' : t === 'wiki' ? 'wiki（L2，按需检索）' : t === 'brief' ? 'brief（L1 简报）' : t);
+            const tierLine = op.action !== 'disable' && tierTo && tierFrom !== tierTo
+              ? h('div', { class: 'knowledge-banner', style: 'margin:4px 0', text: op.action === 'create' ? `层级：${tierName(tierTo)}` : `层级：${tierName(tierFrom)} → ${tierName(tierTo)}` })
+              : null;
             const refreshDiff = () => {
               diffWrap.replaceChildren(renderGitDiff(beforeText, bodyIn.value, {
                 mode: op.action === 'create' ? 'create' : op.action === 'disable' ? 'disable' : 'update',
@@ -627,6 +642,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                   h('b', { text: `${({ create: '新增', update: '修改', disable: '停用' })[op.action] || op.action}：${op.name || '新条目'}` }),
                   h('small', { class: 'knowledge-badge scope-' + (op.scope || 'global'), text: (scopes[op.scope] || op.scope) + (op.owner ? ' · ' + op.owner : '') })
                 ),
+                tierLine,
                 diffWrap,
                 h('details', { class: 'knowledge-version-item knowledge-op-edit' },
                   h('summary', { text: '手动微调正文或归属' }),

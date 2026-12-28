@@ -102,9 +102,17 @@ export function renderGitDiff(beforeText, afterText, { mode = 'update', context 
   );
 
   if (!added && !removed) {
+    // Text unchanged (e.g. a tier-only change): still show the full text so the reviewer sees what is being moved.
+    const full = h('div', { class: 'git-diff-body' },
+      ...ops.map((op) => h('div', { class: 'git-diff-line is-eq' },
+        h('span', { class: 'git-diff-ln', text: op.oldNo != null ? String(op.oldNo) : '' }),
+        h('span', { class: 'git-diff-ln', text: op.newNo != null ? String(op.newNo) : '' }),
+        h('span', { class: 'git-diff-sign', text: ' ' }),
+        h('span', { class: 'git-diff-code', text: op.line || ' ' }))));
     return h('div', { class: 'git-diff-box is-empty' },
       header,
-      h('div', { class: 'git-diff-empty', text: '当前编辑稿与原文完全一致（修改上方或下方正文可实时查看 +/- 变化）' })
+      h('div', { class: 'git-diff-empty', text: '正文与原文一致，下面是完整正文（修改正文可实时查看 +/- 变化）' }),
+      full
     );
   }
 
