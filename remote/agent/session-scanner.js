@@ -147,6 +147,8 @@ function createSessionScanner({
       if (!m || (skipSub && m.sub) || m.internal) continue;
       const resolvedTitle = mod.titleOf(id) || m.title;
       if (isInternalText(m.title) || isInternalText(resolvedTitle)) continue;
+      let realMtime = 0;
+      try { realMtime = fs.statSync(file).mtimeMs; } catch {}
       seen.add(id);
       targetMap.set(id, {
         file,
@@ -155,7 +157,7 @@ function createSessionScanner({
         title: resolvedTitle,
         model: m.model || null,
         ai: aiOf(m.model),
-        mtime: now,
+        mtime: realMtime || 0,
       });
     }
     for (const id of [...targetMap.keys()]) {
@@ -205,7 +207,7 @@ function createSessionScanner({
       cseen.add(id);
       const cliMod = codex.resumeModelOf(f.file);
       const modObj = cliMod ? { providerID: 'openai', id: cliMod } : null;
-      codexSess.set(id, { file: f.file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: ctitle, model: modObj, ai: aiOf(modObj) });
+      codexSess.set(id, { file: f.file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: ctitle, model: modObj, ai: aiOf(modObj), mtime: f.mtime });
     }
     codexAgentRows = codexAgents.scan(subs);
     for (const [id] of petMap) {
@@ -215,9 +217,11 @@ function createSessionScanner({
       const m = file && (codexMeta.get(file) || codex.metaOf(file));
       if (!m || m.sub) continue;
       cseen.add(id);
+      let realMtime = 0;
+      try { realMtime = fs.statSync(file).mtimeMs; } catch {}
       const cliMod = codex.resumeModelOf(file);
       const modObj = cliMod ? { providerID: 'openai', id: cliMod } : null;
-      codexSess.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id), model: modObj, ai: aiOf(modObj) });
+      codexSess.set(id, { file, project: m.cwd ? path.basename(m.cwd) : '', cwd: m.cwd, title: codex.titleOf(m.id), model: modObj, ai: aiOf(modObj), mtime: realMtime || 0 });
     }
     for (const id of [...codexSess.keys()]) {
       if (!cseen.has(id)) codexSess.delete(id);
@@ -316,6 +320,7 @@ function createSessionScanner({
         steps: p && Number.isFinite(p.steps) ? Math.max(p.steps, msgSteps) : msgSteps,
         t0: msgs[0] ? msgs[0].t : c.mtime,
         last: c.mtime,
+        transcriptMtime: Math.round(c.mtime || 0) || undefined,
         lines: msgs.slice(-8).map(lineOf).filter((l) => l.text),
         via: p ? p.via : 'off',
         perms: p ? p.perms : [],
@@ -329,15 +334,33 @@ function createSessionScanner({
       if (sess.has(id) || line.parked.has(id) || isInternalPet(p)) continue;
       const cx = codexSess.get(id), oc = opencodeSess.get(id), ag = agySess.get(id), ki = kiroSess.get(id);
       const defaultName = id.startsWith('codex:') ? 'Codex' : id.startsWith('opencode:') ? 'OpenCode' : id.startsWith('agy:') ? 'Antigravity' : id.startsWith('kiro:') ? 'Kiro' : 'Claude';
+      const lines = (p.lines || []).map((l) => ({ text: l.text, t: l.t, type: l.type }));
+      let state = p.state;
+      let last = p.last;
+      const cxTail = cx && cx.file && typeof codex.tailStatusOf === 'function' ? codex.tailStatusOf(cx.file) : null;
+      if (cxTail && cxTail.turnEnded) {
+        if (cxTail.errorText && cxTail.at >= (Number(p.last) || 0) - 10000) {
+          if (['thinking', 'working', 'reading', 'message', 'error'].includes(state)) state = 'idle';
+          if (!lines.length || lines[lines.length - 1].text !== cxTail.errorText) {
+            lines.push({ text: cxTail.errorText, t: cxTail.at, type: 'error' });
+          }
+          if (cxTail.at > (Number(last) || 0)) last = cxTail.at;
+        } else if (['thinking', 'working', 'reading', 'message'].includes(state) && !(p.perms && p.perms.length)
+          && Date.now() - Math.max(Number(cx.mtime) || 0, Number(cxTail.at) || 0, Number(p.last) || 0) > 15000) {
+          state = 'done';
+        }
+      }
+      const diskMtime = (cx && cx.mtime) || (oc && oc.mtime) || (ag && ag.mtime) || (ki && ki.mtime) || 0;
       out.push({
         id,
         label: cx?.title || ag?.title || ki?.title || p.label || defaultName,
         project: p.project || (cx && cx.project) || (ag && ag.project) || (ki && ki.project) || '',
-        state: p.state,
+        state,
         steps: Number(p.steps) || 0,
         t0: p.t0,
-        last: p.last,
-        lines: (p.lines || []).map((l) => ({ text: l.text, t: l.t, type: l.type })),
+        last,
+        transcriptMtime: Math.round(diskMtime) || undefined,
+        lines: lines.slice(-8),
         via: p.via,
         perms: p.perms || [],
         agents: codexAgentRows.get(id) || agyAgentRows.get(id) || opencodeAgentRows.get(id) || [],
@@ -352,7 +375,7 @@ function createSessionScanner({
       const ts = tailState(c.file, opencode.recordsOf, c.mtime);
       out.push({
         id, label: c.title || c.project || 'OpenCode', project: c.project || '', state: petActive ? 'ended' : ts.state, steps: ts.steps || 0,
-        t0: c.mtime, last: ts.last, lines: ts.lines, via: 'off', perms: [],
+        t0: c.mtime, last: ts.last, transcriptMtime: Math.round(c.mtime || 0) || undefined, lines: ts.lines, via: 'off', perms: [],
         agents: opencodeAgentRows.get(id) || [], model: c.model || undefined, ai: c.ai || undefined,
       });
     }
@@ -361,7 +384,7 @@ function createSessionScanner({
       const ts = tailState(c.file, agy.recordsOf, c.mtime);
       out.push({
         id, label: c.title || c.project || 'Antigravity', project: c.project || '', state: petActive ? 'ended' : ts.state, steps: ts.steps || 0,
-        t0: c.mtime, last: ts.last, lines: ts.lines, via: 'off', perms: [],
+        t0: c.mtime, last: ts.last, transcriptMtime: Math.round(c.mtime || 0) || undefined, lines: ts.lines, via: 'off', perms: [],
         agents: agyAgentRows.get(id) || [], model: c.model || undefined, ai: c.ai || undefined,
       });
     }
@@ -369,7 +392,7 @@ function createSessionScanner({
       if (petMap.has(id) || line.parked.has(id)) continue;
       out.push({
         id, label: c.title || c.project || 'Kiro', project: c.project || '', state: petActive ? 'ended' : 'idle', steps: 0,
-        t0: c.mtime, last: c.mtime, lines: [], via: 'off', perms: [],
+        t0: c.mtime, last: c.mtime, transcriptMtime: Math.round(c.mtime || 0) || undefined, lines: [], via: 'off', perms: [],
         agents: [], model: c.model || undefined, ai: c.ai || undefined,
       });
     }
@@ -546,7 +569,7 @@ function createSessionScanner({
       controlOn,
       profiles,
       [...line.parked],
-      ...list.map((s) => [s.id, s.label, s.state, s.last, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
+      ...list.map((s) => [s.id, s.label, s.state, s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
     ]);
     if (sig !== lastSig || force === true) {
       lastSig = sig;

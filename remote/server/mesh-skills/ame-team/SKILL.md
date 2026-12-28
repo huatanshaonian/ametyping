@@ -1,4 +1,4 @@
-﻿---
+---
 name: ame-team
 description: >
   Lead-architect playbook and lightweight Cowork dispatcher for orchestrating local subagents
@@ -158,7 +158,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
   - 子节点撞上 5h 限额/429/报错态额度耗尽时（未绑 `pool` 的按其 tool/model 推断所在模型池，同组内换），看门狗会自动冷却原模型、按实时余量档位挑充足候选拉起继任节点（`<原别名>-r2`），自动画 `handoff` 边、过户未完成任务与 `verifierNodeId`、并归档关闭旧终端；
   - 若节点所用工具不在任何池里、池子已空需换池，或 Master 主动想让新 AI 接盘某个卡住/耗尽的节点并指定必读黑板楼层，**一律调用标准动作**：`mesh_review(action="handoff", nodeId="<旧节点>", pool="fast-coder", boardRefs=[12, 38], note="从 #38 驳回项继续修复")`。服务端会自动继承原契约/工作树/边界、合并 `boardRefs` 并指令继任者先 `mesh_board_read(seqList=[...])` + `git status` 盘点现场后再续做，严禁手工抄契约重派。
 - **手动开启的 Master 精准自报家门**：首次调用 `mesh_workspace` 或 `mesh_spawn` 启动协同项目时，若已知自身会话 ID（例如 Antigravity 上下文中的 `Conversation ID`，格式传 `sessionId: "agy:<Conversation ID>"`），**务必一并传入 `sessionId`**，服务端会 100% 精准把当前会话绑定为项目 Master，后续 Worker 交卷即可自动唤醒你且绝不串台。
-- **定时回来检查一律用 `timer`，不要空等**：协同节点（含 Master）需要「过 20 分钟再看一眼」时，调用 **`mesh_trigger(action="timer", after="20m", text="醒来后要做什么")`**，然后**直接结束本轮回复**；到点服务端会把 `text` 作为唤醒消息投给你，项目被用户暂停时自动推迟到恢复后。等后台算例用 `mesh_run`（跑完自动唤醒），等文件生成用 `mesh_trigger(action="add")` 目录触发器。**禁止**用 `sleep N` / `Start-Sleep` / `timeout /t` / `ScheduleWakeup` / `CronCreate` 等纯等待命令占着会话：节点的 PreToolUse Hook 会拦下整条只做等待（≥60 秒）的命令，自动改登记为 timer 并提示你结束本轮。脚本内部的等待、`sleep 5; npm test` 这类带真实工作的命令不受影响。`timer_list` 查看、`timer_cancel(timerId=...)` 取消。
+- **全事件驱动保底（Master 免挂空转轮询 `timer`）**：平台看门狗已对子节点的所有“无声停下”场景（`transport error` 自动续跑/上报、Codex/Gemini 额度断供停写、会话文件连续 15 分钟无新写入 `W3_TRANSCRIPT_STALL`、催醒后零新步假唤醒死循环直升 `W1_IDLE`、`verifier` 直接派活停滞、以及 W2～W6 权限/循环/退出/掉线）提供确定性自动恢复或直接唤醒 Master 保底。**Master 派完活后直接结束本轮等待事件唤醒即可，不要再为“防节点无声卡死”例行挂 30～45 分钟的保底轮询 `timer`**。仅在确有特定墙钟时刻检查任务时才调用 **`mesh_trigger(action="timer", after="20m", text="醒来后要做什么")`** 后结束本轮；等后台算例用 `mesh_run`（跑完自动唤醒），等文件落盘用 `mesh_trigger(action="add")` 目录触发器。**禁止**用 `sleep N` / `Start-Sleep` / `timeout /t` / `ScheduleWakeup` / `CronCreate` 占着会话（≥60 秒纯等待会被 PreToolUse Hook 自动改登记为 timer）。`timer_list` 查看、`timer_cancel(timerId=...)` 取消。
 - **算力作业与远端计算规范（Mini-Slurm 物理核配额与环境变量解耦）**：纯求解/训练/跑批任务**无需在算力机（如 `dell97`、`dell211`）拉起纯监工 Worker**——Master 先看 `mesh_status` 返回的 `machines[].compute`（逐卡 GPU 显存/忙闲、`physicalCores` 物理核数、`defaultAmeCpus` 默认扣减预留后的可用物理核、NUMA、排队数）、`software` 与 `computeDirs`，直接调 `mesh_run(machine=..., cwd=..., command=..., resource="gpu"|"cpu", gpus=1|2|"all", numa=1|2|"all", cpus=..., memGiB=..., priority="normal"|"urgent")`（或 `hpc_submit`）投递到 NAS 中心队列无头执行；队列按**物理核数**（自动扣减系统预留核、绝不超线程超发）注入 **`AME_CPUS`** 与 **`AME_MEM_GIB`**，作业命令统一写 `-np $env:AME_CPUS` / `-np $AME_CPUS`，调配核数直接在队列/`cpus` 参数侧改，无需改 Worker 命令字面量。**只有需要修改远端代码、修环境或排查疑难杂症时，才 `mesh_spawn` 派 Worker 上去**。
 - **跨机大文件直传（2.5GbE 局域网，禁止人工硬盘摆渡）**：所有本地工作站与算力设备均已在 **2.5GbE 局域网**内互通，跨机传递任意体积文件（含数百 MB 乃至数 GB 的 `.npz`、网格或场数据）统一直接调用 `mesh_transfer` 全尺寸自动流式直传（带断点续传与 CRC-32 校验）或局域网 `scp`，**无 50 MB 上限，严禁向用户提示移动硬盘人工摆渡（Sneakernet）**。
 - **上下文压缩 / 重启恢复硬规则**：会话发生上下文压缩（Context Compaction）或重启后，首次调用 `mesh_spawn` / `mesh_review` 前，**必须重新阅读本 `SKILL.md` 及对应 MCP 工具 schema**，严禁凭记忆传参（如误传不存在的 `harness` 字段）；日常派活默认只传 `pool`（如 `fast-coder` / `flagship` / `heavy-reasoner`）由路由自动选型，仅在确需指定特定 CLI 时才显式传 `tool`（若该 CLI 额度耗尽，服务端会直接报错拒绝拉起）。
@@ -170,7 +170,7 @@ mesh_spawn(machine="dell97", cwd="/work/repo", role="worker", pool="fast-coder",
   - **接管/恢复尚未在拓扑中（或已被移除）的既有历史对话**：若本机或远端电脑上已有某个现成会话（如 `agy:<UUID>`、`codex:<UUID>` 或 Claude `<UUID>`），禁止新建空白会话重头交代，直接调用 **`mesh_spawn(machine=..., cwd=..., resumeSessionId="agy:<UUID>", alias=..., goal=..., prompt=...)`** 将其挂载进项目拓扑并弹出原对话窗口下发契约。
   - **严禁**在 Agent 自己的后台 Bash/Shell 工具里直接执行 `agy --conversation` / `claude --resume` / `codex resume` 试图恢复前台窗口（Agent 工具子进程处于无窗口后台环境，无法弹出交互式桌面终端）。
 - **暂停看门狗与项目结项归档（仅 Master）**：
-  - 项目阶段性搁置或长时间等待外部算例/目录文件就绪时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；外部触发器保持生效，事件到达时会自动恢复巡检。这只是「静默等待」，节点间消息照常投递。
+  - 项目阶段性搁置或需暂停巡检催促时，调用 **`mesh_trigger(action="watchdog_pause", reason="...")`** 暂停看门狗并清除旧告警；暂停期间所有外部事件（后台计算回调、目录触发、定时唤醒）均完整记录暂存、不会自动解除暂停，待调用 `watchdog_resume` 恢复时一次性合并投递。
   - **用户暂停项目**（`mesh_trigger(action="watchdog_status")` 返回 `paused: true`，或 mesh_spawn / handoff 返回 `paused: true`）：用户在项目管理里按了「暂停项目」，所有自动唤醒、黑板 @ 投递、派活与交接都被扣下，消息进收件箱，恢复后自动投出。此时不要重试派活、不要调用 `watchdog_resume` 或 `project_reopen` 试图恢复（都会被拒绝），收尾本轮手头工作后停下等待用户。
   - 全部阶段验收交付后，主动调用 **`mesh_trigger(action="project_complete", summary="核心结论与最终产物")`** 正式结项——彻底停止看门狗、自动折叠进已结项列表，并生成组织画像与项目记忆复盘（后续需要继续时可调用 `project_reopen` 重开）。
 

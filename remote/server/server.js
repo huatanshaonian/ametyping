@@ -637,6 +637,7 @@ function onAgentMessage(m, raw, ws) {
       cur.state = String(s.state || 'idle').slice(0, 16);
       cur.steps = +s.steps || 0;
       cur.t0 = +s.t0 || Date.now(); cur.last = +s.last || Date.now();
+      cur.transcriptMtime = +s.transcriptMtime > 0 ? +s.transcriptMtime : (cur.transcriptMtime || 0);
       cur.lines = Array.isArray(s.lines) ? s.lines.slice(-8).map((l) => ({ text: String(l.text || '').slice(0, 300), t: +l.t || 0, type: String(l.type || '').slice(0, 16) })) : [];
       cur.via = VIA.includes(s.via) ? s.via : 'off';
       cur.api = typeof s.api === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(s.api) ? s.api : '';   // the alias it was launched with

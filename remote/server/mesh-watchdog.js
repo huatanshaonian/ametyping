@@ -7,12 +7,14 @@ const { newNodeTrack, createWatchdogGuards } = require('./mesh/watchdog-guards')
 const { createSwarmStall } = require('./mesh/watchdog-stall');
 const { createPinnedQuotaWatcher } = require('./mesh/pin-quota');
 const { createTransportRecovery } = require('./mesh/watchdog-transport');
+const { createMasterAlerter } = require('./mesh/watchdog-master-alert');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
   idleAlertMin: 10,
   askingAlertMin: 10,
   silentAlertMin: 60,
+  transcriptStallMin: 15,
   loopWindowMin: 10,
   loopCount: 5,
   loopNudge: true,
@@ -120,8 +122,15 @@ function createWatchdog({
     const mod = n.model && !String(n.sessionId || '').startsWith('opencode:') ? sessionModelString(n.model, n.sessionId) : '';
     return sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), ...(mod ? { model: mod } : {}), ...(n.api ? { api: { id: n.api, local: true } } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id } });
   });
-  const guards = createWatchdogGuards({ hasPendingJobs, onSpawnTimeout, onResumeNode: resumeNode, liveSessionOf,
-    recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
+  const masterAlerter = createMasterAlerter({
+    deliverToNode, checkQuota, onQuotaExhausted,
+    recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(),
+  });
+  const guards = createWatchdogGuards({
+    hasPendingJobs, onSpawnTimeout, onResumeNode: resumeNode, liveSessionOf,
+    onAlertMaster: (p, n, tr, code, sum) => masterAlerter.alertMasterOnce(p, n, tr, code, sum),
+    recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(),
+  });
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   const pinQuota = createPinnedQuotaWatcher({ checkQuota, deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(), now });
   const transport = createTransportRecovery({ deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
@@ -143,11 +152,17 @@ function createWatchdog({
     if (track) {
       track.lastProgressAt = now();
       track.idleNudged = false;
+      track.unreportedNudgeCount = 0;
+      track.stalledMtime = 0;
       track.errorHistory = [];
       track.activeAlerts.delete('W3_SILENT');
       track.activeAlerts.delete('W4_LOOP');
+      masterAlerter.clearCode(track, 'W3_SILENT');
+      masterAlerter.clearCode(track, 'W3_TRANSCRIPT_STALL');
+      masterAlerter.clearCode(track, 'W4_LOOP');
       if (reviewStatus !== 'running') {
         track.activeAlerts.clear();
+        if (track.masterAlertedCodes) track.masterAlertedCodes.clear();
         track.handlingExit = false;
       }
     }
@@ -164,7 +179,11 @@ function createWatchdog({
     const track = nodeTrack.get(key);
     if (track) {
       track.lastProgressAt = now();
+      track.unreportedNudgeCount = 0;
+      track.stalledMtime = 0;
       track.activeAlerts.delete('W3_SILENT');
+      masterAlerter.clearCode(track, 'W3_SILENT');
+      masterAlerter.clearCode(track, 'W3_TRANSCRIPT_STALL');
     }
     const projects = getProjects();
     const proj = projects.find((p) => p.id === projectId);
@@ -187,7 +206,9 @@ function createWatchdog({
     const track = nodeTrack.get(key);
     if (track) {
       track.activeAlerts.clear();
+      if (track.masterAlertedCodes) track.masterAlertedCodes.clear();
       track.idleNudged = false;
+      track.unreportedNudgeCount = 0;
     }
     return { ok: true };
   }
@@ -347,11 +368,13 @@ function createWatchdog({
           }
           if (track.stateCategory === 'asking') {
             track.activeAlerts.delete('W2_ASKING');
+            masterAlerter.clearCode(track, 'W2_ASKING');
             if (node.watchdogAlert && node.watchdogAlert.code === 'W2_ASKING') node.watchdogAlert = null;
           }
           if (track.stateCategory === 'ended' && ['working', 'idle', 'asking'].includes(category)) track.handlingExit = false;
           if (track.stateCategory === 'offline' && category !== 'offline') {
             track.activeAlerts.delete('W6_OFFLINE');
+            masterAlerter.clearCode(track, 'W6_OFFLINE');
             if (node.watchdogAlert && node.watchdogAlert.code === 'W6_OFFLINE') node.watchdogAlert = null;
           }
           track.stateCategory = category;
@@ -360,11 +383,14 @@ function createWatchdog({
         } else {
           track.state = liveState;
         }
+        masterAlerter.refreshNudgeProgress(node, live, track);
 
         // Auto-clear stale W5 alerts once the session is healthy and active again (also clears alerts persisted across restarts)
         if (['working', 'idle', 'asking'].includes(category)) { track.resumeAt = 0; node.closedFlaggedSid = ''; } // it came back
         if (['working', 'idle', 'asking'].includes(category) && node.watchdogAlert && /^W5_(RESTARTED|EXIT|RESUME_FAILED|CLOSED)$/.test(node.watchdogAlert.code)) {
           track.activeAlerts.delete('W5_EXIT');
+          masterAlerter.clearCode(track, 'W5_EXIT');
+          masterAlerter.clearCode(track, 'W5_RESUME_FAILED');
           track.handlingExit = false;
           node.watchdogAlert = null;
           save();
@@ -392,22 +418,14 @@ function createWatchdog({
         if (!liveOnline || offlineSince > 0) {
           const offDuration = curTime - (offlineSince || curTime);
           if (offDuration >= cfg.offlineAlertMin * 60e3 && !track.activeAlerts.has('W6_OFFLINE')) {
+            const w6Summary = `机器 ${node.machine} 离线超过 ${cfg.offlineAlertMin} 分钟`;
             track.activeAlerts.add('W6_OFFLINE');
             node.watchdogAlert = { code: 'W6_OFFLINE', label: '机器离线', at: curTime };
-            recordEvent(proj, {
-              source: 'watchdog',
-              kind: 'W6_OFFLINE',
-              machine: node.machine,
-              nodeId: node.id,
-              summary: `机器 ${node.machine} 离线超过 ${cfg.offlineAlertMin} 分钟`,
-              payload: { machine: node.machine, offlineDurationMin: Math.round(offDuration / 60e3) },
-            });
-            notify({
-              title: '看门狗 · 节点机器离线',
-              body: `机器 ${node.machine} 已离线超过 ${cfg.offlineAlertMin} 分钟（影响项目：${proj.name}）`,
-              tag: `wd-w6-${node.machine}`,
-              url: `/#proj=${proj.id}`,
-            });
+            recordEvent(proj, { source: 'watchdog', kind: 'W6_OFFLINE', machine: node.machine, nodeId: node.id,
+              summary: w6Summary, payload: { machine: node.machine, offlineDurationMin: Math.round(offDuration / 60e3) } });
+            masterAlerter.alertMasterOnce(proj, node, track, 'W6_OFFLINE', w6Summary, '', isCowork);
+            notify({ title: '看门狗 · 节点机器离线', body: `机器 ${node.machine} 已离线超过 ${cfg.offlineAlertMin} 分钟（影响项目：${proj.name}）`,
+              tag: `wd-w6-${node.machine}`, url: `/#proj=${proj.id}` });
             save();
           }
           continue; // Machine is offline, skip online session rules
@@ -446,22 +464,15 @@ function createWatchdog({
             if (track.exitTimestamps.length === 1 && allowRestart) {
               guards.resumeExited(proj, node, track, curTime); // window reopened in the foreground, nothing typed
             } else {
+              const w5Summary = `会话短时间内第 ${track.exitTimestamps.length} 次退出，已暂停自动重启，需介入处理`;
               track.activeAlerts.add('W5_EXIT');
               node.watchdogAlert = { code: 'W5_EXIT', label: '多次意外退出', at: curTime };
-              recordEvent(proj, {
-                source: 'watchdog',
-                kind: 'W5_EXIT',
-                machine: node.machine,
-                nodeId: node.id,
-                summary: `会话短时间内第 ${track.exitTimestamps.length} 次退出，需人工介入`,
-                payload: { restartCount: track.exitTimestamps.length },
-              });
-              notify({
-                title: '看门狗 · 会话意外退出需人工介入',
+              recordEvent(proj, { source: 'watchdog', kind: 'W5_EXIT', machine: node.machine, nodeId: node.id,
+                summary: `会话短时间内第 ${track.exitTimestamps.length} 次退出，需人工介入`, payload: { restartCount: track.exitTimestamps.length } });
+              masterAlerter.alertMasterOnce(proj, node, track, 'W5_EXIT', w5Summary, '', isCowork);
+              notify({ title: '看门狗 · 会话意外退出需人工介入',
                 body: `${proj.name} / ${node.alias || node.id} (${node.machine}) 短时间内第 ${track.exitTimestamps.length} 次退出，已暂停自动重启`,
-                tag: `wd-w5-${node.id}`,
-                url: `/#proj=${proj.id}`,
-              });
+                tag: `wd-w5-${node.id}`, url: `/#proj=${proj.id}` });
               save();
             }
           } else guards.checkResume(proj, node, track, curTime); // still closed after the reopen: report it
@@ -473,22 +484,14 @@ function createWatchdog({
         if (liveAsking) {
           const askDuration = curTime - (track.askingSince || curTime);
           if (askDuration >= cfg.askingAlertMin * 60e3 && !track.activeAlerts.has('W2_ASKING')) {
+            const w2Summary = `等待权限确认超过 ${cfg.askingAlertMin} 分钟`;
             track.activeAlerts.add('W2_ASKING');
             node.watchdogAlert = { code: 'W2_ASKING', label: '卡在权限确认', at: curTime };
-            recordEvent(proj, {
-              source: 'watchdog',
-              kind: 'W2_ASKING',
-              machine: node.machine,
-              nodeId: node.id,
-              summary: `等待权限确认超过 ${cfg.askingAlertMin} 分钟`,
-              payload: { askingDurationMin: Math.round(askDuration / 60e3) },
-            });
-            notify({
-              title: '看门狗 · 权限确认超时',
-              body: `${proj.name} / ${node.alias || node.id} 等待权限确认已超过 ${cfg.askingAlertMin} 分钟`,
-              tag: `wd-w2-${node.id}`,
-              url: `/#proj=${proj.id}`,
-            });
+            recordEvent(proj, { source: 'watchdog', kind: 'W2_ASKING', machine: node.machine, nodeId: node.id,
+              summary: w2Summary, payload: { askingDurationMin: Math.round(askDuration / 60e3) } });
+            masterAlerter.alertMasterOnce(proj, node, track, 'W2_ASKING', w2Summary, live.lastAct || '', isCowork);
+            notify({ title: '看门狗 · 权限确认超时', body: `${proj.name} / ${node.alias || node.id} 等待权限确认已超过 ${cfg.askingAlertMin} 分钟`,
+              tag: `wd-w2-${node.id}`, url: `/#proj=${proj.id}` });
             save();
           }
           continue;
@@ -516,30 +519,20 @@ function createWatchdog({
             }
           }
           if (loopedSig) {
+            const loopDetail = (live.lastAct || loopedSig).slice(0, 80);
             track.activeAlerts.add('W4_LOOP');
-            node.watchdogAlert = { code: 'W4_LOOP', label: '错误死循环', detail: (live.lastAct || loopedSig).slice(0, 80), at: curTime };
+            node.watchdogAlert = { code: 'W4_LOOP', label: '错误死循环', detail: loopDetail, at: curTime };
             if (cfg.loopNudge) {
               sendToAgent(node.machine, {
-                t: 'send',
-                id: node.sessionId,
+                t: 'send', id: node.sessionId, deferIfBusy: true,
                 text: '[AmeMesh Watchdog 提醒] 检测到短时间内反复出现相同错误。请停止盲目重试，用 mesh_board_post 发帖、开头写 [blocked]，附上错误详情等待检视。',
-                deferIfBusy: true,
               });
             }
-            recordEvent(proj, {
-              source: 'watchdog',
-              kind: 'W4_LOOP',
-              machine: node.machine,
-              nodeId: node.id,
-              summary: `错误死循环告警：${(live.lastAct || loopedSig).slice(0, 80)}`,
-              payload: { sig: loopedSig, errorCount: cfg.loopCount },
-            });
-            notify({
-              title: '看门狗 · 错误循环告警',
-              body: `${proj.name} / ${node.alias || node.id} 反复报错：${(live.lastAct || loopedSig).slice(0, 80)}`,
-              tag: `wd-w4-${node.id}`,
-              url: `/#proj=${proj.id}`,
-            });
+            recordEvent(proj, { source: 'watchdog', kind: 'W4_LOOP', machine: node.machine, nodeId: node.id,
+              summary: `错误死循环告警：${loopDetail}`, payload: { sig: loopedSig, errorCount: cfg.loopCount } });
+            masterAlerter.alertMasterOnce(proj, node, track, 'W4_LOOP', `短时间内连续 ${cfg.loopCount} 次出现相同错误`, loopDetail, isCowork);
+            notify({ title: '看门狗 · 错误循环告警', body: `${proj.name} / ${node.alias || node.id} 反复报错：${loopDetail}`,
+              tag: `wd-w4-${node.id}`, url: `/#proj=${proj.id}` });
             save();
           }
         }
@@ -637,65 +630,79 @@ function createWatchdog({
           }
         }
 
-        // W1-Transport & W1: 瞬态传输中断快速自动续跑 / 干完忘了汇报
+        // W1-Transport & W1: 瞬态传输中断快速自动续跑 / 干完忘了汇报（含防假唤醒死循环直升 Master）
         const hasInboxWork = Boolean((node.inbox && node.inbox.some((m) => !m.needsManualWake && !m.held)) || (proj.timers || []).some((t) => t && t.nodeId === node.id));
+        const busyWaiting = hasInboxWork || hasPendingJobs(proj, node);
+        const skipThisW1 = guards.skipW1(proj, node, track);
         const handledTransport = !isQuotaWaiting && !hasQuotaErr && transport.checkNode({
-          proj, node, live, track, isIdle, curTime,
-          busyWaiting: hasInboxWork || hasPendingJobs(proj, node),
-          isCowork,
+          proj, node, live, track, isIdle, curTime, busyWaiting, isCowork,
         });
-        if (!handledTransport && node.role !== 'master' && isIdle && !hasInboxWork && !guards.skipW1(proj, node, track)) {
+        const escalateW1ToMaster = (reasonText, mins) => {
+          track.activeAlerts.add('W1_IDLE');
+          node.watchdogAlert = { code: 'W1_IDLE', label: '干完未汇报', at: curTime };
+          recordEvent(proj, { source: 'watchdog', kind: 'W1_IDLE', machine: node.machine, nodeId: node.id,
+            summary: reasonText, payload: { idleDurationMin: mins, unreportedNudgeCount: track.unreportedNudgeCount || 0 } });
+          const masterNode = (proj.nodes || []).find((n) => n && !n.archived && n.role === 'master' && n.id !== node.id);
+          if (masterNode) {
+            deliverToNode(proj, masterNode, `[AmeMesh 看门狗告警 | 项目：${proj.name}]\n节点 ${node.alias || node.id} (${node.machine}) ${reasonText}。请留意或介入检视。`);
+          }
+          notify({ title: '看门狗 · 节点干完未汇报', body: `${proj.name} / ${node.alias || node.id} (${node.machine}) ${reasonText}`,
+            tag: `wd-w1-${node.id}`, url: `/#proj=${proj.id}` });
+          save();
+        };
+        if (!handledTransport && node.role !== 'master' && isIdle && !hasInboxWork && !skipThisW1) {
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
             track.idleNudged = true;
-            const nudge = () => {
-              const w1Text = '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。';
-              node.watchdogAlert = { code: 'W1_NUDGE', label: '已提醒汇报', at: curTime };
-              recordEvent(proj, { source: 'watchdog', kind: 'W1_NUDGE', machine: node.machine, nodeId: node.id,
-                summary: '已提醒节点提交阶段汇报', payload: { idleDurationMin: Math.round(idleDuration / 60e3) } });
-              Promise.resolve(sendToAgent(node.machine, { t: 'send', id: node.sessionId, text: w1Text, deferIfBusy: true })).then((r) => {
-                if ((!r || !r.ok) && !(r && r.busy)) {
-                  track.idleNudged = false;
-                  deliverToNode(proj, node, w1Text, {}).catch(() => {});
-                }
-              }).catch(() => { track.idleNudged = false; });
-              save();
-            };
-            // Its last reply goes to the Master/peer instead (mesh/last-reply.js); cowork only forwards, never nudges mesh_report.
-            if (typeof onIdleReply !== 'function') { if (!isCowork) nudge(); }
-            else {
-              Promise.resolve(onIdleReply(proj, node)).catch(() => null).then((r) => {
-                if (!(r && r.ok)) { if (!isCowork) nudge(); return; }
-                track.replyForwarded = true;
-                recordEvent(proj, { source: 'watchdog', kind: 'W1_FORWARD', machine: node.machine, nodeId: node.id,
-                  summary: `节点停下未汇报，已把最后回复转交${isCowork ? '搭档' : ' Master'}${r.seq ? '（#' + r.seq + '）' : ''}`, payload: { seq: r.seq || 0 } });
+            // Already nudged once before with 0 new steps/posts since (e.g. PreInvocation fake-wake on dead quota): do NOT loop W1_NUDGE; check quota & escalate to Master at once!
+            if (!isCowork && (track.unreportedNudgeCount || 0) >= 1) {
+              const q = typeof checkQuota === 'function' ? checkQuota(node) : null;
+              if (q && q.healthy === false && !node.pinModel && typeof onQuotaExhausted === 'function') {
+                Promise.resolve(onQuotaExhausted(proj, node, q.reason || q.magpieInfo || '催醒后无任何新步骤且检测到模型额度已耗尽')).catch(() => {});
+              } else if (!track.activeAlerts.has('W1_IDLE')) {
+                const qHint = q && q.healthy === false ? `（额度检查：${q.reason || q.magpieInfo || '已耗尽'}）` : '';
+                escalateW1ToMaster(`此前已发送汇报催醒但无任何新工具步骤或发帖产出${qHint}，疑似会话卡住或模型断流`, Math.round(idleDuration / 60e3));
+              }
+            } else {
+              const nudge = () => {
+                track.unreportedNudgeCount = (track.unreportedNudgeCount || 0) + 1;
+                track.stepsAtLastNudge = Number(live && live.steps) || 0;
+                track.lastNudgeSentAt = curTime;
+                const w1Text = '[AmeMesh Watchdog 提醒] 当前节点已空闲，这一轮还没在黑板上说明进展。完成了契约目标：调用 mesh_report 交卷（doneWhenStatus 逐条回填）；遇到阻塞：mesh_board_post 开头写 [blocked] 说明原因；在等算例或别人：mesh_board_post 开头写 [waiting 至 HH:MM]。';
+                node.watchdogAlert = { code: 'W1_NUDGE', label: '已提醒汇报', at: curTime };
+                recordEvent(proj, { source: 'watchdog', kind: 'W1_NUDGE', machine: node.machine, nodeId: node.id,
+                  summary: '已提醒节点提交阶段汇报', payload: { idleDurationMin: Math.round(idleDuration / 60e3) } });
+                Promise.resolve(sendToAgent(node.machine, { t: 'send', id: node.sessionId, text: w1Text, deferIfBusy: true })).then((r) => {
+                  if ((!r || !r.ok) && !(r && r.busy)) {
+                    track.idleNudged = false;
+                    deliverToNode(proj, node, w1Text, {}).catch(() => {});
+                  }
+                }).catch(() => { track.idleNudged = false; });
                 save();
-              });
+              };
+              if (typeof onIdleReply !== 'function') { if (!isCowork) nudge(); }
+              else {
+                Promise.resolve(onIdleReply(proj, node)).catch(() => null).then((r) => {
+                  if (!(r && r.ok)) { if (!isCowork) nudge(); return; }
+                  track.replyForwarded = true;
+                  track.unreportedNudgeCount = 0;
+                  recordEvent(proj, { source: 'watchdog', kind: 'W1_FORWARD', machine: node.machine, nodeId: node.id,
+                    summary: `节点停下未汇报，已把最后回复转交${isCowork ? '搭档' : ' Master'}${r.seq ? '（#' + r.seq + '）' : ''}`, payload: { seq: r.seq || 0 } });
+                  save();
+                });
+              }
             }
           }
           if (!isCowork && idleDuration >= (cfg.idleNudgeMin + cfg.idleAlertMin) * 60e3 && !track.replyForwarded && !track.activeAlerts.has('W1_IDLE')) {
-            track.activeAlerts.add('W1_IDLE');
-            node.watchdogAlert = { code: 'W1_IDLE', label: '干完未汇报', at: curTime };
-            recordEvent(proj, {
-              source: 'watchdog',
-              kind: 'W1_IDLE',
-              machine: node.machine,
-              nodeId: node.id,
-              summary: `节点空闲超过 ${cfg.idleNudgeMin + cfg.idleAlertMin} 分钟未汇报`,
-              payload: { idleDurationMin: Math.round(idleDuration / 60e3) },
-            });
-            const masterNode = (proj.nodes || []).find((n) => n.role === 'master' && n.id !== node.id);
-            if (masterNode) {
-              deliverToNode(proj, masterNode, `[AmeMesh 看门狗告警 | 项目：${proj.name}]\n节点 ${node.alias || node.id} (${node.machine}) 已空闲超过 ${cfg.idleNudgeMin + cfg.idleAlertMin} 分钟未提交阶段汇报。请留意或介入检视。`);
-            }
-            notify({
-              title: '看门狗 · 节点干完未汇报',
-              body: `${proj.name} / ${node.alias || node.id} (${node.machine}) 已空闲超过 ${cfg.idleNudgeMin + cfg.idleAlertMin} 分钟未汇报`,
-              tag: `wd-w1-${node.id}`,
-              url: `/#proj=${proj.id}`,
-            });
-            save();
+            escalateW1ToMaster(`已空闲超过 ${cfg.idleNudgeMin + cfg.idleAlertMin} 分钟未提交阶段汇报`, Math.round(idleDuration / 60e3));
           }
+        }
+
+        // W3-Stall: 会话文件停写探针（默认 15 分钟 0 写入即联查额度并唤醒 Master，无需等满 60 分钟）
+        if (!isQuotaWaiting && !hasQuotaErr && !handledTransport) {
+          masterAlerter.checkTranscriptStall({
+            proj, node, live, track, cfg, curTime, busyWaiting, skipNode: skipThisW1, isCowork,
+          });
         }
 
         // W3: 长时间工作不汇报 (仅适用于非主控执行节点，排除人机自由讨论与轻量协同)
@@ -704,22 +711,14 @@ function createWatchdog({
           const silentMaxMin = node.maxSilentMin || cfg.silentAlertMin;
           const workSilentDuration = curTime - (track.lastProgressAt || curTime);
           if (workSilentDuration >= silentMaxMin * 60e3 && !track.activeAlerts.has('W3_SILENT')) {
+            const w3Summary = `连续工作超过 ${silentMaxMin} 分钟无阶段汇报`;
             track.activeAlerts.add('W3_SILENT');
             node.watchdogAlert = { code: 'W3_SILENT', label: '疑似卡住', at: curTime };
-            recordEvent(proj, {
-              source: 'watchdog',
-              kind: 'W3_SILENT',
-              machine: node.machine,
-              nodeId: node.id,
-              summary: `连续工作超过 ${silentMaxMin} 分钟无阶段汇报`,
-              payload: { silentDurationMin: Math.round(workSilentDuration / 60e3) },
-            });
-            notify({
-              title: '看门狗 · 节点疑似卡住',
-              body: `${proj.name} / ${node.alias || node.id} 已连续工作超过 ${silentMaxMin} 分钟无阶段汇报`,
-              tag: `wd-w3-${node.id}`,
-              url: `/#proj=${proj.id}`,
-            });
+            recordEvent(proj, { source: 'watchdog', kind: 'W3_SILENT', machine: node.machine, nodeId: node.id,
+              summary: w3Summary, payload: { silentDurationMin: Math.round(workSilentDuration / 60e3) } });
+            masterAlerter.alertMasterOnce(proj, node, track, 'W3_SILENT', w3Summary, live.lastAct || '', isCowork);
+            notify({ title: '看门狗 · 节点疑似卡住', body: `${proj.name} / ${node.alias || node.id} 已连续工作超过 ${silentMaxMin} 分钟无阶段汇报`,
+              tag: `wd-w3-${node.id}`, url: `/#proj=${proj.id}` });
             save();
           }
         }

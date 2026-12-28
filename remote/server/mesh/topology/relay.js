@@ -183,6 +183,8 @@ function createTopologyRelay(ctx) {
       return {
         online: !!m.online,
         state,
+        steps: Number(live.steps) || 0,
+        transcriptMtime: Number(live.transcriptMtime) || 0,
         asking: state === 'ended' ? false : asking,
         label: live.label || '',
         model: sessionModelString(live.model, sessionId),

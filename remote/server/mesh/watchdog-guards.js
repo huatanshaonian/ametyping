@@ -23,6 +23,11 @@ function newNodeTrack(curTime) {
     seenActive: false,
     firstLookHandled: false,
     lastWorkStart: 0, // when the session last went from not-working to working
+    unreportedNudgeCount: 0,
+    stepsAtLastNudge: 0,
+    lastNudgeSentAt: 0,
+    stalledMtime: 0,
+    masterAlertedCodes: new Set(),
   };
 }
 
@@ -61,7 +66,7 @@ function spawnTimeoutCandidates(projects, curTime, timeoutMs) {
 const WORKING = ['working', 'thinking', 'reading', 'message'];
 
 function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = null, onResumeNode = async () => ({ ok: false }), liveSessionOf = () => null,
-  recordEvent = () => {}, notify = () => {}, save = () => {} } = {}) {
+  onAlertMaster = null, recordEvent = () => {}, notify = () => {}, save = () => {} } = {}) {
   const spawnTimeoutsInFlight = new Set();
 
   // called before track.stateCategory moves on: a switch into working starts a new round of work (W1 below)
@@ -83,8 +88,15 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
     if (node.role === 'discuss' || node.quotaWaiting) return true;
     if (postedThisRound(node, track) || hasPendingJobs(proj, node)) return true;
     if (node.role !== 'verifier') return false;
-    return !(proj.nodes || []).some((n) => n && !n.archived && n.id !== node.id && n.reviewStatus === 'waiting_review'
+    const hasWaitingReviewee = (proj.nodes || []).some((n) => n && !n.archived && n.id !== node.id && n.reviewStatus === 'waiting_review'
       && (n.verifierNodeId === node.id || (node.alias && n.verifierNodeId === node.alias)));
+    if (hasWaitingReviewee) return false;
+    const lastDoneAt = Math.max(Number(node.lastPostAt) || 0, Number(node.lastActAt) || 0);
+    const directlyMentioned = (Number(node.lastMentionedAt) || 0) > lastDoneAt;
+    const hasAssignedGoal = Boolean(typeof node.goal === 'string' && node.goal.trim());
+    const hasActiveTask = ((proj && proj.tasks) || []).some((t) => t && t.ownerNodeId === node.id && t.status === 'in_progress');
+    if (directlyMentioned || hasAssignedGoal || hasActiveTask) return false;
+    return true;
   }
 
   // W5 recovery: reopen the session's interactive window (resume); once reopened, enqueue a concise recovery
@@ -120,9 +132,11 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
   function resumeFailed(proj, node, track, curTime, why) {
     if (track.resumeFailed) return;
     track.resumeFailed = true;
+    const summary = `会话意外退出，重新打开失败：${String(why).slice(0, 120)}`;
     node.watchdogAlert = { code: 'W5_RESUME_FAILED', label: '意外退出，重新打开失败', at: curTime };
     recordEvent(proj, { source: 'watchdog', kind: 'W5_RESUME_FAILED', machine: node.machine, nodeId: node.id,
-      summary: `会话意外退出，重新打开失败：${String(why).slice(0, 120)}`, payload: { reason: String(why).slice(0, 200) } });
+      summary, payload: { reason: String(why).slice(0, 200) } });
+    if (typeof onAlertMaster === 'function') onAlertMaster(proj, node, track, 'W5_RESUME_FAILED', summary);
     notify({ title: '看门狗 · 会话重新打开失败', body: `${proj.name} / ${node.alias || node.id} (${node.machine})：${String(why).slice(0, 100)}`,
       tag: `wd-w5-${node.id}`, url: `/#proj=${proj.id}` });
     save();

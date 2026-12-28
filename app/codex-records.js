@@ -74,6 +74,12 @@ function recordsOf(o) {
     out.push({ role: 'sys', text: '（上下文已压缩）', t });
   } else if (o.type === 'event_msg' && p.type === 'turn_aborted') {
     out.push({ role: 'sys', text: '已中断', t });
+  } else if (o.type === 'event_msg' && p.type === 'task_complete' && p.error) {
+    const errMsg = typeof p.error === 'string' ? p.error.trim() : String((p.error && (p.error.message || p.error.codex_error_info)) || '').trim();
+    if (errMsg) out.push({ role: 'sys', error: true, text: '出错: ' + errMsg.slice(0, 300), t });
+  } else if (o.type === 'event_msg' && (p.type === 'error' || p.type === 'stream_error')) {
+    const errMsg = String(p.message || (p.error && (p.error.message || p.error)) || '').trim();
+    if (errMsg) out.push({ role: 'sys', error: true, text: '出错: ' + errMsg.slice(0, 300), t });
   } else if (o.type === 'event_msg' && p.type === 'token_count' && p.info && p.info.last_token_usage) {
     // how full the context is ("used/window"), as Codex reports it after each request
     const used = +p.info.last_token_usage.total_tokens || 0, win = +p.info.model_context_window || 0;
@@ -230,4 +236,58 @@ function titleOf(id) {
   return titles.get(id) || '';
 }
 
-module.exports = { recordsOf, metaOf, metadataOf, resumeModelOf, recentFiles, allFiles, fileOf, titleOf };
+const tailStatusCache = new Map(); // file -> { mtime, size, status }
+function tailStatusOf(file) {
+  if (!file) return null;
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  const hit = tailStatusCache.get(file);
+  if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.status;
+
+  let turnEnded = false, errorText = '', at = 0;
+  try {
+    const len = Math.min(st.size, 65536);
+    const from = st.size - len;
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, len, from); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split('\n');
+    if (from > 0 && lines.length > 1) lines.shift();
+    for (const l of lines) {
+      if (!l || !l.includes('"event_msg"')) continue;
+      let o;
+      try { o = JSON.parse(l); } catch { continue; }
+      if (!o || o.type !== 'event_msg' || !o.payload) continue;
+      const p = o.payload;
+      const t = o.timestamp ? Date.parse(o.timestamp) : 0;
+      if (p.type === 'task_started') {
+        turnEnded = false;
+        errorText = '';
+        if (t > 0) at = t;
+      } else if (p.type === 'task_complete') {
+        turnEnded = true;
+        const errMsg = typeof p.error === 'string'
+          ? p.error.trim()
+          : String((p.error && (p.error.message || p.error.codex_error_info)) || '').trim();
+        errorText = errMsg ? '出错: ' + errMsg.replace(/\s+/g, ' ').slice(0, 240) : '';
+        if (t > 0) at = t;
+      } else if (p.type === 'turn_aborted') {
+        turnEnded = true;
+        errorText = '';
+        if (t > 0) at = t;
+      } else if (p.type === 'error' || p.type === 'stream_error') {
+        const errMsg = String(p.message || (p.error && (p.error.message || p.error)) || '').trim();
+        if (errMsg) {
+          errorText = '出错: ' + errMsg.replace(/\s+/g, ' ').slice(0, 240);
+          if (t > 0) at = t;
+        }
+      }
+    }
+  } catch {}
+  const status = { turnEnded, errorText, at: at || st.mtimeMs, mtime: st.mtimeMs };
+  tailStatusCache.set(file, { mtime: st.mtimeMs, size: st.size, status });
+  if (tailStatusCache.size > 300) tailStatusCache.delete(tailStatusCache.keys().next().value);
+  return status;
+}
+
+module.exports = { recordsOf, metaOf, metadataOf, resumeModelOf, tailStatusOf, recentFiles, allFiles, fileOf, titleOf };

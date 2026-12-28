@@ -10,8 +10,13 @@ const MIN_CHARS = 40;                     // "好的" / "收到" and the like ar
 const ACK_RE = /^(好的?|收到|明白|ok(ay)?|done|完成了?|已完成)[。.!！\s]*$/i;
 
 // The assistant's last reply: its messages after the last user / system message, in order.
+// If the transcript ends on a tool_call or tool_result after that text, the turn crashed/froze mid-tool and has NO final reply.
 function lastReplyText(events) {
-  const msgs = (events || []).filter((e) => e && !e.suppressed && e.kind === 'message');
+  const meaningful = (events || []).filter((e) => e && !e.suppressed && (e.kind === 'message' || e.kind === 'tool_call' || e.kind === 'tool_result'));
+  if (!meaningful.length) return '';
+  const tail = meaningful[meaningful.length - 1];
+  if (tail.kind !== 'message' || tail.role !== 'assistant') return '';
+  const msgs = meaningful.filter((e) => e.kind === 'message');
   let i = msgs.length - 1;
   const out = [];
   while (i >= 0 && msgs[i].role === 'assistant') { out.unshift(String(msgs[i].text || '').trim()); i--; }
