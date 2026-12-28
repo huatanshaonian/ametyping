@@ -37,7 +37,7 @@ function lostFacts(before,after){
   const a=new Set((String(after||'').match(FACT_RE)||[]).map(s=>s.replace(/\s+/g,'')));
   return [...new Set((String(before||'').match(FACT_RE)||[]).map(s=>s.replace(/\s+/g,'')))].filter(s=>!a.has(s));
 }
-function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null,verifier=null,addTodo=null}){
+function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApplied=()=>{},getEmbed=()=>null,memoryGit=null,verifier=null,onDiscrepancy=null}){
   const {db,transaction}=vault;let closed=false;
   db.exec(`CREATE TABLE IF NOT EXISTS memory_reviews(id TEXT PRIMARY KEY,status TEXT NOT NULL,kind TEXT NOT NULL,
     snapshot TEXT NOT NULL,result TEXT NOT NULL,error TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
@@ -715,7 +715,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
           return {...op,oi,before};
         });
         const key=`${row.id}:${gi}`;
+        // a verification's own hard gates ("⚠️ 不自动放行") must hold for the sweep too
+        const gates=snap&&snap.verifyMeta&&Array.isArray(snap.verifyMeta.gates)?snap.verifyMeta.gates:[];
         proposals.push({
+          gates,
           key,
           reviewId:row.id,
           groupIndex:gi,
@@ -846,11 +849,30 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return {enabled:val==='1'};
   }
 
+  // Plain-language reason why isLowRiskCandidate() holds a proposal for a human.
+  function humanOnlyReason(p){
+    if(!p)return '未知';
+    if(p.stale)return '原记忆在提案生成后已改动，需要重新对齐';
+    if(Array.isArray(p.gates)&&p.gates.length)return p.gates[0];
+    if(HUMAN_ONLY_CATEGORIES.has(p.category))return p.category==='conflict'?'冲突类需要你裁决':'过度防御类需要你判断';
+    const ops=p.operations||[];
+    if(ops.length>12)return `一组 ${ops.length} 个操作，超过 12 个`;
+    for(const op of ops){
+      const prev=(op.before&&op.before.tier)||'rule',next=opTier(op,op.before);
+      if(op.action==='create'&&next==='rule')return '新建 L0 规则';
+      if(op.action==='update'&&prev!=='rule'&&next==='rule')return '把 wiki 升为 rule';
+      if(prev==='rule'&&op.action==='disable')return `停用 rule「${op.name}」`;
+      if(prev==='rule'&&op.action==='update'&&op.before&&normalize(op.body)!==normalize(op.before.currentBody||''))return `改动 rule「${op.name}」的正文`;
+      if(op.scope==='project'&&op.owner&&!registeredProjects().has(op.owner))return `未登记的项目 ${op.owner}`;
+    }
+    return '不满足自动放行条件';
+  }
   // Hard deterministic gate before calling the independent Maker-Checker approver model.
   // Only hard-blocks genuine human-only categories (conflict, defensive) and unregistered new projects;
   // all routine categories (expression, rewrite, duplicate, outdated, scope, split) go to the independent approver.
   function isLowRiskCandidate(proposal){
     if(!proposal||proposal.stale||proposal.rebasing)return false;
+    if(Array.isArray(proposal.gates)&&proposal.gates.length)return false;
     if(HUMAN_ONLY_CATEGORIES.has(proposal.category)||!AUTO_REVIEWABLE_CATEGORIES.has(proposal.category))return false;
     const ops=Array.isArray(proposal.operations)?proposal.operations:[];
     if(!ops.length||ops.length>12)return false;
@@ -957,7 +979,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
     sweeping=true;
     let rebased=0,resolved=0,approved=0,kept=0;
-    const items=[];
+    const items=[],keptItems=[];
     // Scope filter. Applying one group re-files the unselected groups under a new review id (keepUnselected),
     // and rebasing creates a new id too, so follow that lineage instead of losing the rest of the batch.
     const scoped=reviewId||Array.isArray(reviewIds)?new Set([reviewId,...(reviewIds||[])].filter(Boolean)):null;
@@ -997,12 +1019,20 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
             if(changedIds.length)onMemoryChanged(changedIds);
           }else{
             kept++;
+            keptItems.push({title:next.title,category:next.category,why:`审批官未放行（${res.risk||'?'}）：${String(res.note||res.reason||'').slice(0,300)}`});
           }
-        }catch{
+        }catch(e){
           kept++;
+          keptItems.push({title:next.title,category:next.category,why:'审批出错：'+String(e&&e.message||e).slice(0,300)});
         }
       }
-      return {ok:true,rebased,resolved,approved,kept,items};
+      // Groups the deterministic gate holds back never reach the approver; say why, so the queue is explainable.
+      for(const p of listPendingProposals().proposals){
+        if(!inScope(p)||seenKeys.has(p.key)||isLowRiskCandidate(p))continue;
+        keptItems.push({title:p.title,category:p.category,why:'按规则留给人工：'+humanOnlyReason(p)});
+      }
+      try{db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_sweep',?)").run(JSON.stringify({at:Date.now(),rebased,resolved,approved,kept,items,keptItems:keptItems.slice(0,200)}));}catch{}
+      return {ok:true,rebased,resolved,approved,kept,items,keptItems};
     }finally{
       sweeping=false;
     }
@@ -1137,18 +1167,19 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   const verifyStateKey=id=>'verify_state:'+id;
   function lastVerify(id){try{return JSON.parse(db.prepare('SELECT value FROM vault_meta WHERE key=?').get(verifyStateKey(id))?.value||'null');}catch{return null;}}
   function recordVerify(row,verdict){db.prepare('INSERT OR REPLACE INTO vault_meta VALUES(?,?)').run(verifyStateKey(row.id),JSON.stringify({rev:row.revision,at:Date.now(),verdict}));}
-  // Rule-vs-code discrepancies are work items, not memory edits: file each one once as a todo so it survives
-  // even when the revision proposal is discarded.
+  // Rule-vs-code discrepancies are not memory edits: each one is reported once (a notice in the 通知中心) so it
+  // survives even when the revision proposal is discarded.
   function reportDiscrepancies(row,list){
-    if(typeof addTodo!=='function'||!Array.isArray(list)||!list.length)return 0;
+    if(typeof onDiscrepancy!=='function'||!Array.isArray(list)||!list.length)return 0;
     let n=0;
     for(const d of list){
       const text=String(d||'').replace(/\s+/g,' ').trim();
       if(!text)continue;
-      const key='verify_disc:'+crypto.createHash('sha256').update(row.id+'\0'+text).digest('hex').slice(0,24);
+      const hash=crypto.createHash('sha256').update(row.id+'\0'+text).digest('hex').slice(0,24);
+      const key='verify_disc:'+hash;
       if(db.prepare('SELECT 1 FROM vault_meta WHERE key=?').get(key))continue;
       try{
-        const r=addTodo({text:`记忆核实发现规则与代码不一致（${row.name}）：${text}`.slice(0,300),project:row.scope==='project'?row.owner:''});
+        const r=onDiscrepancy({key:hash,memoryId:row.id,name:row.name,text:`（${row.name}）${text}`.slice(0,500),project:row.scope==='project'?row.owner:''});
         if(r&&r.ok===false)continue;
         db.prepare('INSERT OR REPLACE INTO vault_meta VALUES(?,?)').run(key,JSON.stringify({id:row.id,at:Date.now()}));
         n++;

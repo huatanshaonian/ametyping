@@ -1,6 +1,6 @@
 'use strict';
 // Hard checks around read-only memory verification (2026-12-28): repo freshness, evidence citations,
-// dropped facts / large deletions, cross-model agreement, discrepancies filed as todos, and target selection.
+// dropped facts / large deletions, cross-model agreement, discrepancies reported once as notices, and target selection.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -110,7 +110,7 @@ function serverFixture(script) {
   const machines = new Map([['pc1', { name: 'pc1', online: true, sockets: [sock] }]]);
   ref = createMemoryVerifier({ machines, memory, getModelRouter: () => router, log: () => {} });
   const todos = [];
-  const review = createReview({ vault, memory, machines: () => ['pc1'], verifier: ref, addTodo: (d) => { todos.push(d); return { ok: true }; },
+  const review = createReview({ vault, memory, machines: () => ['pc1'], verifier: ref, onDiscrepancy: (d) => { todos.push(d); return { ok: true }; },
     ask: async (_p, _s, task) => (task === 'memoryApprove' ? { approve: true, risk: 'low', note: 'ok' } : { summary: '', groups: [] }) });
   review.setAutoApproveEnabled(true);
   return { dir, vault, memory, review, sent, todos, machines, close() { review.close(); vault.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
@@ -271,7 +271,7 @@ test('server fans a cross-machine memory out to each named machine and merges co
   } finally { vault.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('discrepancies are filed once as todos', async () => {
+test('discrepancies are reported once (a notice, keyed per memory and text)', async () => {
   const f = serverFixture(() => ({ verdict: 'confirmed', summary: 's', evidence: [], suggestedBody: '', lowRisk: true, checks: okChecks,
     discrepancies: ['tools/x.js:8 仍写严禁提交，与 L1 允许提交不一致'] }));
   try {

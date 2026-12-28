@@ -10,7 +10,7 @@ const {createMemoryGit}=require('./memory-git');
 const {createMemoryHealth}=require('./health');
 const {mineAndRefreshBrief,retroMeshProject}=require('./auto-brief');
 const drain=res=>new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});
-function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null,addTodo=null}){
+function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',log=console.error,ask=null,model=()=>null,onAutoReview=null,linked=()=>[],getEmbed=()=>null,getModelRouter=()=>null,onDiscrepancy=null}){
   const vault=openVault(dir),memory=createMemory(vault,{linked}),memoryGit=createMemoryGit(dir);
   const verifier=createMemoryVerifier({machines,memory,getModelRouter,log});
   // Linked 项目管理 workspaces live outside SQLite, so their signature is part of the published version.
@@ -24,7 +24,7 @@ function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',lo
     if(ws)try{ws.send(JSON.stringify({t:'memory-bundle',...memory.bundle(name)}));}catch{log('记忆下发连接中断，重连后同步：'+name);}
   }
   const publishAll=()=>{for(const name of machines.keys())publish(name);publishedVersion=version();};
-  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,verifier,addTodo,
+  const review=createReview({vault,memory,ask,model,machines:()=>[...machines.keys()],getEmbed,memoryGit,verifier,onDiscrepancy,
     onAutoApplied:outcome=>{if(outcome.autoApplied>0){publishAll();try{memoryGit.syncCommit(memory.list(),`[${outcome.kind||'auto'}] 自动应用 ${outcome.autoApplied} 条记忆`);}catch{}}if(onAutoReview)try{onAutoReview(outcome);}catch{}}});
   const health=createMemoryHealth({vault,memory,review,auditLogPath:auditLogPath||path.resolve(dir,'..','audit.log')});
   // Also notice migrations performed through the same memory module by an administrator on the NAS.
@@ -98,7 +98,8 @@ function createVaultService({dir,machines,control,fresh,audit,auditLogPath='',lo
         else if(p==='/api/knowledge/history')json(res,200,{ok:true,items:memory.history(url.searchParams.get('id'))});
         else if(p==='/api/knowledge/reviews')json(res,200,{ok:true,items:review.list()});
         else if(p==='/api/knowledge/review/queue')json(res,200,{ok:true,...review.listPendingProposals(),autoApproveEnabled:review.getAutoApproveEnabled(),sweeping:review.isSweeping()});
-        else if(p==='/api/knowledge/auto-approvals')json(res,200,{ok:true,enabled:review.getAutoApproveEnabled(),sweeping:review.isSweeping(),items:review.listAutoApprovals(30),gitLog:memoryGit.log(20)});
+        else if(p==='/api/knowledge/auto-approvals')json(res,200,{ok:true,enabled:review.getAutoApproveEnabled(),sweeping:review.isSweeping(),items:review.listAutoApprovals(30),gitLog:memoryGit.log(20),
+          lastSweep:(()=>{try{return JSON.parse(vault.db.prepare("SELECT value FROM vault_meta WHERE key='last_sweep'").get()?.value||'null');}catch{return null;}})()});
         else if(p==='/api/knowledge/review')json(res,200,{ok:true,item:review.read(url.searchParams.get('id'))});
         else if(p==='/api/knowledge/preview')json(res,200,{ok:true,...memory.bundle(url.searchParams.get('machine')||'')});
         else if(p==='/api/knowledge/similar'){
