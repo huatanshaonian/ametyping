@@ -146,6 +146,41 @@ function ensureCodexDocLimit(home = os.homedir(), bytes = 131072) {
   return { status: 'updated', path: file, bytes };
 }
 
+// Explicitly pins `[features] memories = false` in ~/.codex/config.toml so Codex native background memory stays off.
+function ensureCodexMemoriesDisabled(home = os.homedir()) {
+  const codexDir = process.env.CODEX_HOME || path.join(home, '.codex');
+  const file = path.join(codexDir, 'config.toml');
+  if (!fs.existsSync(file)) return { status: 'skipped', path: file };
+  const raw = fs.readFileSync(file, 'utf8');
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = raw.split(/\r?\n/);
+  const featIdx = lines.findIndex((l) => /^\s*\[features\]\s*$/.test(l));
+  if (featIdx >= 0) {
+    let endIdx = lines.length;
+    for (let i = featIdx + 1; i < lines.length; i++) {
+      if (/^\s*\[[^\]]+\]/.test(lines[i])) { endIdx = i; break; }
+    }
+    let memIdx = -1;
+    for (let i = featIdx + 1; i < endIdx; i++) {
+      if (/^\s*memories\s*=/.test(lines[i])) { memIdx = i; break; }
+    }
+    if (memIdx >= 0) {
+      if (/^\s*memories\s*=\s*false\s*(?:#.*)?$/.test(lines[memIdx])) return { status: 'unchanged', path: file };
+      lines[memIdx] = 'memories = false';
+    } else {
+      lines.splice(featIdx + 1, 0, 'memories = false');
+    }
+  } else {
+    while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+    if (lines.length) lines.push('');
+    lines.push('[features]', 'memories = false');
+  }
+  const next = lines.join(eol).replace(/(\r?\n)*$/, '') + eol;
+  if (next === raw) return { status: 'unchanged', path: file };
+  atomicWriteText(file, next, { backupExt: '.ame-backup-mcp', backupOnce: true });
+  return { status: 'updated', path: file };
+}
+
 const INNOCENT_WRAPPERS = [
   ['agy-i', 'agy'],
   ['agy-innocent', 'agy'],
@@ -206,9 +241,11 @@ function installAll({ home = os.homedir(), node = process.execPath, script = MES
     if (t.id === 'kiro') kiro = { status: s, path: t.file };
   }
   let codexDocLimit = null;
+  let codexMemories = null;
   let innocentWrappers = null;
   if (!remove) {
     codexDocLimit = ensureCodexDocLimit(home, 131072);
+    codexMemories = ensureCodexMemoriesDisabled(home);
     innocentWrappers = installInnocentWrappers(home);
   }
   if (!quiet) {
@@ -216,7 +253,7 @@ function installAll({ home = os.homedir(), node = process.execPath, script = MES
     if (unchanged.length) console.log(`[ame-mcp] unchanged: ${unchanged.join(', ')}`);
     if (skipped.length) console.log(`[ame-mcp] skipped: ${skipped.join(', ')}`);
   }
-  return { updated, unchanged, skipped, kiro, codexDocLimit, innocentWrappers };
+  return { updated, unchanged, skipped, kiro, codexDocLimit, codexMemories, innocentWrappers };
 }
 
 function status({ home = os.homedir() } = {}) {
@@ -247,4 +284,4 @@ if (require.main === module) {
   } else installAll({ remove: args.includes('--remove') });
 }
 
-module.exports = { mergeClaudeJson, mergeAgyJson, mergeCodexToml, mergeOpenCodeJson, mergeKiroJson, installKiro, installAll, status, allEntries, ensureCodexDocLimit, installInnocentWrappers, NAMES, CLIENT_SCRIPT, MESH_SCRIPT };
+module.exports = { mergeClaudeJson, mergeAgyJson, mergeCodexToml, mergeOpenCodeJson, mergeKiroJson, installKiro, installAll, status, allEntries, ensureCodexDocLimit, ensureCodexMemoriesDisabled, installInnocentWrappers, NAMES, CLIENT_SCRIPT, MESH_SCRIPT };

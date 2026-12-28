@@ -69,19 +69,40 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
   if(!state.targets)state.targets={};
   function sources(){
     const agyCfg=process.env.AGY_CONFIG_DIR||path.join(home,'.gemini','config');
+    // Native auto-memory directories (~/.claude/projects/*/memory, ~/.codex/memories) are retired as inputs
+    // so NAS unified memory is the single source of truth; only managed instruction/rule files & confirmedDir remain.
     const out=[['claude',path.join(home,'.claude','CLAUDE.md')],['codex',path.join(process.env.CODEX_HOME||path.join(home,'.codex'),'AGENTS.md')],
       ['codex',path.join(process.env.CODEX_HOME||path.join(home,'.codex'),'AGENTS.override.md')],['opencode',path.join(process.env.XDG_CONFIG_HOME||path.join(home,'.config'),'opencode','AGENTS.md')],
       ['agy',path.join(home,'.gemini','GEMINI.md')]]
       .map(([provider,file])=>({provider,file,scope:'machine',owner:name}));
-    for(const provider of ['claude','codex']){
-      const base=provider==='claude'?path.join(home,'.claude','projects'):path.join(process.env.CODEX_HOME||path.join(home,'.codex'),'memories');
-      for(const file of walk(base,p=>p.endsWith('.md')&&(provider==='codex'||/[\\/]memory[\\/]/.test(p))))out.push({provider,file,scope:'machine',owner:name});
-    }
     for(const file of walk(path.join(home,'.claude','rules'),p=>p.endsWith('.md')))out.push({provider:'claude',file,scope:'machine',owner:name});
     for(const file of walk(path.join(agyCfg,'rules'),p=>p.endsWith('.md')))out.push({provider:'agy',file,scope:'machine',owner:name});
     for(const file of walk(path.join(home,'.agents','rules'),p=>p.endsWith('.md')))out.push({provider:'agy',file,scope:'machine',owner:name});
     if(confirmedDir)for(const file of walk(confirmedDir,p=>p.endsWith('.md')))out.push({provider:'confirmed',file,scope:'global',owner:''});
     return out;
+  }
+  function archiveClaudeAutoMemory(){
+    const claudeProjects=path.join(process.env.CLAUDE_CONFIG_DIR||path.join(home,'.claude'),'projects');
+    let projDirs=[];try{projDirs=fs.readdirSync(claudeProjects,{withFileTypes:true}).filter(e=>e.isDirectory());}catch{return 0;}
+    let moved=0;
+    const destBase=path.join(root,'archive','claude-auto');
+    for(const ent of projDirs){
+      const memDir=path.join(claudeProjects,ent.name,'memory');
+      let entries=[];try{entries=fs.readdirSync(memDir,{withFileTypes:true});}catch{continue;}
+      for(const f of entries){
+        if(!f.isFile()||f.isSymbolicLink()||!f.name.endsWith('.md'))continue;
+        const src=path.join(memDir,f.name);
+        try{
+          const content=fs.readFileSync(src,'utf8');
+          const dst=path.join(destBase,ent.name,f.name);
+          const finalDst=fs.existsSync(dst)?path.join(destBase,ent.name,`${Date.now()}-${f.name}`):dst;
+          atomic(finalDst,content);
+          fs.unlinkSync(src);
+          moved++;
+        }catch{}
+      }
+    }
+    return moved;
   }
   async function collect(force=false){
     if(!enabled)return;
@@ -92,8 +113,6 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         for(const [provider,rel]of [['claude','CLAUDE.md'],['claude','CLAUDE.local.md'],['codex','AGENTS.md'],['codex','AGENTS.override.md'],['agy','GEMINI.md']])list.push({provider,file:path.join(dir,rel),scope:'project',owner:p.id});
         for(const file of walk(path.join(dir,'.claude','rules'),p=>p.endsWith('.md')))list.push({provider:'claude',file,scope:'project',owner:p.id});
         for(const file of walk(path.join(dir,'.agents','rules'),p=>p.endsWith('.md')))list.push({provider:'agy',file,scope:'project',owner:p.id});
-        const encoded=dir.replace(/[^A-Za-z0-9]/g,'-');
-        for(const s of list)if(s.file.startsWith(path.join(home,'.claude','projects',encoded,'memory')+path.sep)){s.scope='project';s.owner=p.id;}
       }
     }
     const items=[];
@@ -122,15 +141,35 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
   function render(items){
     return items.map(x=>`## ${{global:'共享全局',machine:'本机',project:'项目'}[x.scope]||'记忆'} · ${x.name}${x.suspect===1?' [⚠️ 疑似过时]':''}\n\n${stripProvenance(x.body).trim()}\n`).join('\n');
   }
+  function renderWikiIndex(wikiItems,{maxBytes=3072,showScope=false}={}){
+    if(!Array.isArray(wikiItems)||!wikiItems.length)return '';
+    const sorted=[...wikiItems].sort((a,b)=>(Number(b.updated)||0)-(Number(a.updated)||0)||String(a.name||'').localeCompare(String(b.name||'')));
+    const head='## 可按需读取的 L2 记忆索引（调 `memory_get(id="8位ID")` 读取正文）\n\n';
+    let used=Buffer.byteLength(head,'utf8');
+    const lines=[];
+    let omitted=0;
+    for(const x of sorted){
+      const shortId=String(x.id||'').slice(0,8);
+      const scopeTag=showScope&&x.scope==='machine'?' [本机]':'';
+      const susTag=x.suspect===1?' [⚠️疑似过时]':'';
+      const line=`- [${shortId}] ${String(x.name||'').trim()}${scopeTag}${susTag}`;
+      const b=Buffer.byteLength(line+'\n','utf8');
+      if(lines.length>0&&used+b>maxBytes-100){omitted++;continue;}
+      lines.push(line);
+      used+=b;
+    }
+    if(omitted>0)lines.push(`- …另有 ${omitted} 条 L2 记忆，请用 \`memory_search\` 或 \`memory_list\` 按需检索`);
+    return head+lines.join('\n')+'\n';
+  }
   const GLOBAL_ROUTING_AXIOM=[
     '## 共享全局 · MCP 路由速查表与实测压倒记忆公理',
     '',
-    '- **实测压倒记忆**：当前代码、实测输出与运行结果永远高于历史记忆；发现冲突或过时时立即调用 `memory_flag` 标记。',
-    '- **windose-memory**：L1 近期态势简报与 L2 长期记忆均按需读取（Claude Code / Codex 跨目录提及已登记项目时 Hook 会每会话自动推送一次该项目 L1）。跨目录操作其他项目时可调 `memory_brief` / `memory_list` / `memory_search`；**禁止直接编辑本地原生记忆文件（Hook 已物理拦截）**，沉淀新经验/踩坑/规范一律调 `memory_propose`（日常实测选 `tier="wiki"`，跨项目长期铁律选 `tier="rule"` 由用户审批），发现过时调 `memory_flag`。',
-    '- **windose-research**：已存档项目的历史研究结论、计算记录与原文证据只读追溯（不可替代当前实测）。',
-    '- **windose-literature**：Zotero 本地文献库检索、PDF 下载与正文证据核验。',
-    '- **windose-hpc**：Mini-Slurm / 曙光 / Colab 算力队列查询、作业提交与日志拉取。',
-    '- **ame-mesh**：多机多 Agent 协同派活、黑板同步、跨机大文件直传（`mesh_transfer`）与后台长计算托管。',
+    '- **实测压倒记忆（单一真源）**：长期记忆唯一真源为 NAS 统一库；当前代码与实测输出永远高于历史记忆，发现过时或冲突立即调 `memory_flag(id="...", reason="...")`。',
+    '- **windose-memory 写入触发规则（调 `memory_propose`，Hook 已物理拦截直接写本地记忆文件）**：',
+    '  - **应当提交**：① 用户纠正做法或明确表达偏好（传 `kind="correction"` 或 `"preference"`，由用户审批进 L0）；② 实测得出可复用结论（参数、版本兼容、性能数据，传 `kind="fact"` 或 `"pitfall"` 并附 `evidence` 文件行号/提交号，入 L2 wiki）；③ 发现环境事实（路径、机器配置、服务地址，传 `kind="reference"`）；④ 同一坑第二次出现。',
+    '  - **不应提交**：任务阶段进度/计划快照（请写到当前工作区 `.ame/state/<名称>.md` 或 AmeMesh 黑板/任务表，不进记忆库）、随代码修复即失效的临时绕过、直接读代码/git 即可查到的信息、未经确认的推测。',
+    '- **按需读取记忆**：上方「L2 记忆索引」列出了可用条目，碰到相关主题调 `memory_get(id="8位ID")` 读正文；跨项目检索调 `memory_search` / `memory_brief(project="...")` / `memory_list`。',
+    '- **其他 MCP 路由**：`windose-research`（历史研究档案只读追溯）、`windose-literature`（Zotero 文献检索与原文核验）、`windose-hpc`（Mini-Slurm / 曙光 / Colab 算力提交与日志）、`ame-mesh`（多机协同派活、黑板、跨机大文件直传 `mesh_transfer` 与后台长计算 `mesh_run`）。',
   ].join('\n');
   function update(file,content,{forceReset=false}={}){
     if(fs.existsSync(file)&&fs.lstatSync(file).isSymbolicLink())throw Error('记忆入口是链接，需保留并手动接入：'+file);
@@ -206,6 +245,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         const tierOf=x=>(x&&(x.tier==='brief'||x.tier==='wiki'))?x.tier:'rule';
         const ruleItems=t.items.filter(x=>tierOf(x)==='rule');
         const briefItems=t.items.filter(x=>tierOf(x)==='brief');
+        const wikiItems=t.items.filter(x=>tierOf(x)==='wiki');
         const exportDir=path.join(root,'exports',targetKey);
         const files=t.items.map(x=>{
           if(!/^[A-Za-z0-9-]{1,80}$/.test(x.id)||typeof x.body!=='string')throw Error('记忆条目无效');
@@ -216,10 +256,12 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         const briefFile=path.join(root,'briefs',targetKey+'.md');
         if(briefItems.length)atomic(briefFile,render(briefItems));
         else try{if(fs.existsSync(briefFile))fs.unlinkSync(briefFile);}catch{}
-        let body=render(ruleItems);
+        const wikiIndex=renderWikiIndex(wikiItems,{maxBytes:3072,showScope:t.target==='global'});
+        const parts=[render(ruleItems).trim(),wikiIndex.trim()].filter(Boolean);
+        let body=parts.length?parts.join('\n\n')+'\n':'';
         if(t.target==='global'&&body.trim()){
           const projList=(bundle.projects||[]).filter(p=>p&&p.id).map(p=>p.name&&p.name!==p.id?`${p.id}(${p.name})`:p.id);
-          const projLine=projList.length?`\n- **已登记项目 L1 索引**（跨目录提及这些项目时可调 \`memory_brief(project="...")\`）：${projList.join('、')}`:'';
+          const projLine=projList.length?`\n- **已登记项目 L1/L2 索引**（跨目录提及这些项目时可调 \`memory_brief(project="...")\` 或 \`memory_list(project="...")\`）：${projList.join('、')}`:'';
           body=body.trimEnd()+'\n\n'+GLOBAL_ROUTING_AXIOM+projLine+'\n';
         }
         let content=body;
@@ -228,6 +270,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         if(Buffer.byteLength(content)>48000)throw Error('记忆索引过大，请拆分范围后重新发布');
         let targets,dirs=null;
         if(t.target==='global'){
+          archiveClaudeAutoMemory();
           const codexDir=process.env.CODEX_HOME||path.join(home,'.codex');
           targets=[path.join(home,'.claude','CLAUDE.md'),path.join(codexDir,fs.existsSync(path.join(codexDir,'AGENTS.override.md'))?'AGENTS.override.md':'AGENTS.md'),path.join(process.env.XDG_CONFIG_HOME||path.join(home,'.config'),'opencode','AGENTS.md'),path.join(home,'.gemini','GEMINI.md')];
         }else{
@@ -239,7 +282,7 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
             const dir=d.path;targets.push(path.join(dir,'CLAUDE.md'),path.join(dir,'AGENTS.md'));
             if(fs.existsSync(path.join(dir,'AGENTS.override.md')))targets.push(path.join(dir,'AGENTS.override.md'));
             if(fs.existsSync(path.join(dir,'GEMINI.md')))targets.push(path.join(dir,'GEMINI.md'));
-            if(content)try{await gitExclude(dir,['CLAUDE.md','AGENTS.md']);}catch{}
+            if(content)try{await gitExclude(dir,['CLAUDE.md','AGENTS.md','.ame/']);}catch{}
           }
         }
         for(const file of targets)if(content||state.files[file]){

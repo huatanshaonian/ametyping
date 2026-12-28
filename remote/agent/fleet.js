@@ -360,6 +360,7 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
           const m = loadMeshMcp();
           if (!m || typeof m.ensureCodexDocLimit !== 'function') return { ok: false, err: '缺少 ensureCodexDocLimit' };
           const r = m.ensureCodexDocLimit(home, 131072);
+          if (typeof m.ensureCodexMemoriesDisabled === 'function') m.ensureCodexMemoriesDisabled(home);
           return { ok: true, out: r.status || 'ok' };
         },
       },

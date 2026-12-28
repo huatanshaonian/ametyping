@@ -65,6 +65,7 @@ function isProtectedMemoryPath(rawPath, { cwd = '', home = os.homedir(), env = p
   const prefixes = [
     `${claudeDir}/rules/`,
     `${codexDir}/memories/`,
+    `${codexDir}/memories_v2/`,
     `${agyCfg}/rules/`,
     `${h}/.agents/rules/`,
   ];
@@ -118,9 +119,9 @@ function extractWriteTargetPaths(toolName, toolInput, { cwd = '', home = os.home
 function buildBlockReason(targetPath) {
   return [
     `[AmeTyping 记忆写入拦截] 禁止直接编辑本地原生记忆文件（${targetPath}）。`,
-    '本系统记忆由 Windose 统一记忆中心托管分发：',
-    '- 如需沉淀长期经验、实测踩坑或规范：请改调用 `windose-memory` MCP 的 `memory_propose`（明确填写 scope="global"/"machine"/"project" 与 tier="wiki" 或 "rule"；日常实测与排障选 tier="wiki"，跨项目长期铁律才选 tier="rule" 并由用户审批入 L0）。',
-    '- 如只是当前任务的临时进度草稿：请写到当前项目工作区或 scratch 目录，不要写入系统记忆路径。',
+    '本系统长期记忆以 Windose 统一记忆库为唯一真源：',
+    '- 沉淀可复用经验、用户纠正/偏好、实测结论或环境事实：请调用 `windose-memory` MCP 的 `memory_propose`（填写 scope、kind、evidence；用户偏好/纠正标 kind="preference"/"correction" 由用户审批进 L0，其余实测/踩坑默认进 L2 wiki）。',
+    '- 当前任务的阶段进度、计划或跨压缩工作快照：请写到当前工作区的 `.ame/state/<名称>.md`（或使用 AmeMesh 黑板与任务表），不要写进系统记忆路径。',
   ].join('\n');
 }
 
