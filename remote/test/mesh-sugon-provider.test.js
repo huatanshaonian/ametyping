@@ -24,6 +24,8 @@ const {
   updateSugonConcurrency,
   runSugonJob,
 } = require('../agent/sugon-runner');
+const { createSshMux } = require('../agent/sugon-ssh');
+const { parseSqueueSnapshot } = require('../agent/sugon-poll');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
 const { diagnoseSugonFailure, ruleBasedDiagnose } = require('../server/mesh-sugon-advisor');
 const { createHpcTools, TOOLS: HPC_MCP_TOOLS } = require('../server/hpc/mcp');
@@ -53,6 +55,7 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
     assert.match(script, /#SBATCH -p gpu_a100/);
     assert.match(script, /#SBATCH -N 2/);
     assert.match(script, /#SBATCH --gres=gpu:2/);
+    assert.match(script, /^#SBATCH -D ~\/work\/j1$/m);
     assert.match(script, /python3 solve\.py/);
   });
 
@@ -94,14 +97,16 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         downloadPath: 'result.npz',
         outputDir: outDir,
         pollIntervalMs: 10,
+        pollDir: path.join(tmp, 'poll1'),
         configPath: cfgFile,
         execFn: async (cmd, args) => {
           calls.push([cmd, ...args]);
           const joined = args.join(' ');
+          if (joined.includes('mkdir -p')) return { ok: true, stdout: '__AME_WD=/home/u/ame-hpc/qjob_1\n' };
           if (joined.includes('sbatch ')) return { ok: true, stdout: 'Submitted batch job 778899\n' };
-          if (joined.includes('squeue -j 778899')) {
+          if (joined.includes('squeue -u $USER')) {
             polls += 1;
-            return { ok: true, stdout: polls < 2 ? 'RUNNING\n' : '' };
+            return { ok: true, stdout: (polls < 2 ? '778899|RUNNING\n' : '') + '__AME_SQ_RC=0\n' };
           }
           if (joined.includes('sacct -j 778899')) return { ok: true, stdout: 'COMPLETED|0:0\n' };
           if (joined.includes('tail -n')) return { ok: true, stdout: 'RCS converged\n' };
@@ -120,6 +125,7 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         jobId: 'qjob_2',
         command: 'sleep 999',
         pollIntervalMs: 10,
+        pollDir: path.join(tmp, 'poll2'),
         signal: ac.signal,
         configPath: cfgFile,
         execFn: async (cmd, args) => {
@@ -205,6 +211,113 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('never reads a failed poll or a missing sacct as success; cancelled/timeout with ExitCode 0:x fail', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-nofalse-'));
+    try {
+      const cfgFile = path.join(tmp, 'sugon.json');
+      fs.writeFileSync(cfgFile, JSON.stringify({ mode: 'ssh', sshHost: 'sugon-x', remoteWorkDir: '~/jobs' }));
+      const run = (name, { squeue, sacct }) => {
+        const calls = [];
+        let sq = 0, sa = 0;
+        return runSugonJob({
+          jobId: name, command: 'true', pollIntervalMs: 10, sacctRetries: 3, pollDir: path.join(tmp, 'p-' + name), configPath: cfgFile,
+          execFn: async (cmd, args) => {
+            const j = args.join(' ');
+            calls.push(j);
+            if (j.includes('mkdir -p')) return { ok: true, stdout: `__AME_WD=/home/u/jobs/${name}\n` };
+            if (j.includes('sbatch ')) return { ok: true, stdout: 'Submitted batch job 4242\n' };
+            if (j.includes('squeue -u $USER')) return squeue(sq++);
+            if (j.includes('sacct -j 4242')) return sacct(sa++);
+            return { ok: true, stdout: '' };
+          },
+        }).then((res) => ({ res, calls, sq, sa }));
+      };
+      const gone = { ok: true, stdout: '__AME_SQ_RC=0\n' };
+      // ssh down twice, slurmctld error once, then running, then gone: the job keeps waiting through every failure
+      const a = await run('a', {
+        squeue: (i) => [{ ok: false, stdout: '', stderr: 'Connection timed out' }, { ok: false, stdout: '' },
+          { ok: true, stdout: 'slurm_load_jobs error\n__AME_SQ_RC=1\n' }, { ok: true, stdout: '4242|RUNNING\n__AME_SQ_RC=0\n' }][i] || gone,
+        sacct: (i) => (i === 0 ? { ok: false, stdout: '' } : { ok: true, stdout: 'COMPLETED|0:0|1G|00:01:00\n' }),
+      });
+      assert.equal(a.res.ok, true);
+      assert.equal(a.sq, 5);
+      assert.ok(a.calls.some((c) => c.includes('base64 -d > /home/u/jobs/a/run.sbatch')));
+      // sacct never answers: failure with a clear message, not exit 0
+      const b = await run('b', { squeue: () => gone, sacct: () => ({ ok: false, stdout: '' }) });
+      assert.equal(b.res.ok, false);
+      assert.equal(b.res.exitCode, 1);
+      assert.match(b.res.error, /没取到最终状态/);
+      // still running in sacct right after leaving squeue: wait for the terminal state
+      const c = await run('c', { squeue: () => gone, sacct: (i) => ({ ok: true, stdout: i === 0 ? 'COMPLETING|0:0||\n' : 'TIMEOUT|0:15||\n' }) });
+      assert.equal(c.res.ok, false);
+      assert.notEqual(c.res.exitCode, 0);
+      const d = await run('d', { squeue: () => gone, sacct: () => ({ ok: true, stdout: 'CANCELLED by 1001|0:15||\n' }) });
+      assert.equal(d.res.ok, false);
+      assert.notEqual(d.res.exitCode, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('merges polling per center: concurrent jobs of one center share one squeue per interval', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-merge-'));
+    try {
+      const cfgFile = path.join(tmp, 'sugon.json');
+      fs.writeFileSync(cfgFile, JSON.stringify({ mode: 'ssh', sshHost: 'sugon-x', remoteWorkDir: '/w' }));
+      const pollDir = path.join(tmp, 'poll');
+      const t0 = Date.now();
+      let squeues = 0, nextId = 100;
+      const execFn = async (cmd, args) => {
+        const j = args.join(' ');
+        if (j.includes('mkdir -p')) return { ok: true, stdout: '__AME_WD=/w\n' };
+        if (j.includes('sbatch ')) return { ok: true, stdout: `Submitted batch job ${nextId++}\n` };
+        if (j.includes('squeue -u $USER')) {
+          squeues++;
+          await new Promise((r) => setTimeout(r, 20));
+          const alive = Date.now() - t0 < 1500 ? '100|RUNNING\n101|RUNNING\n102|PENDING\n' : '';
+          return { ok: true, stdout: alive + '__AME_SQ_RC=0\n' };
+        }
+        if (j.includes('sacct -j')) return { ok: true, stdout: 'COMPLETED|0:0||\n' };
+        return { ok: true, stdout: '' };
+      };
+      const res = await Promise.all([0, 1, 2].map((i) => runSugonJob({ jobId: 'm' + i, command: 'true', pollIntervalMs: 250, pollDir, configPath: cfgFile, execFn })));
+      assert.ok(res.every((r) => r.ok), JSON.stringify(res));
+      const elapsed = Date.now() - t0;
+      // per-job polling would be ~3x; merged it is about one query per interval
+      assert.ok(squeues <= Math.ceil(elapsed / 250) + 2, `squeue calls ${squeues} in ${elapsed} ms`);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('shares one SSH master per center (own systemd unit) and keeps key checks off the shared connection', async () => {
+    const calls = [];
+    let live = false;
+    const execFn = async (cmd, args) => {
+      calls.push([cmd, ...args].join(' '));
+      if (cmd === 'ssh' && args[0] === '-O') return { ok: live };
+      if (cmd === 'ssh' && args[0] === '-G') return { ok: true, stdout: 'user huatan\nhostname hf.example\nport 65062\n' };
+      if (cmd === 'systemd-run') { live = true; return { ok: true }; }
+      return { ok: true, stdout: '' };
+    };
+    const mux = createSshMux({ execFn, platform: 'linux' });
+    const a1 = await mux.ssh('scnet-hf', 'echo 1');
+    assert.deepEqual(a1.slice(-6), ['-o', 'ControlMaster=no', '-o', 'ControlPath=~/.ssh/cm-%r@%h:%p', 'scnet-hf', 'echo 1']);
+    const unitCall = calls.find((c) => c.startsWith('systemd-run'));
+    assert.match(unitCall, /--unit=ame-sshmux-scnet-hf .*ssh -M -N -f .*ControlPersist=10m scnet-hf$/);
+    const n = calls.length;
+    await mux.ssh('scnet-hf', 'echo 2');
+    assert.equal(calls.length, n, 'a master confirmed in the last 30 s is not re-checked');
+    assert.match(await mux.rsyncShell('scnet-hf'), /^ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=/);
+    // off Linux nothing changes
+    const plain = createSshMux({ execFn, platform: 'win32' });
+    assert.deepEqual(await plain.ssh('h', 'x'), ['-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', 'h', 'x']);
+    // squeue snapshot parser: ok only with ssh ok AND rc marker 0
+    assert.equal(parseSqueueSnapshot({ ok: true, stdout: '' }).ok, false);
+    assert.equal(parseSqueueSnapshot({ ok: true, stdout: '__AME_SQ_RC=1\n' }).ok, false);
+    assert.deepEqual(parseSqueueSnapshot({ ok: true, stdout: 'banner\n7|RUNNING\n8_1|PENDING\n__AME_SQ_RC=0\n' }).states, { 7: 'RUNNING', '8_1': 'PENDING' });
   });
 
   it('counts sugon slots per center (sugonProfile) and reads maxConcurrent from sugon.json', async () => {
@@ -339,14 +452,16 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
         downloadPath: 'result.npz',
         outputDir: outDir,
         pollIntervalMs: 10,
+        pollDir: path.join(tmp, 'poll-rf'),
         configPath: cfgFile,
         fsExists: (p) => p === '/fake/bin/rayfile-c',
         execFn: async (cmd, args) => {
           rfCalls.push([cmd, ...args]);
           const joined = args.join(' ');
           if (cmd === '/fake/bin/rayfile-c') return { ok: true, stdout: 'Download file completed', stderr: '' };
+          if (joined.includes('mkdir -p')) return { ok: true, stdout: '__AME_WD=/public/home/huatan/workspace/ame-jobs/j_rf\n' };
           if (joined.includes('sbatch ')) return { ok: true, stdout: 'Submitted batch job 555001\n' };
-          if (joined.includes('squeue -j 555001')) return { ok: true, stdout: '' };
+          if (joined.includes('squeue -u $USER')) return { ok: true, stdout: '__AME_SQ_RC=0\n' };
           if (joined.includes('sacct -j 555001')) return { ok: true, stdout: 'COMPLETED|0:0|12G|00:10:00\n' };
           return { ok: true, stdout: '' };
         },

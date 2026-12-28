@@ -8,6 +8,16 @@ const os = require('os');
 const path = require('path');
 const https = require('https');
 const child_process = require('child_process');
+const { createSshMux } = require('./sugon-ssh');
+const { waitForSlurmState, abortableSleep, TERMINAL: SLURM_TERMINAL, DEFAULT_INTERVAL_MS: POLL_INTERVAL_MS } = require('./sugon-poll');
+
+// one shared-connection helper per exec function (the real one in production; each test's mock its own)
+const muxCache = new WeakMap();
+function muxFor(execFn, platform) {
+  if (platform) return createSshMux({ execFn, platform });
+  if (!muxCache.has(execFn)) muxCache.set(execFn, createSshMux({ execFn }));
+  return muxCache.get(execFn);
+}
 
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), '.config', 'ame-hpc', 'sugon.json');
 const DEFAULT_RAYFILE_BIN = path.join(os.homedir(), '.local', 'bin', 'rayfile-c');
@@ -301,6 +311,9 @@ function buildSbatchScript({
     `#SBATCH -n ${Math.max(1, Math.trunc(Number(ntasks) || 1))}`,
     gpus > 0 ? `#SBATCH --gres=gpu:${Math.trunc(Number(gpus))}` : null,
     walltime ? `#SBATCH -t ${cleanStr(walltime, 32)}` : null,
+    // the job's working directory as Slurm records it (the SCNet job page opens this folder); #SBATCH does not
+    // expand ~, so callers pass the absolute path resolved on the cluster
+    `#SBATCH -D ${remoteWorkDir}`,
     `#SBATCH -o ${remoteWorkDir}/slurm-%j.out`,
     `#SBATCH -e ${remoteWorkDir}/slurm-%j.err`,
     '',
@@ -364,13 +377,9 @@ async function probeSingleProfile(profile, { execFn = defaultExec, fetchFn = glo
 
   if (profile.mode === 'ssh') {
     if (!profile.sshHost) return { ...base, available: false, partitions: [], activeJobs: 0, runningJobs: 0, queuedJobs: 0, error: '缺少 sshHost 配置' };
-    const r = await execFn('ssh', [
-      '-n',
-      '-o', 'ConnectTimeout=8',
-      '-o', 'BatchMode=yes',
-      profile.sshHost,
+    const r = await execFn('ssh', await muxFor(execFn).ssh(profile.sshHost,
       "sinfo -h -o '%P|%a|%D' 2>/dev/null | head -n 12; echo '---JOBS---'; squeue -u $USER -h -o '%i|%T|%P|%j' 2>/dev/null | head -n 30",
-    ], { timeoutMs: 12000 });
+      { connectTimeout: 8 }), { timeoutMs: 12000 });
     if (!r.ok) {
       const cleanedErr = cleanStr(stripClusterBanner(r.stderr || '').trim() || r.error || 'SSH 探测失败', 160);
       return {
@@ -476,11 +485,9 @@ async function scanSugonFailures({
   const alerts = [];
   const startIso = new Date(Date.now() - Math.max(5, lookbackMinutes) * 60000).toISOString().slice(0, 19);
   for (const prof of list) {
-    const r = await execFn('ssh', [
-      '-n', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes',
-      prof.sshHost,
+    const r = await execFn('ssh', await muxFor(execFn).ssh(prof.sshHost,
       `sacct -u $USER -S ${startIso} -n -P -o JobID,JobName,Partition,State,ExitCode,MaxRSS,Elapsed,WorkDir 2>/dev/null | head -n 40`,
-    ], { timeoutMs: 12000 });
+      { connectTimeout: 8 }), { timeoutMs: 12000 });
     if (!r.ok) continue;
     const fails = parseSacctFailures(r.stdout);
     for (const f of fails) {
@@ -489,11 +496,9 @@ async function scanSugonFailures({
       seenFailedIds.add(key);
       let logTail = '';
       if (f.workDir && /^\/[A-Za-z0-9._\/-]+$/.test(f.workDir)) {
-        const logRes = await execFn('ssh', [
-          '-n', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes',
-          prof.sshHost,
+        const logRes = await execFn('ssh', await muxFor(execFn).ssh(prof.sshHost,
           `tail -n 100 "${f.workDir}/slurm-${f.slurmJobId}.err" "${f.workDir}/slurm-${f.slurmJobId}.out" 2>/dev/null || true`,
-        ], { timeoutMs: 10000 });
+          { connectTimeout: 8 }), { timeoutMs: 10000 });
         logTail = stripClusterBanner(logRes.stdout).slice(-3500);
       }
       alerts.push({
@@ -527,13 +532,16 @@ async function runSugonJob({
   uploadPaths = [],
   downloadPath = '',
   outputDir = '',
-  pollIntervalMs = 15000,
+  pollIntervalMs = POLL_INTERVAL_MS,
+  pollDir = undefined,
+  sacctRetries = 6,
   onHeartbeat = () => {},
   signal = null,
   configPath = DEFAULT_CONFIG_PATH,
   execFn = defaultExec,
   fetchFn = global.fetch,
   fsExists = fs.existsSync,
+  sshPlatform = undefined,
 } = {}) {
   const startMs = Date.now();
   const cfg = loadSugonConfig(configPath);
@@ -550,17 +558,21 @@ async function runSugonJob({
 
   if (prof.mode === 'ssh') {
     const host = prof.sshHost;
-    // 1. Ensure remote working directory
-    const mk = await execFn('ssh', ['-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', host, `mkdir -p ${workDir}`]);
+    const mux = muxFor(execFn, sshPlatform);
+    const remote = async (cmd, opts) => execFn('ssh', await mux.ssh(host, cmd), opts);
+    // 1. Ensure the remote working directory and learn its absolute path (#SBATCH lines do not expand ~)
+    const mk = await remote(`mkdir -p ${workDir} && cd ${workDir} && echo "__AME_WD=$(pwd)"`);
     if (!mk.ok) return { ok: false, exitCode: 1, durationMs: Date.now() - startMs, error: `创建远端目录失败: ${mk.stderr || mk.error}` };
+    const wdM = /__AME_WD=(\/[^\r\n]*)/.exec(String(mk.stdout || ''));
+    const absWorkDir = wdM ? wdM[1].trim() : workDir;
 
     // 2. Upload local files if specified (prefer rsync --partial, fallback to scp)
     for (const lp of (Array.isArray(uploadPaths) ? uploadPaths : [])) {
       const p = cleanStr(lp, 1000);
       if (!p) continue;
-      let up = await execFn('rsync', ['-az', '--partial', '-e', 'ssh -o BatchMode=yes', p, `${host}:${workDir}/`], { timeoutMs: 300000 });
+      let up = await execFn('rsync', ['-az', '--partial', '-e', await mux.rsyncShell(host), p, `${host}:${absWorkDir}/`], { timeoutMs: 300000 });
       if (!up.ok) {
-        up = await execFn('scp', ['-r', '-o', 'BatchMode=yes', p, `${host}:${workDir}/`], { timeoutMs: 300000 });
+        up = await execFn('scp', ['-r', ...(await mux.scpOpts(host)), p, `${host}:${absWorkDir}/`], { timeoutMs: 300000 });
       }
       if (!up.ok) return { ok: false, exitCode: 1, durationMs: Date.now() - startMs, error: `上传 ${p} 失败: ${up.stderr || up.error}` };
     }
@@ -573,49 +585,67 @@ async function runSugonJob({
       ntasks,
       gpus,
       walltime: wt,
-      remoteWorkDir: workDir,
+      remoteWorkDir: absWorkDir,
       command,
     });
     const b64 = Buffer.from(script, 'utf8').toString('base64');
-    const sub = await execFn('ssh', [
-      '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-      host,
-      `echo '${b64}' | base64 -d > ${workDir}/run.sbatch && sbatch ${workDir}/run.sbatch`,
-    ]);
+    const sub = await remote(`echo '${b64}' | base64 -d > ${absWorkDir}/run.sbatch && sbatch ${absWorkDir}/run.sbatch`);
     const slurmJobId = parseSbatchJobId(sub.stdout);
     if (!sub.ok || !slurmJobId) {
       return { ok: false, exitCode: 1, durationMs: Date.now() - startMs, error: `sbatch 提交失败: ${sub.stderr || sub.stdout || sub.error}` };
     }
+    const submittedAt = Date.now();
 
-    // 4. Poll Slurm until completion or cancellation
-    let cancelled = false;
+    const cancelNow = async () => {
+      await remote(`scancel ${slurmJobId}`);
+      return { ok: false, exitCode: 130, slurmJobId, profileId: prof.id, durationMs: Date.now() - startMs, error: '已通过 scancel 中止曙光作业' };
+    };
+
+    // 4. Wait on the center's merged queue snapshot (one squeue per center per interval, shared by all its jobs).
+    //    A failed query is retried, never read as "finished": only a good snapshot without the job ends the wait.
+    let seenAt = submittedAt;
+    let pollFails = 0;
     while (true) {
-      if (signal && signal.aborted) {
-        cancelled = true;
-        await execFn('ssh', ['-n', '-o', 'BatchMode=yes', host, `scancel ${slurmJobId}`]);
-        return { ok: false, exitCode: 130, slurmJobId, profileId: prof.id, durationMs: Date.now() - startMs, error: '已通过 scancel 中止曙光作业' };
-      }
-      try { onHeartbeat({ slurmJobId, profileId: prof.id }); } catch {}
-      const sq = await execFn('ssh', ['-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', host, `squeue -j ${slurmJobId} -h -o '%T'`]);
-      const st = cleanStr(stripClusterBanner(sq.stdout), 40).toUpperCase();
-      if (!st || ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'NODE_FAIL', 'OUT_OF_MEMORY'].includes(st)) break;
-      await sleep(Math.max(10, pollIntervalMs));
+      if (signal && signal.aborted) return cancelNow();
+      try { onHeartbeat({ slurmJobId, profileId: prof.id, ...(pollFails ? { pollError: `合并轮询连续失败 ${pollFails} 次` } : {}) }); } catch {}
+      const r = await waitForSlurmState({
+        key: prof.id || host, slurmJobId, notBefore: seenAt, signal,
+        intervalMs: Math.max(10, pollIntervalMs), stripBanner: stripClusterBanner,
+        ...(pollDir ? { dir: pollDir } : {}),
+        runQuery: (cmd) => remote(cmd, { timeoutMs: 30000 }),
+      });
+      if (r.aborted) continue;
+      seenAt = Math.max(seenAt, r.at) + 1;
+      if (!r.ok) { pollFails++; continue; }
+      pollFails = 0;
+      if (!r.state || SLURM_TERMINAL.has(r.state.toUpperCase())) break;
     }
 
-    // 5. Inspect final exit status & log tail
-    const ac = await execFn('ssh', ['-n', '-o', 'BatchMode=yes', host, `sacct -j ${slurmJobId} -n -P -o State,ExitCode,MaxRSS,Elapsed 2>/dev/null | head -n 1`]);
-    const logRes = await execFn('ssh', ['-n', '-o', 'BatchMode=yes', host, `tail -n 120 ${workDir}/slurm-${slurmJobId}.err ${workDir}/slurm-${slurmJobId}.out 2>/dev/null || true`]);
-    const sacctLine = cleanStr(stripClusterBanner(ac.stdout), 160);
-    const failed = !cancelled && /FAILED|TIMEOUT|CANCELLED|OUT_OF_MEMORY|NODE_FAIL/i.test(sacctLine);
+    // 5. Final state from accounting: retry until it reports a terminal state; unknown is a failure, never exit 0
+    let sacctLine = '';
+    let finalState = '';
+    for (let i = 0; i < Math.max(1, sacctRetries); i++) {
+      if (signal && signal.aborted) return cancelNow();
+      const ac = await remote(`sacct -j ${slurmJobId} -X -n -P -o State,ExitCode,MaxRSS,Elapsed 2>/dev/null | head -n 1`);
+      const line = cleanStr(stripClusterBanner(ac.stdout).split(/\r?\n/).find((l) => l.includes('|')) || '', 160);
+      const st = (line.split('|')[0] || '').trim().toUpperCase().split(/\s+/)[0];
+      if (ac.ok && SLURM_TERMINAL.has(st)) { sacctLine = line; finalState = st; break; }
+      if (i < sacctRetries - 1) await abortableSleep(Math.min(20000, Math.max(10, pollIntervalMs / 3)), signal);
+    }
+    const logRes = await remote(`tail -n 120 ${absWorkDir}/slurm-${slurmJobId}.err ${absWorkDir}/slurm-${slurmJobId}.out 2>/dev/null || true`);
+    const failed = !finalState || finalState !== 'COMPLETED';
     const exitM = /\|(\d+):\d+/.exec(sacctLine);
-    const exitCode = exitM ? Number(exitM[1]) : (failed ? 1 : 0);
+    const rawExit = exitM ? Number(exitM[1]) : 0;
+    // a cancelled / timed-out / OOM job often records ExitCode 0:15 or 0:9: still a failure
+    const exitCode = failed ? (rawExit || 1) : rawExit;
+    if (!finalState) sacctLine = `作业 ${slurmJobId} 已离开队列，但 ${sacctRetries} 次 sacct 都没取到最终状态，按失败处理，请人工核对`;
 
     // 6. Download artifacts directly into outputDir (prefer rayfile-c 720Mbps, fallback to rsync/scp)
     let transferMethod = '';
     let transferWarning = '';
     if (!failed && downloadPath && outputDir) {
       try { fs.mkdirSync(outputDir, { recursive: true }); } catch {}
-      const remoteSrc = downloadPath.startsWith('/') ? downloadPath : `${workDir}/${downloadPath}`;
+      const remoteSrc = downloadPath.startsWith('/') ? downloadPath : `${absWorkDir}/${downloadPath}`;
       let rfPlan = buildRayfileDownloadPlan(prof, remoteSrc, outputDir, cfg.rayfileBin);
       let downloaded = false;
       if (rfPlan && fsExists(rfPlan.bin)) {
@@ -657,11 +687,11 @@ async function runSugonJob({
         }
       }
       if (!downloaded) {
-        const rs = await execFn('rsync', ['-az', '--partial', '-e', 'ssh -o BatchMode=yes', `${host}:${remoteSrc}`, outputDir], { timeoutMs: 3600000 });
+        const rs = await execFn('rsync', ['-az', '--partial', '-e', await mux.rsyncShell(host), `${host}:${remoteSrc}`, outputDir], { timeoutMs: 3600000 });
         if (rs.ok) {
           transferMethod = 'rsync';
         } else {
-          await execFn('scp', ['-r', '-o', 'BatchMode=yes', `${host}:${remoteSrc}`, outputDir], { timeoutMs: 3600000 });
+          await execFn('scp', ['-r', ...(await mux.scpOpts(host)), `${host}:${remoteSrc}`, outputDir], { timeoutMs: 3600000 });
           transferMethod = 'scp';
         }
       }
@@ -761,11 +791,9 @@ async function querySugonHistory({
   const sinceDate = new Date(Date.now() - d * 86400e3).toISOString().slice(0, 10);
 
   const results = await Promise.all(targets.map(async (prof) => {
-    const r = await execFn('ssh', [
-      '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-      prof.sshHost,
-      `sacct -u $USER -S ${sinceDate} -X -n -P -o JobID,JobName,Partition,State,Start,Elapsed,AllocCPUS,MaxRSS 2>/dev/null | tail -n ${lim}`,
-    ], { timeoutMs: 15000 });
+    const r = await execFn('ssh', await muxFor(execFn).ssh(prof.sshHost,
+      `sacct -u $USER -S ${sinceDate} -X -n -P -o JobID,JobName,Partition,State,Start,Elapsed,AllocCPUS,MaxRSS 2>/dev/null | tail -n ${lim}`),
+    { timeoutMs: 15000 });
     if (!r.ok) {
       return { profileId: prof.id, label: prof.label, region: prof.region, account: prof.account, ok: false, error: cleanStr(r.stderr || r.error, 140), jobs: [] };
     }
@@ -801,21 +829,16 @@ async function readSugonJobLogs({
 
   let dir = cleanStr(workDir, 300);
   if (!dir) {
-    const wdRes = await execFn('ssh', [
-      '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-      prof.sshHost,
-      `sacct -j ${jid} -X -n -P -o WorkDir 2>/dev/null | head -n 1`,
-    ], { timeoutMs: 12000 });
+    const wdRes = await execFn('ssh', await muxFor(execFn).ssh(prof.sshHost,
+      `sacct -j ${jid} -X -n -P -o WorkDir 2>/dev/null | head -n 1`), { timeoutMs: 12000 });
     dir = cleanStr(stripClusterBanner(wdRes.stdout), 300).split('|')[0].trim();
   }
   if (!dir || !/^\/[A-Za-z0-9._\/-]+$/.test(dir)) {
     return { ok: false, msg: `无法定位作业 ${jid} 的工作目录，请手动提供 workDir` };
   }
-  const logRes = await execFn('ssh', [
-    '-n', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes',
-    prof.sshHost,
-    `tail -n ${nLines} "${dir}/slurm-${jid}.err" "${dir}/slurm-${jid}.out" 2>/dev/null || ls -la "${dir}" | head -n 20`,
-  ], { timeoutMs: 12000 });
+  const logRes = await execFn('ssh', await muxFor(execFn).ssh(prof.sshHost,
+    `tail -n ${nLines} "${dir}/slurm-${jid}.err" "${dir}/slurm-${jid}.out" 2>/dev/null || ls -la "${dir}" | head -n 20`),
+  { timeoutMs: 12000 });
   return {
     ok: true,
     profileId: prof.id,
