@@ -271,7 +271,33 @@ function validateQueuePayload({ command, cwd, uploadPaths, downloadPath, outputD
   };
 }
 
+// Sugon slots are counted per center (sugonProfile): each center has its own Slurm queue.
+// Cap: profile.maxConcurrent (sugon.json) > provider-level maxConcurrent > SUGON_DEFAULT_PER_PROFILE.
+const SUGON_DEFAULT_PER_PROFILE = 8;
+function createSugonSlots(meta = {}, jobs = []) {
+  const asCap = (v) => (Number.isFinite(Number(v)) && Number(v) >= 1 ? Math.trunc(Number(v)) : null);
+  const profiles = Array.isArray(meta.profiles) ? meta.profiles : [];
+  const keyOf = (j) => j.sugonProfile || meta.defaultProfile || 'default';
+  const running = new Map();
+  for (const j of jobs) {
+    if (j.providerType === 'sugon' && j.status === 'running') running.set(keyOf(j), (running.get(keyOf(j)) || 0) + 1);
+  }
+  return {
+    // -> { ok, key, running, cap }; ok=true takes the slot
+    take(job) {
+      const key = keyOf(job);
+      const pf = profiles.find((p) => p && p.id === key);
+      const cap = asCap(pf && pf.maxConcurrent) || asCap(meta.maxConcurrent) || SUGON_DEFAULT_PER_PROFILE;
+      const n = running.get(key) || 0;
+      if (n < cap) running.set(key, n + 1);
+      return { ok: n < cap, key, running: n, cap };
+    },
+  };
+}
+
 module.exports = {
+  createSugonSlots,
+  SUGON_DEFAULT_PER_PROFILE,
   createGpuHealth,
   memoryWait,
   parseMemGiB,

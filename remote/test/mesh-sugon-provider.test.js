@@ -206,6 +206,44 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
     }
   });
 
+  it('counts sugon slots per center (sugonProfile) and reads maxConcurrent from sugon.json', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-conc-'));
+    try {
+      const cfgFile = path.join(tmp, 'sugon.json');
+      fs.writeFileSync(cfgFile, JSON.stringify({
+        defaultProfile: 'hf',
+        maxConcurrent: 3,
+        profiles: [
+          { id: 'hf', mode: 'ssh', sshHost: 'sugon-hf' },
+          { id: 'ks', mode: 'ssh', sshHost: 'sugon-ks', maxConcurrent: 2 },
+          { id: 'xa', mode: 'ssh', sshHost: 'sugon-xa', maxConcurrent: 'bad' },
+        ],
+      }));
+      const probe = await probeSugonStatus({ configPath: cfgFile, execFn: async () => ({ ok: true, stdout: 'normal*|up|1\n---JOBS---\n' }) });
+      assert.deepEqual(probe.profiles.map((p) => [p.id, p.maxConcurrent]), [['hf', 3], ['ks', 2], ['xa', 3]]);
+
+      const q = createComputeQueue({ dataDir: tmp, onDispatchRemote: () => {} });
+      q.registerProvider({ id: 'sugon', status: 'active', meta: { machine: 'ubuntu_hpc', defaultProfile: 'hf', profiles: probe.profiles } });
+      const sub = (sugonProfile) => q.enqueue({ machine: 'ubuntu_hpc', providerType: 'sugon', mode: 'remote', resource: 'cpu', command: 'true', sugonProfile });
+      const res = [sub('hf'), sub(''), sub('hf'), sub('hf'), sub('ks'), sub('ks'), sub('ks'), sub('xa')];
+      assert.deepEqual(res.map((r) => r.granted), [true, true, true, false, true, true, false, true]);
+      assert.match(res[3].job.waitReason, /曙光 hf 并发槽位已满（运行中 3\/3）/);
+      assert.match(res[6].job.waitReason, /曙光 ks 并发槽位已满（运行中 2\/2）/);
+
+      // Without any maxConcurrent each center gets 8 slots, independent of other centers
+      const tmp2 = fs.mkdtempSync(path.join(tmp, 'q2-'));
+      const q2 = createComputeQueue({ dataDir: tmp2, onDispatchRemote: () => {} });
+      q2.registerProvider({ id: 'sugon', status: 'active', meta: { machine: 'ubuntu_hpc', profiles: [{ id: 'a' }, { id: 'b' }] } });
+      const granted = { a: 0, b: 0 };
+      for (let i = 0; i < 10; i++) for (const p of ['a', 'b']) {
+        if (q2.enqueue({ machine: 'ubuntu_hpc', providerType: 'sugon', mode: 'remote', resource: 'cpu', command: 'true', sugonProfile: p }).granted) granted[p]++;
+      }
+      assert.deepEqual(granted, { a: 8, b: 8 });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('supports multi-profile probing, banner stripping, rayfile-c 720Mbps download + fallback, and sacct failure scan', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-multi-'));
     const cfgFile = path.join(tmp, 'sugon.json');

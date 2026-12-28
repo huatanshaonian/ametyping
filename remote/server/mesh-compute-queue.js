@@ -9,7 +9,7 @@ const { readJsonSafe, writeJsonAtomic } = require('./lib/json-store');
 const { cleanStr: cleanStrRaw } = require('./lib/http-util');
 const {
   createGpuHealth, memoryWait, parseMemGiB, parseCpusRequest,
-  inferSlotPhysicalCores, resolveAssignedPhysicalCpus, machinePhysicalSummary, validateQueuePayload,
+  inferSlotPhysicalCores, resolveAssignedPhysicalCpus, machinePhysicalSummary, validateQueuePayload, createSugonSlots,
 } = require('./compute-health');
 
 const RESOURCES = ['gpu', 'cpu'];
@@ -334,26 +334,23 @@ function createComputeQueue({
     if (queuedSugon.length) {
       const sugonProv = providers.get('sugon');
       const sugonMeta = (sugonProv && sugonProv.meta) || {};
-      const maxSugonConcurrent = Number.isFinite(Number(sugonMeta.maxConcurrent)) && Number(sugonMeta.maxConcurrent) >= 1
-        ? Math.trunc(Number(sugonMeta.maxConcurrent))
-        : 4;
-      let runningSugon = state.jobs.filter((j) => j.providerType === 'sugon' && j.status === 'running').length;
+      const slots = createSugonSlots(sugonMeta, state.jobs); // per-center (sugonProfile) caps
       for (const job of queuedSugon) {
         if (!job.machine && sugonMeta.machine) job.machine = sugonMeta.machine;
         if (!job.machine) {
           job.waitReason = '等待曙光超算网关机上线（请在 ubuntu_hpc 配置 ~/.config/ame-hpc/sugon.json）';
           continue;
         }
-        if (runningSugon < maxSugonConcurrent) {
+        const slot = slots.take(job);
+        if (slot.ok) {
           job.status = 'running';
           job.startedAt = now();
           job.heartbeatAt = job.startedAt;
           job.waitReason = '';
-          runningSugon++;
           if (job.mode === 'remote') newlyDispatched.push(job);
           changed = true;
         } else {
-          job.waitReason = `曙光超算并发槽位已满（运行中 ${runningSugon}/${maxSugonConcurrent}），排队等待释放`;
+          job.waitReason = `曙光 ${slot.key} 并发槽位已满（运行中 ${slot.running}/${slot.cap}），排队等待释放`;
         }
       }
     }

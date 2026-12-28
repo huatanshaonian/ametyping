@@ -105,7 +105,14 @@ function normalizeProfile(raw, fallbackId = 'default') {
     statusPath: cleanStr(raw.statusPath, 160) || '/hpc/openapi/v2/jobs',
     keyExpireAt,
     rayfile: normalizeRayfile(raw.rayfile),
+    maxConcurrent: normalizeMaxConcurrent(raw.maxConcurrent),
   };
+}
+
+// Per-center (per-profile) Mini-Slurm slot cap; null = not set (server applies its default)
+function normalizeMaxConcurrent(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 1 ? Math.min(256, Math.trunc(n)) : null;
 }
 
 function loadSugonConfig(configPath = DEFAULT_CONFIG_PATH) {
@@ -116,9 +123,11 @@ function loadSugonConfig(configPath = DEFAULT_CONFIG_PATH) {
 
     const rayfileBin = expandHome(raw.rayfileBin) || DEFAULT_RAYFILE_BIN;
     if (Array.isArray(raw.profiles) && raw.profiles.length) {
+      const topMax = normalizeMaxConcurrent(raw.maxConcurrent);
       const profiles = raw.profiles
         .map((p, idx) => normalizeProfile(p, `profile-${idx + 1}`))
-        .filter(Boolean);
+        .filter(Boolean)
+        .map((p) => (p.maxConcurrent == null && topMax != null ? { ...p, maxConcurrent: topMax } : p));
       if (!profiles.length) return null;
       const defaultProfileId = cleanStr(raw.defaultProfile, 60);
       const def = profiles.find((p) => p.id === defaultProfileId) || profiles[0];
@@ -351,6 +360,7 @@ async function probeSingleProfile(profile, { execFn = defaultExec, fetchFn = glo
     keyExpired,
     keyExpiringSoon,
     keyAuthFailed: false,
+    ...(profile.maxConcurrent != null ? { maxConcurrent: profile.maxConcurrent } : {}),
   };
 
   if (profile.mode === 'ssh') {
