@@ -51,7 +51,19 @@ let syncExitWatches = () => {};
 const { locate, procAlive } = createLocator({ bridge, onChange: () => syncExitWatches() });
 const permissions = createPermissions((sid, end) => {
   const s = sessions.map.get(sid), say = end && PERM_END[end.why];
-  if (say && s && s.state === 'waiting' && !permissions.list(sid).length) sessions.event('thinking', { session: sid, text: `${say(end)}：${end.tool}` });
+  if (!s || permissions.list(sid).length) return;
+  s.asking = false;
+  if (end && end.why === 'decided') {
+    const isAllow = end.choice === 'allow' || end.choice === 'always' || end.choice === 'answer' || end.choice === 'chat';
+    if (s.state === 'waiting') sessions.event(isAllow ? 'thinking' : 'idle', { session: sid, asking: false, forceIdle: !isAllow, text: `${say(end)}：${end.tool}` });
+  } else if (end && (end.why === 'closed' || end.why === 'defer' || end.why === 'timeout')) {
+    if (s.state === 'waiting') {
+      const label = say ? `${say(end)}：${end.tool}` : (end.why === 'defer' ? `已交回终端处理：${end.tool}` : `确认已超时：${end.tool}`);
+      sessions.event('idle', { session: sid, asking: false, forceIdle: true, text: label });
+    }
+  } else if (say && s.state === 'waiting') {
+    sessions.event('thinking', { session: sid, asking: false, text: `${say(end)}：${end.tool}` });
+  }
 });
 const sessions = createWinSessions({
   procAlive, cards: (id) => permissions.list(id),
@@ -118,7 +130,7 @@ const { writeToken, removeToken, controlOk } = createControlGuard(PORT, () => HO
 function controlState() {
   const { bg, parked } = sessionLineage();
   return sessions.list().filter((s) => !parked.has(s.id)).map((s) => ({
-    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, steps: s.steps || 0, via: sessions.via(s), bg: bg.has(s.id),
+    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), steps: s.steps || 0, via: sessions.via(s), bg: bg.has(s.id),
     pid: s.claudePid || undefined, cwd: s.cwd || undefined,
     t0: s.t0, last: s.last, lines: s.lines.slice(-8), btw: rc.btwList(s), api: s.api || undefined,
     ai: s.ai || undefined, model: s.model || undefined,
@@ -178,7 +190,7 @@ const server = http.createServer((req, res) => {
     if (permission) {
       if (typeof d.session !== 'string' || !d.session || typeof d.tool !== 'string' || !d.tool) { res.writeHead(400); res.end('{}'); return; }
       permissions.add(d, res);
-      sessions.event('waiting', { ...d, text: `需要确认：${d.tool}` });
+      sessions.event('waiting', { ...d, asking: true, text: `需要确认：${d.tool}` });
       if (d.pid && d.provider !== 'opencode') locate(sessions.map.get(d.session), d.pid).catch(() => {});
       return;
     }

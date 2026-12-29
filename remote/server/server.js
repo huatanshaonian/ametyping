@@ -649,6 +649,7 @@ function onAgentMessage(m, raw, ws) {
       cur.label = String(s.label || 'Claude').slice(0, 80);
       cur.project = String(s.project || '').slice(0, 60);
       cur.state = String(s.state || 'idle').slice(0, 16);
+      cur.asking = typeof s.asking === 'boolean' ? s.asking : undefined;
       cur.steps = +s.steps || 0;
       cur.t0 = +s.t0 || Date.now(); cur.last = +s.last || Date.now();
       cur.transcriptMtime = +s.transcriptMtime > 0 ? +s.transcriptMtime : (cur.transcriptMtime || 0);

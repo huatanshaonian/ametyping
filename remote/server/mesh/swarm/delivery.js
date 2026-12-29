@@ -13,6 +13,23 @@ function createSwarmDelivery(ctx) {
   } = ctx;
 
   const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
+  const busyRetryTimers = new Map(); // `${machine}|${sessionId}` -> Timer
+
+  function scheduleBusyInboxRetry(machineName, sessionId) {
+    if (!machineName || !sessionId) return;
+    const key = `${machineName}|${sessionId}`;
+    if (busyRetryTimers.has(key)) return;
+    const t = setTimeout(() => {
+      busyRetryTimers.delete(key);
+      if (typeof ctx.onMachineState !== 'function') return;
+      const m = ctx.machines && typeof ctx.machines.get === 'function' ? ctx.machines.get(machineName) : null;
+      const live = m && m.online && m.sessions && typeof m.sessions.get === 'function' ? m.sessions.get(sessionId) : null;
+      if (!live) return;
+      ctx.onMachineState(machineName, [live], { retryOnly: true });
+    }, 5000);
+    if (t.unref) t.unref();
+    busyRetryTimers.set(key, t);
+  }
 
   function buildResumeRequest(proj, node, live) {
     const sid = String(node.sessionId || '');
@@ -151,6 +168,7 @@ function createSwarmDelivery(ctx) {
         targetNode.inbox.push(inboxItem(r.busy === true ? {} : { needsManualWake: true }));
       }
       save();
+      if (r.busy === true) scheduleBusyInboxRetry(targetNode.machine, targetNode.sessionId);
       return { ok: r.busy === true, queued: true, ...(r.busy === true ? { busy: true } : {}), msg: r.msg || '投递失败，已暂存至节点收件箱' };
     }
     if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);

@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 
 const { modeFromScreen } = require('./permission-mode');
 const { tidyScreen, plainScreen } = require('./screen-text');
+const { createDraftGuard } = require('./terminal-input-guard');
 const { sleep, cleanMeshEnv } = require('./cli-common');
 const codexCli = require('./codex-cli');
 const daemon = require('./codex-daemon');
@@ -44,11 +45,26 @@ function meshPsPrefix(mEnv) {
 }
 
 // deps: { sessions, permissions, bridge, procAlive, pushBubble, home, onBtw }
-function createRemoteControl({ sessions, codexControl = daemon.control, permissions, bridge, procAlive, pushBubble, home, onBtw = () => {}, onCliUpdate = null }) {
+function createRemoteControl({ sessions, codexControl = daemon.control, permissions, bridge, procAlive, pushBubble, home, onBtw = () => {}, onCliUpdate = null, draftIdleMs, restoreDelayMs = 400, now }) {
   // /btw answers read off the console (btw-panel.js): kept on the session for the agent (/control/state), and
   // onBtw(s, item) for the panel's own conversation
   const btw = btwPanel.createBtw({ onChange: onBtw });
+  const draftGuard = createDraftGuard({ ...(Number.isFinite(draftIdleMs) ? { idleMs: draftIdleMs } : {}), ...(typeof now === 'function' ? { now } : {}) });
   const consoleIo = (pid) => ({ screen: async () => plainScreen(await bridge.screen(pid)), key: (k) => (k === 'f' ? bridge.type(pid, 'f') : bridge.key(pid, k)) });
+
+  async function restoreDraft(pid, provider, draft) {
+    if (!draft || typeof bridge.type !== 'function') return;
+    if (restoreDelayMs > 0) await sleep(restoreDelayMs);
+    if (provider === 'codex' && draft.includes('\n')) {
+      const lines = draft.replace(/\r\n/g, '\n').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i]) await bridge.type(pid, lines[i]);
+        if (i < lines.length - 1) await bridge.key(pid, 'ctrlj');
+      }
+      return;
+    }
+    await bridge.type(pid, draft);
+  }
   function claudeExe() {
     for (const dir of (process.env.PATH || '').split(path.delimiter)) {
       const f = path.join(dir, 'claude.exe'); if (dir && fs.existsSync(f)) return f;
@@ -111,6 +127,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
   // ("waiting" alone is not enough: Claude also notifies "waiting for your input" when it is simply idle)
   function asking(s) {
     if (permissions.list(s.id).length) return true;
+    if (typeof s.asking === 'boolean') return s.asking;
     const last = [...(s.lines || [])].reverse().find((l) => !l.sep);
     return s.state === 'waiting' && !!last && /确认/.test(last.text);
   }
@@ -181,8 +198,19 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     const t = await terminalOf(s);
     if (t.msg) return { ok: false, ...(noHeadless && !s ? { gone: true } : {}), msg: t.msg };
     if (t.pid) {
-      if (asking(s)) return { ok: false, ...(s.provider === 'codex' ? { busy: true } : {}), msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
+      if (asking(s)) return { ok: false, ...(s.provider === 'codex' || deferIfBusy ? { busy: true } : {}), msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
       const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
+      let stashedDraft = '';
+      if (deferIfBusy && typeof bridge.screen === 'function') {
+        const scr = await Promise.resolve(bridge.screen(t.pid)).catch(() => null);
+        const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude');
+        if (verdict.action === 'defer') {
+          return { ok: false, busy: true, ...(verdict.userTyping ? { userTyping: true } : {}), msg: verdict.msg };
+        }
+        if (verdict.action === 'stash_send') stashedDraft = verdict.draft;
+      } else {
+        draftGuard.clear(s.id);
+      }
       if (claude) await btw.beforeSend(s, consoleIo(t.pid));       // (an open /btw overlay would swallow the message)
       // whatever was typed in the terminal's own input box first: out of the way (Ctrl+Y there brings it back), so the
       // reply goes as it is and not glued to half a sentence
@@ -190,9 +218,15 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
         await bridge.key(t.pid, 'clear');
         await new Promise((res) => setTimeout(res, 150));
       }
-      const r = claude ? await bridge.send(t.pid, text) : s.provider === 'agy' ? await agyCli.send(bridge, t.pid, text) : s.provider === 'kiro' ? await kiroCli.send(bridge, t.pid, text) : await codexCli.send(bridge, t.pid, text, { clearBeforeSend: true, checkBusy: deferIfBusy });
+      const r = claude ? await bridge.send(t.pid, text) : s.provider === 'agy' ? await agyCli.send(bridge, t.pid, text) : s.provider === 'kiro' ? await kiroCli.send(bridge, t.pid, text) : await codexCli.send(bridge, t.pid, text, { clearBeforeSend: true, checkBusy: false });
+      if (r.ok && stashedDraft) {
+        await restoreDraft(t.pid, s.provider || 'claude', stashedDraft).catch(() => {});
+        draftGuard.afterRestore(s.id, stashedDraft);
+      } else if (r.ok) {
+        draftGuard.clear(s.id);
+      }
       if (r.ok && claude && btwPanel.isBtw(text)) btw.sent(s, consoleIo(t.pid), btwPanel.questionOf(text));
-      return r.ok ? { ok: true } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
+      return r.ok ? { ok: true, ...(stashedDraft ? { draftRestored: true } : {}) } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
     }
     if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
     if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };

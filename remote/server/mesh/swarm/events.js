@@ -79,50 +79,84 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     return false;
   }
 
-  function onMachineState(machineName, sessionsList) {
+  const retryTimers = new Map(); // `${machine}|${sessionId}` -> Timer for deferred busy/typing inbox retry
+  const inFlightFlush = new Set(); // nodeId currently awaiting sendToAgent
+  const BUSY_RETRY_MS = 5000;
+
+  function clearRetryTimer(machineName, sessionId) {
+    const key = `${machineName}|${sessionId}`;
+    const t = retryTimers.get(key);
+    if (t) {
+      clearTimeout(t);
+      retryTimers.delete(key);
+    }
+  }
+
+  function scheduleBusyRetry(machineName, sessionId) {
+    if (!machineName || !sessionId) return;
+    const key = `${machineName}|${sessionId}`;
+    if (retryTimers.has(key)) return;
+    const t = setTimeout(() => {
+      retryTimers.delete(key);
+      const m = machines && typeof machines.get === 'function' ? machines.get(machineName) : null;
+      const live = m && m.online && m.sessions && typeof m.sessions.get === 'function' ? m.sessions.get(sessionId) : null;
+      if (!live) return;
+      onMachineState(machineName, [live], { retryOnly: true });
+    }, BUSY_RETRY_MS);
+    if (t.unref) t.unref();
+    retryTimers.set(key, t);
+  }
+
+  function onMachineState(machineName, sessionsList, opts = {}) {
+    const retryOnly = Boolean(opts && opts.retryOnly === true);
     let dirty = false;
     const now = Date.now();
-    for (const [k, arr] of pendingSpawns) {
-      const keep = arr.filter((x) => now - x.t0 < 900e3);
-      if (keep.length) pendingSpawns.set(k, keep); else pendingSpawns.delete(k);
+    if (!retryOnly) {
+      for (const [k, arr] of pendingSpawns) {
+        const keep = arr.filter((x) => now - x.t0 < 900e3);
+        if (keep.length) pendingSpawns.set(k, keep); else pendingSpawns.delete(k);
+      }
     }
 
     for (const s of sessionsList || []) {
       if (!s || typeof s.id !== 'string') continue;
-      const savedInfo = store && store.info && store.info(machineName, s.id);
-      const sCwd = s.cwd || (savedInfo && savedInfo.cwd) || '';
-      if (sCwd && bindPendingSpawn(machineName, s.id, sCwd, now, Number(s.t0) || 0)) {
-        dirty = true;
-      }
-      // Keep bound node's model/api in sync if the user switched `/model` mid-session (e.g. inside an interactive Master window).
-      if (s.model || s.api || s.state) {
-        const matched = findBySession(machineName, s.id);
-        if (matched && matched.node && matched.node.sessionId === s.id) {
-          if (s.model) {
-            const liveMod = sessionModelString(s.model, s.id);
-            if (liveMod && matched.node.tool !== 'claude' && matched.node.model !== liveMod) {
-              matched.node.model = liveMod;
+      if (!retryOnly) {
+        const savedInfo = store && store.info && store.info(machineName, s.id);
+        const sCwd = s.cwd || (savedInfo && savedInfo.cwd) || '';
+        if (sCwd && bindPendingSpawn(machineName, s.id, sCwd, now, Number(s.t0) || 0)) {
+          dirty = true;
+        }
+        // Keep bound node's model/api in sync if the user switched `/model` mid-session (e.g. inside an interactive Master window).
+        if (s.model || s.api || s.state) {
+          const matched = findBySession(machineName, s.id);
+          if (matched && matched.node && matched.node.sessionId === s.id) {
+            if (s.model) {
+              const liveMod = sessionModelString(s.model, s.id);
+              if (liveMod && matched.node.tool !== 'claude' && matched.node.model !== liveMod) {
+                matched.node.model = liveMod;
+                dirty = true;
+              }
+            }
+            if (typeof s.api === 'string' && s.api && matched.node.api !== s.api) {
+              matched.node.api = cleanStr(s.api, 40);
               dirty = true;
             }
-          }
-          if (typeof s.api === 'string' && s.api && matched.node.api !== s.api) {
-            matched.node.api = cleanStr(s.api, 40);
-            dirty = true;
-          }
-          if (!matched.node.archived && isAutoArchiveOnExit(matched.project, matched.node) && !['history', 'ended', 'offline'].includes(s.state) && !matched.node.discussSeenAlive) {
-            matched.node.discussSeenAlive = true;
-            dirty = true;
+            if (!matched.node.archived && isAutoArchiveOnExit(matched.project, matched.node) && !['history', 'ended', 'offline'].includes(s.state) && !matched.node.discussSeenAlive) {
+              matched.node.discussSeenAlive = true;
+              dirty = true;
+            }
           }
         }
       }
 
-      const isIdle = s.state === 'idle' || s.state === 'done';
       const hasPerms = Array.isArray(s.perms) && s.perms.length > 0;
+      const isAsking = hasPerms || s.asking === true;
+      const isIdle = (['idle', 'done', 'paused'].includes(s.state) || (s.state === 'waiting' && !isAsking)) && !isAsking;
       const canInject = !s.via || s.via !== 'off';
-      if (isIdle && !hasPerms && canInject) {
+      if (isIdle && !isAsking && canInject) {
         const found = findBySession(machineName, s.id);
         // A user-paused project keeps its inbox and unread mentions until it is resumed.
-        if (found && !pausedBy(found.project, data.projects)) {
+        if (found && !pausedBy(found.project, data.projects) && !inFlightFlush.has(found.node.id)) {
           const node = found.node;
           resumingNodes.delete(node.id);
           const parts = [];
@@ -186,8 +220,11 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
 
           if (parts.length > 0) {
             const combined = parts.join('\n\n---\n\n');
+            inFlightFlush.add(node.id);
             sendToAgent(machineName, { t: 'send', id: s.id, text: combined, deferIfBusy: true }).then((r) => {
+              inFlightFlush.delete(node.id);
               if (r?.ok) {
+                clearRetryTimer(machineName, s.id);
                 const hpcItems = autoMsgs.flatMap((m) => Array.isArray(m.hpcKeys) ? m.hpcKeys.map((k) => ({ hpcKey: k })) : [m]);
                 ctx.hpcAlerts?.inboxDelivered(found.project, node, hpcItems);
                 ctx.hpcIdle?.inboxDelivered(found.project, node, autoMsgs);
@@ -198,8 +235,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
                 }
                 node.inbox = [...fallbackMsgs, ...(node.inbox || [])].slice(0, MAX_INBOX);
                 save();
+                if (r && r.busy === true) scheduleBusyRetry(machineName, s.id);
               }
-            }).catch(() => {});
+            }).catch(() => { inFlightFlush.delete(node.id); });
           }
         }
       }
@@ -207,6 +245,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     // Auto-archive on exit is handled solely by mesh-watchdog W5 (after startup/reconnect grace, exitConfirmSec,
     // and active timer/job checks) so transient empty state frames on agent/NAS restart never archive live nodes.
     if (dirty) save();
+    if (retryOnly) return;
     syncAgentTriggers(machineName);
     if (ctx.federation && typeof ctx.federation.syncMasterGuard === 'function') {
       ctx.federation.syncMasterGuard(machineName);

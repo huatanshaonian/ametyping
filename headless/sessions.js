@@ -41,6 +41,8 @@ function syncRecordTitle(s) {
 }
 
 const WORKING = new Set(['message', 'thinking', 'reading', 'error']);
+const TERMINAL_IDLE_STATES = new Set(['done', 'idle', 'paused', 'ended']);
+const START_HOOK_EVENTS = new Set(['SessionStart', 'agentSpawn', 'AgentSpawn']);
 const STALE_WORK_MS = 10 * 60e3, WAIT_SHOW_MS = 10 * 60e3, KEEP_MS = 12 * 3600e3;
 
 function createSessions() {
@@ -87,10 +89,30 @@ function createSessions() {
     agySessions.remember(s);
     kiroSessions.remember(s);
     if (type === 'meta') { s.last = t; return; }                    // a title / folder update: no state change
+    const evAt = Number(d.eventAt) || 0;
+    if (evAt > 0 && s.lastEventAt > 0 && evAt < s.lastEventAt) return;
+    if (evAt > 0 && (!s.lastEventAt || evAt > s.lastEventAt)) s.lastEventAt = evAt;
     if (type === 'idle') {
       s.last = t;
       s.compacting = false;
-      if (s.state === 'ended' || d.compacting) s.state = 'idle';
+      const isStartup = START_HOOK_EVENTS.has(d.hookEvent) && d.forceIdle !== true;
+      if (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting) {
+        s.state = 'idle';
+        s.asking = false;
+      }
+      if (d.text) {
+        const prevLine = s.lines[s.lines.length - 1];
+        const txt = String(d.text).slice(0, 300);
+        if (!(prevLine && prevLine.text === txt)) s.lines.push({ text: txt, t, type: 'idle' });
+        s.lines = s.lines.slice(-60);
+      }
+      return;
+    }
+    if (d.agentId && TERMINAL_IDLE_STATES.has(s.state) && type !== 'waiting') {
+      const text = d.text ? String(d.text).slice(0, 300) : '';
+      const lastLine = s.lines[s.lines.length - 1];
+      if (text && !(lastLine && lastLine.text === text)) s.lines.push({ text, t, type });
+      s.lines = s.lines.slice(-60);
       return;
     }
     if (d.compacting === true) {
@@ -102,6 +124,7 @@ function createSessions() {
     if (type === 'done' && s.compacting && s.steps === 0) {
       s.compacting = false;
       s.state = 'idle';
+      s.asking = false;
       s.last = t;
       const lastLine = s.lines[s.lines.length - 1];
       if (!(lastLine && lastLine.text === '上下文已压缩')) s.lines.push({ text: '上下文已压缩', t, type: 'idle' });
@@ -111,6 +134,12 @@ function createSessions() {
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; }
     if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
     s.state = (type === 'error' && d.turnEnded === true) ? 'idle' : type; s.last = t;
+    if (s.state === 'waiting') {
+      if (typeof d.asking === 'boolean') s.asking = d.asking;
+      else s.asking = Boolean(d.text && /确认/.test(String(d.text)));
+    } else {
+      s.asking = false;
+    }
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];
     if (text && !(lastLine && lastLine.text === text)) s.lines.push({ text, t, type });
@@ -122,7 +151,7 @@ function createSessions() {
     const t = Date.now();
     for (const [id, s] of map) {
       if (WORKING.has(s.state) && t - s.last > STALE_WORK_MS) s.state = 'idle';
-      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS) s.state = 'idle';
+      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS) { s.state = 'idle'; s.asking = false; }
       // its process gone without a word -- killed, crashed, or Codex closed (which sends no SessionEnd when its terminal
       // goes): ended, as if it had said so. Left as it was it would stay "idle, in a terminal" for hours.
       if (s.claudePid && !s.headless && s.state !== 'ended' && !proc.alive(s.claudePid, s.claudeComm)) {

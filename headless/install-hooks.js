@@ -21,7 +21,7 @@ const MARK = /[\\/](hook-relay|permission-hook|master-guard-hook)\.js"?$/;
 const RELAY_EVENTS = {
   SessionStart: false, UserPromptSubmit: false, PreCompact: false, PostCompact: false,
   PreToolUse: true, PostToolUse: true,
-  PostToolUseFailure: true, Notification: false, Stop: false, SessionEnd: false,
+  PostToolUseFailure: true, Notification: false, Stop: false, StopFailure: false, SessionEnd: false,
 };
 
 const remove = process.argv.includes('--remove');

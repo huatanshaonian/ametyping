@@ -201,6 +201,7 @@ function createSessionControl({
           label: maybeTranslateLabel(s.id, s.label, last, true),
           project: s.project,
           state: s.state,
+          ...(typeof s.asking === 'boolean' ? { asking: s.asking } : {}),
           steps: s.steps,
           t0: s.t0,
           last,

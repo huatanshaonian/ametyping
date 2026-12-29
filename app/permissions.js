@@ -93,7 +93,7 @@ function createPermissions(onChange, timeout = WAIT) {
       return ['allow', 'always', 'deny'].includes(choice) && finish(id, choice, 'decided');
     },
     advance(d) {
-      if (!['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd', 'Interrupt', 'PermissionReplied'].includes(d.hookEvent)) return;
+      if (!['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd', 'Interrupt', 'PermissionReplied'].includes(d.hookEvent)) return;
       for (const p of [...pending.values()]) {
         if (p.session !== d.session) continue;
         if (d.hookEvent !== 'SessionEnd' && d.hookEvent !== 'PermissionReplied' && p.agentId !== (d.agentId || '')) continue;

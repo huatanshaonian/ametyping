@@ -25,6 +25,8 @@ const { createSnapshotStore, roleCategoryOf, modelStringForLaunch } = require('.
 const { sleep } = require('./cli-common');
 
 const WORKING = new Set(['message', 'thinking', 'reading', 'error']);
+const TERMINAL_IDLE_STATES = new Set(['done', 'idle', 'paused', 'ended']);
+const START_HOOK_EVENTS = new Set(['SessionStart', 'agentSpawn', 'AgentSpawn']);
 const STALE_WORK_MS = 10 * 60e3, WAIT_SHOW_MS = 10 * 60e3, AUTOHIDE_MS = 25e3;
 const KEEP_MS = +process.env.AME_KEEP_MS || 20 * 60e3;
 const ALIVE_CHECK_MS = +process.env.AME_ALIVE_CHECK_MS || 30 * 60e3;
@@ -300,8 +302,33 @@ function createSessionRuntime({
 
   const permissions = createPermissions((sid, end) => {
     const s = sessions.get(sid), say = end && PERM_END[end.why];
-    if (say && s && s.state === 'waiting' && !permissions.list(sid).length) onClaudeEvent('thinking', { session: sid, text: `${say(end)}：${end.tool}` });
-    else pushBubble(null);
+    if (s && !permissions.list(sid).length) {
+      if (end && end.why === 'decided') {
+        const isAllow = end.choice === 'allow' || end.choice === 'always' || end.choice === 'answer' || end.choice === 'chat';
+        s.asking = false;
+        if (s.state === 'waiting') {
+          onClaudeEvent(isAllow ? 'thinking' : 'idle', { session: sid, asking: false, forceIdle: !isAllow, text: `${say(end)}：${end.tool}` });
+        } else {
+          pushBubble(null);
+        }
+      } else if (end && (end.why === 'closed' || end.why === 'defer' || end.why === 'timeout')) {
+        s.asking = false;
+        if (s.state === 'waiting') {
+          const label = say ? `${say(end)}：${end.tool}` : (end.why === 'defer' ? `已交回终端处理：${end.tool}` : `确认已超时：${end.tool}`);
+          onClaudeEvent('idle', { session: sid, asking: false, forceIdle: true, text: label });
+        } else {
+          pushBubble(null);
+        }
+      } else if (say && s.state === 'waiting') {
+        s.asking = false;
+        onClaudeEvent('thinking', { session: sid, asking: false, text: `${say(end)}：${end.tool}` });
+      } else {
+        s.asking = false;
+        pushBubble(null);
+      }
+    } else {
+      pushBubble(null);
+    }
     if (end && end.why === 'decided') {
       const win = getWin();
       if (win && !win.isDestroyed()) {
@@ -366,7 +393,7 @@ function createSessionRuntime({
     if (!bubbleWin || bubbleWin.isDestroyed()) { sendPanel(); return; }
     const chatUi = chatMode() || settings.panelMode === 'pchan';
     const list = listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, state: s.state, lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: bg.has(s.id),
       provider: s.provider, via: replyVia(s), canFocus: Boolean(!s.codexDaemon && s.claudePid && s.state !== 'ended' && !s.headless), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
       mesh: s.mesh || undefined, roleCategory: roleCategoryOf(s),
     }));
@@ -454,17 +481,38 @@ function createSessionRuntime({
     agySessions.remember(s);
     kiroSessions.remember(s);
     if (type === 'meta') { s.last = t; pushBubble(null); return; }
+    // Guard against out-of-order async hooks (e.g. Claude Code PostToolUse arriving after Stop, or late Notification):
+    // metadata above is still merged, while stale state transitions are dropped.
+    const evAt = Number(d.eventAt) || 0;
+    if (evAt > 0 && s.lastEventAt > 0 && evAt < s.lastEventAt) {
+      pushBubble(null);
+      return;
+    }
+    if (evAt > 0 && (!s.lastEventAt || evAt > s.lastEventAt)) s.lastEventAt = evAt;
+    const hasOpenPerms = permissions.list(id).length > 0;
     if (type === 'idle') {
       s.last = t;
       s.compacting = false;
-      if (s.state === 'ended' || d.compacting) s.state = 'idle';
-      if (d.compacting && d.text) {
+      const isStartup = START_HOOK_EVENTS.has(d.hookEvent) && d.forceIdle !== true;
+      if (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting) {
+        s.state = 'idle';
+        if (!hasOpenPerms) s.asking = false;
+      }
+      if (d.text) {
         const prevLine = s.lines[s.lines.length - 1];
         const txt = String(d.text).slice(0, 300);
         if (!(prevLine && prevLine.text === txt)) s.lines.push({ text: txt, t, type: 'idle' });
         s.lines = s.lines.slice(-60);
       }
       if (win && !win.isDestroyed() && !anyWorking(id)) win.webContents.send('claude', 'idle');
+      return pushBubble(null);
+    }
+    // Background subagent / /btw tool activity must not pull an already finished/idle parent session back to working.
+    if (d.agentId && TERMINAL_IDLE_STATES.has(s.state) && type !== 'waiting') {
+      const text = d.text ? String(d.text).slice(0, 300) : '';
+      const lastLine = s.lines[s.lines.length - 1];
+      if (text && !(lastLine && lastLine.text === text)) s.lines.push({ text, t, type });
+      s.lines = s.lines.slice(-60);
       return pushBubble(null);
     }
     if (d.compacting === true) {
@@ -477,6 +525,7 @@ function createSessionRuntime({
     if (type === 'done' && s.compacting && s.steps === 0) {
       s.compacting = false;
       s.state = 'idle';
+      if (!hasOpenPerms) s.asking = false;
       s.last = t;
       const prevLine = s.lines[s.lines.length - 1];
       if (!(prevLine && prevLine.text === '上下文已压缩')) s.lines.push({ text: '上下文已压缩', t, type: 'idle' });
@@ -487,6 +536,12 @@ function createSessionRuntime({
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; if (type === 'message' && s.lines.length) s.lines.push({ sep: true, t }); }
     if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
     s.state = (type === 'error' && d.turnEnded === true) ? 'idle' : type; s.last = t;
+    if (s.state === 'waiting') {
+      if (typeof d.asking === 'boolean') s.asking = d.asking || hasOpenPerms;
+      else s.asking = hasOpenPerms || Boolean(d.text && /确认/.test(String(d.text)));
+    } else if (!hasOpenPerms) {
+      s.asking = false;
+    }
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];
     if (text && !(lastLine && lastLine.text === text)) s.lines.push({ text, t, type });
@@ -539,7 +594,7 @@ function createSessionRuntime({
           }
         });
       }
-      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS && !permissions.list(id).length) { s.state = 'idle'; changed = true; }
+      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS && !permissions.list(id).length) { s.state = 'idle'; s.asking = false; changed = true; }
       if (t - s.last > (chatMode() ? CHAT_KEEP_MS : KEEP_MS) && !s.dormant && !s.checking) {
         if (!s.claudePid) { sessions.delete(id); chats.delete(id); changed = true; continue; }
         s.checking = true;
@@ -758,7 +813,7 @@ function createSessionRuntime({
 
   function controlState() {
     return listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
       pid: s.claudePid || undefined, cwd: s.cwd || undefined,
       t0: s.t0, last: s.last, lines: s.lines.filter((l) => !l.sep).slice(-8), btw: btwList(s), api: s.api || undefined,
       ai: s.ai || undefined, model: s.model || undefined, mesh: s.mesh || undefined,
@@ -866,7 +921,7 @@ function createSessionRuntime({
           res.writeHead(400); res.end('{}'); return;
         }
         permissions.add(d, res);
-        onClaudeEvent('waiting', { ...d, text: `需要确认：${d.tool}` });
+        onClaudeEvent('waiting', { ...d, asking: true, text: `需要确认：${d.tool}` });
         pushBubble(d.session);
         if (d.pid && d.provider !== 'opencode') locateSession(sessions.get(d.session), d.pid).catch(() => {});
         return;

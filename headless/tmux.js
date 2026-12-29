@@ -17,17 +17,28 @@ function tmux(socket, args, input) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const CLEAR = ['C-e', 'C-u', ...Array.from({ length: 20 }, () => ['BSpace', 'C-u']).flat()];
+async function pasteText(target, text) {
+  const buf = 'ame-' + crypto.randomBytes(6).toString('hex');
+  let r = await tmux(target.socket, ['load-buffer', '-b', buf, '-'], text);
+  if (!r.ok) return r;
+  r = await tmux(target.socket, ['paste-buffer', '-p', '-d', '-b', buf, '-t', target.pane]);
+  if (!r.ok) { await tmux(target.socket, ['delete-buffer', '-b', buf]); return r; }
+  return { ok: true };
+}
+
 async function send(target, text) {
   let r = await tmux(target.socket, ['send-keys', '-t', target.pane, ...CLEAR]);
   if (!r.ok) return r;
   await sleep(100);
-  const buf = 'ame-' + crypto.randomBytes(6).toString('hex');
-  r = await tmux(target.socket, ['load-buffer', '-b', buf, '-'], text);
+  r = await pasteText(target, text);
   if (!r.ok) return r;
-  r = await tmux(target.socket, ['paste-buffer', '-p', '-d', '-b', buf, '-t', target.pane]);
-  if (!r.ok) { await tmux(target.socket, ['delete-buffer', '-b', buf]); return r; }
   await sleep(150);                                                // let the TUI take in the paste before submitting
   return tmux(target.socket, ['send-keys', '-t', target.pane, 'Enter']);
+}
+
+async function type(target, text) {
+  if (!text) return { ok: true };
+  return pasteText(target, text);
 }
 
 // one navigation key (the terminal's own menus: /model, /resume, prompts); btab = Shift+Tab (permission mode);
@@ -54,4 +65,4 @@ async function screen(target, hl = false) {
   return !r.ok ? null : hl ? marksFromAnsi(r.out) : r.out;
 }
 
-module.exports = { send, key, screen, KEYS, CHAR };
+module.exports = { send, type, key, screen, KEYS, CHAR };

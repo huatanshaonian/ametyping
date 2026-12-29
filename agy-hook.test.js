@@ -240,14 +240,15 @@ describe('Antigravity (agy) Hook & Installer', () => {
     assert.equal(r.payload.last_assistant_message, '任务已顺利完成，所有测试通过。');
     assert.match(r.payload.text, /任务已顺利完成/);
 
-    // Stop while background subagents/tasks are still running -> thinking (not done)
+    // Stop while background subagents/tasks are still running -> idle (not premature done, and does not stall inbox for 10 min)
     const bgWait = handleEvent({
       conversationId: rootId,
       fullyIdle: false,
       terminationReason: 'NO_TOOL_CALL',
       hook_event_name: 'Stop',
     });
-    assert.equal(bgWait.endpoint, '/event/thinking');
+    assert.equal(bgWait.endpoint, '/event/idle');
+    assert.equal(bgWait.payload.forceIdle, true);
 
     // Stop from /compact or token-budget compaction -> idle with compacting: true
     const compactStop = handleEvent({

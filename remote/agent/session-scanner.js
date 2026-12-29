@@ -36,6 +36,66 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
 const lineOf = (m) => ({ text: m.role === 'tool' ? '⚙ ' + (m.items || []).slice(-1)[0] : (m.text || '').slice(0, 200), t: m.t, type: m.role });
 const tailT = (s) => (s.lines.length ? s.lines[s.lines.length - 1].t : 0);
 
+const claudeTailCache = new Map(); // file -> { mtime, size, status }
+function claudeTailStatusOf(file) {
+  if (!file) return null;
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  const hit = claudeTailCache.get(file);
+  if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.status;
+  let turnEnded = false, interrupted = false, at = 0;
+  try {
+    const len = Math.min(st.size, 65536);
+    const from = st.size - len;
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, len, from); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split('\n');
+    if (from > 0 && lines.length > 1) lines.shift();
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      let o;
+      try { o = JSON.parse(l); } catch { continue; }
+      if (!o || o.isSidechain || o.isMeta) continue;
+      const t = o.timestamp ? Date.parse(o.timestamp) : 0;
+      if (o.type === 'system' && (o.subtype === 'stop_hook_summary' || o.subtype === 'turn_duration')) {
+        turnEnded = true;
+        interrupted = false;
+        if (t > 0) at = t;
+      } else if (o.type === 'assistant' && o.message) {
+        const sr = o.message.stop_reason;
+        if (sr === 'tool_use') {
+          turnEnded = false;
+          interrupted = false;
+          if (t > 0) at = t;
+        } else if (sr === 'end_turn') {
+          turnEnded = true;
+          interrupted = false;
+          if (t > 0) at = t;
+        }
+      } else if (o.type === 'user' && o.message) {
+        const content = o.message.content;
+        const txt = typeof content === 'string'
+          ? content
+          : (Array.isArray(content) ? content.map((c) => (c && (c.text || c.content)) || '').join('\n') : '');
+        if (/\[Request interrupted by user/i.test(txt)) {
+          turnEnded = true;
+          interrupted = true;
+          if (t > 0) at = t;
+        } else if (typeof content === 'string' && content.trim() && !/^\s*<(?:local-command-|system-reminder|task-notification)/.test(content)) {
+          turnEnded = false;
+          interrupted = false;
+          if (t > 0) at = t;
+        }
+      }
+    }
+  } catch {}
+  const status = { turnEnded, interrupted, at: at || st.mtimeMs, mtime: st.mtimeMs };
+  claudeTailCache.set(file, { mtime: st.mtimeMs, size: st.size, status });
+  if (claudeTailCache.size > 300) claudeTailCache.delete(claudeTailCache.keys().next().value);
+  return status;
+}
+
 function deriveState(c) {
   const msgs = c.msgs || [];
   const last = msgs[msgs.length - 1];
@@ -312,16 +372,36 @@ function createSessionScanner({
       const msgs = c.msgs || [];
       const p = petMap.get(id);
       const msgSteps = msgs.reduce((n, m) => n + (m.role === 'tool' ? (Array.isArray(m.items) ? m.items.length : 1) : 0), 0);
+      let state = p ? p.state : (petActive ? 'ended' : deriveState(c));
+      const hasPerms = Boolean(p && Array.isArray(p.perms) && p.perms.length > 0);
+      const asking = p ? Boolean(p.asking || hasPerms) : false;
+      // Reconcile stuck Claude Code working/error state when the transcript already recorded an Esc interrupt
+      // or turn_duration/stop_hook_summary (e.g. Esc cancel has no Stop hook, or async PostToolUse beat Stop).
+      if (p && !hasPerms && !asking && ['thinking', 'working', 'reading', 'message', 'error'].includes(state)) {
+        const clTail = claudeTailStatusOf(c.file);
+        if (clTail && clTail.turnEnded && clTail.at >= (Number(p.last) || 0) - 2000
+          && Date.now() - Math.max(Number(c.mtime) || 0, Number(clTail.at) || 0, Number(p.last) || 0) > 4000) {
+          state = clTail.interrupted ? 'paused' : 'done';
+        }
+      }
+      const lines = msgs.slice(-8).map(lineOf).filter((l) => l.text);
+      if (p && asking && Array.isArray(p.lines) && p.lines.length) {
+        const lastPet = p.lines[p.lines.length - 1];
+        if (lastPet && lastPet.text && (!lines.length || lines[lines.length - 1].text !== lastPet.text)) {
+          lines.push({ text: lastPet.text, t: lastPet.t, type: lastPet.type });
+        }
+      }
       return {
         id,
         label: c.title || (p && p.label) || c.project || 'Claude',
         project: c.project || '',
-        state: p ? p.state : (petActive ? 'ended' : deriveState(c)),
+        state,
+        asking,
         steps: p && Number.isFinite(p.steps) ? Math.max(p.steps, msgSteps) : msgSteps,
         t0: msgs[0] ? msgs[0].t : c.mtime,
         last: c.mtime,
         transcriptMtime: Math.round(c.mtime || 0) || undefined,
-        lines: msgs.slice(-8).map(lineOf).filter((l) => l.text),
+        lines: lines.slice(-8),
         via: p ? p.via : 'off',
         perms: p ? p.perms : [],
         bg: !!(p && p.bg) || line.bg.has(id),
@@ -356,6 +436,7 @@ function createSessionScanner({
         label: cx?.title || ag?.title || ki?.title || p.label || defaultName,
         project: p.project || (cx && cx.project) || (ag && ag.project) || (ki && ki.project) || '',
         state,
+        asking: Boolean(p.asking || (p.perms && p.perms.length > 0)),
         steps: Number(p.steps) || 0,
         t0: p.t0,
         last,
@@ -569,7 +650,7 @@ function createSessionScanner({
       controlOn,
       profiles,
       [...line.parked],
-      ...list.map((s) => [s.id, s.label, s.state, s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
+      ...list.map((s) => [s.id, s.label, s.state, s.asking ? 1 : 0, s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
     ]);
     if (sig !== lastSig || force === true) {
       lastSig = sig;
@@ -615,4 +696,4 @@ function createSessionScanner({
   };
 }
 
-module.exports = { createSessionScanner, deriveState, projectOf };
+module.exports = { createSessionScanner, deriveState, projectOf, claudeTailStatusOf };

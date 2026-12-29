@@ -499,7 +499,7 @@ function createMeshRoutes(ctx) {
             if (!node.sessionId) continue;
             if (targetHarness && node.tool !== targetHarness) continue;
             const live = liveSessionOf(node.machine, node.sessionId);
-            if (live && live.online && ['idle', 'done'].includes(live.state) && !live.asking) {
+            if (live && live.online && ['idle', 'done', 'paused'].includes(live.state) && !live.asking) {
               probedNode = node;
               break;
             }

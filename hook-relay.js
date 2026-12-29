@@ -23,6 +23,18 @@ const READING_TOOLS = new Set(['Read', 'NotebookRead']);
 const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
 const cut = (s, n) => cutCommon(s, n, true);
 
+function classifyNotification(p) {
+  const ntype = String((p && p.notification_type) || '').trim().toLowerCase();
+  const msg = String((p && p.message) || '');
+  if (ntype === 'idle_prompt' || /waiting for your input/i.test(msg)) {
+    return { event: 'idle', asking: false };
+  }
+  if (ntype === 'permission_prompt' || /permission to use|needs your permission|needs your approval/i.test(msg)) {
+    return { event: 'waiting', asking: true };
+  }
+  return { event: 'waiting', asking: false };
+}
+
 function mapEvent(p) {
   if (!p || typeof p !== 'object') return null;
   // subagent internals: only their tool calls
@@ -35,7 +47,7 @@ function mapEvent(p) {
     case 'PreToolUse': return READING_TOOLS.has(p.tool_name) ? 'reading' : 'thinking';
     case 'PostToolUse': return looksLikeToolFailure(p.tool_response) ? 'error' : 'thinking';
     case 'PostToolUseFailure': return 'error';
-    case 'Notification': return 'waiting';
+    case 'Notification': return classifyNotification(p).event;
     case 'Stop': return 'done';
     case 'StopFailure': return 'error';
     case 'SessionStart': return 'idle';
@@ -146,6 +158,7 @@ function run() {
       try { api = require('./remote/agent/claude-profiles').createProfiles().infer() || undefined; } catch {}
       const isCompacting = p.hook_event_name === 'PreCompact' || p.hook_event_name === 'PostCompact' ||
         (p.hook_event_name === 'UserPromptSubmit' && COMPACT_CMD_RE.test(String(p.prompt || '').trim()));
+      const notifInfo = p.hook_event_name === 'Notification' ? classifyNotification(p) : null;
       const payload = {
         session: p.session_id || null,
         text,
@@ -158,6 +171,8 @@ function run() {
         hookEvent: p.hook_event_name,
         agentId: p.agent_id || '',
         ...(isCompacting ? { compacting: true } : {}),
+        ...(p.hook_event_name === 'StopFailure' ? { turnEnded: true } : {}),
+        ...(notifInfo ? { asking: notifInfo.asking, ...(notifInfo.event === 'idle' ? { forceIdle: true } : {}) } : {}),
         eventAt: ctx.eventAt,
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());
@@ -206,4 +221,4 @@ function run() {
 }
 
 if (require.main === module) run();
-module.exports = { mapEvent, describeTool, describe, sessionTitle, lastAssistantText };
+module.exports = { mapEvent, classifyNotification, describeTool, describe, sessionTitle, lastAssistantText };

@@ -18,6 +18,7 @@ const proc = require('./proc-linux');
 const tmux = require('./tmux');
 const { modeFromScreen } = require('../app/permission-mode');
 const { tidyScreen, plainScreen } = require('../app/screen-text');
+const { createDraftGuard } = require('../app/terminal-input-guard');
 const { listRunning, transcriptOf, projectOf } = require('../app/running-sessions');
 const codexSessions = require('../app/codex-sessions');
 const codexRecords = require('../app/codex-records');
@@ -39,8 +40,21 @@ const PORT = +process.env.AME_PORT || 3940;
 const sessions = createSessions();
 const permissions = createPermissions((sid, end) => {
   const s = sessions.map.get(sid), say = end && PERM_END[end.why];
-  if (say && s && s.state === 'waiting' && !permissions.list(sid).length) sessions.event('thinking', { session: sid, text: `${say(end)}：${end.tool}` });
+  if (!s || permissions.list(sid).length) return;
+  s.asking = false;
+  if (end && end.why === 'decided') {
+    const isAllow = end.choice === 'allow' || end.choice === 'always' || end.choice === 'answer' || end.choice === 'chat';
+    if (s.state === 'waiting') sessions.event(isAllow ? 'thinking' : 'idle', { session: sid, asking: false, forceIdle: !isAllow, text: `${say(end)}：${end.tool}` });
+  } else if (end && (end.why === 'closed' || end.why === 'defer' || end.why === 'timeout')) {
+    if (s.state === 'waiting') {
+      const label = say ? `${say(end)}：${end.tool}` : (end.why === 'defer' ? `已交回终端处理：${end.tool}` : `确认已超时：${end.tool}`);
+      sessions.event('idle', { session: sid, asking: false, forceIdle: true, text: label });
+    }
+  } else if (say && s.state === 'waiting') {
+    sessions.event('thinking', { session: sid, asking: false, text: `${say(end)}：${end.tool}` });
+  }
 });
+const draftGuard = createDraftGuard();
 // /btw answers read off the pane (app/btw-panel.js); the agent takes them with /control/state
 const btw = btwPanel.createBtw();
 const paneIo = (s) => ({ screen: () => tmux.screen(s.target), key: (k) => tmux.key(s.target, k === 'f' ? 'c:f' : k) });
@@ -73,10 +87,12 @@ function locate(s, pid) {
 // ("waiting" alone is not enough: Claude also notifies "waiting for your input" when it is simply idle)
 function asking(s) {
   if (permissions.list(s.id).length) return true;
+  if (typeof s.asking === 'boolean') return s.asking;
   const last = [...s.lines].reverse()[0];
   return s.state === 'waiting' && !!last && /确认/.test(last.text);
 }
 async function chatSend(id, text, opts = {}) {
+  const deferIfBusy = !!(opts && opts.deferIfBusy === true);
   const noHeadless = !!(opts && opts.noHeadless === true);
   // OpenCode: no terminal and no tmux pane; the plugin answers through OpenCode's own session API
   if (String(id).startsWith('opencode:')) {
@@ -108,12 +124,30 @@ async function chatSend(id, text, opts = {}) {
   }
   if (s.claudePid && proc.alive(s.claudePid, s.claudeComm)) {
     if (!s.target) return { ok: false, msg: `这个会话不在 tmux 里，没法从这里回复（用 tmux 启动 ${s.provider === 'codex' ? 'codex' : s.provider === 'agy' ? 'agy' : s.provider === 'kiro' ? 'kiro-cli' : 'claude'} 就可以）` };
-    if (asking(s)) return { ok: false, msg: '它在等你确认，先处理确认（卡片或终端里）' };
+    if (asking(s)) return { ok: false, ...(deferIfBusy ? { busy: true } : {}), msg: '它在等你确认，先处理确认（卡片或终端里）' };
     const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
+    let stashedDraft = '';
+    if (deferIfBusy) {
+      const scr = await tmux.screen(s.target).catch(() => null);
+      const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude');
+      if (verdict.action === 'defer') {
+        return { ok: false, busy: true, ...(verdict.userTyping ? { userTyping: true } : {}), msg: verdict.msg };
+      }
+      if (verdict.action === 'stash_send') stashedDraft = verdict.draft;
+    } else {
+      draftGuard.clear(s.id);
+    }
     if (claude) await btw.beforeSend(s, paneIo(s));                  // (an open /btw overlay would swallow the message)
     const r = await tmux.send(s.target, text);
+    if (r.ok && stashedDraft) {
+      await new Promise((res) => setTimeout(res, 400));
+      await tmux.type(s.target, stashedDraft).catch(() => {});
+      draftGuard.afterRestore(s.id, stashedDraft);
+    } else if (r.ok) {
+      draftGuard.clear(s.id);
+    }
     if (r.ok && claude && btwPanel.isBtw(text)) btw.sent(s, paneIo(s), btwPanel.questionOf(text));
-    return r.ok ? { ok: true } : { ok: false, msg: '发送失败：' + r.err };
+    return r.ok ? { ok: true, ...(stashedDraft ? { draftRestored: true } : {}) } : { ok: false, msg: '发送失败：' + r.err };
   }
   if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
   if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };
@@ -190,7 +224,7 @@ const recordCliUpdate = cliUpdates.record;
 
 function controlState() {
   return sessions.list().map((s) => ({
-    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, steps: s.steps || 0, via: sessions.via(s),
+    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), steps: s.steps || 0, via: sessions.via(s),
     pid: s.claudePid || undefined, cwd: s.cwd || undefined,
     t0: s.t0, last: s.last, lines: s.lines.slice(-8), btw: s.btw && s.btw.length ? btw.list(s) : undefined, api: s.api || undefined,
     ai: s.ai || undefined, model: s.model || undefined,
@@ -206,7 +240,7 @@ async function onControl(req, res, body) {
   if (req.method === 'POST' && req.url === '/control/send') {
     const text = typeof d.text === 'string' ? d.text : '';
     if (typeof d.id !== 'string' || !text.trim() || text.length > 8000) return out(400, { ok: false, msg: '内容为空或太长' });
-    return out(200, await chatSend(d.id, text, { noHeadless: d.noHeadless === true }));
+    return out(200, await chatSend(d.id, text, { deferIfBusy: d.deferIfBusy === true, noHeadless: d.noHeadless === true }));
   }
   if (req.method === 'POST' && req.url === '/control/key') {
     if (typeof d.id !== 'string' || typeof d.key !== 'string') return out(400, { ok: false, msg: '无效请求' });
@@ -246,7 +280,7 @@ const server = http.createServer((req, res) => {
     if (permission) {
       if (typeof d.session !== 'string' || !d.session || typeof d.tool !== 'string' || !d.tool) { res.writeHead(400); res.end('{}'); return; }
       permissions.add(d, res);                                      // held open until decided / timed out / hook gone
-      sessions.event('waiting', { ...d, text: `需要确认：${d.tool}` });
+      sessions.event('waiting', { ...d, asking: true, text: `需要确认：${d.tool}` });
       if (d.pid) locate(sessions.map.get(d.session), d.pid);
       return;
     }

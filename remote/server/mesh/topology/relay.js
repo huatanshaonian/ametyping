@@ -176,7 +176,10 @@ function createTopologyRelay(ctx) {
     const live = m && m.sessions && m.sessions.get(sessionId);
     if (live) {
       const lastLine = [...(live.lines || [])].reverse().find((l) => l && l.text);
-      const asking = (live.perms && live.perms.length > 0) || (live.state === 'waiting' && lastLine && /需要确认|等待权限/.test(lastLine.text));
+      const hasPerms = Boolean(live.perms && live.perms.length > 0);
+      const asking = typeof live.asking === 'boolean'
+        ? (hasPerms || live.asking)
+        : (hasPerms || (live.state === 'waiting' && lastLine && /需要确认|等待权限/.test(lastLine.text)));
       // On a machine with active remote control (pet / headless daemon up), an explicit via === 'off' means
       // the session came only from a disk transcript scan with no live process: treat it as ended.
       const state = (m.control === true && live.via === 'off') ? 'ended' : (live.state || 'idle');

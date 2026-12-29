@@ -120,7 +120,7 @@ const MBOX_H = 66;
 const MBOX_GAP_X = 18;
 const MBOX_GAP_Y = 44; // 行间留给跨局依赖弧线
 const MBOX_TOP = 48; // 节点区与子局行之间，留给「总 Master → 子局」连线
-const LIVE_LABEL = { working: '执行中', thinking: '思考中', reading: '读取中', message: '回复中', idle: '空闲',waiting: '等待确认', error: '异常', done: '已完成', spawning: '拉起中' };
+const LIVE_LABEL = { working: '执行中', thinking: '思考中', reading: '读取中', message: '回复中', idle: '空闲', paused: '已中断', waiting: '等待回复', error: '异常', done: '已完成', spawning: '拉起中' };
 
 function missionLiveLabel(state) {
   if (!state || ['offline', 'history', 'ended'].includes(state)) return '离线';

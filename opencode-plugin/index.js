@@ -233,6 +233,9 @@ export default {
         provider: 'opencode', session: s.id, cwd: s.cwd || directory, project: projectOf(s.cwd || directory),
         title: s.title || undefined, transcript: mirrorOf(s.id), pid: process.pid, eventAt: Date.now(), text: extra.text || '',
         hookEvent: extra.hookEvent, modelProvider: s.model && s.model.providerID, modelID: s.model && s.model.id,
+        ...(extra.turnEnded === true ? { turnEnded: true } : {}),
+        ...(extra.compacting === true ? { compacting: true } : {}),
+        ...(extra.forceIdle === true ? { forceIdle: true } : {}),
       };
       ame('POST', `/event/${name}`, body, 1500).catch(() => {});
     }
@@ -382,6 +385,9 @@ export default {
       if ((ev.type === 'form.replied' || ev.type === 'form.cancelled') && d.id) {
         const p = s.pendingForms.get(d.id);
         if (p) { s.pendingForms.delete(d.id); p.abort(); }
+        if (ev.type === 'form.cancelled') {
+          sendEvent(s, 'idle', { hookEvent: 'FormCancelled', forceIdle: true, text: '已取消提问' });
+        }
         scheduleSync(s);
         return;
       }
@@ -448,6 +454,9 @@ export default {
           text: mapped.text,
           title: mapped.title, cwd: mapped.cwd, project: mapped.project,
           transcript: mapped.transcript, hookEvent: mapped.hookEvent,
+          turnEnded: mapped.turnEnded,
+          compacting: mapped.compacting,
+          forceIdle: mapped.name === 'idle' && ev.type === 'session.idle',
         });
         if (mapped.name === 'meta') writeSessionFile(s, true);
       }

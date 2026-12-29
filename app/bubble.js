@@ -142,7 +142,12 @@ function openTopoInWeb() {
 }
 
 const WORKING = new Set(['message', 'thinking', 'reading', 'error']);
-const confirming = (s) => !!(s.permissions || []).length || /确认/.test(([...(s.lines || [])].reverse().find((l) => !l.sep) || {}).text || '');
+const confirming = (s) => {
+  if (!s) return false;
+  if ((s.permissions || []).length) return true;
+  if (typeof s.asking === 'boolean') return s.asking;
+  return /确认/.test(([...(s.lines || [])].reverse().find((l) => !l.sep) || {}).text || '');
+};
 const stateName = (st, s) => (WORKING.has(st) ? ['working', '进行中'] : st === 'waiting' ? ['waiting', s && !confirming(s) ? '等你回复' : '等你确认']
   : st === 'done' ? ['done', '完成'] : st === 'paused' ? ['idle', '已中断'] : st === 'ended' ? ['idle', '已关闭'] : ['idle', '空闲']);
 const ago = (t0) => { const s = Math.round((Date.now() - t0) / 1000); return s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分`; };

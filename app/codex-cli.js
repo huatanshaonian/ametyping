@@ -16,7 +16,7 @@ function findCodex(chain, ownPid) {
   });
 }
 
-const CODEX_BUSY_RE = /esc to interrupt|\b(?:Working|Thinking|Running)\b|\b(?:Allow|Approve)\b|Do you trust|Press enter to confirm|Esc to cancel/i;
+const { inspectTerminalScreen } = require('./terminal-input-guard');
 
 // Only the bottom of the screen shows the current state; older transcript lines may still mention "Running" or "Allow".
 function screenTail(screen, lines = 8) {
@@ -27,8 +27,11 @@ async function send(bridge, pid, text, opts = {}) {
   const str = String(text || '');
   if (opts.checkBusy !== false && typeof bridge.screen === 'function') {
     const screen = await Promise.resolve(bridge.screen(pid)).catch(() => null);
-    if (typeof screen === 'string' && CODEX_BUSY_RE.test(screenTail(screen))) {
-      return { ok: false, busy: true, msg: 'Codex 正在忙碌或等待确认，延迟至空闲自动投递' };
+    if (typeof screen === 'string') {
+      const info = inspectTerminalScreen(screen, 'codex');
+      if (info.blocked) {
+        return { ok: false, busy: true, msg: 'Codex 正在忙碌或等待确认，延迟至空闲自动投递' };
+      }
     }
   }
   if (opts.clearBeforeSend) {
