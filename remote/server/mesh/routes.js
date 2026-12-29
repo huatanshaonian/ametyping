@@ -3,6 +3,7 @@
 const { evaluateFableAdvice } = require('../mesh-fable-advisor');
 const { handleCoworkComplete } = require('./cowork-close');
 const { handleSugonKeyRoute } = require('./hpc');
+const { handleLaunchStage } = require('./launch-stage');
 const { cleanStr, compactProjectForRpc, pausedBy, collectSessionRoles } = require('./helpers');
 const {
   normalizeConcurrencyCaps,
@@ -564,11 +565,8 @@ function createMeshRoutes(ctx) {
       if (op === 'skill_upload') return reply(ctx.uploadSkill(machineName, ws, d));
       const callerNodeId = d.fromNodeId || d.nodeId;
       const callerCwd = d.callerCwd || d.cwd;
-      if (op === 'launch_stage') {   // the pet reporting how far a launched worker window got (watchdog spawn timeout)
-        const p = data.projects.find((x) => x.id === d.projectId);
-        const n = p && (p.nodes || []).find((x) => x.id === d.nodeId && x.machine === machineName && !x.archived);
-        if (n) { n.launchStage = { stage: cleanStr(d.stage, 20), detail: cleanStr(d.detail, 200), at: Date.now() }; save(); }
-        return reply({ ok: Boolean(n) });
+      if (op === 'launch_stage') {   // the pet / headless launcher reporting window progress or resume stall capture
+        return reply(handleLaunchStage(ctx, machineName, d));
       }
       if (op === 'bind_session') {
         const resolved = ctx.resolveCaller({

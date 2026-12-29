@@ -670,8 +670,10 @@ function launchStageNote(node) {
   if (!fresh) return { stage: '', text: '糖糖没有回报窗口进度（糖糖可能没在运行或版本较旧）' };
   const text = {
     window: '窗口已打开，但契约还没送出去',
+    ready: '恢复会话窗口已就绪',
     sent: '契约已送进窗口，但会话一直没开工、也没认领到',
     failed: `契约没送出去：${s.detail || '原因不明'}`,
+    resume_failed: `恢复会话未就绪：${s.detail || '原因不明'}`,
     claimed: '会话已认领',
   }[s.stage] || `窗口进度：${s.stage}`;
   return { stage: s.stage, text };

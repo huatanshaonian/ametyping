@@ -135,6 +135,11 @@ function createSwarmDelivery(ctx) {
         return { ok: true, queued: true, resuming: true, msg: '目标会话正在恢复交互终端，消息已合并至收件箱，就绪后自动投递' };
       }
       const resRes = await sendToAgent(targetNode.machine, buildResumeRequest(proj, targetNode, live));
+      if (resRes && resRes.alreadyRunning === true) {
+        if (Number.isInteger(resRes.launchPid) && resRes.launchPid > 0) targetNode.launchPid = resRes.launchPid;
+        resumingNodes.delete(targetNode.id);
+        return null; // already adopted on agent side -> fall through to direct `t: 'send'`
+      }
       if (resRes && resRes.ok) {
         if (Number.isInteger(resRes.launchPid) && resRes.launchPid > 0) targetNode.launchPid = resRes.launchPid;
         resumingNodes.set(targetNode.id, now);
@@ -227,6 +232,13 @@ function createSwarmDelivery(ctx) {
       return { ok: true, resuming: true, nodeId: node.id, sessionId: node.sessionId, msg: '正在拉起该终端窗口，请稍候…' };
     }
     const r = await sendToAgent(node.machine, buildResumeRequest(proj, node, live));
+    if (r && r.alreadyRunning === true) {
+      if (Number.isInteger(r.launchPid) && r.launchPid > 0) node.launchPid = r.launchPid;
+      resumingNodes.delete(node.id);
+      node.updatedAt = now;
+      save();
+      return { ok: true, alreadyOnline: true, nodeId: node.id, sessionId: node.sessionId, msg: '该会话已在目标电脑运行，已接回现有终端' };
+    }
     if (!r || !r.ok) {
       return { ok: false, msg: (r && r.msg) || '在目标电脑拉起原会话终端失败' };
     }

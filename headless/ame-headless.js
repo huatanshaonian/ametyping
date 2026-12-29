@@ -33,6 +33,7 @@ const { aiOf } = require('../app/ai-providers');
 const { resume } = require('./resume');
 const claudeApi = require('../app/claude-api');
 const { launch } = require('./launch');
+const { createLinuxAdopter } = require('./adopt-linux');
 const btwPanel = require('../app/btw-panel');
 const { PERM_END, createControlGuard, createCliUpdateTracker } = require('../app/control-guard');
 
@@ -55,6 +56,15 @@ const permissions = createPermissions((sid, end) => {
   }
 });
 const draftGuard = createDraftGuard();
+const adopter = createLinuxAdopter({
+  sessions,
+  proc,
+  providers: {
+    codex: { registry: codexSessions, records: codexRecords },
+    agy: { registry: agySessions, records: agyRecords },
+    kiro: { registry: kiroSessions, records: kiroRecords },
+  },
+});
 // /btw answers read off the pane (app/btw-panel.js); the agent takes them with /control/state
 const btw = btwPanel.createBtw();
 const paneIo = (s) => ({ screen: () => tmux.screen(s.target), key: (k) => tmux.key(s.target, k === 'f' ? 'c:f' : k) });
@@ -109,7 +119,11 @@ async function chatSend(id, text, opts = {}) {
     if (oc && asking(oc)) return { ok: false, msg: '它在等你确认，先处理确认（卡片或终端里）' };
     return opencode.control(id, text, { env: (oc && oc.env) || process.env });
   }
-  const s = sessions.map.get(id);
+  let s = sessions.map.get(id);
+  if ((!s || !s.claudePid || !proc.alive(s.claudePid, s.claudeComm)) && !(s && s.headless)) {
+    const recovered = adopter.findOrAdoptRunning(id);
+    if (recovered) s = recovered.s;
+  }
   if (!s) return { ok: false, ...(noHeadless ? { gone: true } : {}), msg: '这个会话已经不在列表里了' };
   if (s.headless) return { ok: false, msg: '后台续聊还在跑，等它这一轮完成再发' };
   if (s.codexDaemon && s.state !== 'ended') {
@@ -187,8 +201,12 @@ async function chatKey(id, key, wantScreen = false, hl = false) {
     return { ok: true, screen: sc.ok ? sc.screen : undefined };
   }
   if (!tmux.KEYS[key] && !tmux.CHAR.test(key) && key !== 'btwfork') return { ok: false, msg: '不支持的按键' };
-  const s = sessions.map.get(id);
-  if (!s) return { ok: false, ...(noHeadless ? { gone: true } : {}), msg: '这个会话已经不在列表里了' };
+  let s = sessions.map.get(id);
+  if (!s || !s.claudePid || !proc.alive(s.claudePid, s.claudeComm)) {
+    const recovered = adopter.findOrAdoptRunning(id);
+    if (recovered) s = recovered.s;
+  }
+  if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
   if (s.codexDaemon && s.state !== 'ended') {
     if (key === 'esc') return codexDaemon.control(s.rawSession, '/interrupt');
     return { ok: false, msg: 'Codex 后台会话不需要终端按键；Esc 可中断当前任务' };
@@ -209,8 +227,12 @@ async function chatKey(id, key, wantScreen = false, hl = false) {
 // what the session's tmux pane shows right now (asked for in the dashboard, never polled): Claude Code's own menus
 async function chatScreen(id, hl = false) {
   if (String(id).startsWith('opencode:')) return opencode.screen(id);
-  const s = sessions.map.get(id);
-  if (!s) return { ok: false, ...(noHeadless ? { gone: true } : {}), msg: '这个会话已经不在列表里了' };
+  let s = sessions.map.get(id);
+  if (!s || !s.claudePid || !proc.alive(s.claudePid, s.claudeComm)) {
+    const recovered = adopter.findOrAdoptRunning(id);
+    if (recovered) s = recovered.s;
+  }
+  if (!s) return { ok: false, msg: '这个会话已经不在列表里了' };
   if (!s.claudePid || !proc.alive(s.claudePid, s.claudeComm)) return { ok: false, msg: '这个会话已经不在终端里运行，没有画面' };
   if (!s.target) return { ok: false, msg: '这个会话不在 tmux 里，没法从这里看' };
   const text = await tmux.screen(s.target, hl);
@@ -255,8 +277,25 @@ async function onControl(req, res, body) {
     // the environment of the most recently active session you started yourself (proxy, API settings)
     const withEnv = sessions.list().filter((x) => x.env).sort((a, b) => b.last - a.last)[0];
     const resume = typeof d.resume === 'string' ? d.resume : '';
-    if (resume) { const s = sessions.map.get(resume); if (s && s.claudePid && proc.alive(s.claudePid, s.claudeComm)) return out(200, { ok: false, msg: '这个会话还开着' }); }
-    return out(200, await launch({ cwd: d.cwd, prompt: d.prompt || '', resume, tool: ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude', env: withEnv ? withEnv.env : process.env, api: d.api, meshEnv: d.meshEnv, model: d.model, onCliUpdate: recordCliUpdate }));
+    if (resume) {
+      const s = sessions.map.get(resume);
+      if (s && s.claudePid && proc.alive(s.claudePid, s.claudeComm)) {
+        return out(200, { ok: false, alreadyRunning: true, pid: s.claudePid, msg: '这个会话还开着' });
+      }
+      const recovered = adopter.findOrAdoptRunning(resume, { cwd: d.cwd });
+      if (recovered && recovered.s) {
+        return out(200, { ok: false, alreadyRunning: true, pid: recovered.s.claudePid, msg: '这个会话还开着' });
+      }
+    }
+    const launched = await launch({ cwd: d.cwd, prompt: d.prompt || '', resume, tool: ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude', env: withEnv ? withEnv.env : process.env, api: d.api, meshEnv: d.meshEnv, model: d.model, onCliUpdate: recordCliUpdate });
+    if (launched && launched.ok && resume && !resume.startsWith('opencode:')) {
+      if (Number.isInteger(launched.pid) && launched.pid > 0) {
+        adopter.adoptProcess(resume, { pid: launched.pid, comm: proc.comm(launched.pid), target: launched.target || null }, { cwd: d.cwd });
+      } else {
+        adopter.findOrAdoptRunning(resume, { cwd: d.cwd });
+      }
+    }
+    return out(200, launched);
   }
   if (req.method === 'POST' && req.url === '/control/decide') {
     if (typeof d.session !== 'string' || !permissions.list(d.session).some((p) => p.id === d.id)) return out(200, { ok: false, msg: '这个确认已经结束了' });

@@ -30,9 +30,78 @@ const { isCodexTrustPrompt, codexTrustNeedsUp, questionTitle, hooksReview, optio
 const opencode = require('../app/opencode');
 const claudeApi = require('../app/claude-api');
 const meshLaunch = require('../app/mesh-launch');
+let hookCommon = null;
+try { hookCommon = require('../remote/agent/hook-common'); } catch {}
 
 const CARRY = /^(https?_proxy|all_proxy|no_proxy|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|ANTHROPIC_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+|OPENAI_[A-Z0-9_]+|CODEX_[A-Z0-9_]+|GEMINI_[A-Z0-9_]+|AGY_[A-Z0-9_]+|GOOGLE_[A-Z0-9_]+|LANG|LC_ALL)$/;
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+const BOX_ONLY_RE = /^[\s─━═┄┅┈┉┌┐└┘├┤┬┴┼╭╮╰╯│┃║\-_=+*·•]+$/;
+
+function parsePaneOutput(stdout) {
+  const line = String(stdout || '').trim().split(/\r?\n/)[0] || '';
+  if (!line) return { pid: 0, pane: '', target: null };
+  const [rawPid, rawPane, rawSocket] = line.split('\t');
+  const pid = Number.parseInt(String(rawPid || '').trim(), 10);
+  const pane = /^%\d+$/.test(String(rawPane || '').trim()) ? String(rawPane).trim() : '';
+  const socket = String(rawSocket || '').trim();
+  return {
+    pid: Number.isSafeInteger(pid) && pid > 0 ? pid : 0,
+    pane,
+    target: (socket && pane) ? { socket, pane } : null,
+  };
+}
+
+function summarizePaneTail(text, maxLines = 8, maxChars = 260) {
+  const cleaned = String(text || '').replace(ANSI_RE, '').replace(/\r/g, '');
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l && !BOX_ONLY_RE.test(l));
+  if (!lines.length) return '';
+  const tail = lines.slice(-maxLines).join(' | ');
+  return tail.length > maxChars ? tail.slice(0, maxChars - 1) + '…' : tail;
+}
+
+async function followMeshResume({
+  name,
+  tool = 'claude',
+  meshEnv,
+  answered,
+  screenState = null,
+  capturePane = null,
+  report = hookCommon && hookCommon.reportMeshLaunchStage,
+  home = os.homedir(),
+} = {}) {
+  const nodeId = meshEnv && meshEnv.AME_NODE_ID;
+  if (!nodeId || typeof report !== 'function') return { stage: 'skipped' };
+  const env = { ...process.env, ...meshEnv };
+  const say = (stage, detail = '') => Promise.resolve(report({ stage, detail, env, home })).catch(() => false);
+  await say('window', `tmux:${name || ''}`);
+  const outcome = await Promise.resolve(answered).catch(() => 'error');
+  if (outcome === 'ready' || outcome === 'sent') {
+    await say('ready', `tmux:${name || ''}`);
+    return { stage: 'ready', outcome };
+  }
+  let rawScreen = '';
+  if (typeof capturePane === 'function') {
+    try { rawScreen = (await capturePane()) || ''; } catch {}
+  }
+  if (!rawScreen && screenState && screenState.lastText) rawScreen = screenState.lastText;
+  const tail = summarizePaneTail(rawScreen);
+  const [kind, ...rest] = String(outcome || 'timeout').split(':');
+  const extra = rest.join(':').trim();
+  const whyMap = {
+    gone: 'tmux 进程在就绪前已退出',
+    timeout: '超过 75 秒仍未进入输入就绪态',
+    stopped: extra ? `卡在交互提示（${extra}）` : '卡在交互提示',
+    error: '恢复观察出错',
+  };
+  const why = whyMap[kind] || String(outcome || '未就绪');
+  const detail = `恢复 ${tool} 交互会话未就绪（tmux ${name || '?'}：${why}）${tail ? `｜画面：${tail}` : ''}`;
+  await say('resume_failed', detail);
+  return { stage: 'resume_failed', outcome, detail };
+}
 
 function cleanModel(v) {
   return typeof v === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(v.trim()) ? v.trim() : '';
@@ -148,13 +217,32 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod, trustArgs: codexTrust ? codexTrust.cliArgs : [] });
     // NO_COLOR / TERM=dumb from an agent that started the service would leave the CLI without colours (mesh-launch.js)
     const cmd = `. ${q(envFile)}; rm -f ${q(envFile)}; [ -f ${q(pre)} ] && . ${q(pre)}; unset CLAUDE_CONFIG_DIR NO_COLOR; [ "$TERM" = dumb ] && unset TERM; ${direct}${explicit}${viaProxy}exec ${q(bin)}${settings}${tail}`;
-    newSession(['new-session', '-d', '-s', name, '-c', cwd, cmd], tag, (err, _o, stderr) => {
+    newSession(['new-session', '-d', '-P', '-F', '#{pane_pid}\t#{pane_id}\t#{socket_path}', '-s', name, '-c', cwd, cmd], tag, (err, stdout, stderr) => {
       if (err) { try { fs.unlinkSync(envFile); } catch {} if (sf) sf.cleanup(); return resolve({ ok: false, msg: '启动失败：' + String(stderr || err.message).trim().slice(0, 150) }); }
+      const paneInfo = parsePaneOutput(stdout);
       const follow = Boolean(mEnv && !resume && (agy || codex) && String(prompt || '').trim());
-      const answered = answerTrust(name, codex || kiro, agy, onCliUpdate, follow ? { waitMs: 150e3, prompt, cwd } : { cwd });
+      const followResume = Boolean(mEnv && resume);
+      const screenState = { lastText: '' };
+      const capturePane = () => new Promise((r) => execFile('tmux', ['capture-pane', '-p', '-t', name + ':'], { timeout: 3000 }, (e, out) => r(e ? null : String(out))));
+      const waitMs = follow ? 150e3 : (followResume ? 75e3 : 25e3);
+      const answered = answerTrust(name, codex || kiro, agy, onCliUpdate, {
+        waitMs,
+        prompt: follow ? prompt : '',
+        cwd,
+        kiro,
+        detectReady: followResume,
+        screenState,
+      });
       // a mesh worker: report how far it got and claim its session by the contract, as the pet does on Windows
       if (follow) meshLaunch.followMeshLaunch({ tool: codex ? 'codex' : 'agy', cwd, meshEnv: mEnv, greet: answered }).catch(() => {});
-      resolve({ ok: true, msg: resume ? `已在 tmux 会话「${name}」里接着这个对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动（ssh 上去 tmux attach -t ${name} 可接手；新文件夹会自动确认信任）` });
+      else if (followResume) followMeshResume({ name, tool: codex ? 'codex' : agy ? 'agy' : kiro ? 'kiro' : 'claude', meshEnv: mEnv, answered, screenState, capturePane }).catch(() => {});
+      resolve({
+        ok: true,
+        ...(paneInfo.pid ? { pid: paneInfo.pid } : {}),
+        ...(paneInfo.target ? { target: paneInfo.target } : {}),
+        tmuxSession: name,
+        msg: resume ? `已在 tmux 会话「${name}」里接着这个对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动（ssh 上去 tmux attach -t ${name} 可接手；新文件夹会自动确认信任）`,
+      });
     });
   });
 }
@@ -178,9 +266,10 @@ function newSession(args, tag, done) {
 // -> a promise of how it ended, for a mesh worker's launch progress (app/mesh-launch.js): agy / Codex get their first
 // message on the command line, so the CLI up and past its questions means the contract is in: 'sent' (or 'ready'
 // for Claude), 'gone' (the tmux session vanished), 'timeout'
-function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { waitMs = 25e3, prompt = '', cwd = '' } = {}) {
+function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { waitMs = 25e3, prompt = '', cwd = '', kiro = false, detectReady = false, screenState = null } = {}) {
   const pane = () => new Promise((r) => execFile('tmux', ['capture-pane', '-p', '-t', name + ':'], { timeout: 3000 }, (e, out) => r(e ? null : String(out))));
   const keys = (...k) => new Promise((r) => execFile('tmux', ['send-keys', '-t', name + ':', ...k], { timeout: 3000 }, () => r()));
+  const schedule = (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return t; };
   let finish;
   const outcome = new Promise((r) => { finish = r; });
   const end = Date.now() + waitMs;
@@ -190,27 +279,32 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { wai
     if (Date.now() > end) return finish('timeout');
     const text = await pane();
     if (text == null) return finish('gone');                         // the session is gone
+    if (screenState && text.trim()) screenState.lastText = text;
     if (agy) {
-      if (/currently not signed in|Select login method/i.test(text)) {
+      if (/currently not signed in|Select login method|Authentication required|Sign in to/i.test(text)) {
         return finish('stopped:未登录 Antigravity');
+      }
+      if (/conversation not found|failed to load conversation|Select a model|Choose a model|Press enter to continue/i.test(text)) {
+        const hitLine = String(text).split(/\r?\n/).find((l) => /conversation not found|failed to load|Select a model|Choose a model|Press enter to continue/i.test(l)) || '';
+        return finish('stopped:' + (hitLine.trim().slice(0, 80) || '等待交互确认'));
       }
       if (/Do you trust the contents of this (?:project|directory)|Yes, I trust this folder/i.test(text)) {
         if (/❯\s*(\d\.\s*)?No|›\s*2\.\s*No/i.test(text)) await keys('Up');
         await keys('Enter');
-      } else if (String(prompt || '').trim() ? /esc to cancel|Generating/i.test(text) : /Type your message|shift\+tab/i.test(text)) {
+      } else if (String(prompt || '').trim() ? /esc to cancel|Generating/i.test(text) : /Type your message|shift\+tab|\? for shortcuts/i.test(text)) {
         return finish(String(prompt || '').trim() ? 'sent' : 'ready');   // with a first message: working on it
       }
-      return void setTimeout(tick, 700);
+      return void schedule(tick, 700);
     }
     if (codex) {
-      const hr = hooksReview(text, cwd, hooksTried);   // "Hooks need review": trusted only when all are AmeTyping's
+      const hr = !kiro && hooksReview(text, cwd, hooksTried);   // "Hooks need review": trusted only when all are AmeTyping's
       if (hr && hr.stop) return finish('stopped:' + hr.stop);
       if (hr) {
         hooksTried = true;
         const d = optionMoves(text, hr.trust);
         for (let k = 0; k < Math.abs(d); k++) await keys(d > 0 ? 'Down' : 'Up');
         await keys('Enter');
-        return void setTimeout(tick, 700);
+        return void schedule(tick, 700);
       }
       if (isCodexTrustPrompt(text)) { if (codexTrustNeedsUp(text)) await keys('Up'); await keys('Enter'); }
       else if (/Update available|New version available/i.test(text) && /(\d)\.\s*(?:Skip|Not now|Ignore|Dismiss|Later|Continue without)/i.test(text)) {
@@ -231,9 +325,9 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { wai
         // a question it does not know (12-22 on dell97: "Hooks need review"): left for a person, and said
         return finish('stopped:' + questionTitle(text));
       } else if (/esc to interrupt/.test(text)) return finish('sent');   // working on the first message
-      else if (/›\s+Ask Codex to do anything/.test(text) && !String(prompt || '').trim()) return finish('ready');
+      else if ((/›\s+Ask Codex to do anything/.test(text) || (kiro && /(?:^|\n)\s*>\s*$/.test(text))) && !String(prompt || '').trim()) return finish('ready');
       // (an empty input box with a first message given is not it: drawn ~2 s before a question shows up)
-      return void setTimeout(tick, 700);
+      return void schedule(tick, 700);
     }
     if (/Yes, I trust this folder|Do you trust the contents of this project/i.test(text)) {
       const onNo = /❯\s*(\d\.\s*)?No, exit/.test(text);
@@ -241,11 +335,18 @@ function answerTrust(name, codex = false, agy = false, onCliUpdate = null, { wai
       await keys('Enter');
       return finish('ready');
     }
+    if (detectReady) {
+      if (/Select login method|Sign in|No conversation found/i.test(text)) {
+        const hitLine = String(text).split(/\r?\n/).find((l) => /Select login method|Sign in|No conversation found/i.test(l)) || '';
+        return finish('stopped:' + (hitLine.trim().slice(0, 80) || '等待交互确认'));
+      }
+      if (/shift\+tab|\? for shortcuts|❯\s*$/m.test(text)) return finish('ready');
+    }
     // keep watching the whole window: the normal prompt can be drawn for a moment before the question appears
-    setTimeout(tick, 700);
+    schedule(tick, 700);
   };
-  setTimeout(tick, 700);
+  schedule(tick, 700);
   return outcome;
 }
 
-module.exports = { launch, newSession, cleanMeshEnv, buildTail };
+module.exports = { launch, newSession, cleanMeshEnv, buildTail, parsePaneOutput, summarizePaneTail, followMeshResume };

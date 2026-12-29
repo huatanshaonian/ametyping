@@ -355,7 +355,26 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     const openMode = !!ocThread || (!resume && tool === 'opencode');
     if (resume && !openMode && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(thread || agyThread || kiroThread || resume)) return { ok: false, msg: '无效请求' };
     if (resume && openMode && !opencode.isId(ocThread)) return { ok: false, msg: '无效请求' };
-    if (resume) { const s = sessions.get(resume); if (s && s.claudePid && await procAlive(s.claudePid)) return { ok: false, msg: '这个会话还开着' }; }
+    if (resume) {
+      const s = sessions.get(resume);
+      if (s && s.claudePid && await procAlive(s.claudePid)) return { ok: false, alreadyRunning: true, pid: s.claudePid, msg: '这个会话还开着' };
+      if (agyThread && typeof agyCli.findRunningByConversation === 'function') {
+        const livePid = await agyCli.findRunningByConversation(agyThread);
+        if (livePid > 0) {
+          const tNow = Date.now();
+          let cur = sessions.get(resume);
+          if (!cur) {
+            cur = { id: resume, provider: 'agy', rawSession: agyThread, project: path.basename(cwd), cwd, lines: [], steps: 0, t0: tNow, last: tNow, born: tNow };
+            sessions.set(resume, cur);
+          }
+          Object.assign(cur, { state: 'idle', last: tNow, dormant: false, claudePid: livePid, fromPid: null, headless: false, terminal: true });
+          cur.processIdentity = bridge.identity ? await bridge.identity(livePid) : null;
+          try { agySessions.remember(cur, home()); } catch {}
+          pushBubble(null);
+          return { ok: false, alreadyRunning: true, pid: livePid, msg: '这个会话还开着' };
+        }
+      }
+    }
     let st; try { st = fs.statSync(cwd); } catch { return { ok: false, msg: resume ? '这个会话原来的文件夹已经不在了：' + cwd : '找不到这个文件夹' }; }
     if (!st.isDirectory()) return { ok: false, msg: '这不是文件夹' };
     if (openMode) {

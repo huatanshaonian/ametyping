@@ -491,11 +491,13 @@ async function closeNodeTerminalWin32(nodeId, { sessionPid = 0, sessionId = '' }
   };
 }
 
-async function closeNodeTerminalUnix(nodeId, { sessionPid = 0 } = {}) {
+async function closeNodeTerminalUnix(nodeId, { sessionPid = 0, sessionId = '' } = {}) {
   const byPid = new Map();
   const childrenOf = new Map();
   const rootCandidates = [];
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const agyUuidM = /^agy:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(String(sessionId || '').trim());
+  const agyConvRe = agyUuidM ? new RegExp(`--conversation(?:=|\\s+["']?)${escapeRegExp(agyUuidM[1])}(?=["'\\s]|$)`, 'i') : null;
 
   if (fs.existsSync('/proc')) {
     let entries = [];
@@ -542,6 +544,7 @@ async function closeNodeTerminalUnix(nodeId, { sessionPid = 0 } = {}) {
           const cmdBuf = fs.readFileSync(`${procDir}/cmdline`);
           const cmdStr = cmdBuf.toString('utf8').replace(/\0+/g, ' ').trim();
           if (commandMatchesNodeId(cmdStr, nodeId)) matched = true;
+          else if (agyConvRe && /^agy$/i.test(comm) && agyConvRe.test(cmdStr) && !/(?:^|\s)(?:-p|--print)(?:\s|$)/.test(cmdStr)) matched = true;
         } catch {}
       }
       if (matched) rootCandidates.push(pid);
@@ -566,6 +569,7 @@ async function closeNodeTerminalUnix(nodeId, { sessionPid = 0 } = {}) {
       }
       if (/^tmux$/i.test(path.basename(comm))) continue;
       if (commandMatchesNodeId(cmd, nodeId)) rootCandidates.push(pid);
+      else if (agyConvRe && /^agy$/i.test(path.basename(comm)) && agyConvRe.test(cmd) && !/(?:^|\s)(?:-p|--print)(?:\s|$)/.test(cmd)) rootCandidates.push(pid);
     }
   }
 
@@ -656,7 +660,7 @@ async function closeNodeTerminal({ nodeId, role = '', launchPid = 0, sessionId =
     }
     return { ...r, gone: verifiedNoLiveSession };
   }
-  const ru = await closeNodeTerminalUnix(nodeId, { sessionPid });
+  const ru = await closeNodeTerminalUnix(nodeId, { sessionPid, sessionId });
   if (ru.closed) return ru;
   if (Array.isArray(ru.pids) && ru.pids.length > 0) return { ...ru, gone: false };
   return { ...ru, gone: Boolean(sessionId && petUp && !sessionLiveInPet) };

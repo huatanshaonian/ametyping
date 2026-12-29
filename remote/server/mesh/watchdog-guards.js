@@ -143,8 +143,16 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
   }
   // called each tick while the session is still ended after a resume
   function checkResume(proj, node, track, curTime) {
-    if (track.resumeAt && !track.resumeFailed && curTime - track.resumeAt >= RESUME_CHECK_MS) {
-      resumeFailed(proj, node, track, curTime, `${Math.round(RESUME_CHECK_MS / 1000)} 秒内没有重新上线`);
+    if (!track.resumeAt || track.resumeFailed) return;
+    const st = node && node.launchStage;
+    const stageFailed = st && (st.stage === 'resume_failed' || st.stage === 'failed') && Number(st.at) >= track.resumeAt - 5000;
+    if (stageFailed) {
+      resumeFailed(proj, node, track, curTime, st.detail || '恢复交互终端卡住或已退出');
+      return;
+    }
+    if (curTime - track.resumeAt >= RESUME_CHECK_MS) {
+      const extra = st && Number(st.at) >= track.resumeAt - 5000 && st.detail ? `（${st.detail}）` : '';
+      resumeFailed(proj, node, track, curTime, `${Math.round(RESUME_CHECK_MS / 1000)} 秒内没有重新上线${extra}`);
     }
   }
 

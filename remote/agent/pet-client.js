@@ -230,6 +230,7 @@ function createPetClient({
       ok: !!r.ok,
       ...(r.busy === true ? { busy: true } : {}),
       ...(r.gone === true ? { gone: true } : {}),
+      ...(r.alreadyRunning === true ? { alreadyRunning: true } : {}),
       msg: typeof r.msg === 'string' ? r.msg.slice(0, 200) : '',
       mode: typeof r.mode === 'string' ? r.mode : undefined,
       screen: typeof r.screen === 'string' ? r.screen.slice(0, 9000) : undefined,
@@ -237,7 +238,7 @@ function createPetClient({
       ...(r.picker && typeof r.picker === 'object' ? { picker: r.picker } : {}),
       ...(r.ok && wtMeta ? wtMeta : {}),
       ...(r.ok && wtFallbackMsg ? { worktreeFallback: true, worktreeFallbackReason: wtFallbackMsg } : {}),
-      ...(r.ok && (d.t === 'launch' || d.t === 'resume') && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
+      ...((r.ok || r.alreadyRunning === true) && (d.t === 'launch' || d.t === 'resume') && Number.isInteger(r.pid) && r.pid > 0 ? { launchPid: r.pid } : {}),
       ...(r.ok && gitBaseline && gitBaseline.isGit ? { gitBaseline } : {}),
     };
   }
