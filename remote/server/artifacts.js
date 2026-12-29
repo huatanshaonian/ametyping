@@ -20,7 +20,8 @@ const { readJsonSafe, writeJsonAtomic, writeFileAtomic } = require('./lib/json-s
 const TIMEOUT_MS = 120e3;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const REPORT_FILE_RE = /^(\d{4}-\d{2}-\d{2}|week-\d{4}-\d{2}-\d{2}|draft)\.json$/;
-const DEFAULT_IGNORE = /[\\/](\.claude|\.codex|\.gemini|\.opencode|\.kiro|\.agy|tmp|temp|node_modules|__pycache__|\.git|\.pytest_cache|\.mypy_cache|\.venv|venv|scratch)([\\/]|$)/i;
+const DEFAULT_IGNORE = /[\\/](\.claude|\.codex|\.gemini|\.opencode|\.kiro|\.agy|appdata|tmp|temp|node_modules|__pycache__|\.git|\.pytest_cache|\.mypy_cache|\.venv|venv|scratch|_smoke|logs?|cache|dist|build)([\\/]|$)/i;
+const ASSISTANT_CFG_IGNORE = /[\\/]\.config[\\/](claude|codex|opencode|gemini|kiro|agy)([\\/]|$)/i;
 const RECHECK_BATCH = 80;
 const AGENT_HYGIENE_VER = 2;
 const DEFAULT_STALE_MS = 20 * 3600e3;
@@ -34,7 +35,8 @@ function normPath(p) {
   return s.replace(/\/+/g, '/');
 }
 const normKey = (machine, filePath) => `${String(machine || '')}|${normPath(filePath)}`;
-const isTrackedWithRemote = (a) => Boolean(a && a.repo && a.repo.remote && a.repo.tracked === true);
+// Any file living inside any git repository (tracked, untracked, or local-only) is owned by that repo, not this index.
+const isInGitRepo = (a) => Boolean(a && a.repo);
 
 function compileIgnore(extra) {
   const rules = [];
@@ -46,7 +48,7 @@ function compileIgnore(extra) {
   return function isIgnored(filePath) {
     const p = String(filePath || '');
     if (!p) return true;
-    if (DEFAULT_IGNORE.test(p)) return true;
+    if (DEFAULT_IGNORE.test(p) || ASSISTANT_CFG_IGNORE.test(p)) return true;
     if (!rules.length) return false;
     const low = p.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
     const segs = low.split('/').filter(Boolean);
@@ -85,7 +87,7 @@ function mergeEntry(dst, src) {
   return dst;
 }
 
-function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChange = null, log = () => {} }) {
+function createArtifacts({ dir, machines, reportsDir = null, ignore = [], managedDirs = null, onChange = null, log = () => {} }) {
   const filesDir = path.join(dir, 'files');
   fs.mkdirSync(filesDir, { recursive: true, mode: 0o700 });
   const indexFile = path.join(dir, 'index.json');
@@ -95,6 +97,33 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
   const rechecking = new Set();                       // machines currently running a metadata recheck
   const onlineTriggered = new Set();                  // machines already given a startup catch-up recheck
   const isIgnored = compileIgnore(ignore);
+
+  function loadManagedMap() {
+    const byMachine = new Map();
+    let list = [];
+    try { list = typeof managedDirs === 'function' ? managedDirs() : (Array.isArray(managedDirs) ? managedDirs : []); }
+    catch { return byMachine; }
+    for (const d of Array.isArray(list) ? list : []) {
+      if (!d || !d.machine || !d.path) continue;
+      const root = normPath(d.path).replace(/\/+$/, '');
+      // Guard against overly broad roots like "/" or "c:"
+      if (!root || root.length <= 3) continue;
+      if (!byMachine.has(d.machine)) byMachine.set(d.machine, []);
+      byMachine.get(d.machine).push(root);
+    }
+    return byMachine;
+  }
+  function isManagedPath(machine, filePath, managedMap) {
+    const roots = (managedMap || loadManagedMap()).get(machine);
+    if (!roots || !roots.length) return false;
+    const np = normPath(filePath);
+    if (!np) return false;
+    for (const root of roots) {
+      if (np === root || np.startsWith(root + '/')) return true;
+    }
+    return false;
+  }
+  const isExcluded = (machine, filePath, managedMap) => isIgnored(filePath) || isManagedPath(machine, filePath, managedMap);
 
   const saveIndex = () => writeJsonAtomic(indexFile, index, { mode: 0o600 });
   const notifyChange = () => { if (typeof onChange === 'function') try { onChange(); } catch {} };
@@ -157,10 +186,11 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
   function record(date, items) {
     const now = Date.now();
     let changed = false;
+    const managedMap = loadManagedMap();
     const byKey = new Map(index.map((e) => [normKey(e.machine, e.path), e]));
     for (const a of items || []) {
       if (!a || !a.machine || !a.path) continue;
-      if (isIgnored(a.path) || isTrackedWithRemote(a)) continue;
+      if (isExcluded(a.machine, a.path, managedMap) || isInGitRepo(a)) continue;
       const k = normKey(a.machine, a.path);
       let e = byKey.get(k);
       if (!e) {
@@ -181,17 +211,19 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     if (changed) { saveIndex(); notifyChange(); }
   }
 
-  // Deterministic local cleanup: deduplicate Windows slash/case variants, drop ignored dirs, tracked-with-remote entries,
-  // and deleted entries without a NAS copy. No network I/O.
+  // Deterministic local cleanup: deduplicate Windows slash/case variants, drop ignored / project-managed dirs,
+  // any git-repo entries, and deleted entries without a NAS copy. No network I/O.
   function pruneLocal() {
     const out = [];
     const byKey = new Map();
-    const res = { deduped: 0, ignored: 0, graduated: 0, removedGone: 0, totalBefore: index.length, totalAfter: 0 };
+    const managedMap = loadManagedMap();
+    const res = { deduped: 0, ignored: 0, managed: 0, graduated: 0, removedGone: 0, totalBefore: index.length, totalAfter: 0 };
     for (const raw of index) {
       if (!raw || !raw.machine || !raw.path) { res.ignored++; continue; }
       if (isIgnored(raw.path)) { res.ignored++; continue; }
-      if (isTrackedWithRemote(raw)) { res.graduated++; continue; }
-      if (raw.exists === false && ((raw.repo && raw.repo.tracked === true) || !(raw.backed && raw.sha && has(raw.sha)))) { res.removedGone++; continue; }
+      if (isManagedPath(raw.machine, raw.path, managedMap)) { res.managed++; continue; }
+      if (isInGitRepo(raw)) { res.graduated++; continue; }
+      if (raw.exists === false && !(raw.backed && raw.sha && has(raw.sha))) { res.removedGone++; continue; }
       const k = normKey(raw.machine, raw.path);
       const prev = byKey.get(k);
       if (prev) {
@@ -207,12 +239,12 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     // Merging may promote newer metadata that makes an entry eligible for graduation/removal.
     const final = [];
     for (const e of out) {
-      if (isTrackedWithRemote(e)) { res.graduated++; continue; }
+      if (isInGitRepo(e)) { res.graduated++; continue; }
       if (e.exists === false && !e.backed) { res.removedGone++; continue; }
       final.push(e);
     }
     res.totalAfter = final.length;
-    const changed = res.deduped > 0 || res.ignored > 0 || res.graduated > 0 || res.removedGone > 0 || final.length !== index.length;
+    const changed = res.deduped > 0 || res.ignored > 0 || res.managed > 0 || res.graduated > 0 || res.removedGone > 0 || final.length !== index.length;
     if (changed) {
       index = final;
       saveIndex();
@@ -276,7 +308,7 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
           e.size = r.size;
           e.mtime = r.mtime;
           e.repo = r.repo ? { root: r.repo.root, remote: r.repo.remote, tracked: r.repo.tracked } : null;
-          if (isTrackedWithRemote(e)) { toRemove.add(e); res.graduated++; }
+          if (isInGitRepo(e)) { toRemove.add(e); res.graduated++; }
         }
         if (toRemove.size) index = index.filter((e) => !toRemove.has(e));
         if (dirty || toRemove.size) { saveIndex(); notifyChange(); }
@@ -340,9 +372,9 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     const grad = local.graduated + rechecked.reduce((n, r) => n + r.graduated, 0);
     const gone = local.removedGone + rechecked.reduce((n, r) => n + r.removedGone, 0);
     const sec = rechecked.reduce((n, r) => n + r.removedSecret, 0);
-    const changed = local.deduped + local.ignored + grad + gone + sec + gcRes.deleted;
+    const changed = local.deduped + local.ignored + local.managed + grad + gone + sec + gcRes.deleted;
     if (changed > 0) {
-      log(`产出物自洁完成：去重 ${local.deduped}、忽略 ${local.ignored + sec}、已入库退表 ${grad}、清理已删 ${gone}、回收副本 ${gcRes.deleted} 个（${(gcRes.freedBytes / 1048576).toFixed(2)} MB），剩余 ${index.length} 条`);
+      log(`产出物自洁完成：去重 ${local.deduped}、忽略 ${local.ignored + sec}、项目纳管 ${local.managed}、Git 仓库退表 ${grad}、清理已删 ${gone}、回收副本 ${gcRes.deleted} 个（${(gcRes.freedBytes / 1048576).toFixed(2)} MB），剩余 ${index.length} 条`);
     }
     return { local, rechecked, gc: gcRes, total: index.length };
   }
@@ -388,7 +420,7 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
 
   const list = () => index;
   const fileOf = (sha) => (has(sha) ? path.join(filesDir, sha) : null);
-  return { check, fromAgent, record, list, fileOf, isIgnored, normKey, pruneLocal, recheckMachine, gcFiles, maintain, onMachineOnline, stats };
+  return { check, fromAgent, record, list, fileOf, isIgnored, isExcluded, normKey, pruneLocal, recheckMachine, gcFiles, maintain, onMachineOnline, stats };
 }
 
 module.exports = { createArtifacts, DEFAULT_IGNORE, normPath, normKey };

@@ -137,7 +137,7 @@ function createArtifacts({ sessionFile, send }) {
       const ignored = tracked.code === 0 ? { code: 1 } : await git(repo.root, ['check-ignore', '-q', '--', rel]);
       out.repo = { root: repo.root, remote: repo.remote, tracked: tracked.code === 0 ? true : tracked.code === 1 ? false : null, ignored: ignored.code === 0 };
     }
-    if (backup && st.size <= backup.maxBytes && !(out.repo && out.repo.remote && out.repo.tracked)) {
+    if (backup && st.size <= backup.maxBytes && !out.repo) {
       try { out.buf = fs.readFileSync(it.path); out.sha = crypto.createHash('sha256').update(out.buf).digest('hex'); } catch {}
     }
     return out;

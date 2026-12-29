@@ -238,19 +238,17 @@ const artifacts = createArtifacts({
   dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'artifacts'),
   reportsDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'reports'),
   ignore: (cfg.artifacts && cfg.artifacts.ignore) || (cfg.summary && cfg.summary.artifactIgnore) || [],
+  managedDirs: () => {
+    try {
+      return knowledge && knowledge.vault && knowledge.vault.db
+        ? knowledge.vault.db.prepare('SELECT machine, path FROM research_project_directories').all()
+        : [];
+    } catch { return []; }
+  },
   machines,
   onChange: () => { if (typeof syncArtifactDocs === 'function') syncArtifactDocs(); },
   log: console.log,
 });
-// Startup local hygiene (dedup, drop ignored dirs / already-tracked entries, GC orphan copies; zero network I/O)
-try {
-  const local = artifacts.pruneLocal();
-  const gcRes = artifacts.gcFiles();
-  const cleaned = local.deduped + local.ignored + local.graduated + local.removedGone + gcRes.deleted;
-  if (cleaned > 0) {
-    console.log(`产出物启动清理：去重 ${local.deduped}、忽略 ${local.ignored}、已入库退表 ${local.graduated}、清理已删 ${local.removedGone}、回收副本 ${gcRes.deleted} 个（${(gcRes.freedBytes / 1048576).toFixed(2)} MB），剩余 ${local.totalAfter} 条`);
-  }
-} catch (e) { console.error('产出物启动清理失败：' + e.message); }
 // 记事本 (open notepads refresh their list on a change)
 const notes = createNotes({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: () => broadcast({ t: 'notes' }), audit: (...a) => audit(...a) });
 // 重要计划: every open browser refreshes its list / desktop widget on a change
@@ -288,6 +286,15 @@ const research = createResearch({vault:knowledge.vault,dataDir:researchDataDir,c
   onTitleTranslated:()=>broadcastSoon(),
   control:CONTROL,fresh:isFreshSession,audit,log:console.error});
 researchRef = research;
+// Startup local hygiene after research_project_directories is initialized (zero network I/O)
+try {
+  const local = artifacts.pruneLocal();
+  const gcRes = artifacts.gcFiles();
+  const cleaned = local.deduped + local.ignored + local.managed + local.graduated + local.removedGone + gcRes.deleted;
+  if (cleaned > 0) {
+    console.log(`产出物启动清理：去重 ${local.deduped}、忽略 ${local.ignored}、项目纳管 ${local.managed}、Git 仓库退表 ${local.graduated}、清理已删 ${local.removedGone}、回收副本 ${gcRes.deleted} 个（${(gcRes.freedBytes / 1048576).toFixed(2)} MB），剩余 ${local.totalAfter} 条`);
+  }
+} catch (e) { console.error('产出物启动清理失败：' + e.message); }
 // phone notifications (Web Push, push/): to the browsers' push services through the same proxies as Google
 const pushEgress = gProxies.length ? createEgress({ proxies: gProxies, log: console.log }) : null;
 let mail = null;

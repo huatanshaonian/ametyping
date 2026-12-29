@@ -20,13 +20,15 @@ const git = (cwd, ...a) => cp.execFileSync('git', ['-C', cwd, '-c', 'user.name=t
 // ---- the files ----
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const F = {
-  plot: path.join(W, 'plot.py'), tracked: path.join(W, 'repo', 'tracked.py'), figure: path.join(W, 'repo', 'figure.png'),
+  plot: path.join(W, 'plot.py'), chart: path.join(W, 'chart.png'),
+  tracked: path.join(W, 'repo', 'tracked.py'), figure: path.join(W, 'repo', 'figure.png'),
   wtTracked: path.join(W, 'repo-wt', 'wt_tracked.py'), wtUntracked: path.join(W, 'repo-wt', 'wt_untracked.py'),
   local: path.join(W, 'localrepo', 'a.txt'), big: path.join(W, 'big.bin'), env: path.join(W, '.env'),
   scratch: path.join(W, 'tmp', 'scratch.txt'), gone: path.join(W, 'gone.txt'), other: path.join(W, 'other.txt'),
 };
 for (const d of ['repo', 'localrepo', 'tmp']) fs.mkdirSync(path.join(W, d), { recursive: true });
 fs.writeFileSync(F.plot, 'import matplotlib\n# RCS 对比图\n');
+fs.writeFileSync(F.chart, PNG);
 fs.writeFileSync(F.tracked, 'print(1)\n'); fs.writeFileSync(F.figure, PNG);
 fs.writeFileSync(F.local, 'local notes\n'); fs.writeFileSync(F.big, Buffer.alloc(2000, 7));
 fs.writeFileSync(F.env, 'SECRET=1\n'); fs.writeFileSync(F.scratch, 'x'); fs.writeFileSync(F.other, 'not written by the session');
@@ -44,7 +46,8 @@ const L = (o, t) => JSON.stringify({ uuid: 'u' + (++n), cwd: W, timestamp: new D
 const tu = (name, input, t) => L({ type: 'assistant', message: { id: 'a' + n, role: 'assistant', content: [{ type: 'tool_use', id: 't' + n, name, input }] } }, t);
 const TR = path.join(PROJ, SID + '.jsonl');
 fs.writeFileSync(TR, L({ type: 'user', message: { role: 'user', content: '画一张 RCS 对比图' } }, now - 200e3) +
-  tu('Write', { file_path: F.plot, content: '...' }, now - 190e3) + tu('Edit', { file_path: F.tracked }, now - 185e3) +
+  tu('Write', { file_path: F.plot, content: '...' }, now - 190e3) + tu('Write', { file_path: F.chart, content: '' }, now - 188e3) +
+  tu('Edit', { file_path: F.tracked }, now - 185e3) +
   tu('Write', { file_path: F.wtTracked, content: '' }, now - 184e3) + tu('Write', { file_path: F.wtUntracked, content: '' }, now - 183e3) +
   tu('Write', { file_path: F.figure, content: '' }, now - 180e3) + tu('Edit', { file_path: F.local }, now - 175e3) +
   tu('Write', { file_path: F.big, content: '' }, now - 170e3) + tu('Write', { file_path: F.env, content: '' }, now - 165e3) +
@@ -108,22 +111,21 @@ async function e2e() {
     const rep = (await req('GET', '/api/report?date=draft', null, cookie)).j || {};
     const arts = rep.artifacts || [];
     const got = (f) => arts.find((a) => a.path.toLowerCase() === f.toLowerCase());
-    ok('listed: script outside a repository, untracked picture, untracked worktree file, local-only repository, big file', got(F.plot) && got(F.figure) && got(F.wtUntracked) && got(F.local) && got(F.big), arts.map((a) => a.path));
-    ok('left out: committed with a remote (main repo & git worktree), secret, scratch folder, deleted file', !got(F.tracked) && !got(F.wtTracked) && !got(F.env) && !got(F.scratch) && !got(F.gone), arts.map((a) => a.path));
-    ok('git facts: untracked in repo/worktree with a remote / local repository', got(F.figure).repo && got(F.figure).repo.tracked === false && /github/.test(got(F.figure).repo.remote) && got(F.wtUntracked).repo && got(F.wtUntracked).repo.tracked === false && /github/.test(got(F.wtUntracked).repo.remote) && got(F.local).repo && got(F.local).repo.remote === '', [got(F.figure), got(F.wtUntracked), got(F.local)]);
-    ok('small files copied, the big one not', got(F.plot).backed && got(F.figure).backed && !got(F.big).backed, arts);
+    ok('listed: standalone files outside any git repository (script, picture, big file)', got(F.plot) && got(F.chart) && got(F.big), arts.map((a) => a.path));
+    ok('left out: any file inside a git repo (tracked, untracked, worktree, local-only), secret, scratch, deleted', !got(F.tracked) && !got(F.figure) && !got(F.wtTracked) && !got(F.wtUntracked) && !got(F.local) && !got(F.env) && !got(F.scratch) && !got(F.gone), arts.map((a) => a.path));
+    ok('small files copied, the big one not', got(F.plot).backed && got(F.chart).backed && !got(F.big).backed, arts);
     ok('notes from the model', /^说明 A\d+$/.test(got(F.plot).note), got(F.plot));
     const calls = fs.readFileSync(LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const P = (calls.find((c) => /工作日报/.test(c.prompt)) || {}).prompt || '';
     ok('the model is shown the artifacts', /## 产出物/.test(P) && P.includes(F.plot), P.slice(-800));
     const d1 = await req('GET', `/api/artifact?sha=${got(F.plot).sha}&name=plot.py`, null, cookie, true);
     ok('copy downloadable, same bytes, shown as text', d1.status === 200 && d1.b.equals(fs.readFileSync(F.plot)) && /text\/plain/.test(d1.headers['content-type']), [d1.status, d1.headers['content-type']]);
-    const d2 = await req('GET', `/api/artifact?sha=${got(F.figure).sha}&name=figure.png`, null, cookie, true);
+    const d2 = await req('GET', `/api/artifact?sha=${got(F.chart).sha}&name=chart.png`, null, cookie, true);
     ok('a picture comes back as a picture', d2.status === 200 && d2.headers['content-type'] === 'image/png' && d2.b.equals(PNG), [d2.status, d2.headers['content-type']]);
     ok('unknown copy: 404; not logged in: 401', (await req('GET', '/api/artifact?sha=' + 'a'.repeat(64), null, cookie, true)).status === 404 && (await req('GET', `/api/artifact?sha=${got(F.plot).sha}`, null, null, true)).status === 401);
     const index = JSON.parse(fs.readFileSync(path.join(T, 'srv', 'data', 'artifacts', 'index.json'), 'utf8'));
     const ie = index.find((e) => e.path.toLowerCase() === F.plot.toLowerCase());
-    ok('the index keeps them (machine, session, note, copy)', index.length === 5 && ie && ie.machine === 'box' && ie.sessions.includes(SID) && ie.backed && /^说明/.test(ie.note), index);
+    ok('the index keeps them (machine, session, note, copy)', index.length === 3 && ie && ie.machine === 'box' && ie.sessions.includes(SID) && ie.backed && /^说明/.test(ie.note), index);
   } catch (e) { fail++; console.log('ERROR', e); }
   finally {
     for (const k of kids) try { k.kill(); } catch {}

@@ -29,10 +29,14 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
   // agent checks them (only files that session wrote, not secrets) and sends copies of small ones. A machine that is
   // offline: its files are listed unchecked.
   async function findArtifacts(items) {
-    const ignored = artifacts && typeof artifacts.isIgnored === 'function' ? (p) => artifacts.isIgnored(p) : (p) => NOT_ARTIFACT.test(p);
+    const excluded = artifacts && typeof artifacts.isExcluded === 'function'
+      ? (m, p) => artifacts.isExcluded(m, p)
+      : artifacts && typeof artifacts.isIgnored === 'function'
+        ? (m, p) => artifacts.isIgnored(p)
+        : (m, p) => NOT_ARTIFACT.test(p);
     const byPath = new Map();
     for (const it of items) for (const f of it.digest.files) {
-      if (ignored(f.path)) continue;
+      if (excluded(it.s.machine, f.path)) continue;
       const k = normKey(it.s.machine, f.path);
       let a = byPath.get(k);
       if (!a) { a = { machine: it.s.machine, path: f.path, op: f.op, keys: new Set(), ids: new Set() }; byPath.set(k, a); }
@@ -51,7 +55,7 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
         const r = got.get(normPath(a.path));
         if (res && (!r || !r.ok)) { refused++; continue; }             // not that session's, a secret, or unreadable
         if (r && !r.exists) continue;                                  // written and gone again
-        if (r && r.repo && r.repo.remote && r.repo.tracked) continue;  // committed to a repository with a remote
+        if (r && r.repo) continue;                                     // inside any git repository: owned by git, not this index
         out.push({ machine, path: a.path, op: a.op, sessions: [...a.keys], sessionIds: [...a.ids], unchecked: !res,
           size: r ? r.size : 0, mtime: r ? r.mtime : 0, exists: r ? r.exists : null, sha: r ? r.sha : '', backed: !!(r && r.backed),
           repo: r && r.repo ? { root: r.repo.root, remote: r.repo.remote, tracked: r.repo.tracked } : null });

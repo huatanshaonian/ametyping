@@ -118,7 +118,7 @@ describe('agent/artifacts worktree detection & metadata-only recheck', () => {
 });
 
 describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () => {
-  it('deduplicates Windows slash/case variants, drops ignored & tracked entries, and merges metadata', () => {
+  it('deduplicates Windows slash/case variants, drops ignored, assistant config, project-managed & any git-repo entries', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-art-hyg-local-'));
     try {
       const artDir = path.join(tmp, 'artifacts');
@@ -130,9 +130,13 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
         { machine: 'pc', path: 'D:\\work\\plot.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-05', exists: true, size: 100, backed: true, sha: keepSha, note: 'old note' },
         { machine: 'pc', path: 'd:/work/plot.py', sessions: ['s2'], first: '2026-12-06', last: '2026-12-10', exists: true, size: 120, backed: false, note: 'newer note' },
         { machine: 'pc', path: 'C:/Users/TOP/.gemini/antigravity-cli/brain/x/scratch/a.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true },
+        { machine: 'pc', path: 'C:/Users/TOP/.config/opencode/opencode.json', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true },
+        { machine: 'pc', path: 'C:/Users/TOP/AppData/Roaming/AmeTyping/settings.json', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true },
         { machine: 'pc', path: 'E:/colab_stage/_smoke/run.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true },
         { machine: 'pc', path: 'E:/custom_tmp/sub/x.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true },
+        { machine: 'pc', path: 'G:/CEM/专利/validation/case_ogive.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true },
         { machine: 'pc', path: 'D:/repo/a.js', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, repo: { root: 'D:/repo', remote: 'https://x/y.git', tracked: true } },
+        { machine: 'pc', path: 'D:/localrepo/untracked.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, repo: { root: 'D:/localrepo', remote: '', tracked: false } },
         { machine: 'pc', path: 'D:/gone_no_backup.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: false, backed: false },
         { machine: 'pc', path: 'D:/gone_with_backup.py', sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: false, backed: true, sha: keepSha },
       ];
@@ -142,11 +146,13 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
         dir: artDir,
         machines: new Map(),
         ignore: ['colab_stage', 'E:/custom_tmp'],
+        managedDirs: () => [{ machine: 'pc', path: 'G:/CEM' }, { machine: 'other-pc', path: 'D:/work' }],
       });
       const r = arts.pruneLocal();
       assert.equal(r.deduped, 1);
-      assert.equal(r.ignored, 3);
-      assert.equal(r.graduated, 1);
+      assert.equal(r.ignored, 5);
+      assert.equal(r.managed, 1);
+      assert.equal(r.graduated, 2);
       assert.equal(r.removedGone, 1);
       assert.equal(r.totalAfter, 2);
 
@@ -232,9 +238,9 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
         artifacts: [{ machine: 'pc', path: '/old/hist.png', sha: shaReportOnly, backed: true }],
       }));
 
-      // Seed index simulating legacy polluted state (worktree entry misclassified with remote: '')
+      // Seed index simulating legacy state: fWt was recorded before git init (repo: null), now lives in git worktree
       fs.writeFileSync(path.join(artDir, 'index.json'), JSON.stringify([
-        { machine: 'pc', path: fWt, sessions: ['sid-live'], first: '2026-12-25', last: '2026-12-25', exists: true, backed: true, sha: shaWt, repo: { root: wtDir, remote: '', tracked: true } },
+        { machine: 'pc', path: fWt, sessions: ['sid-live'], first: '2026-12-25', last: '2026-12-25', exists: true, backed: true, sha: shaWt, repo: null },
         { machine: 'pc', path: fGoneUnbacked, sessions: ['sid-live'], first: '2026-12-25', last: '2026-12-25', exists: true, backed: false },
         { machine: 'pc', path: fGoneBacked, sessions: ['sid-live'], first: '2026-12-25', last: '2026-12-25', exists: true, backed: true, sha: shaGoneBacked },
         { machine: 'pc', path: fKeep, sessions: ['sid-live'], first: '2026-12-25', last: '2026-12-25', exists: true, backed: false },
@@ -313,8 +319,9 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
       makeTranscript(tr, workDir, [fWt]);
       const artDir = path.join(tmp, 'artifacts');
       fs.mkdirSync(path.join(artDir, 'files'), { recursive: true });
+      // Seed index with repo: null (as if recorded before repo existed)
       fs.writeFileSync(path.join(artDir, 'index.json'), JSON.stringify([
-        { machine: 'pc', path: fWt, sessions: ['s1'], first: '2026-12-20', last: '2026-12-20', exists: true, repo: { root: wtDir, remote: '', tracked: true } },
+        { machine: 'pc', path: fWt, sessions: ['s1'], first: '2026-12-20', last: '2026-12-20', exists: true, repo: null },
       ]));
 
       let serverArts;
@@ -364,7 +371,7 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
       fs.writeFileSync(path.join(artDir, 'files', shaGone), Buffer.from('old-wt-copy'));
       fs.writeFileSync(path.join(artDir, 'index.json'), JSON.stringify([
         { machine: 'pc', path: goneWtFile, sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, backed: true, sha: shaGone, repo: { root: path.dirname(goneWtFile), remote: '', tracked: true } },
-        { machine: 'pc', path: liveWtFile, sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, backed: false, repo: { root: liveWtDir, remote: '', tracked: true } },
+        { machine: 'pc', path: liveWtFile, sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, backed: false, repo: null },
       ]));
 
       let serverArts;
@@ -381,7 +388,7 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
             const msg = JSON.parse(raw);
             if (msg.t !== 'art-check') return;
             if (agentMode === 'v1') {
-              // Simulate legacy agent without `v` that fails to read worktree remote
+              // Simulate legacy agent without `v` that fails to recognize the new git repo
               serverArts.fromAgent({ name: 'pc' }, {
                 t: 'art-res',
                 rid: msg.rid,
@@ -392,7 +399,7 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
                   exists: fs.existsSync(it.path),
                   size: 2,
                   mtime: Date.now(),
-                  repo: fs.existsSync(it.path) ? { root: liveWtDir, remote: '', tracked: true } : null,
+                  repo: null,
                 })),
               });
             } else {
@@ -412,13 +419,9 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
 
       // Pass 2: agent upgrades to v2 -> onMachineOnline triggers again and graduates liveWtFile
       agentMode = 'v2';
-      let done;
-      const wait = new Promise((r) => { done = r; });
-      const prevSave = serverArts.list;
       assert.equal(serverArts.onMachineOnline('pc', { delayMs: 0 }), true);
-      for (let i = 0; i < 40 && prevSave().length > 0; i++) await new Promise((r) => setTimeout(r, 50));
+      for (let i = 0; i < 40 && serverArts.list().length > 0; i++) await new Promise((r) => setTimeout(r, 50));
       assert.equal(serverArts.list().length, 0);
-      if (done) done();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
       fs.rmSync(workDir, { recursive: true, force: true });
