@@ -328,9 +328,97 @@ describe('server/artifacts pruneLocal, recheckMachine, gcFiles & maintain', () =
       serverArts = createServerArtifacts({ dir: artDir, machines, onChange: () => doneResolve() });
 
       assert.equal(serverArts.onMachineOnline('pc', { delayMs: 0 }), true);
-      assert.equal(serverArts.onMachineOnline('pc', { delayMs: 0 }), false, 'only triggers once per server lifetime');
+      assert.equal(serverArts.onMachineOnline('pc', { delayMs: 0 }), false, 'only triggers once while running/done with v2');
       await changed;
       assert.equal(serverArts.list().length, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops deleted git-tracked entries even when backed, and retries after an outdated v1 agent updates to v2', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-art-hyg-v1v2-'));
+    const workDir = fs.mkdtempSync(path.join(path.parse(__dirname).root, 'ame-art-hyg-v1-'));
+    try {
+      const goneWtFile = path.join(workDir, 'deleted-wt', 'old.js');
+      const liveWtRepo = path.join(workDir, 'repo');
+      const liveWtDir = path.join(workDir, 'repo-wt');
+      fs.mkdirSync(liveWtRepo, { recursive: true });
+      fs.writeFileSync(path.join(liveWtRepo, 'a.js'), '1\n');
+      git(liveWtRepo, 'init', '-q');
+      git(liveWtRepo, 'remote', 'add', 'origin', 'https://git.example.com/org/p.git');
+      git(liveWtRepo, 'add', 'a.js');
+      git(liveWtRepo, 'commit', '-q', '-m', 'init');
+      git(liveWtRepo, 'worktree', 'add', '-q', '-b', 'wt3', liveWtDir);
+      const liveWtFile = path.join(liveWtDir, 'b.js');
+      fs.writeFileSync(liveWtFile, '2\n');
+      git(liveWtDir, 'add', 'b.js');
+      git(liveWtDir, 'commit', '-q', '-m', 'wt3');
+
+      const tr = path.join(tmp, 's1.jsonl');
+      makeTranscript(tr, workDir, [goneWtFile, liveWtFile]);
+      const artDir = path.join(tmp, 'artifacts');
+      fs.mkdirSync(path.join(artDir, 'files'), { recursive: true });
+      const shaGone = sha256(Buffer.from('old-wt-copy'));
+      fs.writeFileSync(path.join(artDir, 'files', shaGone), Buffer.from('old-wt-copy'));
+      fs.writeFileSync(path.join(artDir, 'index.json'), JSON.stringify([
+        { machine: 'pc', path: goneWtFile, sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, backed: true, sha: shaGone, repo: { root: path.dirname(goneWtFile), remote: '', tracked: true } },
+        { machine: 'pc', path: liveWtFile, sessions: ['s1'], first: '2026-12-01', last: '2026-12-01', exists: true, backed: false, repo: { root: liveWtDir, remote: '', tracked: true } },
+      ]));
+
+      let serverArts;
+      let agentMode = 'v1';
+      const realAgent = createAgentArtifacts({
+        sessionFile: (id) => (id === 's1' ? { file: tr, codex: false, cwd: workDir } : null),
+        send: (msg) => serverArts.fromAgent({ name: 'pc' }, msg),
+      });
+      const machines = new Map([['pc', {
+        name: 'pc',
+        online: true,
+        sockets: new Set([{
+          send(raw) {
+            const msg = JSON.parse(raw);
+            if (msg.t !== 'art-check') return;
+            if (agentMode === 'v1') {
+              // Simulate legacy agent without `v` that fails to read worktree remote
+              serverArts.fromAgent({ name: 'pc' }, {
+                t: 'art-res',
+                rid: msg.rid,
+                items: msg.items.map((it) => ({
+                  id: it.id,
+                  path: it.path,
+                  ok: true,
+                  exists: fs.existsSync(it.path),
+                  size: 2,
+                  mtime: Date.now(),
+                  repo: fs.existsSync(it.path) ? { root: liveWtDir, remote: '', tracked: true } : null,
+                })),
+              });
+            } else {
+              realAgent.handle(msg).catch(() => {});
+            }
+          },
+        }]),
+      }]]);
+
+      serverArts = createServerArtifacts({ dir: artDir, machines });
+      // Pass 1: legacy v1 agent drops deleted git-tracked entry, leaves liveWtFile with checkedVer=1
+      const r1 = await serverArts.recheckMachine('pc', { onlyUnchecked: true, all: true });
+      assert.equal(r1.agentVer, 1);
+      assert.equal(r1.removedGone, 1);
+      assert.equal(serverArts.list().length, 1);
+      assert.equal(serverArts.list()[0].checkedVer, 1);
+
+      // Pass 2: agent upgrades to v2 -> onMachineOnline triggers again and graduates liveWtFile
+      agentMode = 'v2';
+      let done;
+      const wait = new Promise((r) => { done = r; });
+      const prevSave = serverArts.list;
+      assert.equal(serverArts.onMachineOnline('pc', { delayMs: 0 }), true);
+      for (let i = 0; i < 40 && prevSave().length > 0; i++) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(serverArts.list().length, 0);
+      if (done) done();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
       fs.rmSync(workDir, { recursive: true, force: true });

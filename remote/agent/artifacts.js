@@ -150,7 +150,7 @@ function createArtifacts({ sessionFile, send }) {
     const backup = d.backup && +d.backup.maxBytes > 0 ? { maxBytes: Math.min(+d.backup.maxBytes, 20e6) } : null;
     const res = [];
     for (const it of items) res.push(await checkOne(it, backup));
-    send({ t: 'art-res', rid: d.rid, items: res.map(({ buf, ...r }) => ({ ...r, backed: !!buf })) });
+    send({ t: 'art-res', rid: d.rid, v: 2, items: res.map(({ buf, ...r }) => ({ ...r, backed: !!buf })) });
     for (const r of res) {
       if (!r.buf) continue;
       for (let off = 0, seq = 0; off < r.buf.length || seq === 0; off += CHUNK, seq++) {

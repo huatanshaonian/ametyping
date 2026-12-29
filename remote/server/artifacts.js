@@ -21,7 +21,8 @@ const TIMEOUT_MS = 120e3;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const REPORT_FILE_RE = /^(\d{4}-\d{2}-\d{2}|week-\d{4}-\d{2}-\d{2}|draft)\.json$/;
 const DEFAULT_IGNORE = /[\\/](\.claude|\.codex|\.gemini|\.opencode|\.kiro|\.agy|tmp|temp|node_modules|__pycache__|\.git|\.pytest_cache|\.mypy_cache|\.venv|venv|scratch)([\\/]|$)/i;
-const RECHECK_BATCH = 200;
+const RECHECK_BATCH = 80;
+const AGENT_HYGIENE_VER = 2;
 const DEFAULT_STALE_MS = 20 * 3600e3;
 const DEFAULT_GC_MIN_AGE_MS = 10 * 60e3;
 
@@ -107,7 +108,7 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     const rid = crypto.randomBytes(12).toString('hex');
     const backup = +maxBytes > 0 ? { maxBytes: +maxBytes } : null;
     return new Promise((resolve) => {
-      const p = { machine, resolve, results: null, want: new Map(), off: false };
+      const p = { machine, resolve, results: null, want: new Map(), off: false, ver: 1 };
       p.timer = setTimeout(() => finish(rid), TIMEOUT_MS);
       pending.set(rid, p);
       try { [...m.sockets].pop().send(JSON.stringify({ t: 'art-check', rid, items, backup })); }
@@ -119,7 +120,9 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     pending.delete(rid); clearTimeout(p.timer);
     if (p.off || p.results === null) { p.resolve(null); return; }
     // a copy counts only once it is on disk (a timeout leaves the rest un-backed)
-    p.resolve(p.results.map((r) => ({ ...r, backed: !!(r.sha && has(r.sha)) })));
+    const out = p.results.map((r) => ({ ...r, backed: !!(r.sha && has(r.sha)) }));
+    out.agentVer = p.ver || 1;
+    p.resolve(out);
   }
 
   const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
@@ -128,6 +131,7 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     if (!p || p.machine !== m.name) return;
     if (d.t === 'art-res') {
       if (d.off || d.error) { p.off = true; finish(d.rid); return; }
+      p.ver = Number.isFinite(+d.v) && +d.v > 0 ? +d.v : 1;
       p.results = (Array.isArray(d.items) ? d.items : []).slice(0, 300).map((r) => ({
         id: str(r.id, 80), path: str(r.path, 1000), ok: r.ok === true, why: str(r.why, 60), exists: r.exists === true,
         size: +r.size || 0, mtime: +r.mtime || 0, sha: SHA_RE.test(r.sha) ? r.sha : '',
@@ -169,7 +173,7 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
       for (const id of a.sessionIds || a.sessions || []) if (id && !e.sessions.includes(id)) e.sessions.push(id);
       if (!e.first || date < e.first) e.first = date;
       if (!e.last || date > e.last) e.last = date;
-      if (!a.unchecked) Object.assign(e, { size: a.size, mtime: a.mtime, exists: a.exists, repo: a.repo || null, checkedAt: now });
+      if (!a.unchecked) Object.assign(e, { size: a.size, mtime: a.mtime, exists: a.exists, repo: a.repo || null, checkedAt: now, checkedVer: a.agentVer || AGENT_HYGIENE_VER });
       if (a.sha && a.backed) Object.assign(e, { sha: a.sha, backed: true });
       if (a.note) e.note = a.note;
       changed = true;
@@ -187,7 +191,7 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
       if (!raw || !raw.machine || !raw.path) { res.ignored++; continue; }
       if (isIgnored(raw.path)) { res.ignored++; continue; }
       if (isTrackedWithRemote(raw)) { res.graduated++; continue; }
-      if (raw.exists === false && !(raw.backed && raw.sha && has(raw.sha))) { res.removedGone++; continue; }
+      if (raw.exists === false && ((raw.repo && raw.repo.tracked === true) || !(raw.backed && raw.sha && has(raw.sha)))) { res.removedGone++; continue; }
       const k = normKey(raw.machine, raw.path);
       const prev = byKey.get(k);
       if (prev) {
@@ -218,9 +222,10 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
   }
 
   // Ask an online machine's agent for lightweight metadata-only status on stored entries (no file bytes transferred).
-  // Entries that are now committed in a remote git repo graduate out; deleted files without a NAS copy are removed.
-  async function recheckMachine(machine, { maxItems = 150, onlyStaleMs = DEFAULT_STALE_MS, onlyUnchecked = false, all = false } = {}) {
-    const res = { machine, checked: 0, graduated: 0, removedGone: 0, markedGone: 0, removedSecret: 0, skipped: 0, offline: false };
+  // Entries that are now committed in a remote git repo graduate out; deleted files that were git-tracked (e.g.
+  // removed worktrees) or have no NAS copy are removed; deleted untracked/no-repo files with a NAS copy stay marked gone.
+  async function recheckMachine(machine, { maxItems = 150, onlyStaleMs = DEFAULT_STALE_MS, onlyUnchecked = false, minVer = AGENT_HYGIENE_VER, all = false } = {}) {
+    const res = { machine, checked: 0, graduated: 0, removedGone: 0, markedGone: 0, removedSecret: 0, skipped: 0, offline: false, agentVer: 0 };
     const m = machines.get(machine);
     if (!m || !m.online || !m.sockets || !m.sockets.size) { res.offline = true; return res; }
     if (rechecking.has(machine)) return res;
@@ -228,26 +233,32 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     try {
       const now = Date.now();
       const prio = (e) => (e.repo && !e.repo.remote ? 0 : e.repo && e.repo.tracked === false ? 1 : !e.checkedAt ? 2 : 3);
+      const needsCheck = (e) => (onlyUnchecked
+        ? (!e.checkedAt || (e.checkedVer || 0) < minVer)
+        : (!e.checkedAt || (e.checkedVer || 0) < minVer || now - e.checkedAt >= onlyStaleMs));
       const candidates = index
-        .filter((e) => e.machine === machine && (onlyUnchecked ? !e.checkedAt : (!e.checkedAt || now - e.checkedAt >= onlyStaleMs)))
+        .filter((e) => e.machine === machine && needsCheck(e))
         .sort((a, b) => prio(a) - prio(b) || (a.checkedAt || 0) - (b.checkedAt || 0));
       const todo = all ? candidates : candidates.slice(0, maxItems);
       if (!todo.length) return res;
 
-      const toRemove = new Set();
-      let dirty = false;
       for (let off = 0; off < todo.length; off += RECHECK_BATCH) {
         const chunk = todo.slice(off, off + RECHECK_BATCH);
         const payload = chunk.map((e) => ({ id: (e.sessions && e.sessions[0]) || '', ids: e.sessions || [], path: e.path }));
         const reply = await check(machine, payload, { maxBytes: 0 });
         if (!reply) { res.offline = true; break; }
+        const ver = reply.agentVer || 1;
+        res.agentVer = Math.max(res.agentVer, ver);
         const byPath = new Map(reply.map((r) => [normPath(r.path), r]));
         const ts = Date.now();
+        const toRemove = new Set();
+        let dirty = false;
         for (const e of chunk) {
           const r = byPath.get(normPath(e.path));
           if (!r) continue;
           res.checked++;
           e.checkedAt = ts;
+          e.checkedVer = ver;
           dirty = true;
           if (!r.ok) {
             if (r.why === 'secret') { toRemove.add(e); res.removedSecret++; }
@@ -256,7 +267,8 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
           }
           if (!r.exists) {
             e.exists = false;
-            if (!(e.backed && e.sha && has(e.sha))) { toRemove.add(e); res.removedGone++; }
+            const wasTracked = Boolean(e.repo && e.repo.tracked === true);
+            if (wasTracked || !(e.backed && e.sha && has(e.sha))) { toRemove.add(e); res.removedGone++; }
             else res.markedGone++;
             continue;
           }
@@ -266,9 +278,11 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
           e.repo = r.repo ? { root: r.repo.root, remote: r.repo.remote, tracked: r.repo.tracked } : null;
           if (isTrackedWithRemote(e)) { toRemove.add(e); res.graduated++; }
         }
+        if (toRemove.size) index = index.filter((e) => !toRemove.has(e));
+        if (dirty || toRemove.size) { saveIndex(); notifyChange(); }
+        // Don't waste work scanning hundreds of legacy worktree entries with an outdated agent
+        if (ver < minVer) break;
       }
-      if (toRemove.size) index = index.filter((e) => !toRemove.has(e));
-      if (dirty || toRemove.size) { saveIndex(); notifyChange(); }
       return res;
     } finally {
       rechecking.delete(machine);
@@ -333,22 +347,26 @@ function createArtifacts({ dir, machines, reportsDir = null, ignore = [], onChan
     return { local, rechecked, gc: gcRes, total: index.length };
   }
 
-  // When a machine comes online, catch up any legacy unchecked entries once per server lifetime (non-blocking).
+  // When a machine comes online, catch up any legacy unchecked or pre-v2 entries (non-blocking).
+  // If interrupted mid-way or answered by an outdated agent (v < 2), allow a retry after the agent reconnects/updates.
   function onMachineOnline(machine, { delayMs = 10e3 } = {}) {
     if (!machine || onlineTriggered.has(machine)) return false;
-    const hasUnchecked = index.some((e) => e.machine === machine && !e.checkedAt);
-    if (!hasUnchecked) return false;
+    const hasPending = index.some((e) => e.machine === machine && (!e.checkedAt || (e.checkedVer || 0) < AGENT_HYGIENE_VER));
+    if (!hasPending) return false;
     onlineTriggered.add(machine);
     const run = () => {
-      recheckMachine(machine, { onlyUnchecked: true, all: true })
+      recheckMachine(machine, { onlyUnchecked: true, minVer: AGENT_HYGIENE_VER, all: true })
         .then((r) => {
+          if (r.offline || (r.checked > 0 && r.agentVer < AGENT_HYGIENE_VER)) {
+            onlineTriggered.delete(machine);
+          }
           const gcRes = gcFiles();
           const cleaned = r.graduated + r.removedGone + r.removedSecret + gcRes.deleted;
-          if (cleaned > 0) {
-            log(`产出物上线复检（${machine}）：复检 ${r.checked}、已入库退表 ${r.graduated}、清理已删 ${r.removedGone}、回收副本 ${gcRes.deleted} 个`);
+          if (cleaned > 0 || r.checked > 0) {
+            log(`产出物上线复检（${machine}，agent v${r.agentVer || '?'}）：复检 ${r.checked}、已入库退表 ${r.graduated}、清理已删 ${r.removedGone}、保留已删副本 ${r.markedGone}、回收副本 ${gcRes.deleted} 个${r.offline ? '（中断待续）' : ''}`);
           }
         })
-        .catch(() => {});
+        .catch(() => { onlineTriggered.delete(machine); });
     };
     if (delayMs > 0) { const t = setTimeout(run, delayMs); if (t.unref) t.unref(); }
     else run();
