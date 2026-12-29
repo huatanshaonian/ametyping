@@ -54,21 +54,38 @@ function createArtifacts({ sessionFile, send }) {
     return paths;
   }
 
-  const repoCache = new Map();                        // dir -> { root, remote } | null
+  const repoCache = new Map();                        // dir -> { root, remote, remoteChecked } | null
+  function readGitRemote(dotGit) {
+    try {
+      const st = fs.statSync(dotGit);
+      let gitDir = dotGit;
+      if (st.isFile()) {
+        // worktree or submodule: `.git` is a file containing `gitdir: <path>`
+        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+        if (!m) return '';
+        gitDir = path.resolve(path.dirname(dotGit), m[1].trim());
+      } else if (!st.isDirectory()) return '';
+      let configDir = gitDir;
+      const commonPath = path.join(gitDir, 'commondir');
+      if (fs.existsSync(commonPath)) {
+        const rel = fs.readFileSync(commonPath, 'utf8').trim();
+        if (rel) configDir = path.resolve(gitDir, rel);
+      }
+      const conf = fs.readFileSync(path.join(configDir, 'config'), 'utf8');
+      const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(conf) || /\[remote "[^"]+"\][^[]*?url\s*=\s*(\S+)/.exec(conf);
+      return m ? m[1] : '';
+    } catch { return ''; }
+  }
   function repoOf(file) {
     let dir = path.dirname(file);
     const seen = [];
     for (;;) {
       if (repoCache.has(dir)) { const r = repoCache.get(dir); for (const d of seen) repoCache.set(d, r); return r; }
       seen.push(dir);
-      if (fs.existsSync(path.join(dir, '.git'))) {
-        let remote = '';
-        try {
-          const conf = fs.readFileSync(path.join(dir, '.git', 'config'), 'utf8');
-          const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(conf) || /\[remote "[^"]+"\][^[]*?url\s*=\s*(\S+)/.exec(conf);
-          if (m) remote = m[1];
-        } catch {}                                     // a worktree / submodule (.git is a file): remote unknown
-        const r = { root: dir, remote };
+      const dotGit = path.join(dir, '.git');
+      if (fs.existsSync(dotGit)) {
+        const remote = readGitRemote(dotGit);
+        const r = { root: dir, remote, remoteChecked: Boolean(remote) };
         for (const d of seen) repoCache.set(d, r);
         return r;
       }
@@ -77,19 +94,44 @@ function createArtifacts({ sessionFile, send }) {
       dir = up;
     }
   }
+  async function ensureRemote(repo) {
+    if (!repo || repo.remoteChecked) return;
+    repo.remoteChecked = true;
+    const res = await git(repo.root, ['config', '--get-regexp', '^remote\\..*\\.url$']);
+    if (res.code !== 0 || !res.out) return;
+    let first = '';
+    for (const line of res.out.split(/\r?\n/)) {
+      const m = /^remote\.([^.\s]+)\.url\s+(\S+)/.exec(line.trim());
+      if (!m) continue;
+      if (!first) first = m[2];
+      if (m[1] === 'origin') { repo.remote = m[2]; return; }
+    }
+    if (first) repo.remote = first;
+  }
 
   async function checkOne(it, backup) {
-    const out = { id: it.id, path: it.path };
+    const ids = Array.isArray(it.ids) && it.ids.length
+      ? it.ids.filter((x) => typeof x === 'string' && x)
+      : (typeof it.id === 'string' && it.id ? [it.id] : []);
+    const out = { id: typeof it.id === 'string' && it.id ? it.id : (ids[0] || ''), path: it.path };
     if (typeof it.path !== 'string' || !path.isAbsolute(it.path)) return { ...out, ok: false, why: 'bad path' };
-    const paths = pathsOf(it.id);
-    if (!paths) return { ...out, ok: false, why: 'unknown session' };
-    if (!paths.has(norm(it.path))) return { ...out, ok: false, why: 'not written by this session' };
+    let anyKnown = false, matched = false;
+    const target = norm(it.path);
+    for (const sid of ids) {
+      const paths = pathsOf(sid);
+      if (!paths) continue;
+      anyKnown = true;
+      if (paths.has(target)) { matched = true; break; }
+    }
+    if (!anyKnown) return { ...out, ok: false, why: 'unknown session' };
+    if (!matched) return { ...out, ok: false, why: 'not written by this session' };
     if (it.path.split(/[\\/]/).some((seg) => seg && denied(seg))) return { ...out, ok: false, why: 'secret' };
     let st; try { st = fs.statSync(it.path); } catch { return { ...out, ok: true, exists: false }; }
     if (!st.isFile()) return { ...out, ok: true, exists: false };
     Object.assign(out, { ok: true, exists: true, size: st.size, mtime: st.mtimeMs });
     const repo = repoOf(it.path);
     if (repo) {
+      await ensureRemote(repo);
       const rel = path.relative(repo.root, it.path);
       const tracked = await git(repo.root, ['ls-files', '--error-unmatch', '--', rel]);
       const ignored = tracked.code === 0 ? { code: 1 } : await git(repo.root, ['check-ignore', '-q', '--', rel]);
@@ -101,8 +143,9 @@ function createArtifacts({ sessionFile, send }) {
     return out;
   }
 
-  // d: { rid, items: [{ id, path }], backup?: { maxBytes } }
+  // d: { rid, items: [{ id, ids?, path }], backup?: { maxBytes } }
   async function handle(d) {
+    repoCache.clear();
     const items = Array.isArray(d.items) ? d.items.slice(0, 300) : [];
     const backup = d.backup && +d.backup.maxBytes > 0 ? { maxBytes: Math.min(+d.backup.maxBytes, 20e6) } : null;
     const res = [];

@@ -9,6 +9,7 @@
 //   at "04:30", quietMin 30, maxWaitMin 240: when the morning report is written (quiet = the user's own
 //               conversations; at the latest maxWaitMin after "at")
 //   backupMaxMB 5: artifacts (files made outside a tracked repository) up to this size are copied to the NAS
+//   artifactIgnore []: extra folder names or path prefixes excluded from the artifacts index (also cfg.artifacts.ignore)
 'use strict';
 const os = require('os');
 const path = require('path');

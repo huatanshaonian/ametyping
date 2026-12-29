@@ -233,7 +233,24 @@ const infra = createInfra({
 });
 const agentsAdmin = createAgentsAdmin({ configFile: CONFIG, machines, isOnline: (name) => infra.isNodeOnline(name), audit: (...a) => audit(...a) });
 const walls = createWalls(path.resolve(path.dirname(CONFIG), cfg.wallDir || path.join(cfg.dataDir || 'data', 'wall')));
-const artifacts = createArtifacts({ dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'artifacts'), machines, log: console.log });
+let syncArtifactDocs = null;
+const artifacts = createArtifacts({
+  dir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'artifacts'),
+  reportsDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data', 'reports'),
+  ignore: (cfg.artifacts && cfg.artifacts.ignore) || (cfg.summary && cfg.summary.artifactIgnore) || [],
+  machines,
+  onChange: () => { if (typeof syncArtifactDocs === 'function') syncArtifactDocs(); },
+  log: console.log,
+});
+// Startup local hygiene (dedup, drop ignored dirs / already-tracked entries, GC orphan copies; zero network I/O)
+try {
+  const local = artifacts.pruneLocal();
+  const gcRes = artifacts.gcFiles();
+  const cleaned = local.deduped + local.ignored + local.graduated + local.removedGone + gcRes.deleted;
+  if (cleaned > 0) {
+    console.log(`产出物启动清理：去重 ${local.deduped}、忽略 ${local.ignored}、已入库退表 ${local.graduated}、清理已删 ${local.removedGone}、回收副本 ${gcRes.deleted} 个（${(gcRes.freedBytes / 1048576).toFixed(2)} MB），剩余 ${local.totalAfter} 条`);
+  }
+} catch (e) { console.error('产出物启动清理失败：' + e.message); }
 // 记事本 (open notepads refresh their list on a change)
 const notes = createNotes({ dataDir: path.resolve(path.dirname(CONFIG), cfg.dataDir || 'data'), onChange: () => broadcast({ t: 'notes' }), audit: (...a) => audit(...a) });
 // 重要计划: every open browser refreshes its list / desktop widget on a change
@@ -388,6 +405,7 @@ const office = createOffice({ conf: cfg.office, dataDir: path.resolve(path.dirna
 // new mail is indexed a few seconds after it arrives, so a search finds little left to do
 if (searchIndex && summary) {
   const syncDocs = () => { try { summary.syncSearchDocs(); } catch (e) { console.log('搜索索引：文档同步失败 ' + e.message); } };
+  syncArtifactDocs = syncDocs;
   searchIndex.sweep(() => {
     setImmediate(syncDocs);
     if (embed) { embed.job.start(); setImmediate(() => embed.job.runOnce()); }
@@ -508,6 +526,7 @@ function onAgentMessage(m, raw, ws) {
     // Provider files and keys stay on the computer. The server only keeps the public entry-point metadata.
     pushEvents.reset(m.name);                                        // (its first report is taken in, not told)
     if (d.files === true) fsCatalog.onMachineOnline(m.name);
+    artifacts.onMachineOnline(m.name);
     const n = summary && summary.latestNote(); if (n) withAgenda(n).then((x) => sendNote(ws, x));   // the pet may have missed it while off
     return;
   }

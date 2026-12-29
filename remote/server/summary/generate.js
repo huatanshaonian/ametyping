@@ -4,13 +4,14 @@
 'use strict';
 const { digest } = require('./digest');
 const { DAY_SCHEMA, SESSION_SCHEMA, sessionPrompt, dayPrompt } = require('./prompts');
+const { DEFAULT_IGNORE, normKey, normPath } = require('../artifacts');
 
 const SESSION_INLINE = 20000;      // a session longer than this (chars) is summarized on its own first
 const SESSION_MAX = 120000;        // what one session summary may be given at most
 const DAY_MAX = 150000;            // the day's prompt: summarize more sessions until it fits
 
 // not artifacts: scratch space and the assistants' own folders (plans, memory, sessions)
-const NOT_ARTIFACT = /[\\/](\.claude|\.codex|\.gemini|\.opencode|\.kiro|\.agy|tmp|temp|node_modules|__pycache__|\.git)([\\/]|$)/i;
+const NOT_ARTIFACT = DEFAULT_IGNORE;
 // sessions started by AmeTyping itself, not by the user (a backup filter: they are launched ephemeral where the CLI allows)
 const BACKGROUND_FIRST = /^\s*你是只读的「记忆核查员」/;
 // a session working as an AmeMesh node other than the Master (the Master is the conversation the user talks to)
@@ -28,12 +29,14 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
   // agent checks them (only files that session wrote, not secrets) and sends copies of small ones. A machine that is
   // offline: its files are listed unchecked.
   async function findArtifacts(items) {
+    const ignored = artifacts && typeof artifacts.isIgnored === 'function' ? (p) => artifacts.isIgnored(p) : (p) => NOT_ARTIFACT.test(p);
     const byPath = new Map();
     for (const it of items) for (const f of it.digest.files) {
-      if (NOT_ARTIFACT.test(f.path)) continue;
-      const k = it.s.machine + '|' + f.path;
+      if (ignored(f.path)) continue;
+      const k = normKey(it.s.machine, f.path);
       let a = byPath.get(k);
       if (!a) { a = { machine: it.s.machine, path: f.path, op: f.op, keys: new Set(), ids: new Set() }; byPath.set(k, a); }
+      else a.path = f.path;
       if (f.op === 'write') a.op = 'write';
       a.keys.add(it.key); a.ids.add(it.s.id);
     }
@@ -41,11 +44,11 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
     const machinesOf = new Map();
     for (const a of byPath.values()) { if (!machinesOf.has(a.machine)) machinesOf.set(a.machine, []); machinesOf.get(a.machine).push(a); }
     for (const [machine, list] of machinesOf) {
-      const res = artifacts ? await artifacts.check(machine, list.map((a) => ({ id: [...a.ids][0], path: a.path })), { maxBytes: backupBytes }) : null;
-      const got = new Map((res || []).map((r) => [r.path, r]));
+      const res = artifacts ? await artifacts.check(machine, list.map((a) => ({ id: [...a.ids][0], ids: [...a.ids], path: a.path })), { maxBytes: backupBytes }) : null;
+      const got = new Map((res || []).map((r) => [normPath(r.path), r]));
       let refused = 0;
       for (const a of list) {
-        const r = got.get(a.path);
+        const r = got.get(normPath(a.path));
         if (res && (!r || !r.ok)) { refused++; continue; }             // not that session's, a secret, or unreadable
         if (r && !r.exists) continue;                                  // written and gone again
         if (r && r.repo && r.repo.remote && r.repo.tracked) continue;  // committed to a repository with a remote
@@ -125,6 +128,9 @@ function createGenerator({ store, reports, classify, ask, resumeCmd, log = () =>
     for (const t of report.todosDone) todos.complete(t.id, date, t.evidence);
     reports.save(report);
     if (artifacts && report.artifacts.length) artifacts.record(date, report.artifacts);
+    if (artifacts && !job.draft && !job.brief && typeof artifacts.maintain === 'function') {
+      artifacts.maintain().catch((e) => log(`日报：产出物自洁失败：${e.message}`));
+    }
     log(`日报 ${job.draft ? '（到现在）' : date}${job.brief ? '（补录）' : ''} 已生成：${items.length} 个会话，${report.stats.minutes} 分钟`);
     return report;
   }
