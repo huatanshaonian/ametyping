@@ -448,6 +448,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     stopCondition,
     type,
     forceWake = false,
+    interrupt = false,
     unarchive = false,
     _origin,
   }) {
@@ -517,13 +518,14 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     }
     if (!toNode) {
       if (proj.independentMissions && toNodeId && data.projects.some((p) => p.parentId === proj.id && (p.id === toNodeId || p.mentionAlias === toNodeId))) {
-        return {
-          ok: false,
-          independentMode: true,
-          msg: `课题「${proj.name}」当前处于独立模式（主控仅作讨论），各子局会话在各自项目内部独立运行，不从父课题跨局派发消息。`,
-        };
+        return { ok: false, independentMode: true, msg: `课题「${proj.name}」当前处于独立模式（主控仅作讨论），各子局会话在各自项目内部独立运行，不从父课题跨局派发消息。` };
       }
       return { ok: false, msg: '在当前项目拓扑中找不到目标会话节点' };
+    }
+    const wantInterrupt = interrupt === true;
+    if (wantInterrupt) {
+      if (_origin !== 'ui' && (!fromNode || fromNode.role !== 'master')) return { ok: false, forbidden: true, msg: '仅 Master 主控或管理面板允许使用 interrupt 紧急中断插话' };
+      if (toNode.role === 'master') return { ok: false, forbidden: true, msg: '安全保护：禁止对 Master 主控节点执行 interrupt 紧急中断' };
     }
 
     let autoUnarchived = false;
@@ -581,7 +583,8 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       (e.from === fromNode.id && e.to === toNode.id) || (e.from === toNode.id && e.to === fromNode.id)
     );
     const msgType = type || (edge && edge.type === 'cowork' ? 'cowork' : toNode.role === 'peer' ? 'cowork' : 'command');
-    const envelope = formatEnvelope({ project: proj, fromNode, toNode, type: msgType, text: cleanText, goal, stopCondition });
+    const bodyForEnvelope = wantInterrupt ? `[紧急插话] ${cleanText}` : cleanText;
+    const envelope = formatEnvelope({ project: proj, fromNode, toNode, type: msgType, text: bodyForEnvelope, goal, stopCondition });
 
     const toTag = toNode.alias || toNode.id;
     const entry = board.append(proj.id, {
@@ -589,7 +592,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       kind: 'post',
       agent: fromNode ? (fromNode.alias || fromNode.id) : '项目管理中心',
       nodeId: fromNode ? fromNode.id : null,
-      text: `@${toTag} ${cleanText}`,
+      text: `@${toTag} ${bodyForEnvelope}`,
       mentions: [toTag],
     });
     if (fromNode) {
@@ -607,7 +610,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     const wakeText = envelope.length >= 500 ? formatWakePrompt({ project: proj, entry, targetNode: toNode }) : envelope;
     const liveTo = toNode.sessionId ? liveSessionOf(toNode.machine, toNode.sessionId) : null;
     const toClosed = !liveTo || liveTo.state === 'history' || liveTo.state === 'ended';
-    const res = await deliverToNode(proj, toNode, wakeText, { forceWake: forceWake || (autoUnarchived && toClosed), seq: entry.seq, userAction: _origin === 'ui' });
+    const res = await deliverToNode(proj, toNode, wakeText, { forceWake: forceWake || (autoUnarchived && toClosed), interrupt: wantInterrupt, seq: entry.seq, userAction: _origin === 'ui' });
     if (autoUnarchived && res && typeof res === 'object') {
       res.unarchived = true;
     }

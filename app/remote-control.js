@@ -10,7 +10,7 @@ const { spawn } = require('child_process');
 
 const { modeFromScreen } = require('./permission-mode');
 const { tidyScreen, plainScreen } = require('./screen-text');
-const { createDraftGuard } = require('./terminal-input-guard');
+const { createDraftGuard, inspectTerminalScreen } = require('./terminal-input-guard');
 const { sleep, cleanMeshEnv } = require('./cli-common');
 const codexCli = require('./codex-cli');
 const daemon = require('./codex-daemon');
@@ -145,8 +145,58 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     return { pid: s.claudePid };
   }
 
+  async function readScreenForGuard(pid) {
+    if (typeof bridge.screenMeta === 'function') {
+      const m = await Promise.resolve(bridge.screenMeta(pid)).catch(() => null);
+      if (m != null) return m;
+    }
+    if (typeof bridge.screen === 'function') {
+      return await Promise.resolve(bridge.screen(pid)).catch(() => null);
+    }
+    return null;
+  }
+
+  // Safely interrupt a running terminal turn via Esc and wait until the input prompt settles.
+  // Refuses when an interactive menu/trust dialog is open so Esc never dismisses/picks options blindly.
+  async function interruptTerminalTurn(pid, s, { maxWaitMs = 4500, pollMs = 300 } = {}) {
+    const provider = s.provider || 'claude';
+    const workingState = ['working', 'thinking', 'reading', 'message'].includes(s.state);
+    const scr = await readScreenForGuard(pid);
+    if (scr != null) {
+      const info = inspectTerminalScreen(scr, provider);
+      if (info.reason === 'menu') {
+        return { ok: false, busy: true, msg: '终端正打开交互菜单或确认框，为防误选未执行中断插话' };
+      }
+      if (!info.isBusy && !workingState) return { ok: true, interrupted: false };
+    } else if (!workingState) {
+      return { ok: true, interrupted: false };
+    }
+    const r = await bridge.key(pid, 'esc');
+    if (!r || !r.ok) return { ok: false, msg: '发送中断键 Esc 失败：' + ((r && r.err) || '未知错误') };
+    const deadline = Date.now() + maxWaitMs;
+    let retried = false;
+    const retryAt = Date.now() + Math.floor(maxWaitMs * 0.48);
+    while (Date.now() < deadline) {
+      await sleep(pollMs);
+      const next = await readScreenForGuard(pid);
+      if (next == null) break;
+      const ni = inspectTerminalScreen(next, provider);
+      if (ni.reason === 'menu') {
+        return { ok: false, busy: true, msg: '中断后终端处于交互菜单，暂缓注入紧急消息' };
+      }
+      if (!ni.isBusy) return { ok: true, interrupted: true };
+      if (!retried && Date.now() >= retryAt) {
+        retried = true;
+        await bridge.key(pid, 'esc').catch(() => {});
+      }
+    }
+    return { ok: true, interrupted: true };
+  }
+
   async function chatSend(id, text, opts = {}) {
     const deferIfBusy = !!(opts && opts.deferIfBusy === true);
+    const allowQueueWhileBusy = !!(opts && opts.allowQueueWhileBusy === true);
+    const interrupt = !!(opts && opts.interrupt === true);
     const noHeadless = !!(opts && opts.noHeadless === true);
     // OpenCode: there is no terminal; the plugin answers through OpenCode's own session API (and it knows the
     // session even when the panel has not seen it yet -- a session reopened from the dashboard's history)
@@ -157,6 +207,10 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
         return resumeHeadless(s, text);
       }
       if (s && asking(s)) return { ok: false, msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
+      if (interrupt) {
+        await opencode.interrupt(id).catch(() => {});
+        await sleep(350);
+      }
       const r = await opencode.control(id, text);
       if (r.ok && s) { s.last = Date.now(); }
       return r;
@@ -186,6 +240,10 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     if (s?.codexDaemon && s.state !== 'ended') {
       if (s.headless || asking(s)) return { ok: false, busy: true, msg: '请先处理当前确认' };
       if (id !== 'codex:' + s.rawSession) return { ok: false, msg: 'Codex 会话 ID 不匹配' };
+      if (interrupt) {
+        await codexControl(s.rawSession, '/interrupt').catch(() => {});
+        await sleep(350);
+      }
       const result = await codexControl(s.rawSession, text);
       if (result.menu) {
         const shown = await menu.open(bridge, s, text.trim());
@@ -201,15 +259,15 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       if (asking(s)) return { ok: false, ...(s.provider === 'codex' || deferIfBusy ? { busy: true } : {}), msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
       const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
       let stashedDraft = '';
-      if (deferIfBusy && (typeof bridge.screenMeta === 'function' || typeof bridge.screen === 'function')) {
-        let scr = null;
-        if (typeof bridge.screenMeta === 'function') {
-          scr = await Promise.resolve(bridge.screenMeta(t.pid)).catch(() => null);
-        }
-        if (scr == null && typeof bridge.screen === 'function') {
-          scr = await Promise.resolve(bridge.screen(t.pid)).catch(() => null);
-        }
-        const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude');
+      let interrupted = false;
+      if (interrupt) {
+        draftGuard.clear(s.id);
+        const ir = await interruptTerminalTurn(t.pid, s);
+        if (!ir.ok) return ir;
+        interrupted = Boolean(ir.interrupted);
+      } else if (deferIfBusy && (typeof bridge.screenMeta === 'function' || typeof bridge.screen === 'function')) {
+        const scr = await readScreenForGuard(t.pid);
+        const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude', { allowQueueWhileBusy });
         if (verdict.action === 'defer') {
           return { ok: false, busy: true, ...(verdict.userTyping ? { userTyping: true } : {}), msg: verdict.msg };
         }
@@ -232,7 +290,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
         draftGuard.clear(s.id);
       }
       if (r.ok && claude && btwPanel.isBtw(text)) btw.sent(s, consoleIo(t.pid), btwPanel.questionOf(text));
-      return r.ok ? { ok: true, ...(stashedDraft ? { draftRestored: true } : {}) } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
+      return r.ok ? { ok: true, ...(stashedDraft ? { draftRestored: true } : {}), ...(interrupted ? { interrupted: true } : {}) } : { ok: false, ...(r.busy ? { busy: true } : {}), msg: r.msg || ('发送失败：' + r.err) };
     }
     if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
     if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };

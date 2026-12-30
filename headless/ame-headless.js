@@ -18,7 +18,7 @@ const proc = require('./proc-linux');
 const tmux = require('./tmux');
 const { modeFromScreen } = require('../app/permission-mode');
 const { tidyScreen, plainScreen } = require('../app/screen-text');
-const { createDraftGuard } = require('../app/terminal-input-guard');
+const { createDraftGuard, inspectTerminalScreen } = require('../app/terminal-input-guard');
 const { listRunning, transcriptOf, projectOf } = require('../app/running-sessions');
 const codexSessions = require('../app/codex-sessions');
 const codexRecords = require('../app/codex-records');
@@ -101,8 +101,53 @@ function asking(s) {
   const last = [...s.lines].reverse()[0];
   return s.state === 'waiting' && !!last && /确认/.test(last.text);
 }
+async function readPaneForGuard(target) {
+  if (typeof tmux.screenMeta === 'function') {
+    const m = await tmux.screenMeta(target).catch(() => null);
+    if (m != null) return m;
+  }
+  return tmux.screen(target).catch(() => null);
+}
+
+async function interruptTmuxTurn(s, { maxWaitMs = 4500, pollMs = 300 } = {}) {
+  const provider = s.provider || 'claude';
+  const workingState = ['working', 'thinking', 'reading', 'message'].includes(s.state);
+  const scr = await readPaneForGuard(s.target);
+  if (scr != null) {
+    const info = inspectTerminalScreen(scr, provider);
+    if (info.reason === 'menu') {
+      return { ok: false, busy: true, msg: '终端正打开交互菜单或确认框，为防误选未执行中断插话' };
+    }
+    if (!info.isBusy && !workingState) return { ok: true, interrupted: false };
+  } else if (!workingState) {
+    return { ok: true, interrupted: false };
+  }
+  const r = await tmux.key(s.target, 'esc');
+  if (!r || !r.ok) return { ok: false, msg: '发送中断键 Esc 失败：' + ((r && r.err) || '未知错误') };
+  const deadline = Date.now() + maxWaitMs;
+  let retried = false;
+  const retryAt = Date.now() + Math.floor(maxWaitMs * 0.48);
+  while (Date.now() < deadline) {
+    await new Promise((res) => setTimeout(res, pollMs));
+    const next = await readPaneForGuard(s.target);
+    if (next == null) break;
+    const ni = inspectTerminalScreen(next, provider);
+    if (ni.reason === 'menu') {
+      return { ok: false, busy: true, msg: '中断后终端处于交互菜单，暂缓注入紧急消息' };
+    }
+    if (!ni.isBusy) return { ok: true, interrupted: true };
+    if (!retried && Date.now() >= retryAt) {
+      retried = true;
+      await tmux.key(s.target, 'esc').catch(() => {});
+    }
+  }
+  return { ok: true, interrupted: true };
+}
+
 async function chatSend(id, text, opts = {}) {
   const deferIfBusy = !!(opts && opts.deferIfBusy === true);
+  const allowQueueWhileBusy = !!(opts && opts.allowQueueWhileBusy === true);
+  const interrupt = !!(opts && opts.interrupt === true);
   const noHeadless = !!(opts && opts.noHeadless === true);
   // OpenCode: no terminal and no tmux pane; the plugin answers through OpenCode's own session API
   if (String(id).startsWith('opencode:')) {
@@ -117,6 +162,10 @@ async function chatSend(id, text, opts = {}) {
       return { ok: true, msg: '这个会话已经关了，在后台用 opencode run 续上（按 OpenCode 的权限规则自动允许未被明确拒绝的操作）' };
     }
     if (oc && asking(oc)) return { ok: false, msg: '它在等你确认，先处理确认（卡片或终端里）' };
+    if (interrupt) {
+      await opencode.interrupt(id).catch(() => {});
+      await new Promise((res) => setTimeout(res, 350));
+    }
     return opencode.control(id, text, { env: (oc && oc.env) || process.env });
   }
   let s = sessions.map.get(id);
@@ -129,6 +178,10 @@ async function chatSend(id, text, opts = {}) {
   if (s.codexDaemon && s.state !== 'ended') {
     if (asking(s)) return { ok: false, busy: true, msg: '请先处理当前确认' };
     if (id !== 'codex:' + s.rawSession) return { ok: false, msg: 'Codex 会话 ID 不匹配' };
+    if (interrupt) {
+      await codexDaemon.control(s.rawSession, '/interrupt').catch(() => {});
+      await new Promise((res) => setTimeout(res, 350));
+    }
     const result = await codexDaemon.control(s.rawSession, text);
     if (result.menu) {
       return { ok: false, msg: `此命令需要原生 TUI 界面；请在终端运行 codex --remote unix:// resume ${s.rawSession}` };
@@ -141,10 +194,15 @@ async function chatSend(id, text, opts = {}) {
     if (asking(s)) return { ok: false, ...(deferIfBusy ? { busy: true } : {}), msg: '它在等你确认，先处理确认（卡片或终端里）' };
     const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
     let stashedDraft = '';
-    if (deferIfBusy) {
-      let scr = typeof tmux.screenMeta === 'function' ? await tmux.screenMeta(s.target).catch(() => null) : null;
-      if (scr == null) scr = await tmux.screen(s.target).catch(() => null);
-      const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude');
+    let interrupted = false;
+    if (interrupt) {
+      draftGuard.clear(s.id);
+      const ir = await interruptTmuxTurn(s);
+      if (!ir.ok) return ir;
+      interrupted = Boolean(ir.interrupted);
+    } else if (deferIfBusy) {
+      const scr = await readPaneForGuard(s.target);
+      const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude', { allowQueueWhileBusy });
       if (verdict.action === 'defer') {
         return { ok: false, busy: true, ...(verdict.userTyping ? { userTyping: true } : {}), msg: verdict.msg };
       }
@@ -162,7 +220,7 @@ async function chatSend(id, text, opts = {}) {
       draftGuard.clear(s.id);
     }
     if (r.ok && claude && btwPanel.isBtw(text)) btw.sent(s, paneIo(s), btwPanel.questionOf(text));
-    return r.ok ? { ok: true, ...(stashedDraft ? { draftRestored: true } : {}) } : { ok: false, msg: '发送失败：' + r.err };
+    return r.ok ? { ok: true, ...(stashedDraft ? { draftRestored: true } : {}), ...(interrupted ? { interrupted: true } : {}) } : { ok: false, msg: '发送失败：' + r.err };
   }
   if (s.state !== 'ended' && !s.claudePid) return { ok: false, msg: '还不知道这个会话在哪个终端里（等它下一次有动静）' };
   if (noHeadless) return { ok: false, gone: true, msg: '目标会话进程已退出，需重新拉起交互终端' };
@@ -263,7 +321,12 @@ async function onControl(req, res, body) {
   if (req.method === 'POST' && req.url === '/control/send') {
     const text = typeof d.text === 'string' ? d.text : '';
     if (typeof d.id !== 'string' || !text.trim() || text.length > 8000) return out(400, { ok: false, msg: '内容为空或太长' });
-    return out(200, await chatSend(d.id, text, { deferIfBusy: d.deferIfBusy === true, noHeadless: d.noHeadless === true }));
+    return out(200, await chatSend(d.id, text, {
+      deferIfBusy: d.deferIfBusy === true,
+      allowQueueWhileBusy: d.allowQueueWhileBusy === true,
+      interrupt: d.interrupt === true,
+      noHeadless: d.noHeadless === true,
+    }));
   }
   if (req.method === 'POST' && req.url === '/control/key') {
     if (typeof d.id !== 'string' || typeof d.key !== 'string') return out(400, { ok: false, msg: '无效请求' });

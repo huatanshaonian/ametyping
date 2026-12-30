@@ -114,6 +114,7 @@ function createTopologyRelay(ctx) {
     const res = { ok: !!d.ok, msg: cleanStr(d.msg, 200) };
     if (d.busy === true) res.busy = true;
     if (d.gone === true) res.gone = true;
+    if (d.interrupted === true) res.interrupted = true;
     if (d.worktreePath !== undefined) res.worktreePath = cleanStr(String(d.worktreePath || ''), 500);
     if (d.worktreeBranch !== undefined) res.worktreeBranch = cleanStr(String(d.worktreeBranch || ''), 120);
     if (d.worktreeParentRepo !== undefined) res.worktreeParentRepo = cleanStr(String(d.worktreeParentRepo || ''), 500);

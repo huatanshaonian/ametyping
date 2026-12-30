@@ -557,7 +557,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_send',
-    description: '向当前项目拓扑内的另一个节点（Worker 或平级 Cowork 节点）发送指令或协作消息。若对方空闲则直接注入终端唤醒；若对方正忙则自动进入收件箱，待其本轮结束后自动投递。',
+    description: '向当前项目拓扑内的另一个节点（Worker 或平级 Cowork 节点）发送指令或协作消息。发给 Worker/Peer 且对方运行中时，若无权限弹窗与人工草稿会直接送入目标 Harness 原生队列（工具间隙即读到）；发给 Master 仍待本轮空闲后合并投递。需立刻叫停跑偏操作时由 Master 传 interrupt=true（安全中断当前轮次并注入紧急插话）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -568,6 +568,7 @@ const MCP_TOOLS = [
         sessionId: { type: 'string', description: '可选，发送方自己的会话 ID（agy 传 agy:<UUID>，Codex 传 codex:<UUID>）；自动识别不到身份、消息被记成「项目管理中心」时传入' },
         goal: { type: 'string', description: '可选，更新目标节点的阶段 Goal' },
         stopCondition: { type: 'string', description: '可选，更新目标节点的停机检视条件 Stop Gate' },
+        interrupt: { type: 'boolean', description: '可选（仅 Master 可对非 Master 节点使用）：传 true 时立即安全中断目标当前正在执行的轮次（原生 interrupt 或 Esc 等停稳，绝不误触权限/菜单框）并插播紧急指令' },
         unarchive: { type: 'boolean', description: '可选，目标节点已归档时是否自动解除归档并在目标电脑弹出原对话窗口投递（Master 调用时默认自动解除归档，普通节点需显式传 true）' },
       },
       required: ['toNodeId', 'text'],

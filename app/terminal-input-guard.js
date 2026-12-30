@@ -197,66 +197,71 @@ function extractBoxedDraft(lines, top, bottom, meta) {
   return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
 }
 
-function inspectTerminalScreen(screenInput, provider = 'claude') {
+function inspectTerminalScreen(screenInput, provider = 'claude', opts = {}) {
+  const allowQueueWhileBusy = Boolean(opts && opts.allowQueueWhileBusy === true);
   const meta = unpackScreenInput(screenInput);
   const lines = splitLines(meta.text);
   if (!lines.length) {
-    return { blocked: false, hasDraft: false, draft: '', safeToStash: true };
+    return { blocked: false, isBusy: false, hasDraft: false, draft: '', safeToStash: true };
   }
 
   const tail12 = lines.slice(-12);
   if (tail12.some((l) => MENU_TEXT_RE.test(l) || NUMBERED_MENU_RE.test(l))) {
-    return { blocked: true, reason: 'menu', hasDraft: false, draft: '', safeToStash: false };
+    return { blocked: true, reason: 'menu', isBusy: false, hasDraft: false, draft: '', safeToStash: false };
   }
 
   const { top, bottom, lowestRule } = findBottomRules(lines);
   // Check bottom status footer (below the lowest rule, or last 4 lines) for "esc to interrupt" / "esc to cancel"
   const footerStart = lowestRule >= 0 ? lowestRule + 1 : Math.max(0, lines.length - 4);
   const footerLines = lines.slice(footerStart);
-  if (footerLines.some((l) => ESC_INTERRUPT_RE.test(l))) {
-    return { blocked: true, reason: 'busy', hasDraft: false, draft: '', safeToStash: false };
-  }
+  let isBusy = footerLines.some((l) => ESC_INTERRUPT_RE.test(l));
 
   if (provider === 'codex') {
     const codexStatus = lines.slice(-6);
     if (codexStatus.some((l) => ESC_INTERRUPT_RE.test(l) || SPINNER_BUSY_RE.test(l))) {
-      return { blocked: true, reason: 'busy', hasDraft: false, draft: '', safeToStash: false };
+      isBusy = true;
+    }
+    if (isBusy && !allowQueueWhileBusy) {
+      return { blocked: true, reason: 'busy', isBusy: true, hasDraft: false, draft: '', safeToStash: false };
     }
     const draftInfo = extractCodexDraft(lines, meta);
-    return { blocked: false, ...draftInfo };
+    return { blocked: false, isBusy, ...draftInfo };
   }
 
   // Claude / AGY / Kiro: also check the 3 lines right above the input box for an active spinner status line
-  if (top > 0) {
+  if (!isBusy && top > 0) {
     const above = lines.slice(Math.max(0, top - 3), top);
     if (above.some((l) => ESC_INTERRUPT_RE.test(l) || SPINNER_BUSY_RE.test(l))) {
-      return { blocked: true, reason: 'busy', hasDraft: false, draft: '', safeToStash: false };
+      isBusy = true;
     }
+  }
+  if (isBusy && !allowQueueWhileBusy) {
+    return { blocked: true, reason: 'busy', isBusy: true, hasDraft: false, draft: '', safeToStash: false };
   }
 
   const draftInfo = extractBoxedDraft(lines, top, bottom, meta);
-  return { blocked: false, ...draftInfo };
+  return { blocked: false, isBusy, ...draftInfo };
 }
 
 function createDraftGuard({ idleMs = DEFAULT_DRAFT_IDLE_MS, now = () => Date.now() } = {}) {
   const tracked = new Map(); // sessionId -> { draft, since, lastSeenAt }
 
-  function evaluate(sessionId, screenInput, provider = 'claude') {
+  function evaluate(sessionId, screenInput, provider = 'claude', opts = {}) {
     const text = screenInput && typeof screenInput === 'object' ? screenInput.text : screenInput;
     if (typeof text !== 'string' || !text.trim()) {
-      return { action: 'send', draft: '' };
+      return { action: 'send', draft: '', isBusy: false };
     }
-    const info = inspectTerminalScreen(screenInput, provider);
+    const info = inspectTerminalScreen(screenInput, provider, opts);
     if (info.blocked) {
       tracked.delete(sessionId);
       const msg = info.reason === 'menu'
         ? '终端正打开交互菜单或确认框，暂缓自动投递'
         : '终端正在执行中，延迟至空闲自动投递';
-      return { action: 'defer', reason: info.reason, msg };
+      return { action: 'defer', reason: info.reason, isBusy: info.isBusy, msg };
     }
     if (!info.hasDraft) {
       tracked.delete(sessionId);
-      return { action: 'send', draft: '' };
+      return { action: 'send', draft: '', isBusy: info.isBusy };
     }
     if (!info.safeToStash) {
       return {

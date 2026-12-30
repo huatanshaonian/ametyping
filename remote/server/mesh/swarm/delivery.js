@@ -73,9 +73,11 @@ function createSwarmDelivery(ctx) {
     };
   }
 
-  // Deliver a message to a target node immediately if idle, resume its interactive terminal if closed, or queue in inbox if working.
+  // Deliver a message to a target node immediately if idle (or into the Harness's native queue while working for
+  // non-master nodes), interrupt a running turn when `interrupt: true`, resume its interactive terminal if closed,
+  // or queue in inbox when asking / paused / offline / master-busy.
   // While the user has the project paused, everything but a direct UI action (userAction) is held in the inbox.
-  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, seq = 0, boardProjectId = '', userAction = false, hpcKey = '', hpcIdleKey = '', holdWhenWatchdogPaused = false, isEvent = false, eventSummary = '' } = {}) {
+  async function deliverToNode(proj, targetNode, envelopeText, { forceWake = false, interrupt = false, seq = 0, boardProjectId = '', userAction = false, hpcKey = '', hpcIdleKey = '', holdWhenWatchdogPaused = false, isEvent = false, eventSummary = '' } = {}) {
     const effectiveBoardId = boardProjectId || (proj && proj.id) || '';
     if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
       return { ok: true, skippedRead: true, msg: '目标节点已主动读过该黑板楼层，跳过重复唤醒与收件箱排队' };
@@ -122,14 +124,28 @@ function createSwarmDelivery(ctx) {
     const state = live ? live.state : 'history';
     const isWorking = ['working', 'thinking', 'reading', 'message'].includes(state);
     const isAsking = live && live.asking;
+    const isMaster = targetNode.role === 'master';
+    const canQueueWhileBusy = !isMaster && !interrupt;
 
-    if ((isWorking || isAsking) && !forceWake) {
+    // Permission prompt / blocking ask: never inject or Esc blindly; queue until user answers
+    if (isAsking && !forceWake) {
       enqueueInboxDedup(targetNode, inboxItem());
       save();
       return {
         ok: true,
         queued: true,
-        msg: isAsking ? '目标会话正在等待权限确认，消息已存入收件箱' : '目标会话正在执行中，消息已存入收件箱，待本轮结束后自动注入',
+        msg: '目标会话正在等待权限确认，消息已存入收件箱',
+      };
+    }
+    // Master node coalesces worker reports while working so its conversation with the user is not disrupted mid-turn.
+    // Non-master nodes deliver straight into the Harness's native queue while working (protected by menu & draft guards).
+    if (isWorking && isMaster && !forceWake && !interrupt) {
+      enqueueInboxDedup(targetNode, inboxItem());
+      save();
+      return {
+        ok: true,
+        queued: true,
+        msg: '目标会话正在执行中，消息已存入收件箱，待本轮结束后自动注入',
       };
     }
 
@@ -176,7 +192,15 @@ function createSwarmDelivery(ctx) {
         // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
       }
 
-      const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope, deferIfBusy: true, noHeadless: true });
+      const r = await sendToAgent(targetNode.machine, {
+        t: 'send',
+        id: targetNode.sessionId,
+        text: safeEnvelope,
+        deferIfBusy: !interrupt,
+        ...(canQueueWhileBusy ? { allowQueueWhileBusy: true } : {}),
+        ...(interrupt ? { interrupt: true } : {}),
+        noHeadless: true,
+      });
       if (!r.ok) {
         if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
           return { ok: true, skippedRead: true, msg: '目标节点在投递期间已主动读过该黑板楼层，跳过收件箱暂存' };
@@ -197,7 +221,14 @@ function createSwarmDelivery(ctx) {
       }
       targetNode.updatedAt = Date.now();
       save();
-      return { ok: true, delivered: true, msg: isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : '已直接注入目标会话终端' };
+      return {
+        ok: true,
+        delivered: true,
+        ...(r.interrupted ? { interrupted: true } : {}),
+        msg: r.interrupted
+          ? '已中断目标当前轮次并注入紧急插话'
+          : (isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : (isWorking && canQueueWhileBusy ? '已直接送入目标 Harness 运行队列（将在下一工具间隙或本轮后生效）' : '已直接注入目标会话终端')),
+      };
     } finally {
       inFlightDeliveries.delete(targetNode.id);
     }

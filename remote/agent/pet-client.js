@@ -149,6 +149,8 @@ function createPetClient({
         id: d.id,
         text: d.text,
         ...(d.deferIfBusy === true ? { deferIfBusy: true } : {}),
+        ...(d.allowQueueWhileBusy === true ? { allowQueueWhileBusy: true } : {}),
+        ...(d.interrupt === true ? { interrupt: true } : {}),
         ...(d.noHeadless === true ? { noHeadless: true } : {}),
       });
     } else if (d.t === 'key' && typeof d.id === 'string' && typeof d.key === 'string' && /^(up|down|left|right|enter|esc|tab|btab|bksp|ctrlxs|ctrl[abe-y]|btwfork|c:[^\x00-\x1f\x7f]{1,200})$/.test(d.key)) {
