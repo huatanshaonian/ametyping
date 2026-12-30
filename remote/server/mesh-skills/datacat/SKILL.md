@@ -14,6 +14,7 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`、NAS `~/datacat`（只能�
 网页：https://git.huatan.org/huatanshaonian/datacat 。汇总：仓库内 `docs/inventory.md`（使用说明见 `docs/datacat_guide.md`）。
 
 本机命令统一写作 `DC = G:/anaconda/python.exe -X utf8 -m datacat`，在仓库根目录执行；先 `git pull --rebase`。
+`datacat` 是多机同步的数据索引仓库：凡计划/登记/验收/报告/文档改动经 `$DC check` 通过并本地 commit 后，**默认直接 `git push` 到 Gitea，无需等待用户批准**（严禁 `git push -f`）。
 
 ## 你的角色
 
@@ -25,14 +26,14 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`、NAS `~/datacat`（只能�
 
 | 步 | 做什么 | 命令 / 工具 |
 |---|---|---|
-| 1 | 起草 `data_catalog/plans/<批>.toml`（格式见 `plans/README.md`），`$DC check` 通过 | **停下请示（见下节），计划获批后再提交** |
+| 1 | 起草 `data_catalog/plans/<批>.toml`（格式见 `plans/README.md`），`$DC check` 通过 | **停下请示（见下节），计划获批后提交并 `git push`** |
 | 2 | 查缺口 | `$DC status <批> --missing` |
 | 3 | 生成作业单 | `$DC jobs <批> --machine dell97 --chunk 4`（重算不通过的加 `--include missing,rejected`，会自动带 `--force`；旧条目被判 `rejected`/`void` 或计划更新后允许换机重算） |
 | 4 | 查重 | `hpc_jobs`：标签以 `datacat:<批>:` 开头、仍 queued/running 的不要重复提交 |
 | 5 | 排队 | 把作业单里每个对象**原样**作为 `hpc_submit` 参数提交，不改 command/label（`drive` 会带锁 `pull`、先写本地盘再自动完整镜像到 NAS `hpc_storage/cem_runs/`、按本次 `case_ids` 定向登记；NAS 离线时稍后在算力机补跑 `$DC mirror <批> --verify`） |
 | 6 | 盯进度 | `hpc_jobs` / `hpc_logs`；`git pull` 后 `$DC status <批>` |
-| 7 | 验收 | `git pull --rebase` → `$DC accept <批>` |
-| 8 | 报告 | `$DC report` → 提交 `docs/`（钩子会先跑 check） |
+| 7 | 验收 | `git pull --rebase` → `$DC accept <批>` → `git push` |
+| 8 | 报告 | `$DC report` → 提交 `docs/` 并 `git push`（钩子会先跑 check） |
 
 ## 必须停下来请示的情况
 
