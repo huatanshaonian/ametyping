@@ -186,7 +186,6 @@ function createMeshHpc(ctx) {
           nodes: job.nodes || 1,
           ntasks: job.ntasks || 1,
           gpus: job.resource === 'gpu' ? (Number(job.gpus) || 0) : 0,
-          walltime: job.walltime || '',
           remoteWorkDir: job.remoteWorkDir || '',
           command: job.command,
           uploadPaths: Array.isArray(job.uploadPaths) ? job.uploadPaths : [],
@@ -537,6 +536,7 @@ function createMeshHpc(ctx) {
       const statusLine = [
         `作业 ID：${job.id}`,
         `预设巡检时长：${job.maxDurationMin} 分钟（已运行约 ${elapsedMin} 分钟，仍在运行，未中断）`,
+        ...(job.slurmJobId ? [`Slurm 作业 ${job.slurmJobId}，请核查 slurm-${job.slurmJobId}.out 或求解器的 job.out 是否持续推进`] : []),
         ...(job.colabGpu ? [`GPU：${job.colabGpu}`] : []),
         ...(job.gpuUtilPct != null ? [`GPU 利用率：${job.gpuUtilPct}%`] : []),
         ...(job.cpuSec != null ? [`累计 CPU：${job.cpuSec}s`] : []),

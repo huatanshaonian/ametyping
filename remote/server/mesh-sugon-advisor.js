@@ -35,7 +35,7 @@ function ruleBasedDiagnose(alert = {}) {
     return {
       category: '墙钟超时 (TIMEOUT)',
       rootCause: `作业运行至 ${alert.elapsed || '上限'} 触发 Slurm Walltime 限制被中止。`,
-      suggestion: '请检查收敛进度或中间 checkpoint，适当增大 -t walltime 或从断点续算。',
+      suggestion: '请核对分区时限，检查收敛进度或从断点续算。调整巡检时间不会延长分区时限。',
     };
   }
   if (/NODE_FAIL/i.test(state) || /NODE_FAIL/i.test(tail)) {

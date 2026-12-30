@@ -4,6 +4,12 @@
 
 ---
 
+## 作业巡检
+
+从首次确认运行开始计时，按顺序取提交参数 `maxDurationMin`（分钟）、`walltime`（如 `12:00:00`）、网关配置档的 `maxWalltime`，均未设置时按 24 小时。到点后由心跳触发提醒，重复提醒至少间隔 30 分钟。提交时填写 `projectId` 和 `nodeId`，以便唤醒提交节点核查日志。
+
+SSH 和 OpenAPI 提交均不指定作业时限。巡检不会取消作业，集群分区及账户时限仍然有效。
+
 ## 方式一：SSH + Slurm CLI（推荐，最通用）
 
 1. 在 `ubuntu_hpc` 的 `~/.ssh/config` 配好免密登录（如 `Host sugon`）。

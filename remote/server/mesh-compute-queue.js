@@ -19,6 +19,18 @@ const DEFAULT_LEASE_MS = 10 * 60 * 1000; // 10 min without heartbeat -> auto-rec
 const PROBE_FRESH_MS = 5 * 60 * 1000;    // ignore probes older than 5 min
 const MAX_HISTORY = 120;
 
+// Slurm accepts minutes, MM:SS, HH:MM:SS and D-HH[:MM[:SS]]. Round up partial minutes.
+function patrolMinutes(value) {
+  const m = /^(?:(\d+)-)?(\d+)(?::(\d{1,2})(?::(\d{1,2}))?)?$/.exec(cleanStr(value, 32));
+  if (!m) return 0;
+  const hours = m[1] !== undefined || m[4] !== undefined;
+  const min = hours ? Number(m[3] || 0) : Number(m[2]);
+  const sec = Number((hours ? m[4] : m[3]) || 0);
+  if ((hours && min >= 60) || sec >= 60) return 0;
+  const total = Number(m[1] || 0) * 1440 + (hours ? Number(m[2]) * 60 : 0) + min + Math.ceil(sec / 60);
+  return Number.isSafeInteger(total) ? total : 0;
+}
+
 function priorityRank(p) {
   const k = String(p || 'normal').trim().toLowerCase();
   return Object.prototype.hasOwnProperty.call(PRIORITIES, k) ? PRIORITIES[k] : 1;
@@ -559,7 +571,13 @@ function createComputeQueue({
     const vPayload = validateQueuePayload({ command, cwd, uploadPaths, downloadPath, outputDir, remoteWorkDir });
     if (vPayload.error) return { ok: false, msg: vPayload.error };
     const clampInt = (v, lo, hi, fb) => (Number.isFinite(Number(v)) && Number(v) >= lo ? Math.min(hi, Math.max(lo, Math.trunc(Number(v)))) : fb);
-    const colabOpts = provType === 'colab' ? {
+    const explicitMin = Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0
+      ? Math.max(1, Math.trunc(Number(maxDurationMin))) : 0;
+    const wallMin = provType === 'sugon' ? patrolMinutes(walltime) : 0;
+    if (provType === 'sugon' && !explicitMin && cleanStr(walltime, 32) && !wallMin) {
+      return { ok: false, msg: 'walltime 需为正的巡检时长，如 12:00:00' };
+    }
+    const providerOpts = provType === 'colab' ? {
       colabGpu: cleanStr(colabGpu || gpu || 'A100', 24).toUpperCase() || 'A100',
       fallbackGpus: Array.isArray(fallbackGpus) ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 8) : ['L4', 'T4'],
       colabHighMem: Boolean(colabHighMem),
@@ -567,7 +585,7 @@ function createComputeQueue({
       acquireRetries: clampInt(acquireRetries, 0, 30, 0),
       acquireWaitSec: Number.isFinite(Number(acquireWaitSec)) && Number(acquireWaitSec) > 0 ? clampInt(acquireWaitSec, 5, 300, 30) : 30,
       acquireTimeoutMin: clampInt(acquireTimeoutMin, 0, 360, 0),
-      maxDurationMin: Number.isFinite(Number(maxDurationMin)) && Number(maxDurationMin) > 0 ? Math.max(1, Math.trunc(Number(maxDurationMin))) : 120,
+      maxDurationMin: explicitMin || 120,
       minBalanceCcu: Number.isFinite(Number(minBalanceCcu)) && Number(minBalanceCcu) >= 0 ? Number(minBalanceCcu) : 15,
       uploadPaths: vPayload.uploadPaths,
       downloadPath: vPayload.downloadPath,
@@ -578,11 +596,12 @@ function createComputeQueue({
       nodes: clampInt(nodes, 1, 1024, 1),
       ntasks: clampInt(ntasks, 1, 65536, 1),
       walltime: cleanStr(walltime, 32),
+      maxDurationMin: explicitMin || wallMin || null, // resolved profile arrives with the first gateway heartbeat
       remoteWorkDir: vPayload.remoteWorkDir,
       uploadPaths: vPayload.uploadPaths,
       downloadPath: vPayload.downloadPath,
       outputDir: vPayload.outputDir,
-    } : {};
+    } : explicitMin ? { maxDurationMin: explicitMin } : {};
 
     const t = now();
     const cleanBatchId = cleanStr(batchId, 60);
@@ -601,7 +620,7 @@ function createComputeQueue({
       priority: cleanPriority(priority),
       mode: mode === 'remote' ? 'remote' : 'local',
       providerType: provType,
-      ...colabOpts,
+      ...providerOpts,
       cwd: vPayload.cwd,
       assignedGpus: [],
       assignedNuma: [],
@@ -683,8 +702,18 @@ function createComputeQueue({
       if (mem.gpuMemMiB !== undefined && mem.gpuMemMiB !== null && Number.isFinite(Number(mem.gpuMemMiB))) job.gpuMemMiB = Math.max(0, Math.trunc(Number(mem.gpuMemMiB)));
       if (mem.cpuSec !== undefined && mem.cpuSec !== null && Number.isFinite(Number(mem.cpuSec))) job.cpuSec = Math.max(0, Number(mem.cpuSec));
       if (typeof mem.idleSuspected === 'boolean') job.idleSuspected = mem.idleSuspected;
-      const maxMs = job.providerType === 'colab' && Number(job.maxDurationMin) > 0 ? Number(job.maxDurationMin) * 60000 : 0;
-      const elapsedMs = maxMs > 0 ? Math.max(0, t - (job.startedAt || job.createdAt || t)) : 0;
+      let patrolStart = job.startedAt ?? job.createdAt ?? t;
+      if (job.providerType === 'sugon') {
+        // Managed workers also heartbeat during upload and PENDING. Only count from observed execution.
+        const running = mem.slurmState === 'RUNNING' || mem.slurmState === 'R';
+        if (!job.maxDurationMin && (mem.maxWalltime || running)) {
+          job.maxDurationMin = patrolMinutes(job.walltime) || patrolMinutes(mem.maxWalltime) || 1440;
+        }
+        if (running) job.slurmStartedAt ??= t;
+        patrolStart = running ? job.slurmStartedAt : null;
+      }
+      const maxMs = patrolStart !== null && Number(job.maxDurationMin) > 0 ? Number(job.maxDurationMin) * 60000 : 0;
+      const elapsedMs = maxMs > 0 ? Math.max(0, t - patrolStart) : 0;
       const dueOvertime = maxMs > 0 && (Boolean(mem.overtime) || elapsedMs >= maxMs)
         && (!job.overtimeNotifiedAt || (t - job.overtimeNotifiedAt) >= Math.max(30 * 60000, maxMs));
       if (dueOvertime) job.overtimeNotifiedAt = t;
@@ -747,6 +776,8 @@ function createComputeQueue({
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job || job.status !== 'running') return { ok: false, msg: '仅运行中的作业可放回排队' };
     job.status = 'queued'; job.startedAt = 0; job.heartbeatAt = 0; job.assignedGpus = []; job.assignedNuma = [];
+    delete job.slurmStartedAt;
+    delete job.overtimeNotifiedAt;
     job.assignedCpus = ''; job.assignedCpuCount = 0; job.assignedPhysicalCpus = 0;
     job.waitReason = cleanStr(waitReason, 200) || '网关机正在重启，重连后自动派发';
     save();

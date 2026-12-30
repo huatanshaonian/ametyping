@@ -502,7 +502,6 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       nodes: Number(d.nodes) || 1,
       ntasks: Number(d.ntasks) || 1,
       gpus: Number(d.gpus) || 0,
-      walltime: d.walltime || '',
       remoteWorkDir: d.remoteWorkDir || '',
       command: cmdStr,
       uploadPaths: Array.isArray(d.uploadPaths) ? d.uploadPaths : [],
@@ -520,7 +519,8 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       jobId,
       ...sugonOpts,
       signal: ac.signal,
-      onHeartbeat: ({ slurmJobId, profileId } = {}) => sendJSON({ t: 'compute-heartbeat', jobId, slurmJobId, profileId }),
+      onHeartbeat: ({ slurmJobId, profileId, maxWalltime, slurmState } = {}) =>
+        sendJSON({ t: 'compute-heartbeat', jobId, slurmJobId, profileId, maxWalltime, slurmState }),
     })
       .then((res) => {
         activeSugonJobs.delete(jobId);

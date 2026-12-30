@@ -110,7 +110,7 @@ function normalizeProfile(raw, fallbackId = 'default') {
     clusterId: cleanStr(raw.clusterId, 120),
     defaultPartition: cleanStr(raw.defaultPartition, 80) || 'normal',
     remoteWorkDir: cleanStr(raw.remoteWorkDir, 300) || '~/ame-hpc-jobs',
-    maxWalltime: cleanStr(raw.maxWalltime, 32) || '04:00:00',
+    maxWalltime: cleanStr(raw.maxWalltime, 32) || '24:00:00',
     submitPath: cleanStr(raw.submitPath, 160) || '/hpc/openapi/v2/jobs',
     statusPath: cleanStr(raw.statusPath, 160) || '/hpc/openapi/v2/jobs',
     keyExpireAt,
@@ -298,7 +298,6 @@ function buildSbatchScript({
   nodes = 1,
   ntasks = 1,
   gpus = 0,
-  walltime = '04:00:00',
   remoteWorkDir = '~/ame-hpc-jobs',
   command = '',
 } = {}) {
@@ -310,7 +309,6 @@ function buildSbatchScript({
     `#SBATCH -N ${Math.max(1, Math.trunc(Number(nodes) || 1))}`,
     `#SBATCH -n ${Math.max(1, Math.trunc(Number(ntasks) || 1))}`,
     gpus > 0 ? `#SBATCH --gres=gpu:${Math.trunc(Number(gpus))}` : null,
-    walltime ? `#SBATCH -t ${cleanStr(walltime, 32)}` : null,
     // the job's working directory as Slurm records it (the SCNet job page opens this folder); #SBATCH does not
     // expand ~, so callers pass the absolute path resolved on the cluster
     `#SBATCH -D ${remoteWorkDir}`,
@@ -526,7 +524,6 @@ async function runSugonJob({
   nodes = 1,
   ntasks = 1,
   gpus = 0,
-  walltime = '',
   command = '',
   remoteWorkDir = '',
   uploadPaths = [],
@@ -554,7 +551,13 @@ async function runSugonJob({
   }
   const part = cleanStr(partition, 80) || prof.defaultPartition || 'normal';
   const workDir = cleanStr(remoteWorkDir, 1000) || `${prof.remoteWorkDir}/${jobId || ('job_' + Date.now())}`;
-  const wt = cleanStr(walltime, 32) || prof.maxWalltime || '04:00:00';
+  // Only the gateway knows the resolved profile. Its limit is a patrol default, never a scheduler deadline.
+  function reportState(slurmJobId, slurmState, pollFails = 0) {
+    try {
+      onHeartbeat({ slurmJobId, profileId: prof.id, maxWalltime: prof.maxWalltime, slurmState,
+        ...(pollFails ? { pollError: `合并轮询连续失败 ${pollFails} 次` } : {}) });
+    } catch {}
+  }
 
   if (prof.mode === 'ssh') {
     const host = prof.sshHost;
@@ -584,7 +587,6 @@ async function runSugonJob({
       nodes,
       ntasks,
       gpus,
-      walltime: wt,
       remoteWorkDir: absWorkDir,
       command,
     });
@@ -604,10 +606,10 @@ async function runSugonJob({
     // 4. Wait on the center's merged queue snapshot (one squeue per center per interval, shared by all its jobs).
     //    A failed query is retried, never read as "finished": only a good snapshot without the job ends the wait.
     let seenAt = submittedAt;
+    reportState(slurmJobId, 'SUBMITTED');
     let pollFails = 0;
     while (true) {
       if (signal && signal.aborted) return cancelNow();
-      try { onHeartbeat({ slurmJobId, profileId: prof.id, ...(pollFails ? { pollError: `合并轮询连续失败 ${pollFails} 次` } : {}) }); } catch {}
       const r = await waitForSlurmState({
         key: prof.id || host, slurmJobId, notBefore: seenAt, signal,
         intervalMs: Math.max(10, pollIntervalMs), stripBanner: stripClusterBanner,
@@ -616,8 +618,9 @@ async function runSugonJob({
       });
       if (r.aborted) continue;
       seenAt = Math.max(seenAt, r.at) + 1;
-      if (!r.ok) { pollFails++; continue; }
-      pollFails = 0;
+      pollFails = r.ok ? 0 : pollFails + 1;
+      reportState(slurmJobId, r.ok ? r.state.toUpperCase() || 'GONE' : 'UNKNOWN', pollFails);
+      if (!r.ok) continue;
       if (!r.state || SLURM_TERMINAL.has(r.state.toUpperCase())) break;
     }
 
@@ -723,7 +726,6 @@ async function runSugonJob({
         nodes: Math.max(1, Number(nodes) || 1),
         ntasks: Math.max(1, Number(ntasks) || 1),
         gpus: Math.max(0, Number(gpus) || 0),
-        walltime: wt,
         workDir,
         command,
       }),
@@ -743,13 +745,13 @@ async function runSugonJob({
         }).catch(() => {});
         return { ok: false, exitCode: 130, slurmJobId, profileId: prof.id, durationMs: Date.now() - startMs, error: '已通过 OpenAPI 中止曙光作业' };
       }
-      try { onHeartbeat({ slurmJobId, profileId: prof.id }); } catch {}
       const stRes = await fetchFn(`${prof.baseUrl}${prof.statusPath}/${encodeURIComponent(slurmJobId)}`, {
         method: 'GET',
         headers: { token: auth.token },
       });
       const stJson = await stRes.json();
       const st = String((stJson && stJson.data && (stJson.data.jobStatus || stJson.data.state)) || stJson.state || '').toUpperCase();
+      reportState(slurmJobId, st || 'UNKNOWN');
       if (['COMPLETED', 'DONE', 'SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT', 'ERROR'].includes(st)) {
         finalState = st;
         break;

@@ -226,7 +226,7 @@ export function createComputeView({ say = () => {} } = {}) {
     const sugonNodesIn = h('input', { class: 'field', type: 'number', min: '1', max: '128', value: '1', placeholder: '1' });
     const sugonTasksIn = h('input', { class: 'field', type: 'number', min: '1', max: '4096', value: '1', placeholder: '1' });
     const sugonGpusIn = h('input', { class: 'field', type: 'number', min: '0', max: '16', value: '0', placeholder: '0' });
-    const sugonWallIn = h('input', { class: 'field', type: 'text', value: '04:00:00', placeholder: 'HH:MM:SS，如 04:00:00' });
+    const sugonWallIn = h('input', { class: 'field', type: 'text', placeholder: 'HH:MM:SS' });
     const sugonWorkIn = h('input', { class: 'field', type: 'text', value: sugonMeta.remoteWorkDir || '', placeholder: '超算远端工作目录（留空用配置默认）' });
     const sugonDlIn = h('input', { class: 'field', type: 'text', placeholder: '超算远端产物路径（留空则不回传）' });
     const sugonOutIn = h('input', { class: 'field', type: 'text', value: '/mnt/nas/sugon-out', placeholder: '网关机保存目录，如：/mnt/nas/sugon-out' });
@@ -278,13 +278,14 @@ export function createComputeView({ say = () => {} } = {}) {
         h('div', {}, h('label', { class: 'xnote-lbl', text: 'GPU/DCU 卡数：' }), sugonGpusIn)
       ),
       h('div', { style: 'display:grid;grid-template-columns:1fr 2fr;gap:8px' },
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '最大墙钟时长 (Walltime)：' }), sugonWallIn),
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '巡检间隔' }), sugonWallIn),
         h('div', {}, h('label', { class: 'xnote-lbl', text: '超算远端工作目录 (可选)：' }), sugonWorkIn)
       ),
       h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
         h('div', {}, h('label', { class: 'xnote-lbl', text: '远端回传路径 (可选)：' }), sugonDlIn),
         h('div', {}, h('label', { class: 'xnote-lbl', text: 'NAS 保存目录 (如 /mnt/nas/...)：' }), sugonOutIn)
       ),
+      h('div', { class: 'inf-comp-muted', text: '留空沿用网关配置。到时只提醒，不中断作业。' }),
       h('div', {
         class: 'inf-comp-muted',
         style: 'margin:4px 0',
@@ -369,7 +370,7 @@ export function createComputeView({ say = () => {} } = {}) {
           partition: sugonPartIn.value.trim(),
           nodes: Math.max(1, Number(sugonNodesIn.value) || 1),
           ntasks: Math.max(1, Number(sugonTasksIn.value) || 1),
-          walltime: sugonWallIn.value.trim() || '02:00:00',
+          walltime: sugonWallIn.value.trim(),
           remoteWorkDir: sugonWorkIn.value.trim(),
           downloadPath: sugonDlIn.value.trim(),
           outputDir: sugonOutIn.value.trim(),

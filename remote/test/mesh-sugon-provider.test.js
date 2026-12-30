@@ -27,6 +27,7 @@ const {
 const { createSshMux } = require('../agent/sugon-ssh');
 const { parseSqueueSnapshot } = require('../agent/sugon-poll');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
+const { buildHeartbeatMsg } = require('../agent/cloud-job-manager');
 const { diagnoseSugonFailure, ruleBasedDiagnose } = require('../server/mesh-sugon-advisor');
 const { createHpcTools, TOOLS: HPC_MCP_TOOLS } = require('../server/hpc/mcp');
 
@@ -54,9 +55,82 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
     });
     assert.match(script, /#SBATCH -p gpu_a100/);
     assert.match(script, /#SBATCH -N 2/);
+    assert.doesNotMatch(script, /^#SBATCH\s+(?:-t|--time)/m);
     assert.match(script, /#SBATCH --gres=gpu:2/);
     assert.match(script, /^#SBATCH -D ~\/work\/j1$/m);
     assert.match(script, /python3 solve\.py/);
+  });
+
+  it('uses running heartbeats for soft patrols, excluding pending time and respecting overrides', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-patrol-'));
+    try {
+      let t = 100000;
+      const events = [];
+      const q = createComputeQueue({ dataDir: dir, now: () => t, onDispatchRemote() {},
+        onJobOvertime: job => events.push(job) });
+      const submit = opts => q.enqueue({ machine: 'gw', providerType: 'sugon', mode: 'remote', command: 'solve', ...opts });
+      const { job } = submit({});
+      const beat = slurmState => q.heartbeat(job.id, buildHeartbeatMsg({ provider: 'sugon', jobId: job.id },
+        { slurmState, slurmJobId: '42', maxWalltime: '12:00:00' }));
+      beat('PENDING');
+      t += 86400000;
+      assert.equal(beat('RUNNING').job.maxDurationMin, 720);
+      assert.equal(events.length, 0);
+      t += 720 * 60000;
+      beat('UNKNOWN');
+      assert.equal(events.length, 0);
+      assert.equal(beat('RUNNING').overtimeNotified, true);
+      assert.equal(beat('RUNNING').job.status, 'running');
+      assert.equal(events.length, 1);
+      assert.equal(events[0].elapsedMs, 720 * 60000);
+      t += 720 * 60000;
+      beat('RUNNING');
+      assert.equal(events.length, 2);
+      assert.equal(submit({ walltime: '12:00:00' }).job.maxDurationMin, 720);
+      assert.equal(submit({ walltime: '1-02:00:01' }).job.maxDurationMin, 1561);
+      assert.equal(submit({ walltime: '12:00:00', maxDurationMin: 42 }).job.maxDurationMin, 42);
+      assert.equal(submit({ walltime: '12:60:00' }).ok, false);
+      const local = submit({ providerType: 'local-agent', maxDurationMin: 5 }).job;
+      t += 300000;
+      assert.equal(q.heartbeat(local.id).overtimeNotified, true);
+      assert.equal(submit({ providerType: 'local-agent' }).job.maxDurationMin, undefined);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('wakes the submitting Mesh session without sending a scheduler deadline or cancelling', async () => {
+    const { createMesh } = require('../server/mesh');
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-sugon-wake-'));
+    const messages = [], requests = [];
+    const ws = { readyState: 1, remoteControlAllowed: true, send: raw => requests.push(JSON.parse(raw)) };
+    const sessions = new Map([['sid1', { id: 'sid1', state: 'idle', perms: [] }]]);
+    const gateway = { name: 'gw', online: true, control: true, sessions, sockets: new Set([ws]) };
+    const mesh = createMesh({ dataDir, machines: new Map([['gw', gateway]]),
+      dispatchControl: async (_, msg) => { messages.push(msg); return { ok: true }; } });
+    try {
+      mesh.onSugonStatus('gw', { available: true, mode: 'ssh' });
+      const projectId = mesh.saveProject({ name: 'Patrol' }).project.id;
+      const nodeId = mesh.upsertNode(projectId, { role: 'worker', alias: 'w1', machine: 'gw', sessionId: 'sid1', tool: 'claude' }).node.id;
+      const hpc = createHpcTools({ mesh });
+      const { job } = await hpc.call('hpc_submit', { providerType: 'sugon', projectId, nodeId, command: 'solve', walltime: '12:00:00' });
+      assert.equal(requests.find(r => r.t === 'sugon-exec').walltime, undefined);
+      const hb = { slurmState: 'RUNNING', slurmJobId: '123', maxWalltime: '24:00:00' };
+      const result = mesh.computeQueue.heartbeat(job.id, hb);
+      assert.equal(result.job.maxDurationMin, 720);
+      result.job.slurmStartedAt -= 720 * 60000;
+      assert.equal(mesh.computeQueue.heartbeat(job.id, hb).overtimeNotified, true);
+      await new Promise(resolve => setImmediate(resolve));
+      const wakes = messages.filter(m => m.t === 'send' && m.id === 'sid1');
+      assert.equal(wakes.length, 1);
+      assert.match(wakes[0].text, /仍在运行，未中断/);
+      assert.match(wakes[0].text, /slurm-123\.out/);
+      assert.equal(result.job.status, 'running');
+      assert.ok(!requests.some(r => r.t === 'sugon-kill'));
+    } finally {
+      mesh.watchdog.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('probes SSH+Slurm status and runs upload -> sbatch -> poll -> download lifecycle with scancel on abort', async () => {
@@ -87,7 +161,9 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
       const calls = [];
       let polls = 0;
       const outDir = path.join(tmp, 'nas-out');
+      const beats = [];
       const res = await runSugonJob({
+        onHeartbeat: hb => beats.push(hb),
         jobId: 'qjob_1',
         label: 'cem-1',
         partition: 'kshdgpu',
@@ -115,6 +191,7 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
       });
       assert.equal(res.ok, true);
       assert.equal(res.slurmJobId, '778899');
+      assert.ok(beats.some(hb => hb.slurmState === 'RUNNING' && hb.maxWalltime === '24:00:00'));
       assert.match(res.tail, /RCS converged/);
       assert.ok(calls.some((c) => (c[0] === 'rsync' || c[0] === 'scp') && c.join(' ').includes('result.npz')));
 
@@ -166,6 +243,7 @@ describe('sugon-runner (Sugon / SCNet HPC provider)', () => {
           return { ok: true, status: 200, json: async () => ({ code: '0', data: [{ token: 'tok_xyz', clusterId: 'c1', clusterName: 'Kunshan' }] }) };
         }
         if (opts.method === 'POST' && url.includes('/hpc/openapi/v2/jobs')) {
+          assert.equal(JSON.parse(opts.body).walltime, undefined);
           return { ok: true, status: 200, json: async () => ({ code: '0', data: { jobId: 'api_9001' } }) };
         }
         if (opts.method === 'GET' && url.includes('api_9001')) {

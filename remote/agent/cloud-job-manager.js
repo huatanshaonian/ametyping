@@ -42,6 +42,8 @@ function buildHeartbeatMsg(j, hb) {
   } else if (j.provider === 'sugon') {
     if (hb.slurmJobId) msg.slurmJobId = hb.slurmJobId;
     if (hb.profileId) msg.profileId = hb.profileId;
+    if (hb.maxWalltime) msg.maxWalltime = hb.maxWalltime;
+    if (hb.slurmState) msg.slurmState = hb.slurmState;
   }
   return msg;
 }
