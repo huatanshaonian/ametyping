@@ -318,4 +318,252 @@ describe('memory mechanism hardening', () => {
       assert.ok(g.items.some((x) => x.name === '协同项目复盘 · 闪窗排查'));
     } finally { f.close(); }
   });
+
+  it('textHas normalizes Windows backslashes and backticks; lossless rule edits (ref-only, split, demote-edit, outdated, verify) reach approver while lossy/semantic edits stay blocked', () => {
+    const f = setup();
+    try {
+      f.memory.project({ id: 'cem', name: 'CEM', paths: [] });
+      const refTarget = f.memory.save({ scope: 'global', owner: '', name: '目标引用规则', body: '参考规则正文', tier: 'rule' });
+      const refShort = refTarget.id.slice(0, 8);
+
+      // 1) Backslash & backtick normalization in duplicate merge
+      const mWin = f.memory.save({ scope: 'project', owner: 'cem', name: 'win', tier: 'rule', body: '路径 `C:\\Users\\dell\\datacat` 与 `nvidia-smi --query-gpu=pci.bus_id`' });
+      const mDrop = f.memory.save({ scope: 'project', owner: 'cem', name: 'drop', tier: 'rule', body: '旧条 `nvidia-smi --query-gpu=pci.bus_id`' });
+      const before = (m) => ({ id: m.id, tier: m.tier, scope: m.scope, owner: m.owner, stale: false, currentRev: m.revision, currentBody: m.body });
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'duplicate', stale: false, rebasing: false,
+        operations: [
+          { action: 'update', scope: 'project', owner: 'cem', name: 'win', body: '路径 `C:\\Users\\dell\\datacat` 与 nvidia-smi `--query-gpu=pci.bus_id`', before: before(mWin) },
+          { action: 'disable', scope: 'project', owner: 'cem', name: 'drop', body: mDrop.body, before: before(mDrop) },
+        ],
+      }), true);
+      // Source-append duplicate (update only, no disable) passes if lossless, fails if dropping facts
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'duplicate', stale: false, rebasing: false,
+        operations: [{ action: 'update', scope: 'project', owner: 'cem', name: 'win', body: mWin.body + '\n新增补充。', before: before(mWin) }],
+      }), true);
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'duplicate', stale: false, rebasing: false,
+        operations: [{ action: 'update', scope: 'project', owner: 'cem', name: 'win', body: '删掉了路径', before: before(mWin) }],
+      }), false);
+
+      // 2) Ref-only [8-hex] edit on a rule passes; semantic rule rewrite still blocked
+      const mRef = f.memory.save({ scope: 'global', owner: '', name: '引用测试', tier: 'rule', body: '做法：执行前见「目标引用规则」。\n禁止跳过检查。' });
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'expression', stale: false, rebasing: false,
+        operations: [{ action: 'update', scope: 'global', owner: '', name: '引用测试', body: `做法：执行前见「[${refShort}] 目标引用规则」。\n禁止跳过检查。`, before: before(mRef) }],
+      }), true);
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'expression', stale: false, rebasing: false,
+        operations: [{ action: 'update', scope: 'global', owner: '', name: '引用测试', body: `做法：执行前见「[${refShort}] 目标引用规则」。\n偶尔可以跳过检查。`, before: before(mRef) }],
+      }), false);
+
+      // 3) Lossless split (rule stays rule + data goes to wiki) passes; dropping facts or creating rule stays blocked
+      const mMix = f.memory.save({ scope: 'project', owner: 'cem', name: '混合规则', tier: 'rule', body: '规则：主队列用 16 核。\n实测：2026-12-22 加速 3.45 倍、效率 63%。' });
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'split', stale: false, rebasing: false,
+        operations: [
+          { action: 'update', scope: 'project', owner: 'cem', tier: 'rule', name: '混合规则', body: '规则：主队列用 16 核。', before: before(mMix) },
+          { action: 'create', target: '', scope: 'project', owner: 'cem', tier: 'wiki', name: '混合实测', body: '实测：2026-12-22 加速 3.45 倍、效率 63%。' },
+        ],
+      }), true);
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'split', stale: false, rebasing: false,
+        operations: [
+          { action: 'update', scope: 'project', owner: 'cem', tier: 'rule', name: '混合规则', body: '规则：主队列用 16 核。', before: before(mMix) },
+          { action: 'create', target: '', scope: 'project', owner: 'cem', tier: 'wiki', name: '混合实测', body: '实测丢了日期和百分比。' },
+        ],
+      }), false);
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'split', stale: false, rebasing: false,
+        operations: [
+          { action: 'update', scope: 'project', owner: 'cem', tier: 'wiki', name: '混合规则', body: mMix.body, before: before(mMix) },
+          { action: 'create', target: '', scope: 'project', owner: 'cem', tier: 'rule', name: '新建规则', body: '规则：主队列用 16 核。' },
+        ],
+      }), false);
+
+      // 4) Rule -> wiki demotion with lossless minor edit passes; lossy edit stays blocked
+      const mOld = f.memory.save({ scope: 'project', owner: 'cem', name: '一次性记录', tier: 'rule', body: '2026-12-07 作业跑了 397 条，后续待补齐。' });
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'tier', stale: false, rebasing: false,
+        operations: [{ action: 'update', scope: 'project', owner: 'cem', tier: 'wiki', name: '一次性记录', body: '2026-12-07 作业跑了 397 条，现已完结。', before: before(mOld) }],
+      }), true);
+      assert.equal(f.review.isLowRiskCandidate({
+        category: 'tier', stale: false, rebasing: false,
+        operations: [{ action: 'update', scope: 'project', owner: 'cem', tier: 'wiki', name: '一次性记录', body: '已完结。', before: before(mOld) }],
+      }), false);
+
+      // 5) Verified (no gates) and lossless outdated updates on a rule pass; gated or lossy stay blocked
+      assert.equal(f.review.isLowRiskCandidate({
+        kind: 'verify', category: 'outdated', stale: false, rebasing: false, gates: [],
+        operations: [{ action: 'update', scope: 'project', owner: 'cem', tier: 'rule', name: '混合规则', body: '规则：主队列用 16 核（已核实）。', before: before(mMix) }],
+      }), true);
+      assert.equal(f.review.isLowRiskCandidate({
+        kind: 'verify', category: 'outdated', stale: false, rebasing: false, gates: ['证据核对未过：1/3'],
+        operations: [{ action: 'update', scope: 'project', owner: 'cem', tier: 'rule', name: '混合规则', body: '规则：主队列用 16 核（已核实）。', before: before(mMix) }],
+      }), false);
+    } finally { f.close(); }
+  });
+
+  it('sweepAutoApprove prunes no-op stale proposals, unpacks bundled tier demotions, dedupes overlapping targets, and relatedExistingRefs skips pending targets', async () => {
+    const f = setup({
+      ask: async (prompt, _schema, purpose) => {
+        assert.equal(purpose, 'memoryApprove', 'no-op stale should be resolved without calling rebase model');
+        // Reject only the rule-bearing item; approve pure-data items
+        if (prompt.includes('带规范条目')) return { approve: false, risk: 'medium', note: '含长期规范不应降级' };
+        return { approve: true, risk: 'low', note: '纯数据安全放行' };
+      },
+    });
+    try {
+      f.memory.project({ id: 'cem', name: 'CEM', paths: [] });
+      const mNoop = f.memory.save({ scope: 'project', owner: 'cem', name: '已降级条目', body: '实测 10 ms', tier: 'rule' });
+      const mData1 = f.memory.save({ scope: 'project', owner: 'cem', name: '纯数据条目1', body: '实测 20 ms', tier: 'rule' });
+      const mRuleKeep = f.memory.save({ scope: 'project', owner: 'cem', name: '带规范条目', body: '严禁改动此目录', tier: 'rule' });
+      const mSplit = f.memory.save({ scope: 'project', owner: 'cem', name: '待拆分条目', body: '规则：用 16 核。\n2026-12-22 加速 3.45 倍。', tier: 'rule' });
+
+      // Queue a no-op proposal (mNoop then becomes wiki independently)
+      f.review.manual({
+        refs: [{ kind: 'memory', id: mNoop.id, revision: mNoop.revision }],
+        groups: [{ title: '旧降级', category: 'tier', reason: 'r', operations: [{ action: 'update', target: 'item1', scope: 'project', owner: 'cem', tier: 'wiki', name: '已降级条目', body: '实测 10 ms' }] }],
+      });
+      f.memory.save({ ...mNoop, tier: 'wiki' });
+
+      // Queue a bundled multi-op tier demotion (mData1 + mRuleKeep) AND a coarse demotion on mSplit superseded by a split
+      f.review.manual({
+        refs: [
+          { kind: 'memory', id: mData1.id, revision: mData1.revision },
+          { kind: 'memory', id: mRuleKeep.id, revision: mRuleKeep.revision },
+          { kind: 'memory', id: mSplit.id, revision: mSplit.revision },
+        ],
+        groups: [
+          {
+            title: '打包降级', category: 'tier', reason: '批量降级',
+            operations: [
+              { action: 'update', target: 'item1', scope: 'project', owner: 'cem', tier: 'wiki', name: '纯数据条目1', body: '实测 20 ms' },
+              { action: 'update', target: 'item2', scope: 'project', owner: 'cem', tier: 'wiki', name: '带规范条目', body: '严禁改动此目录' },
+            ],
+          },
+          {
+            title: '粗暴整条降级待拆分条目', category: 'tier', reason: '整条降级',
+            operations: [{ action: 'update', target: 'item3', scope: 'project', owner: 'cem', tier: 'wiki', name: '待拆分条目', body: mSplit.body }],
+          },
+          {
+            title: '精细拆分待拆分条目', category: 'split', reason: '保留规则拆分实测',
+            operations: [
+              { action: 'update', target: 'item3', scope: 'project', owner: 'cem', tier: 'rule', name: '待拆分条目', body: '规则：用 16 核。' },
+              { action: 'create', target: '', scope: 'project', owner: 'cem', tier: 'wiki', name: '待拆分实测', body: '2026-12-22 加速 3.45 倍。' },
+            ],
+          },
+        ],
+      });
+
+      // relatedExistingRefs excludes targets that already have fresh pending proposals unless explicitly targeted
+      const rel = f.review.relatedExistingRefs([{ machine: 'box', path: '/a', scope: 'project', owner: 'cem', body: '普通新来源' }]);
+      assert.ok(!rel.some((r) => r.id === mData1.id));
+      const relExplicit = f.review.relatedExistingRefs([{ machine: 'box', path: '/b', scope: 'project', owner: 'cem', body: `建议更新：${mData1.id}` }]);
+      assert.ok(relExplicit.some((r) => r.id === mData1.id));
+
+      const sw = await f.review.sweepAutoApprove();
+      assert.equal(sw.resolved, 1, 'no-op stale pruned');
+      assert.equal(sw.unpacked, 2, '2-op bundled tier group unpacked into 2 single-op groups');
+      assert.equal(sw.deduped, 1, 'coarse tier demotion superseded by split deduped');
+      assert.equal(sw.approved, 2, 'mData1 unpacked demote + mSplit lossless split both auto-approved');
+      assert.equal(sw.kept, 1, 'only mRuleKeep held back by approver');
+
+      const byName = Object.fromEntries(f.memory.list().map((m) => [m.name, m]));
+      assert.equal(byName['纯数据条目1'].tier, 'wiki');
+      assert.equal(byName['带规范条目'].tier, 'rule');
+      assert.equal(byName['待拆分条目'].tier, 'rule');
+      assert.equal(byName['待拆分实测'].tier, 'wiki');
+      assert.equal(f.review.listPendingProposals().proposals.length, 1);
+    } finally { f.close(); }
+  });
+
+  it('auto-splits mixed rule->wiki demotions rejected by approver, and rebaseGroup preserves verifyMeta.gates', async () => {
+    const f = setup({
+      ask: async (prompt, _schema, purpose) => {
+        if (purpose === 'memoryApprove') {
+          if (prompt.includes('提案类别：tier')) return { approve: false, risk: 'medium', note: '混有操作禁令，建议改为 split 拆分' };
+          return { approve: true, risk: 'low', note: '拆分无损，规范保留在 rule' };
+        }
+        if (prompt.includes('记忆拆分整理助手')) {
+          return {
+            summary: '拆出实测',
+            groups: [{
+              title: '拆分混合条目',
+              category: 'split',
+              reason: '禁令留 rule，数据拆 wiki',
+              operations: [
+                { action: 'update', target: 'item1', scope: 'project', owner: 'cem', tier: 'rule', name: '混杂条目', body: '禁令：cem_occ 不可修改。' },
+                { action: 'create', target: '', scope: 'project', owner: 'cem', tier: 'wiki', name: '混杂条目带宽实测', body: '2026-12-27 实测带宽 60 GB/s。' },
+              ],
+            }],
+          };
+        }
+        // rebaseGroup mock
+        return {
+          summary: 'rebased',
+          groups: [{
+            title: '重对齐后的核实提案',
+            category: 'outdated',
+            reason: 'rebased',
+            operations: [{ action: 'update', target: 'item1', scope: 'project', owner: 'cem', tier: 'rule', name: '门禁条目', body: '新正文 2026-12-28' }],
+          }],
+        };
+      },
+    });
+    try {
+      f.memory.project({ id: 'cem', name: 'CEM', paths: [] });
+      const mMix = f.memory.save({ scope: 'project', owner: 'cem', name: '混杂条目', body: '禁令：cem_occ 不可修改。\n2026-12-27 实测带宽 60 GB/s。', tier: 'rule' });
+      const mSib = f.memory.save({ scope: 'project', owner: 'cem', name: '同批后续条目', body: '纯实测 2026-12-27 50 ms。', tier: 'rule' });
+      f.review.manual({
+        refs: [
+          { kind: 'memory', id: mMix.id, revision: mMix.revision },
+          { kind: 'memory', id: mSib.id, revision: mSib.revision },
+        ],
+        groups: [
+          {
+            title: '整条降级混杂条目', category: 'tier', reason: '降级',
+            operations: [{ action: 'update', target: 'item1', scope: 'project', owner: 'cem', tier: 'wiki', name: '混杂条目', body: mMix.body }],
+          },
+          {
+            title: '后续条目不应因前组忽略而漏审', category: 'split', reason: '测试不因下标漂移漏审',
+            operations: [
+              { action: 'update', target: 'item2', scope: 'project', owner: 'cem', tier: 'rule', name: '同批后续条目', body: '规则保留。' },
+              { action: 'create', target: '', scope: 'project', owner: 'cem', tier: 'wiki', name: '同批后续实测', body: '纯实测 2026-12-27 50 ms。' },
+            ],
+          },
+        ],
+      });
+
+      const sw = await f.review.sweepAutoApprove();
+      assert.equal(sw.approved, 2, 'auto-split plus shifted sibling group must both be approved');
+      assert.equal(sw.autoSplit, 1);
+      assert.equal(f.review.listPendingProposals().proposals.length, 0);
+      const byName = Object.fromEntries(f.memory.list().map((m) => [m.name, m]));
+      assert.equal(byName['混杂条目'].tier, 'rule');
+      assert.equal(byName['混杂条目带宽实测'].tier, 'wiki');
+      assert.equal(byName['同批后续实测'].tier, 'wiki');
+
+      // Rebase must preserve verifyMeta.gates so gated verification proposals cannot bypass gates after rebase
+      const mGated = f.memory.save({ scope: 'project', owner: 'cem', name: '门禁条目', body: '旧正文 2026-12-28', tier: 'rule' });
+      const gatedId = 'rev-gated-1';
+      const now = Date.now();
+      f.vault.db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(
+        gatedId, 'ready', 'verify',
+        JSON.stringify({
+          items: [{ label: 'item1', kind: 'memory', ref: { kind: 'memory', id: mGated.id, revision: mGated.revision }, scope: 'project', owner: 'cem', tier: 'rule', name: mGated.name, body: mGated.body }],
+          verifyMeta: { gates: ['证据核对未过：1/3 条对不上'] },
+        }),
+        JSON.stringify({ summary: 'verify', groups: [{ title: '核实', category: 'outdated', reason: 'r', operations: [{ action: 'update', target: 'item1', scope: 'project', owner: 'cem', tier: 'rule', name: mGated.name, body: '改后 2026-12-28' }] }] }),
+        '', now, now
+      );
+      f.memory.save({ ...mGated, body: '外部更新 2026-12-28' });
+      const rb = await f.review.rebaseGroup({ id: gatedId, group: 0 });
+      assert.equal(rb.status, 'rebased');
+      const rebasedProp = f.review.listPendingProposals().proposals.find((x) => x.reviewId === rb.id);
+      assert.deepEqual(rebasedProp.gates, ['证据核对未过：1/3 条对不上']);
+      assert.equal(f.review.isLowRiskCandidate(rebasedProp), false);
+    } finally { f.close(); }
+  });
 });

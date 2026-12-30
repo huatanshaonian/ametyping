@@ -26,7 +26,7 @@ const VERIFY_CONCURRENCY=3;
 const REVIEW_WINDOW_MS=30*86400e3;
 const AUTO_REVIEWABLE_CATEGORIES=new Set(['expression','rewrite','duplicate','outdated','scope','split','tier']);
 // Shared guidance for every review prompt: which tier a memory belongs to, how to merge duplicates, how to cite other memories.
-const TIER_GUIDE='层级口径：tier="rule"（L0，每次对话静态加载）只放长期有效的行为规范与判断规则（该怎么做、不该做什么、用户偏好）；实测数据、性能数字、版本号、提交号、作业号、一次性任务状态、环境细节一律是 tier="wiki"（L2，按需检索）。已发布的 rule 若实为事实/数据，用 category="tier" 的 update 把 tier 改为 "wiki"（正文可不改）。';
+const TIER_GUIDE='层级口径：tier="rule"（L0，每次对话静态加载）只放长期有效的行为规范与判断规则（该怎么做、不该做什么、用户偏好）；实测数据、性能数字、版本号、提交号、作业号、一次性任务状态、环境细节一律是 tier="wiki"（L2，按需检索）。已发布的 rule 若纯属事实/数据，用 category="tier" 的 update 把 tier 改为 "wiki"（正文可不改），且每条需要改层级的记忆单独成组（每组只放 1 个 operation），不要把多条记忆的 tier 降级打包在同一组。若一条 rule 主体是实测数据/环境细节，但夹带了任何长期有效的操作规范、禁令或用户偏好，不要整条降为 wiki，而是直接用 category="split"：把规范与禁令留在原 rule（update, tier="rule"），把实测数据/历史记录拆为新建 wiki（create, tier="wiki"）。';
 const DEDUP_GUIDE='去重口径：讲同一件事的多条记忆（含跨 global/machine/project 的重复）合并为一条：选作用域最贴切、内容最新最全的一条 update 为合并稿，其余 disable，放在同一组（category="duplicate"）。不要新建第三条。';
 const REF_GUIDE='引用口径：正文提到其他记忆时写成「[8位ID] 标题」（ID 取数据里的 shortId），不要只写标题。';
 const SUSPECT_GUIDE='标黄条目：数据里 suspect=1 的条目附有 suspectReason（实测与记忆冲突的说明）。按该说明给出 category="outdated" 的 update，把正文改到与实测一致，不要只降权或保留旧口径。';
@@ -257,8 +257,15 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
   }
   // Existing memories most relevant to the pending sources: explicit proposal targets first, then semantic neighbours,
   // then memories sharing a scope/owner with a source. Keeps incremental dedup working beyond the first 100 rows.
-  function relatedExistingRefs(sources,{maxCount=60,maxBytes=120000}={}){
-    const enabled=memory.list().filter(x=>x.enabled&&(x.tier||'rule')!=='brief');
+  // Skips memories that already have a fresh pending proposal (unless explicitly targeted via 建议更新：<id>) to
+  // avoid generating duplicate proposals across consecutive autoReview runs.
+  function relatedExistingRefs(sources,{maxCount=60,maxBytes=120000,excludePending=true}={}){
+    const pendingIds=excludePending?pendingTargetIds():new Set();
+    const explicitIds=new Set();
+    for(const s of sources){
+      for(const m of String(s.body||'').matchAll(/建议更新：([0-9a-f-]{36})/g))explicitIds.add(m[1]);
+    }
+    const enabled=memory.list().filter(x=>x.enabled&&(x.tier||'rule')!=='brief'&&(!pendingIds.has(x.id)||explicitIds.has(x.id)));
     const byId=new Map(enabled.map(m=>[m.id,m]));
     const score=new Map();
     const bump=(id,s)=>{if(byId.has(id))score.set(id,Math.max(score.get(id)||0,s));};
@@ -710,6 +717,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
               baseRev:snapItem.ref.revision,
               currentBody:cur?cur.body:'',
               currentRev:cur?cur.revision:null,
+              enabled:cur?cur.enabled:0,
               stale:isStale,
             };
           }
@@ -800,7 +808,8 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         return {status:'resolved',removed:true,msg:'最新原文已包含该变更意图，旧提案已自动消案'};
       }
       const newId=crypto.randomUUID(),now=Date.now();
-      const snap={items:freshItems,instruction:`[自动重对齐] ${group.title}`,apiOnly,rebasedFrom:key,model:model()};
+      const oldVerifyMeta=review.snapshot&&review.snapshot.verifyMeta&&Array.isArray(review.snapshot.verifyMeta.gates)&&review.snapshot.verifyMeta.gates.length?{verifyMeta:review.snapshot.verifyMeta}:{};
+      const snap={items:freshItems,instruction:`[自动重对齐] ${group.title}`,apiOnly,rebasedFrom:key,model:model(),...oldVerifyMeta};
       db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(newId,'ready','rebase',JSON.stringify(snap),JSON.stringify(result),'',now,now);
       return {status:'rebased',id:newId,groups:result.groups.length,msg:'已基于最新原文重新对齐并生成新提案'};
     }finally{
@@ -863,13 +872,29 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     for(const m of s.match(/(?:^|\s)--[a-z][\w-]{2,}/g)||[])out.add(m.trim());               // command flags
     return out;
   }
-  const textHas=(text,tok)=>{const s=String(text||'').replace(/\\/g,'/');const t=tok.startsWith('`')?tok.slice(1):tok.startsWith('@')?tok.slice(1):tok;return s.replace(/\s+/g,'').includes(t.replace(/\s+/g,''));};
+  const normMatch=(s)=>String(s||'').replace(/\\/g,'/').replace(/`/g,'').replace(/\s+/g,'');
+  const textHas=(text,tok)=>{const t=tok.startsWith('`')||tok.startsWith('@')?tok.slice(1):tok;return normMatch(text).includes(normMatch(t));};
+  function missingFacts(beforeBody,afterBody){
+    const miss=[];
+    for(const t of factTokens(beforeBody))if(!textHas(afterBody,t))miss.push(t.replace(/^[`@]/,''));
+    return miss;
+  }
+  const bodyLen=(text)=>splitProvenance(String(text||'')).body.trim().length;
   // A duplicate merge is mechanically lossless when: every memory it rewrites keeps all its own facts, and every
   // memory it disables has all its facts present in some rewritten (merged) body of the same group.
+  // Source-append duplicates (update only, no disable) are also lossless when the updated entry keeps all its facts.
   function mergeMissing(p){
     const ops=Array.isArray(p.operations)?p.operations:[];
     const updates=ops.filter(o=>o.action==='update'&&o.before),disables=ops.filter(o=>o.action==='disable'&&o.before);
-    if(!disables.length)return ['不是“保留一条 + 停用其余”的合并'];
+    if(!disables.length){
+      if(!updates.length)return ['不是有效的合并操作'];
+      const miss=[];
+      for(const u of updates){
+        for(const t of missingFacts(u.before.currentBody,u.body))miss.push(`「${u.name}」删掉了 ${t}`);
+        if(bodyLen(u.before.currentBody)>80&&bodyLen(u.body)<bodyLen(u.before.currentBody)*0.8)miss.push(`「${u.name}」正文缩短超过 20%`);
+      }
+      return miss;
+    }
     const miss=[];
     for(const u of updates)for(const t of factTokens(u.before.currentBody))if(!textHas(u.body,t))miss.push(`「${u.name}」删掉了 ${t.replace(/^[`@]/,'')}`);
     // The kept entry may stay untouched (only the others are disabled): count every enabled memory the group
@@ -882,6 +907,88 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return miss;
   }
   const mergeKeepsFacts=p=>mergeMissing(p).length===0;
+  // Mechanically lossless split: keeps rules in rule tier and moves empirical data/history into wiki without
+  // creating new L0 rules, disabling rules, or dropping any checkable fact from the split rule(s).
+  function splitMissing(p){
+    if(p.category!=='split'&&p.category!=='tier')return ['不是拆分操作'];
+    const ops=Array.isArray(p.operations)?p.operations:[];
+    const hasWikiOut=ops.some(o=>(o.action==='create'&&opTier(o)==='wiki')||(o.action==='update'&&opTier(o,o.before)==='wiki'));
+    if(!hasWikiOut)return ['拆分未产出 wiki 条目'];
+    if(ops.some(o=>o.action==='disable'||(o.action==='create'&&opTier(o)==='rule')))return ['拆分包含停用或新建 rule'];
+    const merged=ops.filter(o=>o.action!=='disable').map(o=>o.body||'').join('\n');
+    const miss=[];
+    for(const o of ops){
+      if(o.action==='update'&&o.before&&((o.before.tier||'rule')==='rule')){
+        for(const t of missingFacts(o.before.currentBody,merged))miss.push(`「${o.name}」拆分后丢了 ${t}`);
+      }
+    }
+    return miss;
+  }
+  const splitKeepsFacts=p=>splitMissing(p).length===0;
+  // Mechanically verifiable reference-only edit on a rule: adds real [8-hex] memory references without dropping
+  // facts or deleting/rewriting non-reference lines.
+  function isRefOnlyRuleEdit(op){
+    if(!op||op.action!=='update'||!op.before)return false;
+    if(missingFacts(op.before.currentBody,op.body).length)return false;
+    const oldBody=splitProvenance(op.before.currentBody||'').body;
+    const newBody=splitProvenance(op.body||'').body;
+    const oldIds=new Set([...oldBody.matchAll(/\[([0-9a-f]{8})\]/g)].map(m=>m[1]));
+    const newIds=[...newBody.matchAll(/\[([0-9a-f]{8})\]/g)].map(m=>m[1]).filter(id=>!oldIds.has(id));
+    if(!newIds.length)return false;
+    const enabledShort=new Set(memory.list().filter(m=>m.enabled).map(m=>m.id.slice(0,8)));
+    if(!newIds.some(id=>enabledShort.has(id)))return false;
+    const linesOf=s=>s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+    const oldLines=linesOf(oldBody),newLines=linesOf(newBody);
+    if(newLines.length<oldLines.length)return false;
+    const stripRefs=s=>s
+      .replace(/「[^」\n]*」/g,'')
+      .replace(/\[[0-9a-f]{8}\]/g,'')
+      .replace(/（[^）\n]*见[^）\n]*）/g,'')
+      .replace(/(?:详见|见)[^。；，\n]*/g,'')
+      .replace(/[，。；：、（）()「」\s`]/g,'');
+    const newSet=new Set(newLines);
+    for(const ol of oldLines){
+      if(newSet.has(ol))continue;
+      const core=stripRefs(ol);
+      const matched=newLines.some(nl=>{
+        const addedHere=[...nl.matchAll(/\[([0-9a-f]{8})\]/g)].some(m=>!oldIds.has(m[1])&&enabledShort.has(m[1]));
+        if(!addedHere)return false;
+        if(missingFacts(ol,nl).length)return false;
+        const nc=stripRefs(nl);
+        return !core||nc.includes(core)||(core.length>=8&&nc.includes(core.slice(0,Math.ceil(core.length*0.75))));
+      });
+      if(!matched)return false;
+    }
+    return true;
+  }
+  // Rule -> wiki demotion with minor lossless edits (marking completed one-off tasks past tense, fixing typos, etc.).
+  function demoteEditKeepsFacts(op){
+    if(!op||op.action!=='update'||!op.before)return false;
+    if((op.before.tier||'rule')!=='rule'||opTier(op,op.before)!=='wiki')return false;
+    if(missingFacts(op.before.currentBody,op.body).length)return false;
+    const ol=bodyLen(op.before.currentBody),nl=bodyLen(op.body);
+    return !(ol>100&&nl<ol*0.7);
+  }
+  // Verified read-only check (all agent gates passed) or lossless outdated status update on a rule.
+  function isVerifiedOrLosslessOutdatedRule(p,op){
+    if(!op||op.action!=='update'||!op.before)return false;
+    if((op.before.tier||'rule')!=='rule'||opTier(op,op.before)!=='rule')return false;
+    if(p.kind==='verify'&&(!Array.isArray(p.gates)||!p.gates.length))return true;
+    if(p.category==='outdated'&&!missingFacts(op.before.currentBody,op.body).length){
+      const ol=bodyLen(op.before.currentBody),nl=bodyLen(op.body);
+      return !(ol>100&&nl<ol*0.75);
+    }
+    return false;
+  }
+  function isRuleEditAllowedForApprover(p,op){
+    if(p.category==='duplicate'&&mergeKeepsFacts(p))return true;
+    if(op.action==='disable')return false;
+    if(demoteEditKeepsFacts(op))return true;
+    if((p.category==='split'||p.category==='tier')&&splitKeepsFacts(p))return true;
+    if((p.category==='expression'||p.category==='rewrite')&&isRefOnlyRuleEdit(op))return true;
+    if(isVerifiedOrLosslessOutdatedRule(p,op))return true;
+    return false;
+  }
   // Plain-language reason why isLowRiskCandidate() holds a proposal for a human.
   function humanOnlyReason(p){
     if(!p)return '未知';
@@ -895,24 +1002,29 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       if(op.action==='create'&&next==='rule')return '新建 L0 规则';
       if(op.action==='update'&&prev!=='rule'&&next==='rule')return '把 wiki 升为 rule';
       const ruleTouch=prev==='rule'&&(op.action==='disable'||(op.action==='update'&&op.before&&normalize(op.body)!==normalize(op.before.currentBody||'')));
-      if(ruleTouch&&p.category==='duplicate'){const miss=mergeMissing(p);if(miss.length)return '合并会丢事实：'+miss.slice(0,4).join('；');}
-      if(prev==='rule'&&op.action==='disable'&&p.category!=='duplicate')return `停用 rule「${op.name}」`;
-      if(ruleTouch&&p.category!=='duplicate')return `改动 rule「${op.name}」的正文`;
+      if(ruleTouch&&!isRuleEditAllowedForApprover(p,op)){
+        if(p.category==='duplicate'){const miss=mergeMissing(p);if(miss.length)return '合并会丢事实：'+miss.slice(0,4).join('；');}
+        if(p.category==='split'){const miss=splitMissing(p);if(miss.length)return '拆分会丢事实：'+miss.slice(0,4).join('；');}
+        if(op.action==='disable')return `停用 rule「${op.name}」`;
+        const miss=op.before?missingFacts(op.before.currentBody,op.body):[];
+        if(miss.length&&(p.category==='outdated'||next==='wiki'))return `改动 rule「${op.name}」会丢事实：`+miss.slice(0,4).join('；');
+        return `改动 rule「${op.name}」的正文`;
+      }
       if(op.scope==='project'&&op.owner&&!registeredProjects().has(op.owner))return `未登记的项目 ${op.owner}`;
     }
     return '不满足自动放行条件';
   }
   // Hard deterministic gate before calling the independent Maker-Checker approver model.
-  // Only hard-blocks genuine human-only categories (conflict, defensive) and unregistered new projects;
-  // all routine categories (expression, rewrite, duplicate, outdated, scope, split) go to the independent approver.
+  // Hard-blocks genuine human-only categories (conflict, defensive), unregistered new projects, L0 creations/promotions,
+  // and lossy/semantic edits to L0 rules; mechanically lossless maintenance on L0 rules goes to the independent approver.
   function isLowRiskCandidate(proposal){
     if(!proposal||proposal.stale||proposal.rebasing)return false;
     if(Array.isArray(proposal.gates)&&proposal.gates.length)return false;
     if(HUMAN_ONLY_CATEGORIES.has(proposal.category)||!AUTO_REVIEWABLE_CATEGORIES.has(proposal.category))return false;
     const ops=Array.isArray(proposal.operations)?proposal.operations:[];
     if(!ops.length||ops.length>12)return false;
-    // A tier proposal may only demote existing memories to wiki; anything else in it needs a human.
-    if(proposal.category==='tier'&&!ops.every(op=>op.action==='update'&&op.tier==='wiki'))return false;
+    // A tier proposal may demote existing memories to wiki, or perform a lossless rule+wiki split; never promote/disable.
+    if(proposal.category==='tier'&&!ops.every(op=>op.action==='update'&&op.tier==='wiki')&&!splitKeepsFacts(proposal))return false;
     const known=registeredProjects();
     for(const op of ops){
       if(op.scope==='project'&&op.owner&&!known.has(op.owner))return false;
@@ -924,13 +1036,12 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       // or promoting a non-global rule into global L0.
       if(op.action==='create'&&nextTier==='rule')return false;
       if(op.action==='update'&&prevTier!=='rule'&&nextTier==='rule')return false;
-      // L0 rules were approved by the user: auto-approval may only move them down to wiki unchanged.
-      // Disabling a rule, or rewriting its text (polish, verification fix), waits for a human -- except inside a
-      // duplicate merge that provably loses nothing (mergeKeepsFacts: user decision 2026-12-29).
+      // L0 rules were approved by the user: disabling or editing their body waits for a human unless the edit is
+      // mechanically verified lossless (duplicate merge, demote-with-minor-edit, split, ref-only ID, verified/outdated)
+      // and then passes the independent Maker-Checker approver's L0 red-line check.
       if(prevTier==='rule'&&op.before){
-        const merge=proposal.category==='duplicate'&&mergeKeepsFacts(proposal);
-        if(op.action==='disable'&&!merge)return false;
-        if(op.action==='update'&&normalize(op.body)!==normalize(op.before.currentBody||'')&&!merge)return false;
+        const bodyChanged=op.action==='update'&&normalize(op.body)!==normalize(op.before.currentBody||'');
+        if((op.action==='disable'||bodyChanged)&&!isRuleEditAllowedForApprover(proposal,op))return false;
       }
       if(op.action==='update'&&nextTier==='rule'&&op.scope==='global'&&op.before&&op.before.scope!=='global')return false;
     }
@@ -946,12 +1057,23 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     if(!p)return {approved:false,reason:'找不到该待审阅提案'};
     if(!isLowRiskCandidate(p))return {approved:false,reason:'属于需人工裁决的类别（conflict/defensive/未登记项目）'};
 
+    const touchesRule=p.operations.some(op=>op.before&&(op.before.tier||'rule')==='rule');
     const diffSummary=p.operations.map((op,idx)=>{
-      const head=`### 操作 ${idx+1} [${op.action}]：${op.name}（${op.scope}${op.owner?':'+op.owner:''}）`;
+      const prevT=op.before?(op.before.tier||'rule'):'-';
+      const nextT=opTier(op,op.before);
+      const tierTag=op.action==='create'?`tier=${nextT}`:`tier:${prevT}->${nextT}`;
+      const head=`### 操作 ${idx+1} [${op.action}]：${op.name}（${op.scope}${op.owner?':'+op.owner:''}，${tierTag}）`;
       if(op.action==='create')return `${head}\n【新增内容】\n${op.body}`;
       if(op.action==='disable')return `${head}\n【将停用的原记忆】\n${op.before?.currentBody||op.body}`;
       return `${head}\n【修改前】\n${op.before?.currentBody||''}\n【修改后】\n${op.body}`;
     }).join('\n\n');
+
+    const ruleGuard=touchesRule?[
+      '【涉及 L0 规则（tier=rule）专项红线】',
+      '- 若将 rule 降为 wiki（无论正文是否微调）：条目若混有任何长期有效的行为规范、操作禁令或用户明确偏好，必须返回 approve=false；若主体纯属实测数据、版本号、提交号、环境配置或已完结一次性任务记录且未丢事实，则放行 approve=true, risk="low"。',
+      '- 若为 split 拆分：原 rule 中的所有行为规范、禁令、必须遵守的约束必须完整留在 rule 正文中，移入 wiki 的只能是实测数字、历史标签或一次性状态；只要有规范被移出或削弱，返回 approve=false。',
+      '- 若为 outdated / verify / duplicate / 引用补全涉及 rule：必须确认未删减、未放宽、未改变任何长期行为约束；仅补全 [8位ID] 引用、把已实证的新口径提前（旧口径标历史）、按实测补全未核实状态或无损合并重复条目时，返回 approve=true, risk="low"。',
+    ]:[];
 
     const approvePrompt=[
       '你是独立的「记忆自动审批官」（Maker-Checker 独立复核角色）。',
@@ -960,9 +1082,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       '1. 表达润色（expression）、排版整理（rewrite）、去重合并（duplicate，含停用已被完整合入的冗余旧条目）、拆分（split）、归属修正（scope），或有明确时间/提交/目录依据的过时状态更新（outdated，含按标黄原因修正正文），或把实测数据、版本号、一次性状态类的 rule 降为 wiki（tier；行为规范与用户偏好不应降级）；',
       '2. 没有无故删减关键有效事实、路径、命令、公式或用户明确要求保留的约束（已被新内容明确替代的旧路径/旧状态允许更新或压缩）；',
       '3. 不涉及尚未定论的矛盾冲突，没有凭空编造。',
+      ...ruleGuard,
       '仅当存在真实语义争议、可疑幻觉、或可能误删重要规则时，返回 approve=false 留给人工决定。',
       '',
-      `提案类别：${p.category}`,
+      `提案来源类型：${p.kind}，提案类别：${p.category}`,
       `提案标题：${p.title}`,
       `修改理由：${p.reason}`,
       '',
@@ -1009,13 +1132,173 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     return {approved:true,approvalId,gitSha,changes,note:verdict.note||'',remainingId:appliedRes.remainingId||null};
   }
 
+  // Mechanically detect proposals whose operations are already completely satisfied by the current database state.
+  function isNoopProposal(p){
+    const ops=Array.isArray(p&&p.operations)?p.operations:[];
+    if(!ops.length||ops.some(o=>o.action==='create'))return false;
+    for(const op of ops){
+      if(!op.before||!op.before.id)return false;
+      const cur=db.prepare('SELECT scope,owner,name,body,tier,enabled FROM memory WHERE id=?').get(op.before.id);
+      if(op.action==='disable'){
+        if(cur&&cur.enabled)return false;
+      }else if(op.action==='update'){
+        if(!cur||!cur.enabled)return false;
+        const wantTier=opTier(op,op.before);
+        if(op.scope!==cur.scope||(op.owner||'')!==(cur.owner||'')||wantTier!==(cur.tier||'rule')||
+          op.name.trim()!==cur.name.trim()||normalize(op.body)!==normalize(cur.body))return false;
+      }else return false;
+    }
+    return true;
+  }
+  function pruneNoopProposals(inScope){
+    let n=0;
+    for(let guard=0;guard<60;guard++){
+      const noop=listPendingProposals().proposals.find(p=>inScope(p)&&!p.rebasing&&isNoopProposal(p));
+      if(!noop)break;
+      try{ignoreGroup({id:noop.reviewId,group:noop.groupIndex});n++;}catch{break;}
+    }
+    return n;
+  }
+  // Split bundled multi-operation pure tier-demotion groups (category='tier', all update -> wiki) into single-item
+  // groups so one rule-bearing item cannot block approval of unrelated pure-data items in the same batch.
+  function unpackTierGroups(inScope,follow){
+    let n=0;
+    for(let guard=0;guard<30;guard++){
+      const target=listPendingProposals().proposals.find(p=>inScope(p)&&!p.stale&&!p.rebasing&&p.category==='tier'&&
+        Array.isArray(p.operations)&&p.operations.length>1&&
+        p.operations.every(o=>o.action==='update'&&o.tier==='wiki'&&o.before));
+      if(!target)break;
+      const rev=read(target.reviewId);
+      if(!rev||rev.status!=='ready'||!Array.isArray(rev.result&&rev.result.groups))break;
+      const grp=rev.result.groups[target.groupIndex];
+      if(!grp||!Array.isArray(grp.operations)||grp.operations.length<=1)break;
+      const splitGroups=grp.operations.map(o=>({
+        title:`${o.name}：改为 wiki`,
+        category:'tier',
+        reason:`[已从批量降级组拆出单条审阅，本次仅评估「${o.name}」] ${grp.reason||''}`.trim(),
+        operations:[o],
+      }));
+      const now=Date.now();
+      const rest=rev.result.groups.filter((_,i)=>i!==target.groupIndex);
+      if(rest.length+splitGroups.length<=50){
+        const nextGroups=[...rev.result.groups.slice(0,target.groupIndex),...splitGroups,...rev.result.groups.slice(target.groupIndex+1)];
+        db.prepare('UPDATE memory_reviews SET result=?,updated=? WHERE id=?').run(JSON.stringify({...rev.result,groups:nextGroups}),now,target.reviewId);
+      }else{
+        const newId=crypto.randomUUID();
+        db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(newId,'ready',rev.kind,
+          JSON.stringify(rev.snapshot),JSON.stringify({summary:rev.result.summary,groups:splitGroups}),'',now,now);
+        follow(newId);
+        if(rest.length)db.prepare('UPDATE memory_reviews SET result=?,updated=? WHERE id=?').run(JSON.stringify({...rev.result,groups:rest}),now,target.reviewId);
+        else db.prepare("UPDATE memory_reviews SET status='discarded',updated=? WHERE id=?").run(now,target.reviewId);
+      }
+      n+=splitGroups.length;
+    }
+    return n;
+  }
+  // Mechanically drop redundant pending proposals targeting the exact same memory IDs:
+  // 1) A coarse body-unchanged tier demotion superseded by a split/update on the same target, or duplicated by another demotion.
+  // 2) Two non-verify proposals with the exact same (targetId, action, nextTier) signature (keep the newer/richer one).
+  function dedupePendingProposals(inScope){
+    const isPureDemote=p=>p.category==='tier'&&p.operations.length===1&&p.operations[0].action==='update'&&
+      p.operations[0].before&&opTier(p.operations[0],p.operations[0].before)==='wiki'&&
+      normalize(p.operations[0].body)===normalize(p.operations[0].before.currentBody||'');
+    const opSig=p=>{
+      const ops=p.operations||[];
+      if(!ops.length||ops.some(o=>o.action==='create'||!o.before||!o.before.id))return '';
+      return ops.map(o=>`${o.before.id}:${o.action}:${opTier(o,o.before)}`).sort().join('|');
+    };
+    const isBetter=(b,a)=>b.updated!==a.updated?b.updated>a.updated:(b.reason.length!==a.reason.length?b.reason.length>a.reason.length:b.key<a.key);
+    let n=0;
+    for(let guard=0;guard<60;guard++){
+      const list=listPendingProposals().proposals.filter(p=>inScope(p)&&!p.stale&&!p.rebasing);
+      let drop=null;
+      for(const a of list){
+        if(isPureDemote(a)){
+          const mid=a.operations[0].before.id;
+          const superseded=list.find(b=>b.key!==a.key&&b.operations.some(o=>o.before&&o.before.id===mid)&&
+            (isPureDemote(b)?isBetter(b,a):(['split','outdated','rewrite','duplicate','tier'].includes(b.category)&&
+              b.operations.some(o=>o.before&&o.before.id===mid&&o.action==='update'&&normalize(o.body)!==normalize(o.before.currentBody||'')))));
+          if(superseded){drop=a;break;}
+        }
+        const sig=opSig(a);
+        if(sig){
+          const dup=list.find(b=>b.key!==a.key&&opSig(b)===sig&&(a.kind==='verify')===(b.kind==='verify')&&isBetter(b,a));
+          if(dup){drop=a;break;}
+        }
+      }
+      if(!drop)break;
+      try{ignoreGroup({id:drop.reviewId,group:drop.groupIndex});n++;}catch{break;}
+    }
+    return n;
+  }
+
+  // When a single-item rule->wiki demotion is rejected by the approver specifically because the rule mixes
+  // behavioral norms with empirical data/config, automatically draft a lossless split (keep norms in rule, move
+  // facts/data into a new wiki), run the deterministic splitKeepsFacts gate, and re-verify via the independent approver.
+  const MIXED_RULE_REJECT_RE=/split|拆[分出]|混有|夹带|行为规范|操作规范|操作约束|操作禁令|用户(?:明确)?偏好|长期(?:有效)?(?:的)?(?:规范|约束|禁令|规则)/i;
+  async function tryAutoSplitRejectedDemote(p,approverNote,{apiOnly=false}={}){
+    if(closed||!ask||!p||p.stale||p.rebasing)return {approved:false,reason:'not-eligible'};
+    if(!['tier','outdated','rewrite'].includes(p.category))return {approved:false,reason:'not-demote-cat'};
+    const ops=Array.isArray(p.operations)?p.operations:[];
+    if(ops.length!==1)return {approved:false,reason:'not-single-op'};
+    const op=ops[0];
+    if(op.action!=='update'||!op.before||!op.before.id||(op.before.tier||'rule')!=='rule'||opTier(op,op.before)!=='wiki')return {approved:false,reason:'not-rule-demote'};
+    if(!MIXED_RULE_REJECT_RE.test(String(approverNote||'')))return {approved:false,reason:'not-mixed-rule'};
+    const cur=db.prepare('SELECT * FROM memory WHERE id=?').get(op.before.id);
+    if(!cur||!cur.enabled||(cur.tier||'rule')!=='rule')return {approved:false,reason:'missing-or-not-rule'};
+    const freshItems=snapshot([{kind:'memory',id:cur.id,revision:cur.revision}]);
+    const label=freshItems[0].label;
+    const baseText=normalize(op.body)!==normalize(cur.body)?op.body:cur.body;
+    const splitPrompt=[
+      '你是记忆拆分整理助手。以下是一条目前处于 L0（tier="rule"）的混合型记忆：主体是实测数据、环境细节或一次性记录，但混有长期有效的行为规范/禁令/用户偏好，因此不能整条降为 wiki。',
+      '请严格按独立审批官的审阅意见，把这条记忆拆分为 1 组 category="split" 的两个操作：',
+      `1. update（target="${label}", tier="rule", scope="${cur.scope}", owner="${cur.owner||''}"）：保留原条目名称（或微调使其聚焦规范），正文只保留长期有效的行为规范、操作禁令、用户明确偏好、来源说明以及指向新 wiki 的引用；绝不删减、放宽或改写任何规范约束；`,
+      `2. create（target="", tier="wiki", scope="${cur.scope}", owner="${cur.owner||''}"）：起一个独立明确的新名称（不得与现有记忆重名），把其余所有实测数据、版本号、提交号、路径、配置细节、历史事件完整移入该 wiki（附原来源说明），不得遗漏原正文中的任何日期、数值、代码、路径、提交号、机器名、IP 或命令参数！`,
+      '如果整条内容几乎全是行为规范、不适合拆分，请返回空 groups: []。',
+      '',
+      `独立审批官的拆分依据：${String(approverNote||'').slice(0,1200)}`,
+      ...(normalize(baseText)!==normalize(cur.body)?['',`原待审提案拟更新的正文（含过时状态修正，可作为拆分后的事实基准）：\n${baseText}`]:[]),
+      '',
+      `当前记忆数据：${JSON.stringify(freshItems)}`,
+    ].join('\n');
+    let draft;
+    try{draft=validate(await ask(splitPrompt,SCHEMA,'memory',{apiOnly}),freshItems);}catch(e){return {approved:false,reason:'draft-failed:'+String(e&&e.message||e).slice(0,120)};}
+    if(closed||!draft||!Array.isArray(draft.groups)||draft.groups.length!==1)return {approved:false,reason:'no-split-draft'};
+    const grp=draft.groups[0];
+    if(grp.category!=='split')grp.category='split';
+    // Verify no duplicate create name before inserting temporary review
+    for(const o of grp.operations||[]){
+      if(o.action==='create'&&db.prepare('SELECT id FROM memory WHERE scope=? AND owner=? AND name=?').get(o.scope,o.owner,o.name.trim())){
+        o.name=(o.name.trim()+'（实测与明细）').slice(0,190);
+      }
+    }
+    const tempId=crypto.randomUUID(),now=Date.now();
+    db.prepare('INSERT INTO memory_reviews VALUES(?,?,?,?,?,?,?,?)').run(tempId,'ready','auto',
+      JSON.stringify({items:freshItems,instruction:`[自动拆分混合规则] ${cur.name}`,apiOnly,splitFrom:p.key,model:model()}),
+      JSON.stringify({summary:`[自动拆分] ${cur.name}`,groups:[grp]}),'',now,now);
+    const tempProp=listPendingProposals().proposals.find(x=>x.reviewId===tempId&&x.groupIndex===0);
+    if(!tempProp||!isLowRiskCandidate(tempProp)){
+      const why=tempProp?humanOnlyReason(tempProp):'拆分草稿未通过无损门禁';
+      db.prepare("UPDATE memory_reviews SET status='discarded',updated=? WHERE id=?").run(Date.now(),tempId);
+      return {approved:false,reason:'split-gate:'+why};
+    }
+    const ap=await autoApproveProposal({id:tempId,group:0,apiOnly});
+    if(ap&&ap.approved){
+      // Supersede the original coarse demotion group
+      try{ignoreGroup({id:p.reviewId,group:p.groupIndex});}catch{}
+      return {...ap,splitTitle:grp.title};
+    }
+    db.prepare("UPDATE memory_reviews SET status='discarded',updated=? WHERE id=?").run(Date.now(),tempId);
+    return {approved:false,risk:ap?.risk||'medium',reason:'split-rejected:'+String(ap?.note||ap?.reason||'').slice(0,200)};
+  }
+
   let sweeping=false;
   async function sweepAutoApprove({apiOnly=false,reviewId='',reviewIds=null}={}){
-    if(closed)return {skipped:true,reason:'closed',rebased:0,resolved:0,approved:0,kept:0};
-    if(sweeping)return {skipped:true,reason:'running',rebased:0,resolved:0,approved:0,kept:0};
+    if(closed)return {skipped:true,reason:'closed',rebased:0,resolved:0,deduped:0,unpacked:0,autoSplit:0,approved:0,kept:0};
+    if(sweeping)return {skipped:true,reason:'running',rebased:0,resolved:0,deduped:0,unpacked:0,autoSplit:0,approved:0,kept:0};
     if(!ask)throw Error('AI 功能未启用，请先配置 AI 模型');
     sweeping=true;
-    let rebased=0,resolved=0,approved=0,kept=0;
+    let rebased=0,resolved=0,deduped=0,unpacked=0,autoSplit=0,approved=0,kept=0;
     const items=[],keptItems=[];
     // Scope filter. Applying one group re-files the unselected groups under a new review id (keepUnselected),
     // and rebasing creates a new id too, so follow that lineage instead of losing the rest of the batch.
@@ -1023,7 +1306,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     const inScope=p=>!scoped||scoped.has(p.reviewId);
     const follow=id=>{if(scoped&&id)scoped.add(id);};
     try{
-      // Phase 1: Auto-rebase all STALE proposals first so obsolete drafts either resolve cleanly or align to latest revisions
+      // Phase 0: Drop proposals already satisfied by current DB state (no-op stale/fresh), no model call needed.
+      resolved+=pruneNoopProposals(inScope);
+
+      // Phase 1: Auto-rebase remaining STALE proposals so obsolete drafts either resolve cleanly or align to latest revisions
       const seenStale=new Set();
       for(let guard=0;guard<30;guard++){
         if(closed)break;
@@ -1038,17 +1324,21 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
         }catch{}
       }
 
-      // Phase 2: Run Maker-Checker auto-approval across all fresh reviewable proposals (including newly rebased ones)
-      // A group keeps its content but changes key when a sibling is applied (it moves to a new review id), so
-      // remember groups by content too: each one reaches the approver at most once per sweep.
-      const seenKeys=new Set(),seenSig=new Set();
+      // Phase 1.5: Unpack bundled multi-op tier demotions into single-item groups, then drop redundant duplicates.
+      unpacked+=unpackTierGroups(inScope,follow);
+      deduped+=dedupePendingProposals(inScope);
+
+      // Phase 2: Run Maker-Checker auto-approval across all fresh reviewable proposals (including newly rebased/unpacked ones)
+      // Identify processed groups strictly by content signature (not reviewId:groupIndex), because both apply()
+      // (new review id) and ignoreGroup() (in-place index shift after auto-split) renumber sibling groups.
+      const seenSig=new Set();
       const sigOf=p=>crypto.createHash('sha256').update(JSON.stringify([p.category,p.title,(p.operations||[]).map(o=>[o.action,o.name,o.body,o.before&&o.before.id])])).digest('hex');
       for(let guard=0;guard<200;guard++){
         if(closed)break;
         const {proposals}=listPendingProposals();
-        const next=proposals.find(p=>inScope(p)&&!seenKeys.has(p.key)&&!seenSig.has(sigOf(p))&&isLowRiskCandidate(p));
+        const next=proposals.find(p=>inScope(p)&&!seenSig.has(sigOf(p))&&isLowRiskCandidate(p));
         if(!next)break;
-        seenKeys.add(next.key);seenSig.add(sigOf(next));
+        seenSig.add(sigOf(next));
         try{
           const res=await autoApproveProposal({id:next.reviewId,group:next.groupIndex,apiOnly});
           if(res.approved){
@@ -1058,21 +1348,32 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
             const changedIds=(res.changes||[]).map(c=>c&&c.id).filter(Boolean);
             if(changedIds.length)onMemoryChanged(changedIds);
           }else{
-            kept++;
-            keptItems.push({title:next.title,category:next.category,why:`审批官未放行（${res.risk||'?'}）：${String(res.note||res.reason||'').slice(0,300)}`});
+            // If rejected specifically because a rule->wiki demotion mixes norms with data, auto-split and re-verify.
+            const sp=await tryAutoSplitRejectedDemote(next,res.note||res.reason||'',{apiOnly});
+            if(sp&&sp.approved){
+              approved++;autoSplit++;
+              items.push({title:sp.splitTitle||`[自动拆分] ${next.title}`,approvalId:sp.approvalId,gitSha:sp.gitSha,note:sp.note});
+              const changedIds=(sp.changes||[]).map(c=>c&&c.id).filter(Boolean);
+              if(changedIds.length)onMemoryChanged(changedIds);
+            }else{
+              kept++;
+              keptItems.push({title:next.title,category:next.category,why:`审批官未放行（${res.risk||'?'}）：${String(res.note||res.reason||'').slice(0,300)}`+(sp&&sp.reason&&sp.reason!=='not-eligible'&&sp.reason!=='not-demote-cat'&&sp.reason!=='not-single-op'&&sp.reason!=='not-rule-demote'&&sp.reason!=='not-mixed-rule'?` [自动拆分未过：${sp.reason}]`:'')});
+            }
           }
         }catch(e){
           kept++;
           keptItems.push({title:next.title,category:next.category,why:'审批出错：'+String(e&&e.message||e).slice(0,300)});
         }
       }
+      // Clean up any proposals that became no-ops as a result of Phase 2 approvals.
+      resolved+=pruneNoopProposals(inScope);
       // Groups the deterministic gate holds back never reach the approver; say why, so the queue is explainable.
       for(const p of listPendingProposals().proposals){
-        if(!inScope(p)||seenKeys.has(p.key)||seenSig.has(sigOf(p))||isLowRiskCandidate(p))continue;
+        if(!inScope(p)||seenSig.has(sigOf(p))||isLowRiskCandidate(p))continue;
         keptItems.push({title:p.title,category:p.category,why:'按规则留给人工：'+humanOnlyReason(p)});
       }
-      try{db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_sweep',?)").run(JSON.stringify({at:Date.now(),rebased,resolved,approved,kept,items,keptItems:keptItems.slice(0,200)}));}catch{}
-      return {ok:true,rebased,resolved,approved,kept,items,keptItems};
+      try{db.prepare("INSERT OR REPLACE INTO vault_meta VALUES('last_sweep',?)").run(JSON.stringify({at:Date.now(),rebased,resolved,deduped,unpacked,autoSplit,approved,kept,items,keptItems:keptItems.slice(0,200)}));}catch{}
+      return {ok:true,rebased,resolved,deduped,unpacked,autoSplit,approved,kept,items,keptItems};
     }finally{
       sweeping=false;
     }
