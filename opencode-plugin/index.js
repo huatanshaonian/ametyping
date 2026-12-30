@@ -236,6 +236,8 @@ export default {
         ...(extra.turnEnded === true ? { turnEnded: true } : {}),
         ...(extra.compacting === true ? { compacting: true } : {}),
         ...(extra.forceIdle === true ? { forceIdle: true } : {}),
+        ...(typeof extra.asking === 'boolean' ? { asking: extra.asking } : {}),
+        ...(extra.replyWaiting === true ? { replyWaiting: true } : {}),
       };
       ame('POST', `/event/${name}`, body, 1500).catch(() => {});
     }
@@ -456,6 +458,8 @@ export default {
           transcript: mapped.transcript, hookEvent: mapped.hookEvent,
           turnEnded: mapped.turnEnded,
           compacting: mapped.compacting,
+          asking: mapped.asking,
+          replyWaiting: mapped.replyWaiting,
           forceIdle: mapped.name === 'idle' && ev.type === 'session.idle',
         });
         if (mapped.name === 'meta') writeSessionFile(s, true);

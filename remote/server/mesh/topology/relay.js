@@ -189,6 +189,7 @@ function createTopologyRelay(ctx) {
         steps: Number(live.steps) || 0,
         transcriptMtime: Number(live.transcriptMtime) || 0,
         asking: state === 'ended' ? false : asking,
+        replyWaiting: state === 'ended' ? false : Boolean(live.replyWaiting && !asking && state === 'waiting'),
         bgWaiting: state === 'ended' ? false : Boolean(live.bgWaiting),
         bgKind: state === 'ended' ? '' : String(live.bgKind || ''),
         bgStartedAt: state === 'ended' ? 0 : (Number(live.bgStartedAt) || 0),

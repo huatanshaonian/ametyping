@@ -1,8 +1,10 @@
 'use strict';
 // Inspects a live AI CLI terminal screen before automated (deferIfBusy) delivery:
-// 1. Detects active working status bars ("esc to interrupt" / Codex spinner) and open menus/prompts.
+// 1. Detects active working status bars ("esc to interrupt" / "esc to cancel" / spinner) and open menus/prompts.
 // 2. Extracts any unsent user draft inside the bottom input box across Claude Code, Codex, AGY, and Kiro.
-// 3. Tracks how long a visible draft has stayed unchanged: while the user is actively typing (< idleMs),
+// 3. Uses console cell attributes (dim/dark-gray) + cursor position (plus placeholder regex fallback) so
+//    Claude Code ghost suggestions and AGY mode-cycle hints are never mistaken for real user drafts.
+// 4. Tracks how long a visible draft has stayed unchanged: while the user is actively typing (< idleMs),
 //    defers delivery; once unchanged for >= idleMs and safe to stash, allows "stash -> clear -> send -> restore".
 
 const { plainScreen } = require('./screen-text');
@@ -12,16 +14,44 @@ const MAX_STASH_LINES = 7;
 
 const RULE_RE = /^\s*[─━═\-]{10,}\s*$/;
 const PROMPT_RE = /^\s*[❯>](?:\s+(.*))?$/;
+const PROMPT_PREFIX_RE = /^(\s*[❯>›]\s*)/;
 const CODEX_PROMPT_RE = /^\s*›(?:\s+(.*))?$/;
 const NUMBERED_MENU_RE = /^\s*[❯›>]\s*1\.\s+\S/;
 
-const MENU_TEXT_RE = /\b(?:Press enter to confirm|Esc to cancel|Do you trust|Yes, I trust this folder|Hooks need review|Do you want to proceed\?|Enter to select|Trust this folder\?|Trust and continue)\b/i;
-const ESC_INTERRUPT_RE = /\besc to interrupt\b/i;
-const SPINNER_BUSY_RE = /^\s*[•◦⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✢✻✶✳✽*]\s+(?:Working|Thinking|Running)\b|\b(?:Working|Thinking|Running)\s*\(\d+[smh]/i;
+const MENU_TEXT_RE = /\b(?:Press enter to confirm|Esc to cancel\b(?=.*(?:Enter to select|confirm))|Do you trust|Yes, I trust this folder|Hooks need review|Do you want to proceed\?|Enter to select|Trust this folder\?|Trust and continue)\b/i;
+const ESC_INTERRUPT_RE = /\besc to (?:interrupt|cancel)\b/i;
+const SPINNER_BUSY_RE = /^\s*[•◦\u2800-\u28FF✢✻✶✳✽*]\s+(?:Working|Thinking|Running(?:\s+command)?)\b|\b(?:Working|Thinking|Running)\s*\(\d+[smh]/i;
 
-const PLACEHOLDER_RE = /^(?:Try\s+"[^"]*"|Ask anything\.{0,3}|Type your message.*|Ask Codex to do anything.*|Send a message.*)$/i;
+const PLACEHOLDER_RE = new RegExp([
+  '^Try\\s+"[^"]*"$',
+  '^Ask anything\\.{0,3}$',
+  '^Type your message.*$',
+  '^Ask Codex to do anything.*$',
+  '^Send a message.*$',
+  '^(?:Accept[- ]edits|Plan|Auto|Manual|Default|Bypass[- ]permissions)\\s+mode\\s*:.*$',
+  '^.*\\((?:shift\\+tab|shift\\+ctrl|ctrl\\+shift)[^)]*(?:cycle|mode|switch)[^)]*\\)$',
+  '^(?:shift\\+tab|shift\\+ctrl|ctrl\\+shift)\\b.*(?:mode|cycle|switch).*$',
+].join('|'), 'i');
+
 const UNSAFE_DRAFT_RE = /\[(?:Pasted text|Image|Attached)[^\]]*\]/i;
-const STATUS_FOOTER_RE = /^\s*(?:⏵⏵|⏵|⏸|\?\s*for shortcuts|context left|\d+%\s+context|mode:|accept[- ]edits|auto mode|manual mode|plan mode|bypass permissions)/i;
+const STATUS_FOOTER_RE = /^\s*(?:⏵⏵|⏵|⏸|\?\s*for shortcuts|esc to (?:interrupt|cancel)|context left|\d+%\s+context|mode:|accept[- ]edits|auto mode|manual mode|plan mode|bypass permissions|shift\+tab|shift\+ctrl|ctrl\+shift)/i;
+
+function unpackScreenInput(screenInput) {
+  if (screenInput && typeof screenInput === 'object' && typeof screenInput.text === 'string') {
+    return {
+      text: screenInput.text,
+      cursor: screenInput.cursor && Number.isInteger(screenInput.cursor.x) && Number.isInteger(screenInput.cursor.y)
+        ? screenInput.cursor
+        : null,
+      dimRows: Array.isArray(screenInput.dimRows) ? screenInput.dimRows : null,
+    };
+  }
+  return {
+    text: typeof screenInput === 'string' ? screenInput : '',
+    cursor: null,
+    dimRows: null,
+  };
+}
 
 function splitLines(screenText) {
   const plain = plainScreen(screenText);
@@ -31,33 +61,73 @@ function splitLines(screenText) {
   return ls;
 }
 
+// Find the horizontal rule pair that encloses the bottom input box.
+// Handles AGY's extra bottom task-status bar (3 horizontal rules near the bottom)
+// by scanning rule positions from bottom upward and preferring the lowest pair containing a prompt line.
 function findBottomRules(lines) {
-  let bottom = -1;
-  let top = -1;
-  const minBottom = Math.max(0, lines.length - 7);
-  for (let i = lines.length - 1; i >= minBottom; i--) {
-    if (RULE_RE.test(lines[i])) {
-      bottom = i;
-      break;
+  const minScan = Math.max(0, lines.length - 22);
+  const rules = [];
+  for (let i = lines.length - 1; i >= minScan; i--) {
+    if (RULE_RE.test(lines[i])) rules.push(i);
+  }
+  if (rules.length < 2) {
+    return { top: -1, bottom: rules.length === 1 ? rules[0] : -1, lowestRule: rules.length === 1 ? rules[0] : -1 };
+  }
+  const lowestRule = rules[0];
+  for (let r = 0; r < rules.length - 1; r++) {
+    const bottom = rules[r];
+    const top = rules[r + 1];
+    if (bottom - top > 16 || bottom - top < 2) continue;
+    const inside = lines.slice(top + 1, bottom);
+    const firstNonEmpty = inside.find((l) => l.trim().length > 0);
+    if (firstNonEmpty && PROMPT_RE.test(firstNonEmpty)) {
+      return { top, bottom, lowestRule };
     }
   }
-  if (bottom > 0) {
-    const minTop = Math.max(0, bottom - 16);
-    for (let i = bottom - 1; i >= minTop; i--) {
-      if (RULE_RE.test(lines[i])) {
-        top = i;
-        break;
+  // Fallback to lowest pair within 16 lines
+  const bottom = rules[0];
+  const top = rules[1] >= bottom - 16 ? rules[1] : -1;
+  return { top, bottom, lowestRule };
+}
+
+function isGhostOrDimPrompt(lines, promptRow, lineCount, meta) {
+  if (promptRow < 0 || promptRow >= lines.length || !meta) return false;
+  // 1. All non-whitespace characters after the prompt glyph are rendered dim / dark-gray
+  //    (AGY mode-cycle placeholder, Linux tmux ANSI dim Claude Code / Codex ghost suggestions)
+  if (meta.dimRows && meta.dimRows[promptRow] === true) {
+    if (lineCount <= 1) return true;
+    // Multi-line dim text: check if every subsequent draft line is also dim
+    let allDim = true;
+    for (let k = 1; k < lineCount; k++) {
+      if (!meta.dimRows[promptRow + k]) { allDim = false; break; }
+    }
+    if (allDim) return true;
+  }
+  // 2. Single-line text with hardware cursor parked right at the start of input (col 0 after "> " / "❯ " / "› "):
+  //    Claude Code ghost suggestions on Windows ConPTY lose ANSI SGR 2 in 16-color attributes,
+  //    but the cursor stays at the prompt content start column while the real buffer is empty.
+  if (lineCount === 1 && meta.cursor && meta.cursor.y === promptRow) {
+    const line = lines[promptRow] || '';
+    const pm = PROMPT_PREFIX_RE.exec(line);
+    if (pm) {
+      const glyphEnd = line.search(/[❯>›]/) + 1;
+      const contentCol = pm[1].length;
+      if (meta.cursor.x >= glyphEnd && meta.cursor.x <= contentCol) {
+        return true;
       }
     }
   }
-  return { top, bottom };
+  return false;
 }
 
-function normalizeDraftLines(rawLines) {
+function normalizeDraftLines(rawLines, { lines = [], promptRow = -1, meta = null } = {}) {
   const cleaned = [...rawLines];
   while (cleaned.length && !cleaned[0].trim()) cleaned.shift();
   while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
   if (!cleaned.length) return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
+  if (isGhostOrDimPrompt(lines, promptRow, cleaned.length, meta)) {
+    return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
+  }
   if (cleaned.length === 1 && PLACEHOLDER_RE.test(cleaned[0].trim())) {
     return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
   }
@@ -72,7 +142,7 @@ function normalizeDraftLines(rawLines) {
   return { hasDraft: true, draft, lineCount: cleaned.length, safeToStash: true };
 }
 
-function extractCodexDraft(lines) {
+function extractCodexDraft(lines, meta) {
   const start = Math.max(0, lines.length - 12);
   let promptIdx = -1;
   for (let i = lines.length - 1; i >= start; i--) {
@@ -89,17 +159,18 @@ function extractCodexDraft(lines) {
   for (let i = promptIdx + 1; i < lines.length; i++) {
     const l = lines[i];
     if (!l.trim() || RULE_RE.test(l) || STATUS_FOOTER_RE.test(l) || ESC_INTERRUPT_RE.test(l)) break;
-    if (/\bcontext left\b|shift\+tab/i.test(l)) break;
+    if (/\bcontext left\b|shift\+tab|shift\+ctrl|ctrl\+shift/i.test(l)) break;
     body.push(l.replace(/^\s{1,2}/, ''));
   }
-  return normalizeDraftLines(body);
+  return normalizeDraftLines(body, { lines, promptRow: promptIdx, meta });
 }
 
-function extractBoxedDraft(lines, top, bottom) {
+function extractBoxedDraft(lines, top, bottom, meta) {
   if (top >= 0 && bottom > top + 1) {
     const inside = lines.slice(top + 1, bottom);
     const firstNonEmpty = inside.findIndex((l) => l.trim().length > 0);
     if (firstNonEmpty < 0) return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
+    const promptRow = top + 1 + firstNonEmpty;
     const slice = inside.slice(firstNonEmpty);
     const m = PROMPT_RE.exec(slice[0]);
     if (!m) {
@@ -107,7 +178,7 @@ function extractBoxedDraft(lines, top, bottom) {
       return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
     }
     const body = [(m[1] || '').trimEnd(), ...slice.slice(1).map((l) => l.replace(/^\s{1,2}/, ''))];
-    return normalizeDraftLines(body);
+    return normalizeDraftLines(body, { lines, promptRow, meta });
   }
   // Fallback when no closing horizontal box rules are visible: look for a bottom prompt line
   const start = Math.max(0, lines.length - 10);
@@ -121,13 +192,14 @@ function extractBoxedDraft(lines, top, bottom) {
       if (!l.trim() || RULE_RE.test(l) || STATUS_FOOTER_RE.test(l) || ESC_INTERRUPT_RE.test(l)) break;
       body.push(l.replace(/^\s{1,2}/, ''));
     }
-    return normalizeDraftLines(body);
+    return normalizeDraftLines(body, { lines, promptRow: i, meta });
   }
   return { hasDraft: false, draft: '', lineCount: 0, safeToStash: true };
 }
 
-function inspectTerminalScreen(screenText, provider = 'claude') {
-  const lines = splitLines(screenText);
+function inspectTerminalScreen(screenInput, provider = 'claude') {
+  const meta = unpackScreenInput(screenInput);
+  const lines = splitLines(meta.text);
   if (!lines.length) {
     return { blocked: false, hasDraft: false, draft: '', safeToStash: true };
   }
@@ -137,9 +209,10 @@ function inspectTerminalScreen(screenText, provider = 'claude') {
     return { blocked: true, reason: 'menu', hasDraft: false, draft: '', safeToStash: false };
   }
 
-  const { top, bottom } = findBottomRules(lines);
-  // Check bottom status footer (below bottom rule, or last 4 lines) for "esc to interrupt"
-  const footerLines = bottom >= 0 ? lines.slice(bottom + 1) : lines.slice(-4);
+  const { top, bottom, lowestRule } = findBottomRules(lines);
+  // Check bottom status footer (below the lowest rule, or last 4 lines) for "esc to interrupt" / "esc to cancel"
+  const footerStart = lowestRule >= 0 ? lowestRule + 1 : Math.max(0, lines.length - 4);
+  const footerLines = lines.slice(footerStart);
   if (footerLines.some((l) => ESC_INTERRUPT_RE.test(l))) {
     return { blocked: true, reason: 'busy', hasDraft: false, draft: '', safeToStash: false };
   }
@@ -149,11 +222,11 @@ function inspectTerminalScreen(screenText, provider = 'claude') {
     if (codexStatus.some((l) => ESC_INTERRUPT_RE.test(l) || SPINNER_BUSY_RE.test(l))) {
       return { blocked: true, reason: 'busy', hasDraft: false, draft: '', safeToStash: false };
     }
-    const draftInfo = extractCodexDraft(lines);
+    const draftInfo = extractCodexDraft(lines, meta);
     return { blocked: false, ...draftInfo };
   }
 
-  // Claude / AGY / Kiro: also check the 2 lines right above the input box for an active spinner status line
+  // Claude / AGY / Kiro: also check the 3 lines right above the input box for an active spinner status line
   if (top > 0) {
     const above = lines.slice(Math.max(0, top - 3), top);
     if (above.some((l) => ESC_INTERRUPT_RE.test(l) || SPINNER_BUSY_RE.test(l))) {
@@ -161,18 +234,19 @@ function inspectTerminalScreen(screenText, provider = 'claude') {
     }
   }
 
-  const draftInfo = extractBoxedDraft(lines, top, bottom);
+  const draftInfo = extractBoxedDraft(lines, top, bottom, meta);
   return { blocked: false, ...draftInfo };
 }
 
 function createDraftGuard({ idleMs = DEFAULT_DRAFT_IDLE_MS, now = () => Date.now() } = {}) {
   const tracked = new Map(); // sessionId -> { draft, since, lastSeenAt }
 
-  function evaluate(sessionId, screenText, provider = 'claude') {
-    if (typeof screenText !== 'string' || !screenText.trim()) {
+  function evaluate(sessionId, screenInput, provider = 'claude') {
+    const text = screenInput && typeof screenInput === 'object' ? screenInput.text : screenInput;
+    if (typeof text !== 'string' || !text.trim()) {
       return { action: 'send', draft: '' };
     }
-    const info = inspectTerminalScreen(screenText, provider);
+    const info = inspectTerminalScreen(screenInput, provider);
     if (info.blocked) {
       tracked.delete(sessionId);
       const msg = info.reason === 'menu'

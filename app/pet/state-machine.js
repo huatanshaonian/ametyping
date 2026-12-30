@@ -435,6 +435,13 @@
         return { audioEvent: 'proposal', syncVoice: true };
       }
 
+      if (ev === 'reply-waiting') {
+        state.host = 'waiting';
+        state.override = null;
+        setBubble('Darling，它在等你回复呢～', now, 4200);
+        return { audioEvent: 'proposal', syncVoice: true };
+      }
+
       if (ev === 'approved') {
         const tier = drunkTierOf(state.drunk);
         const tierIdx = tier === 'C' ? 2 : tier === 'B' ? 1 : 0;
@@ -496,6 +503,8 @@
               id: String(s.id || ''),
               label: String(s.label || '').slice(0, 40),
               state: String(s.state || 'idle'),
+              ...(typeof s.asking === 'boolean' ? { asking: s.asking } : {}),
+              ...(s.replyWaiting === true ? { replyWaiting: true } : {}),
             }))
           : [],
       };

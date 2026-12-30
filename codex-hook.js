@@ -6,6 +6,7 @@ const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, read
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
 const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
 const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
+const { isWaitingForUserReply } = require('./app/reply-waiting');
 
 function mapHook(p, eventAt = Date.now()) {
   if (!p || typeof p.session_id !== 'string' || !p.session_id) return null;
@@ -38,6 +39,12 @@ function mapHook(p, eventAt = Date.now()) {
       }
       break;
     case 'PreToolUse': {
+      if (!p.agent_id && (p.tool_name === 'request_user_input' || p.tool_name === 'AskUserQuestion')) {
+        event = 'waiting';
+        body.asking = true;
+        text = '向你提问';
+        break;
+      }
       event = 'thinking';
       if (p.tool_name === 'apply_patch') {
         const files = [...String(input.command || '').matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1]);
@@ -52,7 +59,19 @@ function mapHook(p, eventAt = Date.now()) {
       text = failed ? `出错了：${cut(p.tool_name)}` : '';
       break;
     }
-    case 'Stop': event = 'done'; text = p.last_assistant_message ? `完成了：${cut(p.last_assistant_message, 200)}` : '完成了'; break;
+    case 'Stop': {
+      const lastMsg = typeof p.last_assistant_message === 'string' ? p.last_assistant_message : '';
+      if (!p.agent_id && isWaitingForUserReply(lastMsg)) {
+        event = 'waiting';
+        body.asking = false;
+        body.replyWaiting = true;
+        text = lastMsg ? `等你回复：${cut(lastMsg, 200)}` : '在等你回复';
+      } else {
+        event = 'done';
+        text = lastMsg ? `完成了：${cut(lastMsg, 200)}` : '完成了';
+      }
+      break;
+    }
     case 'Interrupt': event = 'paused'; text = '已中断'; break;
     case 'PreCompact': event = 'thinking'; text = '正在压缩上下文'; body.compacting = true; break;
     case 'PostCompact': event = 'thinking'; text = '上下文已压缩，继续工作'; body.compacting = true; break;

@@ -346,6 +346,7 @@ window.pet.onClaude((type) => {
   else if (type === 'thinking' || type === 'reading') claude.state = 'working';
   else if (type === 'error') { claude.state = 'working'; tryTemp('sweat', 1800, null, 'Claude 报错了'); }
   else if (type === 'waiting') { claude.state = 'waiting'; tryTemp('surprised', 1600, null, 'Claude 在等你确认'); wave('R', 1500); }
+  else if (type === 'reply-waiting') { claude.state = 'waiting'; tryTemp('surprised', 1600, null, '它在等你回复'); wave('R', 1500); }
   else if (type === 'done') { claude.state = 'idle'; tryTemp('happy', 2500, null, 'Claude 做完了'); head.nodUntil = t + 260; }
   else if (type === 'done-partial') { head.nodUntil = t + 200; }
   else if (type === 'idle' || type === 'quit') claude.state = 'idle';

@@ -30,6 +30,13 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     resolveCaller,
   } = ctx;
 
+  function clearPendingClose(n) {
+    if (!n) return;
+    n.pendingTerminalClose = false;
+    n.pendingCloseSince = 0;
+    n.pendingCloseNotified = false;
+  }
+
   async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', pinModel, machine = '', alias = '', boardRefs = null, closeTerminal, openTerminal = true, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
@@ -93,12 +100,13 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       // closeTerminal:true on a node still running is refused (forceClose overrides); by default it is archived and
       // the window left open, saying so.
       let keptBusy = false;
-      if (closeTerminal === undefined && target.role !== 'master' && archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose)) {
+      const archiveLive = liveSessionOf(target.machine, target.sessionId);
+      if (closeTerminal === undefined && target.role !== 'master' && archiveGate(target, archiveLive, forceClose)) {
         closeTerminal = false;
         keptBusy = true;
       } else if (closeTerminal === undefined) closeTerminal = target.role !== 'master';
       if (closeTerminal === true) {
-        const blocked = archiveGate(target, liveSessionOf(target.machine, target.sessionId), forceClose);
+        const blocked = archiveGate(target, archiveLive, forceClose);
         if (blocked) return blocked;
       }
       target.reviewStatus = 'done';
@@ -109,6 +117,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       let closeMsg = '';
       const manualHint = '（终端未能自动关闭，请手动关闭窗口）';
       if (closeTerminal === true) {
+        clearPendingClose(target);
         if (target.role === 'master') {
           closeMsg = '（安全保护：禁止关闭主控会话终端）';
           target.terminalCloseFailed = false;
@@ -123,7 +132,15 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
         }
       } else {
         target.terminalCloseFailed = false;
-        if (keptBusy) closeMsg = '（节点仍在运行，窗口保留未关；确认要关时传 closeTerminal:true, forceClose:true）';
+        if (keptBusy) {
+          target.pendingTerminalClose = true;
+          target.pendingCloseSince = Date.now();
+          target.pendingCloseBaseSteps = Number(archiveLive && archiveLive.steps) || 0;
+          target.pendingCloseNotified = false;
+          closeMsg = '（节点仍在运行，窗口保留未关，已登记待其空闲后自动关闭；如归档后继续执行了新任务将先向主控确认，如需立刻强关请传 closeTerminal:true, forceClose:true）';
+        } else {
+          clearPendingClose(target);
+        }
       }
       if (closeTerminal === true && target.role !== 'master' && !terminalClosed) {
         target.lastAct = cleanNote
@@ -154,6 +171,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
           reviewStatus: target.reviewStatus,
           archived: true,
           terminalCloseFailed: Boolean(target.terminalCloseFailed),
+          pendingTerminalClose: Boolean(target.pendingTerminalClose),
         },
         msg: `节点「${target.alias || target.id}」已归档退役${closeMsg}`,
       };
@@ -209,6 +227,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       target.reviewStatus = 'running';
       target.archived = false;
       target.terminalCloseFailed = false;
+      clearPendingClose(target);
       target.watchdogAlert = null;
       target.updatedAt = Date.now();
       recordEvent(proj, {
@@ -263,6 +282,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       target.autoResumeClosed = target.role !== 'discuss';
       target.discussSeenAlive = false;
       target.terminalCloseFailed = false;
+      clearPendingClose(target);
       target.watchdogAlert = null;
       target.reviewStatus = cleanNote ? 'running' : 'done';
       target.updatedAt = Date.now();
@@ -536,6 +556,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
       toNode.autoResumeClosed = toNode.role !== 'discuss' && proj.mode !== 'cowork';
       toNode.discussSeenAlive = false;
       toNode.terminalCloseFailed = false;
+      clearPendingClose(toNode);
       toNode.watchdogAlert = null;
       autoUnarchived = true;
       recordEvent(proj, {

@@ -676,6 +676,7 @@ function onAgentMessage(m, raw, ws) {
       cur.project = String(s.project || '').slice(0, 60);
       cur.state = String(s.state || 'idle').slice(0, 16);
       cur.asking = typeof s.asking === 'boolean' ? s.asking : undefined;
+      cur.replyWaiting = s.replyWaiting === true;
       cur.bgWaiting = s.bgWaiting === true;
       cur.bgKind = cur.bgWaiting && typeof s.bgKind === 'string' ? s.bgKind.slice(0, 24) : '';
       cur.bgStartedAt = cur.bgWaiting && +s.bgStartedAt > 0 ? +s.bgStartedAt : 0;

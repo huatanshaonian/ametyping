@@ -377,6 +377,7 @@ function createSessionScanner({
       let state = p ? p.state : (petActive ? 'ended' : deriveState(c));
       const hasPerms = Boolean(p && Array.isArray(p.perms) && p.perms.length > 0);
       const asking = p ? Boolean(p.asking || hasPerms) : false;
+      const replyWaiting = Boolean(p && p.replyWaiting === true && !asking && state === 'waiting');
       // Reconcile stuck Claude Code working/error state when the transcript already recorded an Esc interrupt
       // or turn_duration/stop_hook_summary (e.g. Esc cancel has no Stop hook, or async PostToolUse beat Stop).
       if (p && !hasPerms && !asking && ['thinking', 'working', 'reading', 'message', 'error'].includes(state)) {
@@ -401,6 +402,7 @@ function createSessionScanner({
         project: c.project || '',
         state,
         asking,
+        ...(replyWaiting ? { replyWaiting: true } : {}),
         ...(bgInfo ? bgInfo : {}),
         steps: p && Number.isFinite(p.steps) ? Math.max(p.steps, msgSteps) : msgSteps,
         t0: msgs[0] ? msgs[0].t : c.mtime,
@@ -444,6 +446,7 @@ function createSessionScanner({
         project: p.project || (cx && cx.project) || (ag && ag.project) || (ki && ki.project) || '',
         state,
         asking: Boolean(p.asking || (p.perms && p.perms.length > 0)),
+        ...(p.replyWaiting === true && !p.asking && !(p.perms && p.perms.length) && state === 'waiting' ? { replyWaiting: true } : {}),
         ...(bgInfo ? bgInfo : {}),
         steps: Number(p.steps) || 0,
         t0: p.t0,
@@ -658,7 +661,7 @@ function createSessionScanner({
       controlOn,
       profiles,
       [...line.parked],
-      ...list.map((s) => [s.id, s.label, s.state, s.asking ? 1 : 0, s.bgWaiting ? `${s.bgKind || 'bg'}:${Math.floor((s.bgActiveAt || 0) / 30000)}` : '', s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
+      ...list.map((s) => [s.id, s.label, s.state, s.asking ? 1 : 0, s.replyWaiting ? 1 : 0, s.bgWaiting ? `${s.bgKind || 'bg'}:${Math.floor((s.bgActiveAt || 0) / 30000)}` : '', s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
     ]);
     if (sig !== lastSig || force === true) {
       lastSig = sig;

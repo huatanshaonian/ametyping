@@ -57,6 +57,71 @@ function key(target, name) {
   return tmux(target.socket, ['send-keys', '-t', target.pane, ...[].concat(KEYS[name])]);
 }
 
+// Parse ANSI-coloured capture-pane output into plain text plus per-row dim/gray flags
+// (used by terminal-input-guard to ignore Claude/AGY/Codex placeholder text & ghost suggestions).
+function parseAnsiMeta(ansiText) {
+  const rawLines = String(ansiText || '').replace(/\r/g, '').split('\n');
+  const plainLines = [];
+  const dimRows = [];
+  const ansiRe = /\u001b\[([0-9;:]*)m|\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()][A-Za-z0-9]/g;
+  for (const line of rawLines) {
+    let dim = false, gray = false, last = 0;
+    const chars = [];
+    const flags = [];
+    ansiRe.lastIndex = 0;
+    let m;
+    while ((m = ansiRe.exec(line))) {
+      if (m.index > last) {
+        const seg = line.slice(last, m.index);
+        for (const ch of seg) { chars.push(ch); flags.push(dim || gray); }
+      }
+      last = ansiRe.lastIndex;
+      if (m[1] === undefined) continue;
+      const ps = m[1] === '' ? [0] : m[1].split(/[;:]/).map((x) => +x || 0);
+      for (let i = 0; i < ps.length; i++) {
+        const p = ps[i];
+        if (p === 0) { dim = false; gray = false; }
+        else if (p === 2) dim = true;
+        else if (p === 22) dim = false;
+        else if (p === 39) gray = false;
+        else if (p === 90) gray = true;
+        else if ((p >= 30 && p <= 37) || (p >= 91 && p <= 97)) gray = false;
+        else if (p === 38) {
+          if (ps[i + 1] === 5 && i + 2 < ps.length) {
+            const idx = ps[i + 2];
+            gray = idx === 8 || (idx >= 236 && idx <= 249);
+            i += 2;
+          } else if (ps[i + 1] === 2 && i + 4 < ps.length) {
+            const r = ps[i + 2], g = ps[i + 3], b = ps[i + 4];
+            gray = Math.max(r, g, b) - Math.min(r, g, b) <= 24 && Math.max(r, g, b) <= 175;
+            i += 4;
+          }
+        } else if (p === 48) {
+          i += ps[i + 1] === 5 ? 2 : ps[i + 1] === 2 ? 4 : 0;
+        }
+      }
+    }
+    if (last < line.length) {
+      const seg = line.slice(last);
+      for (const ch of seg) { chars.push(ch); flags.push(dim || gray); }
+    }
+    const text = chars.join('').replace(/\s+$/, '');
+    plainLines.push(text);
+    let start = 0;
+    while (start < chars.length && /\s/.test(chars[start])) start++;
+    if (start < chars.length && (chars[start] === '>' || chars[start] === '❯' || chars[start] === '›')) start++;
+    let seen = 0, dimCnt = 0;
+    for (let i = start; i < text.length; i++) {
+      if (!/\s/.test(chars[i])) {
+        seen++;
+        if (flags[i]) dimCnt++;
+      }
+    }
+    dimRows.push(seen > 0 && dimCnt === seen);
+  }
+  return { text: plainLines.join('\n'), dimRows };
+}
+
 // the visible text of the pane (null when it cannot be read)
 // hl: captured with its colours, and what is highlighted (a menu's current tab) left marked in the text
 // (app/screen-text.js)
@@ -65,4 +130,19 @@ async function screen(target, hl = false) {
   return !r.ok ? null : hl ? marksFromAnsi(r.out) : r.out;
 }
 
-module.exports = { send, type, key, screen, KEYS, CHAR };
+async function screenMeta(target) {
+  const [cap, cur] = await Promise.all([
+    tmux(target.socket, ['capture-pane', '-p', '-e', '-t', target.pane]),
+    tmux(target.socket, ['display-message', '-p', '-t', target.pane, '#{cursor_x} #{cursor_y}']),
+  ]);
+  if (!cap.ok) return null;
+  const parsed = parseAnsiMeta(cap.out);
+  let cursor = null;
+  if (cur.ok) {
+    const m = /^\s*(-?\d+)\s+(-?\d+)\s*$/.exec(cur.out);
+    if (m) cursor = { x: Number(m[1]), y: Number(m[2]) };
+  }
+  return { text: parsed.text, cursor, dimRows: parsed.dimRows };
+}
+
+module.exports = { send, type, key, screen, screenMeta, parseAnsiMeta, KEYS, CHAR };

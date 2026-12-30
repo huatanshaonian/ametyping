@@ -11,6 +11,7 @@
   const SLOT_STYLE = {
     working: { ring: '#6BC5FF', glow: '105, 195, 255', glassFilter: 'hue-rotate(-118deg) saturate(1.05)', alpha: 1.0, label: '进行中' },
     waiting: { ring: '#FF6EA8', glow: '255, 110, 168', glassFilter: 'saturate(1.12) brightness(1.04)', alpha: 1.0, label: '等你确认' },
+    reply: { ring: '#52E5B8', glow: '82, 229, 184', glassFilter: 'hue-rotate(-165deg) saturate(1.12) brightness(1.04)', alpha: 1.0, label: '等你回复' },
     done: { ring: '#F0CA72', glow: '240, 202, 114', glassFilter: 'hue-rotate(68deg) saturate(1.12) brightness(1.04)', alpha: 1.0, label: '完成' },
     idle: { ring: '#9A92A8', glow: '154, 146, 168', glassFilter: 'saturate(0.35) brightness(0.84)', alpha: 0.9, label: '空闲' },
     empty: { ring: '#7D5C78', glow: '160, 100, 145', glassFilter: 'saturate(0.42) brightness(0.76)', alpha: 0.72, label: '' },
@@ -19,7 +20,11 @@
   function slotKind(slot) {
     if (!slot) return 'empty';
     if (WORKING.has(slot.state)) return 'working';
-    if (slot.state === 'waiting') return 'waiting';
+    if (slot.state === 'waiting') {
+      if (slot.replyWaiting === true && !slot.asking) return 'reply';
+      if (slot.asking === false) return 'reply';
+      return 'waiting';
+    }
     if (slot.state === 'done') return 'done';
     return 'idle';
   }
@@ -144,7 +149,7 @@
       ctx.font = '11px "Microsoft YaHei UI", sans-serif';
       const tw = Math.min(w - 16, ctx.measureText(text).width + 18);
       const bx = Math.max(8, Math.min(w - tw - 8, r.x + r.w / 2 - tw / 2));
-      const by = r.y - 26;
+      const by = Math.max(4, r.y - (r.kind === 'waiting' || r.kind === 'reply' ? 38 : 26));
       ctx.fillStyle = 'rgba(20, 9, 16, 0.90)';
       ctx.strokeStyle = 'rgba(201, 162, 91, 0.7)';
       ctx.lineWidth = 1;
@@ -177,9 +182,11 @@
         const isHover = hoverIdx === i;
         const pulse = kind === 'waiting'
           ? 0.55 + Math.sin(tSec * 5.8) * 0.45
-          : kind === 'working'
-            ? 0.45 + Math.sin(tSec * 2.6 + i) * 0.25
-            : kind === 'empty' ? 0.16 : 0.35;
+          : kind === 'reply'
+            ? 0.50 + Math.sin(tSec * 4.2 + i) * 0.35
+            : kind === 'working'
+              ? 0.45 + Math.sin(tSec * 2.6 + i) * 0.25
+              : kind === 'empty' ? 0.16 : 0.35;
 
         // 1. Original T_MAT_CIRCLE coaster ring in perspective under each glass
         const ring = tintedCircle(st.ring);
@@ -265,6 +272,8 @@
           ctx.restore();
         } else if (r.kind === 'waiting') {
           label(ctx, '?', r.cx, markY, '#FFF3D4', 15);
+        } else if (r.kind === 'reply') {
+          label(ctx, '…', r.cx, markY, '#D7FFF2', 15);
         }
       }
 

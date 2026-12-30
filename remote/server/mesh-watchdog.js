@@ -9,6 +9,7 @@ const { createPinnedQuotaWatcher } = require('./mesh/pin-quota');
 const { createTransportRecovery } = require('./mesh/watchdog-transport');
 const { createMasterAlerter } = require('./mesh/watchdog-master-alert');
 const { createBgWatchdog } = require('./mesh/watchdog-bg');
+const { createArchiveCloseWatchdog } = require('./mesh/watchdog-archive-close');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -110,6 +111,7 @@ function createWatchdog({
   hasPendingJobs = () => false, // (proj, node) -> a background compute job of this node is still queued/running
   onSpawnTimeout = null,
   onResumeNode = null, // (proj, node) -> { ok } reopen a closed session's terminal (mesh: resumeNodeTerminal)
+  onCloseNodeWindow = null, // (node) -> { closed, detail } close deferred archived node terminal once idle
   onIdleReply = null, // (proj, node) -> { ok } a worker stopped unreported: hand its last reply to the Master (W1)
   onProjectResumed = null, // (proj) -> release held events/messages once watchdog pause lifts
 }) {
@@ -136,6 +138,10 @@ function createWatchdog({
   const pinQuota = createPinnedQuotaWatcher({ checkQuota, deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(), now });
   const transport = createTransportRecovery({ deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   const bgWatch = createBgWatchdog({ sendToAgent, deliverToNode, masterAlerter, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
+  const archiveClose = createArchiveCloseWatchdog({
+    liveSessionOf, hasPendingJobs, onCloseNodeWindow, postBoard,
+    recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(),
+  });
   let timer = null;
 
   function recordEvent(proj, event) {
@@ -221,6 +227,7 @@ function createWatchdog({
       if (key.startsWith(prefix)) nodeTrack.delete(key);
     }
     projTrack.delete(projectId);
+    archiveClose.clearProject(projectId);
   }
 
   function setProjectPaused(projectId, paused, opts = {}) {
@@ -323,6 +330,7 @@ function createWatchdog({
         continue;
       }
       const isCowork = isCoworkProject(proj);
+      archiveClose.checkProject(proj, cfg, curTime);
       for (const node of proj.nodes || []) {
         if (guards.resumeWaiting(node, curTime)) save(); // [waiting …] ran out or the node is working again
         if ((node.reviewStatus !== 'running' && node.reviewStatus !== 'waiting') || !node.sessionId) continue;

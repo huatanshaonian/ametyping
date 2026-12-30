@@ -231,13 +231,24 @@ test('panel slots carry up to three sessions for the glasses', () => {
   const sm = createStateMachine({ manifest: sampleManifest(), now: 1 });
   sm.onPanel({ collapsed: false, unread: 0, waiting: true, n: 4, slots: [
     { id: 'a', label: 'one', state: 'thinking' },
-    { id: 'b', label: 'two', state: 'waiting' },
-    { id: 'c', label: 'three', state: 'done' },
+    { id: 'b', label: 'two', state: 'waiting', asking: true },
+    { id: 'c', label: 'three', state: 'waiting', asking: false, replyWaiting: true },
     { id: 'd', label: 'four', state: 'idle' },
   ] });
   const slots = sm.resolveVisual(1).panel.slots;
   assert.equal(slots.length, 3);
   assert.deepEqual(slots.map((s) => s.id), ['a', 'b', 'c']);
+  assert.equal(slots[1].asking, true);
+  assert.equal(slots[2].asking, false);
+  assert.equal(slots[2].replyWaiting, true);
+  // Verify bar-glasses slotKind distinguishes waiting (pink ?) vs reply (mint ...)
+  const vm = require('vm');
+  const barWin = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'pet/bar-glasses.js'), 'utf8'), { window: barWin });
+  assert.equal(barWin.PetBarGlasses.slotKind(slots[0]), 'working');
+  assert.equal(barWin.PetBarGlasses.slotKind(slots[1]), 'waiting');
+  assert.equal(barWin.PetBarGlasses.slotKind(slots[2]), 'reply');
+  assert.equal(barWin.PetBarGlasses.slotKind(null), 'empty');
   sm.onPanel({ collapsed: false });
   assert.deepEqual(sm.resolveVisual(1).panel.slots, []);
 });

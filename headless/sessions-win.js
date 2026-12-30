@@ -19,7 +19,7 @@ function createWinSessions({ procAlive, cards, onGone }) {
     const t = Date.now();
     for (const [id, s] of map) {
       if (WORKING.has(s.state) && t - s.last > STALE_WORK_MS) s.state = 'idle';
-      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS && !cards(id).length) { s.state = 'idle'; s.asking = false; }   // (a card still up: still waiting)
+      if (s.state === 'waiting' && !s.replyWaiting && t - s.last > WAIT_SHOW_MS && !cards(id).length) { s.state = 'idle'; s.asking = false; }   // (a card or replyWaiting still up: still waiting)
       if (s.claudePid && !s.headless && !s.checking && s.state !== 'ended' && t - s.last > QUIET_MS && t - (s.aliveAt || 0) > GONE_CHECK_MS) {
         s.checking = true; s.aliveAt = t;
         procAlive(s.claudePid).then((alive) => { s.checking = false; if (!alive && map.get(id) === s) onGone(id); }, () => { s.checking = false; });

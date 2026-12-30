@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
+const { isWaitingForUserReply } = require('./app/reply-waiting');
 const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
 const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
@@ -354,6 +355,15 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
       }
       const lastMsg = d.last_assistant_message || d.finalModelOutput || '';
       const reply = short(lastMsg, 60);
+      if (isWaitingForUserReply(lastMsg)) {
+        return ret('/event/waiting', {
+          ...base,
+          asking: false,
+          replyWaiting: true,
+          text: reply ? ('等你回复: ' + reply) : '在等你回复',
+          last_assistant_message: lastMsg,
+        });
+      }
       return ret('/event/done', { ...base, text: reply ? ('完成: ' + reply) : '本轮完成！', last_assistant_message: lastMsg });
     }
     case 'SessionEnd':

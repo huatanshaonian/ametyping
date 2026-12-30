@@ -18,8 +18,11 @@ const {
   matchProjectBriefForPrompt,
 } = require('./remote/agent/hook-common');
 
+const { isWaitingForUserReply } = require('./app/reply-waiting');
+
 const PORTS = [Number(process.env.AME_PORT) || 3940];
 const READING_TOOLS = new Set(['Read', 'NotebookRead']);
+const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const COMPACT_CMD_RE = /^\/(?:compact|autocompact|clear)(?:\s|$)/i;
 const cut = (s, n) => cutCommon(s, n, true);
 
@@ -29,10 +32,15 @@ function classifyNotification(p) {
   if (ntype === 'idle_prompt' || /waiting for your input/i.test(msg)) {
     return { event: 'idle', asking: false };
   }
-  if (ntype === 'permission_prompt' || /permission to use|needs your permission|needs your approval/i.test(msg)) {
+  if (ntype === 'permission_prompt' || ntype === 'elicitation_dialog' || /permission to use|needs your permission|needs your approval/i.test(msg)) {
     return { event: 'waiting', asking: true };
   }
   return { event: 'waiting', asking: false };
+}
+
+function stopReplyText(p) {
+  if (p && p.last_assistant_message) return String(p.last_assistant_message);
+  return lastAssistantText(p && p.transcript_path, true);
 }
 
 function mapEvent(p) {
@@ -44,11 +52,13 @@ function mapEvent(p) {
       return COMPACT_CMD_RE.test(String(p.prompt || '').trim()) ? 'thinking' : 'message';
     case 'PreCompact':
     case 'PostCompact': return 'thinking';
-    case 'PreToolUse': return READING_TOOLS.has(p.tool_name) ? 'reading' : 'thinking';
+    case 'PreToolUse':
+      if (!p.agent_id && ASK_TOOLS.has(p.tool_name)) return 'waiting';
+      return READING_TOOLS.has(p.tool_name) ? 'reading' : 'thinking';
     case 'PostToolUse': return looksLikeToolFailure(p.tool_response) ? 'error' : 'thinking';
     case 'PostToolUseFailure': return 'error';
     case 'Notification': return classifyNotification(p).event;
-    case 'Stop': return 'done';
+    case 'Stop': return isWaitingForUserReply(stopReplyText(p)) ? 'waiting' : 'done';
     case 'StopFailure': return 'error';
     case 'SessionStart': return 'idle';
     case 'SessionEnd': return 'quit';
@@ -73,6 +83,8 @@ function describeTool(name, i) {
       return cur ? `正在：${cut(cur.activeForm || cur.content, 50)}` : '在整理待办';
     }
     case 'Skill': return `在用技能 ${cut(i.skill, 24)}`;
+    case 'AskUserQuestion': return '向你提问';
+    case 'ExitPlanMode': return '等你确认计划';
     default: return `在用 ${cut(String(name || '').replace(/^mcp__[^_]+__/, ''), 28)}`;
   }
 }
@@ -97,7 +109,7 @@ function sessionTitle(file) {
   return '';
 }
 
-function lastAssistantText(file) {
+function lastAssistantText(file, preserveLines = false) {
   let tail = '';
   try { tail = readFileTail(file, 300000); } catch { return ''; }
   if (!tail) return '';
@@ -107,8 +119,8 @@ function lastAssistantText(file) {
     try { o = JSON.parse(l); } catch { continue; }
     const m = o && o.message;
     if (!o || o.type !== 'assistant' || !m || !Array.isArray(m.content)) continue;
-    const t = m.content.filter((c) => c && c.type === 'text').map((c) => c.text).join(' ').trim();
-    if (t) return t.replace(/[#*`>|_]/g, '').replace(/\s+/g, ' ');
+    const t = m.content.filter((c) => c && c.type === 'text').map((c) => c.text).join('\n').trim();
+    if (t) return preserveLines ? t : t.replace(/[#*`>|_]/g, '').replace(/\s+/g, ' ');
   }
   return '';
 }
@@ -135,6 +147,7 @@ function describe(p, event) {
       const t = p.last_assistant_message
         ? String(p.last_assistant_message).replace(/[#*`>|_]/g, '').replace(/\s+/g, ' ')
         : lastAssistantText(p.transcript_path);
+      if (event === 'waiting') return t ? `等你回复：${cut(t, 150)}` : '在等你回复';
       return t ? `完成了：${cut(t, 150)}` : '完成了';
     }
     default: return '';
@@ -159,6 +172,8 @@ function run() {
       const isCompacting = p.hook_event_name === 'PreCompact' || p.hook_event_name === 'PostCompact' ||
         (p.hook_event_name === 'UserPromptSubmit' && COMPACT_CMD_RE.test(String(p.prompt || '').trim()));
       const notifInfo = p.hook_event_name === 'Notification' ? classifyNotification(p) : null;
+      const isAskTool = p.hook_event_name === 'PreToolUse' && !p.agent_id && ASK_TOOLS.has(p.tool_name);
+      const isStopReplyWait = p.hook_event_name === 'Stop' && event === 'waiting';
       const payload = {
         session: p.session_id || null,
         text,
@@ -172,6 +187,8 @@ function run() {
         agentId: p.agent_id || '',
         ...(isCompacting ? { compacting: true } : {}),
         ...(p.hook_event_name === 'StopFailure' ? { turnEnded: true } : {}),
+        ...(isAskTool ? { asking: true } : {}),
+        ...(isStopReplyWait ? { asking: false, replyWaiting: true } : {}),
         ...(notifInfo ? { asking: notifInfo.asking, ...(notifInfo.event === 'idle' ? { forceIdle: true } : {}) } : {}),
         eventAt: ctx.eventAt,
       };

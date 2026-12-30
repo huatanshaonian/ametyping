@@ -95,13 +95,16 @@ function createSessions() {
     if (type === 'idle') {
       s.last = t;
       s.compacting = false;
+      const preserveReplyWait = s.state === 'waiting' && s.replyWaiting === true && !d.compacting && !d.bgWaiting
+        && (d.hookEvent === 'session.idle' || d.hookEvent === 'Notification');
       const isStartup = START_HOOK_EVENTS.has(d.hookEvent) && d.forceIdle !== true;
-      if (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting) {
+      if (!preserveReplyWait && (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting)) {
         s.state = 'idle';
         s.bgWaiting = Boolean(d.bgWaiting === true);
         s.asking = false;
+        s.replyWaiting = false;
       }
-      if (d.text) {
+      if (d.text && !preserveReplyWait) {
         const prevLine = s.lines[s.lines.length - 1];
         const txt = String(d.text).slice(0, 300);
         if (!(prevLine && prevLine.text === txt)) s.lines.push({ text: txt, t, type: 'idle' });
@@ -127,6 +130,7 @@ function createSessions() {
       s.state = 'idle';
       s.bgWaiting = false;
       s.asking = false;
+      s.replyWaiting = false;
       s.last = t;
       const lastLine = s.lines[s.lines.length - 1];
       if (!(lastLine && lastLine.text === '上下文已压缩')) s.lines.push({ text: '上下文已压缩', t, type: 'idle' });
@@ -140,8 +144,10 @@ function createSessions() {
     if (s.state === 'waiting') {
       if (typeof d.asking === 'boolean') s.asking = d.asking;
       else s.asking = Boolean(d.text && /确认/.test(String(d.text)));
+      s.replyWaiting = !s.asking && Boolean(d.replyWaiting === true);
     } else {
       s.asking = false;
+      s.replyWaiting = false;
     }
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];
@@ -154,7 +160,7 @@ function createSessions() {
     const t = Date.now();
     for (const [id, s] of map) {
       if (WORKING.has(s.state) && t - s.last > STALE_WORK_MS) s.state = 'idle';
-      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS) { s.state = 'idle'; s.asking = false; }
+      if (s.state === 'waiting' && !s.replyWaiting && t - s.last > WAIT_SHOW_MS) { s.state = 'idle'; s.asking = false; }
       // its process gone without a word -- killed, crashed, or Codex closed (which sends no SessionEnd when its terminal
       // goes): ended, as if it had said so. Left as it was it would stay "idle, in a terminal" for hours.
       if (s.claudePid && !s.headless && s.state !== 'ended' && !proc.alive(s.claudePid, s.claudeComm)) {

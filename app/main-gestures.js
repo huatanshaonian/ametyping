@@ -114,7 +114,13 @@ function createPanelAndGestures({
       n: live.length,
       restorable: Math.max(0, Number(rest.primary) || 0),
       restorableTotal: Math.max(0, Number(rest.total) || 0),
-      slots: recent.map((s) => ({ id: s.id, label: getSessionLabel(s) || s.title || s.project || s.provider || 'AI', state: s.state })),
+      slots: recent.map((s) => ({
+        id: s.id,
+        label: getSessionLabel(s) || s.title || s.project || s.provider || 'AI',
+        state: s.state,
+        asking: Boolean(s.asking),
+        ...(s.replyWaiting && !s.asking ? { replyWaiting: true } : {}),
+      })),
     });
   }
 

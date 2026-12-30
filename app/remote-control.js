@@ -201,8 +201,14 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       if (asking(s)) return { ok: false, ...(s.provider === 'codex' || deferIfBusy ? { busy: true } : {}), msg: '它在等你确认，先处理确认（面板卡片或终端里）' };
       const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
       let stashedDraft = '';
-      if (deferIfBusy && typeof bridge.screen === 'function') {
-        const scr = await Promise.resolve(bridge.screen(t.pid)).catch(() => null);
+      if (deferIfBusy && (typeof bridge.screenMeta === 'function' || typeof bridge.screen === 'function')) {
+        let scr = null;
+        if (typeof bridge.screenMeta === 'function') {
+          scr = await Promise.resolve(bridge.screenMeta(t.pid)).catch(() => null);
+        }
+        if (scr == null && typeof bridge.screen === 'function') {
+          scr = await Promise.resolve(bridge.screen(t.pid)).catch(() => null);
+        }
         const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude');
         if (verdict.action === 'defer') {
           return { ok: false, busy: true, ...(verdict.userTyping ? { userTyping: true } : {}), msg: verdict.msg };

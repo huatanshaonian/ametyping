@@ -173,6 +173,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         key: n.sessionId ? `${n.machine}|${n.sessionId}` : '',
         liveState: live ? live.state : (n.sessionId ? 'offline' : 'spawning'),
         asking: live ? live.asking : false,
+        replyWaiting: live ? Boolean(live.replyWaiting) : false,
         bgWaiting: Boolean(live && (live.bgWaiting || (Array.isArray(live.agents) && live.agents.some((a) => a && a.state === 'run')))),
         label: (live && live.label) || n.alias || n.id,
         model: liveMod || n.model || (live && live.model) || '',

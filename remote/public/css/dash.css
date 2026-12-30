@@ -68,6 +68,7 @@
 .dash .card .sm { font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
 .dash .card .st { font-size: var(--fs-meta); margin-top: 2px; }
 .dash .card .pb { display: inline-block; margin-left: 5px; padding: 0 4px; font-size: var(--fs-xs); color: var(--on-fill); background: var(--warn); }
+.dash .card .pb.reply { background: #149678; color: #fff; }
 .dash .st.working { color: var(--info-fg); } .dash .st.waiting { color: var(--warn); }
 .dash .st.done { color: var(--ok-fg); } .dash .st.idle { color: var(--faint); }
 /* groups (folder heads), folding, and the marks a session can carry (dash-list.js) */

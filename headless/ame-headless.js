@@ -142,7 +142,8 @@ async function chatSend(id, text, opts = {}) {
     const claude = s.provider !== 'codex' && s.provider !== 'agy' && s.provider !== 'kiro';
     let stashedDraft = '';
     if (deferIfBusy) {
-      const scr = await tmux.screen(s.target).catch(() => null);
+      let scr = typeof tmux.screenMeta === 'function' ? await tmux.screenMeta(s.target).catch(() => null) : null;
+      if (scr == null) scr = await tmux.screen(s.target).catch(() => null);
       const verdict = draftGuard.evaluate(s.id, scr, s.provider || 'claude');
       if (verdict.action === 'defer') {
         return { ok: false, busy: true, ...(verdict.userTyping ? { userTyping: true } : {}), msg: verdict.msg };
@@ -246,7 +247,7 @@ const recordCliUpdate = cliUpdates.record;
 
 function controlState() {
   return sessions.list().map((s) => ({
-    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.bgWaiting ? { bgWaiting: true } : {}), steps: s.steps || 0, via: sessions.via(s),
+    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.replyWaiting && !s.asking && !permissions.list(s.id).length ? { replyWaiting: true } : {}), ...(s.bgWaiting ? { bgWaiting: true } : {}), steps: s.steps || 0, via: sessions.via(s),
     pid: s.claudePid || undefined, cwd: s.cwd || undefined,
     t0: s.t0, last: s.last, lines: s.lines.slice(-8), btw: s.btw && s.btw.length ? btw.list(s) : undefined, api: s.api || undefined,
     ai: s.ai || undefined, model: s.model || undefined,

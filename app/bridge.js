@@ -82,6 +82,22 @@ module.exports = {
   send: (pid, text) => call(`send ${pid | 0} ${b64(text)}`, 15000),
   // hl: with what is highlighted on the screen (a menu's current tab) between U+E000 and U+E001
   screen: async (pid, hl) => { const r = await call(`screen ${pid | 0}${hl ? ' hl' : ''}`, 5000); return r.ok ? Buffer.from(r.v || '', 'base64').toString('utf8') : null; },
+  // screen text + cursor coordinates + per-row dim (dark gray) mask for terminal-input-guard
+  screenMeta: async (pid) => {
+    const r = await call(`screen ${pid | 0} meta`, 5000);
+    if (!r.ok) return null;
+    const raw = Buffer.from(r.v || '', 'base64').toString('utf8');
+    const nl = raw.indexOf('\n');
+    if (nl < 0) return { text: raw, cursor: null, dimRows: [] };
+    const head = raw.slice(0, nl);
+    const m = /^(-?\d+),(-?\d+)\|([01]*)$/.exec(head);
+    if (!m) return { text: raw, cursor: null, dimRows: [] };
+    return {
+      text: raw.slice(nl + 1),
+      cursor: { x: Number(m[1]), y: Number(m[2]) },
+      dimRows: [...m[3]].map((ch) => ch === '1'),
+    };
+  },
   // start exe in a new console window (in cwd); resolves the pid or null
   launch: async (exe, args, cwd) => {
     const r = await call(`launch ${b64(JSON.stringify({ exe, args: args.map(winArg).join(' '), cwd }))}`, 10000);

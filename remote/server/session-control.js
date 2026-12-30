@@ -202,6 +202,7 @@ function createSessionControl({
           project: s.project,
           state: s.state,
           ...(typeof s.asking === 'boolean' ? { asking: s.asking } : {}),
+          ...(s.replyWaiting === true && !s.asking ? { replyWaiting: true } : {}),
           steps: s.steps,
           t0: s.t0,
           last,

@@ -18,6 +18,7 @@ const perms = new Set();                 // "machine|perm id" currently live
 const announcedPerms = new Set();        // "machine|perm id" already sounded (or present on initial load)
 const pendingPerms = new Map();          // "machine|perm id" -> grace timer
 const askingKeys = new Set();            // "machine|session id" currently asking without perm card
+const replyWaitingKeys = new Set();      // "machine|session id" currently waiting for user reply (non-blocking)
 // key -> { activeMs, lastTickAt, startSteps, maxSteps, hadAgents }
 const activeWork = new Map();
 
@@ -43,7 +44,8 @@ net.on('sessions', (machines) => {
   const now = Date.now();
   let finishedSound = null;              // null | 'done' | 'tada' ('tada' wins over 'done')
   let ringIncoming = false;
-  const nowPerms = new Set(), nowAsking = new Set(), seenWorkKeys = new Set();
+  let replyPrompted = false;
+  const nowPerms = new Set(), nowAsking = new Set(), nowReplyWaiting = new Set(), seenWorkKeys = new Set();
 
   for (const m of machines) {
     for (const s of m.sessions) {
@@ -69,6 +71,9 @@ net.on('sessions', (machines) => {
       if (s.asking && !hasAskPerm) {
         nowAsking.add(key);
         if (!first && !askingKeys.has(key)) ringIncoming = true;
+      } else if (s.state === 'waiting' && !s.asking && !(s.perms && s.perms.length)) {
+        nowReplyWaiting.add(key);
+        if (!first && !replyWaitingKeys.has(key)) replyPrompted = true;
       }
 
       const steps = Number(s.steps) || 0;
@@ -114,10 +119,12 @@ net.on('sessions', (machines) => {
   for (const k of announcedPerms) if (!nowPerms.has(k)) announcedPerms.delete(k);
   perms.clear(); for (const k of nowPerms) perms.add(k);
   askingKeys.clear(); for (const k of nowAsking) askingKeys.add(k);
+  replyWaitingKeys.clear(); for (const k of nowReplyWaiting) replyWaitingKeys.add(k);
   for (const k of [...activeWork.keys()]) if (!seenWorkKeys.has(k)) activeWork.delete(k);
 
   if (first) { first = false; return; }
   if (ringIncoming) { sound.play('ringin'); sound.buzz(); }
+  else if (replyPrompted) { sound.play('reply'); }
   if (finishedSound) sound.play(finishedSound);
 });
 

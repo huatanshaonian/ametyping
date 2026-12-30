@@ -23,6 +23,7 @@ const { createMeshTransfer } = require('./mesh/transfer');
 const { createMeshSwarm } = require('./mesh/swarm');
 const { createMeshRoutes } = require('./mesh/routes');
 const { createLastReply } = require('./mesh/last-reply');
+const { createSwarmCloseWindow } = require('./mesh/swarm/close-window');
 const { releaseHeldForProjects } = require('./mesh/held-events');
 
 function createMesh({
@@ -192,6 +193,7 @@ function createMesh({
   Object.assign(ctx, createMeshTransfer(ctx));
   Object.assign(ctx, createMeshSwarm(ctx));
   const lastReply = createLastReply(ctx);
+  const { closeNodeWindow } = createSwarmCloseWindow(ctx);
 
   ctx.watchdog = createWatchdog({
     dataDir,
@@ -218,6 +220,7 @@ function createMesh({
     onQuotaExhausted: (proj, node, reason) => ctx.handleQuotaExhausted(proj, node, reason),
     onSpawnTimeout: (proj, node, ageMs) => ctx.handleSpawnTimeout(proj, node, ageMs),
     onResumeNode: (proj, node) => ctx.resumeNodeTerminal(proj.id, node.id),
+    onCloseNodeWindow: (node) => closeNodeWindow(node),
     onIdleReply: (proj, node, opts) => lastReply.forwardLastReply(proj, node, opts),
     onL3Idle: (proj, masterNode) => ctx.handleL3Idle(proj, masterNode),
     onProjectResumed: () => releaseHeldForProjects(ctx),

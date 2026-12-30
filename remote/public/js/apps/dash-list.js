@@ -76,15 +76,18 @@ export function createList({ el, current, selected, onSelect, onNote }) {
 
   function render() {
     const machines = [...net.state.sessions].sort((a, b) => (b.machine === current) - (a.machine === current));
-    // Aggregate pending approvals / questions across all online sessions for topbar badge & jump
+    // Aggregate pending approvals / questions / reply-waiting sessions for topbar badge & jump
     let totalPerms = 0, firstPerm = null;
     for (const m of machines) {
       if (!m.online) continue;
       for (const s of m.sessions) {
         const pn = (s.perms || []).length;
-        if (pn > 0) {
-          totalPerms += pn;
-          if (!firstPerm) firstPerm = { key: m.machine + '|' + s.id, label: s.label, machine: m.machine };
+        const rw = s.state === 'waiting' && pn === 0;
+        if (pn > 0 || rw) {
+          totalPerms += pn > 0 ? pn : 1;
+          if (!firstPerm || (pn > 0 && !firstPerm.isPerm)) {
+            firstPerm = { key: m.machine + '|' + s.id, label: s.label, machine: m.machine, isPerm: pn > 0 };
+          }
         }
       }
     }
@@ -346,7 +349,7 @@ export function createList({ el, current, selected, onSelect, onNote }) {
       : s.via === 'resume' ? '<span class="vtag res" title="会话已关闭，发送将在后台续聊">续聊</span>'
       : '';
     const nmHtml = (mk.starred ? '<span class="star">★</span>' : '') + badge + esc(s.label) + viaTag + meshBadge + (s.bg ? '<span class="bgb" title="Claude Code 的后台会话：不依赖终端窗口，关掉窗口也继续运行">后台</span>' : '') + (mk.pinned ? '<span class="pin">置顶</span>' : '') + agentHtml(s) +
-      (left != null && left <= CTX_LOW ? `<span class="cxb">上下文 ${left}%</span>` : '') + (n ? `<span class="pb">待确认 ${n}</span>` : '');
+      (left != null && left <= CTX_LOW ? `<span class="cxb">上下文 ${left}%</span>` : '') + (n ? `<span class="pb">待确认 ${n}</span>` : (s.state === 'waiting' && !s.asking ? '<span class="pb reply">等你回复</span>' : ''));
     if ($('.nm', c).innerHTML !== nmHtml) $('.nm', c).innerHTML = nmHtml;
     const hit = filter.hit(key), sm = $('.sm', c), line = hit || lastLine(s);
     if (sm.textContent !== line) sm.textContent = line;

@@ -7,7 +7,14 @@
 // These helpers are kept free of I/O so they can be tested with plain `node --test` (protocol.test.mjs).
 'use strict';
 
+import { createRequire } from 'node:module';
+
 export const PROVIDER = 'opencode';
+
+let isWaitingForUserReply = () => false;
+try {
+  ({ isWaitingForUserReply } = createRequire(import.meta.url)('../app/reply-waiting.js'));
+} catch {}
 
 const cut = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const base = (p) => { const s = String(p || '').replace(/[\\/]+$/, ''); const m = /[^\\/]+$/.exec(s); return m ? m[0] : ''; };
@@ -151,7 +158,12 @@ export function mapEvent(ev, st = {}) {
   if (!ev || typeof ev !== 'object' || !ev.type) return null;
   const d = ev.data || {};
   const meta = { title: st.title, cwd: st.cwd, transcript: st.transcript, project: base(st.cwd) };
-  const done = (text) => ({ type: 'event', name: 'done', text: text ? `完成了：${cut(text, 120)}` : '完成了', ...meta });
+  const done = (text) => {
+    if (isWaitingForUserReply(text)) {
+      return { type: 'event', name: 'waiting', asking: false, replyWaiting: true, text: text ? `等你回复：${cut(text, 120)}` : '在等你回复', ...meta };
+    }
+    return { type: 'event', name: 'done', text: text ? `完成了：${cut(text, 120)}` : '完成了', ...meta };
+  };
   switch (ev.type) {
     case 'session.created': return { type: 'event', name: 'idle', ...meta };
     case 'session.inbox.delivered': return { type: 'event', name: 'message', ...meta };
@@ -174,7 +186,7 @@ export function mapEvent(ev, st = {}) {
     case 'session.text.ended': return { type: 'event', name: 'thinking', ...meta };
     case 'session.renamed': return { type: 'event', name: 'meta', ...meta, title: d.title || st.title };
     case 'session.deleted': return { type: 'event', name: 'quit', ...meta };
-    case 'session.idle': return { type: 'event', name: 'idle', ...meta };
+    case 'session.idle': return { type: 'event', name: 'idle', hookEvent: 'session.idle', ...meta };
     case 'permission.asked':
       return { type: 'permission', action: d.action, resources: d.resources, save: d.save, message: d.message, metadata: d.metadata };
     case 'permission.replied': return { type: 'event', name: 'thinking', hookEvent: 'PermissionReplied', text: '', ...meta };

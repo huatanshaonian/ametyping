@@ -49,8 +49,8 @@ export function createFilter({ onChange, onPermJump, onToggleStarred }) {
 
   const workBtn = h('button', { class: 'dbar-btn', type: 'button', dataset: { st: 'working' }, text: '运行中', title: '只看正在执行的会话' });
   const permCntEl = h('span', { class: 'cnt', hidden: true });
-  const permLblEl = h('span', { text: '待确认' });
-  const permBtn = h('button', { class: 'dbar-btn', type: 'button', dataset: { st: 'perms' }, title: '只看有待确认卡片或提问的会话' }, permLblEl, permCntEl);
+  const permLblEl = h('span', { text: '待确认/回复' });
+  const permBtn = h('button', { class: 'dbar-btn', type: 'button', dataset: { st: 'perms' }, title: '只看有待确认卡片或等你回复的会话' }, permLblEl, permCntEl);
 
   const roleBtn = h('button', { class: 'dbar-btn role-btn', type: 'button', title: '按协作角色筛选（可多选）' });
   const roleAllBtn = h('button', { class: 'role-opt', type: 'button', dataset: { r: 'all' } },
@@ -103,12 +103,12 @@ export function createFilter({ onChange, onPermJump, onToggleStarred }) {
     workBtn.classList.toggle('on', onlyWorking);
     permBtn.classList.toggle('on', onlyPerms);
     permBtn.classList.toggle('warn-hit', permCount > 0);
-    permLblEl.textContent = permCount > 0 ? '⚠ 待确认' : '待确认';
+    permLblEl.textContent = permCount > 0 ? '⚠ 待处理' : '待确认/回复';
     permCntEl.hidden = permCount === 0;
     permCntEl.textContent = String(permCount);
     permBtn.title = permCount > 0 && firstPermInfo
-      ? `待确认 ${permCount} 项（${firstPermInfo.machine} · ${firstPermInfo.label}）；点击筛选并直达`
-      : '只看有待确认卡片或提问的会话';
+      ? `待确认/回复 ${permCount} 项（${firstPermInfo.machine} · ${firstPermInfo.label}）；点击筛选并直达`
+      : '只看有待确认卡片或等你回复的会话';
   };
 
   const closeRolePop = () => {
@@ -236,7 +236,7 @@ export function createFilter({ onChange, onPermJump, onToggleStarred }) {
       if (activeProvs.size > 0 && activeProvs.size < PROV_KEYS.length) {
         if (!activeProvs.has(provOfId(s.id))) return false;
       }
-      if (onlyPerms && !(m.online && (s.perms || []).length > 0)) return false;
+      if (onlyPerms && !(m.online && ((s.perms || []).length > 0 || s.state === 'waiting'))) return false;
       if (onlyWorking && !WORKING_STATES.has(s.state)) return false;
       if (q) {
         const all = `${s.label} ${s.project || ''} ${m.machine} ${s.model || ''} ${text}`.toLowerCase();

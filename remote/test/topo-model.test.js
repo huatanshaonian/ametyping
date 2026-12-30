@@ -72,6 +72,8 @@ test('nodeStatus semantics, archived not live', async () => {
   assert.strictEqual(s('worker-lit'), 'done'); // archived + spawning → not live
   assert.strictEqual(m.nodeStatus({ archived: true, liveState: 'working' }).cls, '');
   assert.strictEqual(m.nodeStatus({ archived: true, asking: true }).cls, '');
+  assert.deepStrictEqual(m.nodeStatus({ liveState: 'waiting', asking: false, replyWaiting: true }), { cls: 'warn', label: '等你回复' });
+  assert.strictEqual(m.nodeStatus({ archived: true, reviewStatus: 'done', pendingTerminalClose: true }).label, '已完成·归档·待空闲关窗');
   assert.strictEqual(m.nodeStatus({ liveState: 'error' }).cls, 'err');
   assert.strictEqual(m.nodeStatus({ watchdogAlert: { x: 1 } }).cls, 'err');
   assert.strictEqual(m.nodeStatus({ reviewStatus: 'blocked', archived: true }).cls, 'err');

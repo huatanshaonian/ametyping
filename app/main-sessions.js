@@ -393,7 +393,7 @@ function createSessionRuntime({
     if (!bubbleWin || bubbleWin.isDestroyed()) { sendPanel(); return; }
     const chatUi = chatMode() || settings.panelMode === 'pchan';
     const list = listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.replyWaiting && !s.asking && !permissions.list(s.id).length ? { replyWaiting: true } : {}), lines: s.lines, steps: s.steps, t0: s.t0, last: s.last, bg: bg.has(s.id),
       provider: s.provider, via: replyVia(s), canFocus: Boolean(!s.codexDaemon && s.claudePid && s.state !== 'ended' && !s.headless), permissions: permissions.list(s.id), ai: s.ai || undefined, model: s.model || undefined,
       mesh: s.mesh || undefined, roleCategory: roleCategoryOf(s),
     }));
@@ -493,19 +493,22 @@ function createSessionRuntime({
     if (type === 'idle') {
       s.last = t;
       s.compacting = false;
+      const preserveReplyWait = s.state === 'waiting' && s.replyWaiting === true && !hasOpenPerms && !d.compacting && !d.bgWaiting
+        && (d.hookEvent === 'session.idle' || d.hookEvent === 'Notification');
       const isStartup = START_HOOK_EVENTS.has(d.hookEvent) && d.forceIdle !== true;
-      if (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting) {
+      if (!preserveReplyWait && (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting)) {
         s.state = 'idle';
         s.bgWaiting = Boolean(d.bgWaiting === true);
         if (!hasOpenPerms) s.asking = false;
+        s.replyWaiting = false;
       }
-      if (d.text) {
+      if (d.text && !preserveReplyWait) {
         const prevLine = s.lines[s.lines.length - 1];
         const txt = String(d.text).slice(0, 300);
         if (!(prevLine && prevLine.text === txt)) s.lines.push({ text: txt, t, type: 'idle' });
         s.lines = s.lines.slice(-60);
       }
-      if (win && !win.isDestroyed() && !anyWorking(id)) win.webContents.send('claude', 'idle');
+      if (!preserveReplyWait && win && !win.isDestroyed() && !anyWorking(id)) win.webContents.send('claude', 'idle');
       return pushBubble(null);
     }
     // Background subagent / /btw tool activity must not pull an already finished/idle parent session back to working.
@@ -528,6 +531,7 @@ function createSessionRuntime({
       s.state = 'idle';
       s.bgWaiting = false;
       if (!hasOpenPerms) s.asking = false;
+      s.replyWaiting = false;
       s.last = t;
       const prevLine = s.lines[s.lines.length - 1];
       if (!(prevLine && prevLine.text === '上下文已压缩')) s.lines.push({ text: '上下文已压缩', t, type: 'idle' });
@@ -542,8 +546,10 @@ function createSessionRuntime({
     if (s.state === 'waiting') {
       if (typeof d.asking === 'boolean') s.asking = d.asking || hasOpenPerms;
       else s.asking = hasOpenPerms || Boolean(d.text && /确认/.test(String(d.text)));
-    } else if (!hasOpenPerms) {
-      s.asking = false;
+      s.replyWaiting = !s.asking && Boolean(d.replyWaiting === true);
+    } else {
+      if (!hasOpenPerms) s.asking = false;
+      s.replyWaiting = false;
     }
     const text = d.text ? String(d.text).slice(0, 300) : '';
     const lastLine = s.lines[s.lines.length - 1];
@@ -551,7 +557,7 @@ function createSessionRuntime({
     s.lines = s.lines.slice(-60);
     if (win && !win.isDestroyed()) {
       if (type === 'done') win.webContents.send('claude', anyWorking(id) ? 'done-partial' : 'done');
-      else if (type === 'waiting') win.webContents.send('claude', 'waiting');
+      else if (type === 'waiting') win.webContents.send('claude', s.replyWaiting && !s.asking ? 'reply-waiting' : 'waiting');
       else win.webContents.send('claude', type === 'paused' ? (anyWorking(id) ? 'thinking' : 'idle') : type);
     }
     if (text || type === 'done') pushBubble(id);
@@ -597,7 +603,7 @@ function createSessionRuntime({
           }
         });
       }
-      if (s.state === 'waiting' && t - s.last > WAIT_SHOW_MS && !permissions.list(id).length) { s.state = 'idle'; s.asking = false; changed = true; }
+      if (s.state === 'waiting' && !s.replyWaiting && t - s.last > WAIT_SHOW_MS && !permissions.list(id).length) { s.state = 'idle'; s.asking = false; changed = true; }
       if (t - s.last > (chatMode() ? CHAT_KEEP_MS : KEEP_MS) && !s.dormant && !s.checking) {
         if (!s.claudePid) { sessions.delete(id); chats.delete(id); changed = true; continue; }
         s.checking = true;
@@ -816,7 +822,7 @@ function createSessionRuntime({
 
   function controlState() {
     return listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.bgWaiting ? { bgWaiting: true } : {}), steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.replyWaiting && !s.asking && !permissions.list(s.id).length ? { replyWaiting: true } : {}), ...(s.bgWaiting ? { bgWaiting: true } : {}), steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
       pid: s.claudePid || undefined, cwd: s.cwd || undefined,
       t0: s.t0, last: s.last, lines: s.lines.filter((l) => !l.sep).slice(-8), btw: btwList(s), api: s.api || undefined,
       ai: s.ai || undefined, model: s.model || undefined, mesh: s.mesh || undefined,

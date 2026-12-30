@@ -235,6 +235,43 @@ public static class AmeCon {
       return "=" + sb.ToString();
     });
   }
+  // visible text + cursor coords + per-row dim (fg == 0x08 dark gray) mask for terminal-input-guard
+  public static string ScreenMeta(uint pid) {
+    return WithConsole(pid, "CONOUT$", h => {
+      CSBI info;
+      if (!GetConsoleScreenBufferInfo(h, out info)) return "!info " + Marshal.GetLastWin32Error();
+      int w = info.Window.Right - info.Window.Left + 1, rows = info.Window.Bottom - info.Window.Top + 1;
+      int cx = info.Cursor.X - info.Window.Left, cy = info.Cursor.Y - info.Window.Top;
+      var mask = new StringBuilder(rows);
+      var sb = new StringBuilder();
+      for (int r = 0; r < rows; r++) {
+        var line = new StringBuilder(w); uint got;
+        var at = new COORD(); at.X = info.Window.Left; at.Y = (short)(info.Window.Top + r);
+        string txt = ReadConsoleOutputCharacterW(h, line, (uint)w, at, out got)
+          ? line.ToString(0, (int)Math.Min(got, (uint)line.Length)).TrimEnd() : "";
+        var a = new ushort[w]; uint n = 0;
+        bool dim = false;
+        if (txt.Length > 0 && ReadConsoleOutputAttribute(h, a, (uint)w, at, out n)) {
+          int start = 0;
+          while (start < txt.Length && char.IsWhiteSpace(txt[start])) start++;
+          if (start < txt.Length && (txt[start] == '>' || txt[start] == '\u276F' || txt[start] == '\u203A')) start++;
+          int cell = 0, seen = 0, dimCnt = 0;
+          for (int i = 0; i < txt.Length; i++) {
+            while (cell < n && (a[cell] & 0x0200) != 0) cell++;
+            if (i >= start && !char.IsWhiteSpace(txt[i]) && cell < n) {
+              seen++;
+              if ((a[cell] & 0x0F) == 0x08) dimCnt++;
+            }
+            cell++;
+          }
+          dim = seen > 0 && dimCnt == seen;
+        }
+        mask.Append(dim ? '1' : '0');
+        sb.Append(txt).Append('\n');
+      }
+      return "=" + cx + "," + cy + "|" + mask.ToString() + "\n" + sb.ToString();
+    });
+  }
   // one navigation key (for the terminal's own menus: /model, /resume, prompts): up down left right enter esc tab,
   // btab = Shift+Tab (Claude Code: cycle the permission mode); Claude Code's Ctrl combinations: ctrlb (the running
   // command to the background), ctrls (stash the draft), ctrlxs = Ctrl+X Ctrl+S (send what is queued now)
@@ -290,7 +327,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'alive'  { $r = 'ok ' + [int][AmeCon]::Alive([uint32]$p[1]) }
       'identity' { $r = 'ok ' + [Diagnostics.Process]::GetProcessById([int]$p[1]).StartTime.ToUniversalTime().Ticks.ToString() }
       'desc'   { $r = 'ok ' + [AmeCon]::Descendants([uint32]$p[1]) }
-      'screen' { $t = [AmeCon]::Screen([uint32]$p[1], ($p.Length -gt 2 -and $p[2] -eq 'hl')); if ($t.StartsWith('=')) { $r = 'ok ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t.Substring(1))) } else { $r = 'err ' + $t.TrimStart('!') } }
+      'screen' { $t = if ($p.Length -gt 2 -and $p[2] -eq 'meta') { [AmeCon]::ScreenMeta([uint32]$p[1]) } else { [AmeCon]::Screen([uint32]$p[1], ($p.Length -gt 2 -and $p[2] -eq 'hl')) }; if ($t.StartsWith('=')) { $r = 'ok ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t.Substring(1))) } else { $r = 'err ' + $t.TrimStart('!') } }
       'launch' {
         $j = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1])) | ConvertFrom-Json
         $si = New-Object Diagnostics.ProcessStartInfo

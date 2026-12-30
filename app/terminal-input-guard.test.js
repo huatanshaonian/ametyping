@@ -278,4 +278,100 @@ describe('terminal-input-guard', () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it('ignores Claude Code ghost suggestions (cursor at prompt start) and AGY mode-cycle hints (dim + regex)', () => {
+    const { parseAnsiMeta } = require('../headless/tmux');
+
+    // 1. Live-captured Claude Code Chinese ghost suggestion on Windows ConPTY:
+    //    text looks normal (no dim bit), but cursor stays at col 2 (right after ">\u00a0")
+    const claudeGhostText = [
+      '✻ Sautéed for 30s · done 4:55',
+      RULE,
+      '>\u00a0验收门跑完了告诉我',
+      RULE,
+      '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n');
+    const rGhost = inspectTerminalScreen({
+      text: claudeGhostText,
+      cursor: { x: 2, y: 2 },
+      dimRows: [false, true, false, true, false],
+    }, 'claude');
+    assert.equal(rGhost.blocked, false);
+    assert.equal(rGhost.hasDraft, false);
+
+    // Same text when the user actually typed it (cursor moved past prompt start) -> preserved as real draft!
+    const rReal = inspectTerminalScreen({
+      text: claudeGhostText,
+      cursor: { x: 20, y: 2 },
+      dimRows: [false, true, false, true, false],
+    }, 'claude');
+    assert.equal(rReal.blocked, false);
+    assert.equal(rReal.hasDraft, true);
+    assert.equal(rReal.draft, '验收门跑完了告诉我');
+
+    // 2. Live-captured AGY mode-cycle placeholder (both with dimRows AND plain-text fallback)
+    const agyModeHint = [
+      RULE,
+      '> Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+      RULE,
+      '? for shortcuts                                      accept-edits · Gemini Carbon · high',
+    ].join('\n');
+    assert.equal(inspectTerminalScreen({
+      text: agyModeHint,
+      cursor: { x: 2, y: 1 },
+      dimRows: [true, true, true, false],
+    }, 'agy').hasDraft, false);
+    assert.equal(inspectTerminalScreen(agyModeHint, 'agy').hasDraft, false);
+
+    // AGY shift+ctrl mode hint fallback
+    const agyShiftCtrl = [
+      RULE,
+      '> Shift+Ctrl to switch mode',
+      RULE,
+      '? for shortcuts',
+    ].join('\n');
+    assert.equal(inspectTerminalScreen(agyShiftCtrl, 'agy').hasDraft, false);
+
+    // 3. AGY 3-rule screen (input box + running task bar below it)
+    const agyThreeRules = [
+      RULE,
+      '> 这是我打到一半的草稿',
+      '',
+      RULE,
+      '  ● [21:08:52] ssh dell211 ... running',
+      RULE,
+      'accept-edits · Gemini Neon · medium · 1 task(s) · /tasks',
+    ].join('\n');
+    const r3 = inspectTerminalScreen({
+      text: agyThreeRules,
+      cursor: { x: 22, y: 1 },
+      dimRows: [true, false, false, true, false, true, false],
+    }, 'agy');
+    assert.equal(r3.blocked, false);
+    assert.equal(r3.hasDraft, true);
+    assert.equal(r3.draft, '这是我打到一半的草稿');
+
+    // 4. AGY working footer ("esc to cancel") and braille spinner ("⣻ Running command... 4s")
+    const agyBusy = [
+      '⣻ Running command... 4s',
+      RULE,
+      '>',
+      RULE,
+      'esc to cancel                                          accept-edits · Gemini Neon · high',
+    ].join('\n');
+    const rb = inspectTerminalScreen(agyBusy, 'agy');
+    assert.equal(rb.blocked, true);
+    assert.equal(rb.reason, 'busy');
+
+    // 5. Linux tmux ANSI dim/gray parser distinguishes dim ghost text from real typed text
+    const ansiScreen = [
+      RULE,
+      '> \u001b[2m验收门跑完了告诉我\u001b[0m',
+      RULE,
+      '> 真实输入的文字',
+    ].join('\n');
+    const parsed = parseAnsiMeta(ansiScreen);
+    assert.equal(parsed.dimRows[1], true);
+    assert.equal(parsed.dimRows[3], false);
+  });
 });

@@ -12,6 +12,7 @@ export const EVENTS = [
   ['shutdown', '注销', 'shutdown.wav', 1],
   ['start', '菜单与桌面导航（点开开始菜单 / 图标）', 'start.mp3', 0.5],
   ['perm', '出现新的待确认（权限审批）', 'notify.wav', 1],
+  ['reply', '会话在等你回复（需要你确认或做决定）', 'notify.wav', 0.9],
   ['ringin', '协作来电（AI 向你提问 / 协同告警与 @点名）', 'ringin.mp3', 1],
   ['ringout', '外呼派单（派生远端节点 / 投递算力作业）', 'ringout.mp3', 0.9],
   ['done', '普通会话完成', 'chimes.wav', 1],
@@ -22,7 +23,7 @@ export const EVENTS = [
   ['recycle', '删除壁纸', 'recycle.wav', 1],
 ];
 // (the events every page hears of from the server at the same moment)
-const SHARED = new Set(['perm', 'ringin', 'done', 'tada', 'ding', 'mail']);
+const SHARED = new Set(['perm', 'reply', 'ringin', 'done', 'tada', 'ding', 'mail']);
 const activeAudio = new Map();
 const listeners = new Set();
 let pending = null;

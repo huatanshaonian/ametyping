@@ -106,6 +106,18 @@ function createRoutedBridge(baseBridge, registry, callHelper = null) {
       return null;
     },
 
+    screenMeta: async (pid) => {
+      if (typeof baseBridge.screenMeta === 'function') {
+        const local = await baseBridge.screenMeta(pid);
+        if (local !== null) return local;
+      }
+      for (const h of registry.list()) {
+        const d = await invoke(h, 'screenMeta', { pid: pid | 0 }, 6000);
+        if (d && d.meta && typeof d.meta.text === 'string') return d.meta;
+      }
+      return null;
+    },
+
     send: async (pid, text) => {
       const local = await baseBridge.send(pid, text);
       if (!isCrossSessionErr(local)) return local;
@@ -168,6 +180,7 @@ function startDesktopHelper({ mainPort = 3940, home, baseBridge, heartbeatMs = 5
       try { d = JSON.parse(body || '{}'); } catch { return out(400, { ok: false }); }
       try {
         if (d.action === 'screen') return out(200, { screen: await baseBridge.screen(d.pid | 0, !!d.hl) });
+        if (d.action === 'screenMeta') return out(200, { meta: typeof baseBridge.screenMeta === 'function' ? await baseBridge.screenMeta(d.pid | 0) : null });
         if (d.action === 'send') return out(200, { res: await baseBridge.send(d.pid | 0, String(d.text || '')) });
         if (d.action === 'type') return out(200, { res: await baseBridge.type(d.pid | 0, String(d.text || '')) });
         if (d.action === 'key') return out(200, { res: await baseBridge.key(d.pid | 0, String(d.name || '')) });

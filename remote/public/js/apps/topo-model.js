@@ -49,10 +49,11 @@ export function nodeStatus(node) {
   const rs = String(node.reviewStatus || '');
   if ((!archived && node.watchdogAlert) || rs === 'blocked' || live === 'error') return { cls: 'err', label: '告警/受阻' };
   if ((!archived && node.asking) || rs === 'waiting_review') return { cls: 'warn', label: '等待确认/检视' };
+  if (!archived && (node.replyWaiting || live === 'waiting')) return { cls: 'warn', label: '等你回复' };
   if (LIVE_STATES.includes(live)) return { cls: 'on', label: '执行中' };
   if (!archived && node.bgWaiting) return { cls: 'on', label: '等待后台任务' };
   if (!archived && rs === 'waiting') return { cls: '', label: '等待中（不需处理）' };
-  const closeWarn = archived && node.terminalCloseFailed ? '·终端未关' : '';
+  const closeWarn = archived && node.terminalCloseFailed ? '·终端未关' : (archived && node.pendingTerminalClose ? '·待空闲关窗' : '');
   if (rs === 'done' || rs === 'approved' || live === 'done') return { cls: 'done', label: archived ? `已完成·归档${closeWarn}` : '已完成' };
   return { cls: '', label: archived ? `已归档${closeWarn}` : '空闲/离线' };
 }
