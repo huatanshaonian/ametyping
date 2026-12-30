@@ -260,3 +260,57 @@ test('apply with groupOperations preserves proposed create tier="rule" when omit
     assert.equal(f.memory.list().find(x=>x.name==='规则B').tier,'wiki');
   }finally{f.close();}
 });
+
+test('monthlyReview clusters [8-char ID] citations, injects read-only global catalog across batches, and unlocks styleLocked on full:true',async()=>{
+  const prompts=[];
+  const f=fixture(async(prompt)=>{
+    prompts.push(prompt);
+    const items=JSON.parse(prompt.slice(prompt.lastIndexOf('记忆数据：')+5));
+    const locked=items.find(x=>x.name==='locked-rule');
+    if(!locked)return {summary:'batch',groups:[]};
+    return {
+      summary:'batch-with-locked',
+      groups:[{
+        title:'精简旧锁定规则',
+        reason:'删去来源与背景故事',
+        category:'rewrite',
+        operations:[{action:'update',target:locked.label,scope:'global',owner:'',tier:'rule',name:'locked-rule',body:'精简后的祈使规则'}],
+      }],
+    };
+  });
+  try{
+    f.memory.project({id:'cem',name:'CEM',paths:[]});
+    const targetWiki=f.memory.save({scope:'project',owner:'cem',tier:'wiki',name:'z-配对百科',body:'2026-12-31 迁移到 cem_occ'});
+    const shortId=targetWiki.id.slice(0,8);
+    const citingRule=f.memory.save({scope:'global',owner:'',tier:'rule',name:'a-引用规则',body:`执行细节见 [${shortId}] z-配对百科`});
+    const lockedRule=f.memory.save({scope:'global',owner:'',tier:'rule',name:'locked-rule',body:'来源：旧记录\n- 精简前的规则'});
+    // Lock lockedRule at its current revision via an expression polish
+    const mRev=f.review.manual({
+      refs:[{kind:'memory',id:lockedRule.id,revision:lockedRule.revision}],
+      groups:[{title:'旧润色',category:'expression',reason:'润色',operations:[{action:'update',target:'item1',scope:'global',owner:'',tier:'rule',name:'locked-rule',body:'来源：旧记录\n- 已润色但仍带来源的规则'}]}],
+    });
+    f.review.apply({id:mRev.id,groups:[0]});
+    for(let i=0;i<10;i++)f.memory.save({scope:'machine',owner:'win',tier:'wiki',name:`filler-${i}`,body:`填充条目 ${i}`});
+
+    // 1. Incremental/regular check (full:false) with small batchItems=5:
+    //    - citingRule (global) and targetWiki (project:cem) MUST land in the same batch via [8位ID] citation clustering;
+    //    - Each batch prompt receives 全库其余批次记忆目录 listing out-of-batch items, while 记忆数据： stays valid JSON of batch items only;
+    //    - lockedRule rewrite is filtered out when full is false.
+    const rInc=await f.review.monthlyReview({force:true,batchItems:5});
+    assert.ok(rInc.batches>=3);
+    assert.equal(rInc.pendingManual,0,'styleLocked rewrite blocked when full is false');
+    const itemsPerPrompt=prompts.map(p=>JSON.parse(p.slice(p.lastIndexOf('记忆数据：')+5)));
+    const batchOf=id=>itemsPerPrompt.findIndex(arr=>arr.some(x=>x.ref.id===id));
+    assert.equal(batchOf(citingRule.id),batchOf(targetWiki.id),'explicit [8-char ID] citation keeps cross-scope pair in same batch');
+    assert.ok(prompts[0].includes('全库其余批次记忆目录'),'multi-batch prompt includes global read-only catalog');
+    const b0Ids=new Set(itemsPerPrompt[0].map(x=>x.ref.id));
+    const otherMem=f.memory.list().find(m=>m.enabled&&!b0Ids.has(m.id));
+    assert.ok(prompts[0].includes(`[${otherMem.id.slice(0,8)}]`),'global catalog lists out-of-batch memory shortId');
+
+    // 2. Full re-review (full:true) exempts styleLocked so legacy bloated rules can be rewritten
+    prompts.length=0;
+    const rFull=await f.review.monthlyReview({force:true,full:true,batchItems:5});
+    assert.equal(rFull.pendingManual,1,'full:true unlocks styleLocked rewrite');
+    assert.ok(prompts.every(p=>!p.includes('"styleLocked":true')),'full:true omits styleLocked flag in snapshot');
+  }finally{f.close();}
+});
