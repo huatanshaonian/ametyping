@@ -58,6 +58,7 @@ dell97 `~/datacat`、dell211 `C:\Users\dell\datacat`、NAS `~/datacat`（只能�
 - 用别的求解器版本或未提交改动代算：计划 `source.ref` 指定的检出不符或求解器工作树脏（有未提交修改）时 `drive` 会拒绝，正确做法是在算力机上准备干净的对应检出并登记到 `site.toml solvers`。
 - 遍历 `G:/feko_data`、`C:/Users/TOP/Desktop/SynologyDrive`（按需同步盘）。
 - 移动、重命名、覆盖历史 FEKO 与 CAD 原始文件。
+- 对 `nas` 调用 `mesh_transfer`，或在 `dell211` 的 SSH 会话里测试/操作 NAS SMB（NAS 未开启文件服务，Windows 公钥 SSH 会话不加载 SMB 凭据；算力机文件上 NAS 统一走 `hpcstore` SMB，`dell211` 须经 `hpc_submit` / `mesh_run` 在 Agent 会话内直接读写）。
 
 ## 取数据（写探针、加载器、画图脚本时）
 
