@@ -4,6 +4,35 @@
 const fs = require('fs');
 const path = require('path');
 
+const BAR_WORKING = new Set(['message', 'thinking', 'reading', 'error']);
+
+// Bar glass slot priority: actionable sessions always stay at the front (left-to-right),
+// ties broken by most recent activity timestamp.
+//   0: 等你确认 (asking / permission card)
+//   1: 等你回复 (replyWaiting / non-asking waiting)
+//   2: 进行中   (working)
+//   3: 完成     (done)
+//   4: 空闲     (idle / paused)
+function slotPriority(s) {
+  if (!s) return 9;
+  if (s.state === 'waiting') {
+    const isConfirm = Boolean(s.asking) || (Array.isArray(s.permissions) && s.permissions.length > 0);
+    return isConfirm ? 0 : 1;
+  }
+  if (BAR_WORKING.has(s.state)) return 2;
+  if (s.state === 'done') return 3;
+  return 4;
+}
+
+function sortBarSlots(live) {
+  return [...(live || [])].sort((a, b) => {
+    const pa = slotPriority(a);
+    const pb = slotPriority(b);
+    if (pa !== pb) return pa - pb;
+    return (b.last || 0) - (a.last || 0);
+  });
+}
+
 function createPanelAndGestures({
   app,
   BrowserWindow,
@@ -105,7 +134,7 @@ function createPanelAndGestures({
     if (!win || win.isDestroyed()) return;
     const all = [...getSessions().values()];
     const live = all.filter((s) => s.state !== 'ended');
-    const recent = live.sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 3);
+    const recent = sortBarSlots(live).slice(0, 3);
     const rest = getRestorableCount() || { primary: 0, total: 0 };
     win.webContents.send('panel', {
       collapsed: folded(),
@@ -362,4 +391,4 @@ function createPanelAndGestures({
   };
 }
 
-module.exports = { createPanelAndGestures };
+module.exports = { createPanelAndGestures, slotPriority, sortBarSlots };

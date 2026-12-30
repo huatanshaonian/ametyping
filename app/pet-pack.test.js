@@ -249,6 +249,20 @@ test('panel slots carry up to three sessions for the glasses', () => {
   assert.equal(barWin.PetBarGlasses.slotKind(slots[1]), 'waiting');
   assert.equal(barWin.PetBarGlasses.slotKind(slots[2]), 'reply');
   assert.equal(barWin.PetBarGlasses.slotKind(null), 'empty');
+  // Verify main-gestures sortBarSlots pins actionable sessions ahead of newer working/done/idle ones
+  const { sortBarSlots } = require('./main-gestures');
+  const sorted = sortBarSlots([
+    { id: 'idle-new', state: 'idle', last: 9000 },
+    { id: 'done-new', state: 'done', last: 8000 },
+    { id: 'work-new', state: 'thinking', last: 7000 },
+    { id: 'reply-old', state: 'waiting', asking: false, replyWaiting: true, last: 2000 },
+    { id: 'confirm-oldest', state: 'waiting', asking: true, last: 1000 },
+    { id: 'reply-newer', state: 'waiting', asking: false, replyWaiting: true, last: 3000 },
+  ]);
+  assert.deepEqual(
+    sorted.map((s) => s.id),
+    ['confirm-oldest', 'reply-newer', 'reply-old', 'work-new', 'done-new', 'idle-new'],
+  );
   sm.onPanel({ collapsed: false });
   assert.deepEqual(sm.resolveVisual(1).panel.slots, []);
 });
