@@ -16,7 +16,7 @@ const {
   isAutoArchiveOnExit,
 } = require('../helpers');
 
-function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
+function createSwarmEvents(ctx, { resumingNodes, inFlightDeliveries = new Set(), deliverToNode }) {
   const {
     data,
     machines,
@@ -80,7 +80,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
   }
 
   const retryTimers = new Map(); // `${machine}|${sessionId}` -> Timer for deferred busy/typing inbox retry
-  const inFlightFlush = new Set(); // nodeId currently awaiting sendToAgent
+  const inFlightFlush = inFlightDeliveries; // shared nodeId lock across deliverToNode and onMachineState
   const BUSY_RETRY_MS = 5000;
 
   function clearRetryTimer(machineName, sessionId) {
@@ -184,8 +184,14 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
             }
           }
 
+          const coveredSeqs = new Set(
+            [...autoMsgs, ...(node.inbox || [])]
+              .filter((m) => m && (!m.projectId || m.projectId === found.project.id) && Number(m.seq) > 0)
+              .map((m) => Number(m.seq))
+          );
           const cursor = Math.max(node.lastReadSeq || 0, node.lastNudgedSeq || 0);
           let unreadWakeText = '';
+          let unreadMaxSeq = 0;
           if ((node.lastMentionedSeq || 0) > cursor) {
             const { entries } = board.read(found.project.id, { since: cursor, limit: 20 });
             const aliasL = String(node.alias || '').toLowerCase();
@@ -196,6 +202,7 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
                 .map((c) => String(c.name || '').toLowerCase())
             );
             const unread = entries.filter((e) => {
+              if (coveredSeqs.has(e.seq)) return false;
               if (e.nodeId && e.nodeId === node.id) return false;
               if (e.mentionAll || node.wakeMode === 'all') return true;
               const mc = Array.isArray(e.mentionChannels) ? e.mentionChannels.map((x) => String(x).toLowerCase()) : [];
@@ -209,13 +216,20 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
               return (aliasL && ms.includes(aliasL)) || (idL && ms.includes(idL)) || (roleL && ms.includes(roleL));
             });
             if (unread.length > 0) {
+              unreadMaxSeq = unread.reduce((mx, e) => Math.max(mx, Number(e.seq) || 0), 0);
               unreadWakeText = unread
                 .map((entry) => formatWakePrompt({ project: found.project, entry, targetNode: node }))
                 .join('\n\n---\n\n');
               parts.push(unreadWakeText);
             }
-            node.lastNudgedSeq = Math.max(node.lastNudgedSeq || 0, node.lastMentionedSeq || 0);
-            dirty = true;
+            const hasHeldSeqs = (node.inbox || []).some((m) => m && (m.needsManualWake || m.held) && (!m.projectId || m.projectId === found.project.id) && Number(m.seq) > cursor);
+            if (!hasHeldSeqs) {
+              node.lastNudgedSeq = Math.max(node.lastNudgedSeq || 0, node.lastMentionedSeq || 0);
+              dirty = true;
+            } else if (unreadMaxSeq > 0) {
+              node.lastNudgedSeq = Math.max(node.lastNudgedSeq || 0, unreadMaxSeq);
+              dirty = true;
+            }
           }
 
           if (parts.length > 0) {
@@ -229,9 +243,23 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
                 ctx.hpcAlerts?.inboxDelivered(found.project, node, hpcItems);
                 ctx.hpcIdle?.inboxDelivered(found.project, node, autoMsgs);
               } else {
-                const fallbackMsgs = [...autoMsgs.map((m) => ({ ...m, ...(r && r.busy ? {} : { needsManualWake: true }) }))];
-                if (unreadWakeText) {
-                  fallbackMsgs.push({ id: idGen('msg'), text: unreadWakeText, at: Date.now(), ...(r && r.busy ? {} : { needsManualWake: true }) });
+                const existingSeqs = new Set(
+                  (node.inbox || [])
+                    .filter((m) => m && (!m.projectId || m.projectId === found.project.id) && Number(m.seq) > 0)
+                    .map((m) => Number(m.seq))
+                );
+                const fallbackMsgs = autoMsgs
+                  .filter((m) => !(Number(m.seq) > 0 && (!m.projectId || m.projectId === found.project.id) && existingSeqs.has(Number(m.seq))))
+                  .map((m) => ({ ...m, ...(r && r.busy ? {} : { needsManualWake: true }) }));
+                if (unreadWakeText && !(unreadMaxSeq > 0 && existingSeqs.has(unreadMaxSeq))) {
+                  fallbackMsgs.push({
+                    id: idGen('msg'),
+                    text: unreadWakeText,
+                    at: Date.now(),
+                    projectId: found.project.id,
+                    ...(unreadMaxSeq > 0 ? { seq: unreadMaxSeq } : {}),
+                    ...(r && r.busy ? {} : { needsManualWake: true }),
+                  });
                 }
                 node.inbox = [...fallbackMsgs, ...(node.inbox || [])].slice(0, MAX_INBOX);
                 save();

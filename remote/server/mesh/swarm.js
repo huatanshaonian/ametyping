@@ -15,14 +15,14 @@ const { createSwarmWorktree } = require('./swarm/worktree');
 function createMeshSwarm(ctx) {
   const { closeNodeWindow } = createSwarmCloseWindow(ctx);
   const { checkNodeWorktree, removeNodeWorktree } = createSwarmWorktree(ctx);
-  const { resumingNodes, deliverToNode, flushInbox, resumeNodeTerminal } = createSwarmDelivery(ctx);
+  const { resumingNodes, inFlightDeliveries, deliverToNode, flushInbox, resumeNodeTerminal } = createSwarmDelivery(ctx);
   const { boardProxies, parentAccess, collectPeerBoundaries, postBoard, readBoard, manageChannel } = createSwarmBoard(ctx, { deliverToNode });
   const { projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, spawnWorker } = createSwarmSpawn(ctx, { postBoard });
   const { handoffNode, handleQuotaExhausted, handleSpawnTimeout, handleL3Idle } = createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrencyCaps, activeModelCounts, machineHarnesses, closeNodeWindow });
   const { manageTrack, manageTask } = createSwarmTasks(ctx, { boardProxies, postBoard });
   const { manageDecision } = createSwarmDecisions(ctx, { postBoard });
   const { reviewNode, sendMessage, reportResult } = createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxies, parentAccess, collectPeerBoundaries, postBoard, handoffNode, closeNodeWindow });
-  const { onMachineState, onSessionMeta, syncAgentTriggers, upsertTrigger, removeTrigger, emitEvent } = createSwarmEvents(ctx, { resumingNodes, deliverToNode });
+  const { onMachineState, onSessionMeta, syncAgentTriggers, upsertTrigger, removeTrigger, emitEvent } = createSwarmEvents(ctx, { resumingNodes, inFlightDeliveries, deliverToNode });
 
   return {
     deliverToNode,

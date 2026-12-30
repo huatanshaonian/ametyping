@@ -50,6 +50,16 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     }
     if (callerNode) callerNode.lastActAt = Date.now();   // approving / rejecting a hand-in answers its @ (watchdog W7)
     const masterNode = (proj.nodes || []).find((n) => !n.archived && n.role === 'master' && n.id !== target.id) || null;
+    const reviewerNode = callerNode || (_origin === 'ui' ? masterNode : null);
+    if (reviewerNode && ['approve', 'archive', 'reject', 'handoff'].includes(act) && Number(target.lastPostSeq) > 0) {
+      const tSeq = Number(target.lastPostSeq);
+      if (Array.isArray(reviewerNode.inbox) && reviewerNode.inbox.length) {
+        reviewerNode.inbox = reviewerNode.inbox.filter((m) => !(m && Number(m.seq) === tSeq && (!m.projectId || m.projectId === proj.id)));
+      }
+      if (Math.max(reviewerNode.lastReadSeq || 0, reviewerNode.lastNudgedSeq || 0) >= tSeq - 1) {
+        reviewerNode.lastNudgedSeq = Math.max(reviewerNode.lastNudgedSeq || 0, tSeq);
+      }
+    }
 
     if (act === 'approve') {
       target.reviewStatus = 'done';

@@ -13,7 +13,26 @@ function createSwarmDelivery(ctx) {
   } = ctx;
 
   const resumingNodes = new Map(); // nodeId -> ts (prevents duplicate terminal windows while resuming)
+  const inFlightDeliveries = new Set(); // nodeId currently in an active sendToAgent / resume call (shared with events.js)
   const busyRetryTimers = new Map(); // `${machine}|${sessionId}` -> Timer
+
+  function enqueueInboxDedup(targetNode, item) {
+    targetNode.inbox = targetNode.inbox || [];
+    const itemSeq = Number(item && item.seq) || 0;
+    if (itemSeq > 0) {
+      const projKey = String((item && item.projectId) || '');
+      const dup = targetNode.inbox.find((m) => m && Number(m.seq) === itemSeq && String(m.projectId || '') === projKey);
+      if (dup) {
+        if (!item.needsManualWake && dup.needsManualWake) delete dup.needsManualWake;
+        return false;
+      }
+    }
+    if (targetNode.inbox.length < MAX_INBOX) {
+      targetNode.inbox.push(item);
+      return true;
+    }
+    return false;
+  }
 
   function scheduleBusyInboxRetry(machineName, sessionId) {
     if (!machineName || !sessionId) return;
@@ -87,12 +106,16 @@ function createSwarmDelivery(ctx) {
     }
 
     if (!targetNode.sessionId) {
-      targetNode.inbox = targetNode.inbox || [];
-      if (targetNode.inbox.length < MAX_INBOX) {
-        targetNode.inbox.push(inboxItem());
-      }
+      enqueueInboxDedup(targetNode, inboxItem());
       save();
       return { ok: true, queued: true, msg: '节点正在启动中，消息已放入收件箱，启动完成后自动投递' };
+    }
+
+    if (inFlightDeliveries.has(targetNode.id) && !forceWake) {
+      enqueueInboxDedup(targetNode, inboxItem());
+      save();
+      scheduleBusyInboxRetry(targetNode.machine, targetNode.sessionId);
+      return { ok: true, queued: true, busy: true, msg: '目标会话正在接收上一条投递消息，已并入收件箱排队' };
     }
 
     const live = liveSessionOf(targetNode.machine, targetNode.sessionId);
@@ -101,10 +124,7 @@ function createSwarmDelivery(ctx) {
     const isAsking = live && live.asking;
 
     if ((isWorking || isAsking) && !forceWake) {
-      targetNode.inbox = targetNode.inbox || [];
-      if (targetNode.inbox.length < MAX_INBOX) {
-        targetNode.inbox.push(inboxItem());
-      }
+      enqueueInboxDedup(targetNode, inboxItem());
       save();
       return {
         ok: true,
@@ -116,10 +136,7 @@ function createSwarmDelivery(ctx) {
     const isClosed = state === 'history' || state === 'ended' || !live;
     const allowAuto = targetNode.role === 'master' ? proj.autoResumeMaster !== false : targetNode.autoResumeClosed !== false;
     if (isClosed && !allowAuto && !forceWake) {
-      targetNode.inbox = targetNode.inbox || [];
-      if (targetNode.inbox.length < MAX_INBOX) {
-        targetNode.inbox.push(inboxItem({ needsManualWake: true }));
-      }
+      enqueueInboxDedup(targetNode, inboxItem({ needsManualWake: true }));
       save();
       return { ok: true, queued: true, manualWakeRequired: true, msg: '目标会话已关闭（设为手动唤醒），已在项目管理与看板挂起待唤醒提醒' };
     }
@@ -129,8 +146,7 @@ function createSwarmDelivery(ctx) {
       const now = Date.now();
       const prevResumeTs = resumingNodes.get(targetNode.id) || 0;
       if (now - prevResumeTs < 60e3) {
-        targetNode.inbox = targetNode.inbox || [];
-        if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
+        enqueueInboxDedup(targetNode, inboxItem({ text: safeEnvelope }));
         save();
         return { ok: true, queued: true, resuming: true, msg: '目标会话正在恢复交互终端，消息已合并至收件箱，就绪后自动投递' };
       }
@@ -143,8 +159,7 @@ function createSwarmDelivery(ctx) {
       if (resRes && resRes.ok) {
         if (Number.isInteger(resRes.launchPid) && resRes.launchPid > 0) targetNode.launchPid = resRes.launchPid;
         resumingNodes.set(targetNode.id, now);
-        targetNode.inbox = targetNode.inbox || [];
-        if (targetNode.inbox.length < MAX_INBOX) targetNode.inbox.push(inboxItem({ text: safeEnvelope }));
+        enqueueInboxDedup(targetNode, inboxItem({ text: safeEnvelope }));
         if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
         targetNode.updatedAt = now;
         save();
@@ -153,37 +168,39 @@ function createSwarmDelivery(ctx) {
       return null;
     };
 
-    if (isClosed && (allowAuto || forceWake)) {
-      const resumed = await tryInteractiveResume();
-      if (resumed) return resumed;
-      // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
-    }
-
-    const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope, deferIfBusy: true, noHeadless: true });
-    if (!r.ok) {
-      if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
-        return { ok: true, skippedRead: true, msg: '目标节点在投递期间已主动读过该黑板楼层，跳过收件箱暂存' };
-      }
-      if (r.gone === true && !isClosed && (allowAuto || forceWake)) {
+    inFlightDeliveries.add(targetNode.id);
+    try {
+      if (isClosed && (allowAuto || forceWake)) {
         const resumed = await tryInteractiveResume();
         if (resumed) return resumed;
+        // Fall through to legacy `t: 'send'` (headless resume or race where terminal just came alive)
       }
-      targetNode.inbox = targetNode.inbox || [];
-      if (targetNode.inbox.length < MAX_INBOX) {
-        targetNode.inbox.push(inboxItem(r.busy === true ? {} : { needsManualWake: true }));
+
+      const r = await sendToAgent(targetNode.machine, { t: 'send', id: targetNode.sessionId, text: safeEnvelope, deferIfBusy: true, noHeadless: true });
+      if (!r.ok) {
+        if (seq > 0 && isStaleReadInboxItem(proj, targetNode, { seq, projectId: effectiveBoardId })) {
+          return { ok: true, skippedRead: true, msg: '目标节点在投递期间已主动读过该黑板楼层，跳过收件箱暂存' };
+        }
+        if (r.gone === true && !isClosed && (allowAuto || forceWake)) {
+          const resumed = await tryInteractiveResume();
+          if (resumed) return resumed;
+        }
+        enqueueInboxDedup(targetNode, inboxItem(r.busy === true ? {} : { needsManualWake: true }));
+        save();
+        if (r.busy === true) scheduleBusyInboxRetry(targetNode.machine, targetNode.sessionId);
+        return { ok: r.busy === true, queued: true, ...(r.busy === true ? { busy: true } : {}), msg: r.msg || '投递失败，已暂存至节点收件箱' };
       }
+      if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
+      if (seq) {
+        const key = boardProjectId && boardProjectId !== proj.id ? 'parentLastNudgedSeq' : 'lastNudgedSeq';
+        targetNode[key] = Math.max(targetNode[key] || 0, seq);
+      }
+      targetNode.updatedAt = Date.now();
       save();
-      if (r.busy === true) scheduleBusyInboxRetry(targetNode.machine, targetNode.sessionId);
-      return { ok: r.busy === true, queued: true, ...(r.busy === true ? { busy: true } : {}), msg: r.msg || '投递失败，已暂存至节点收件箱' };
+      return { ok: true, delivered: true, msg: isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : '已直接注入目标会话终端' };
+    } finally {
+      inFlightDeliveries.delete(targetNode.id);
     }
-    if (ctx.watchdog) ctx.watchdog.onNodeCommand(proj.id, targetNode.id);
-    if (seq) {
-      const key = boardProjectId && boardProjectId !== proj.id ? 'parentLastNudgedSeq' : 'lastNudgedSeq';
-      targetNode[key] = Math.max(targetNode[key] || 0, seq);
-    }
-    targetNode.updatedAt = Date.now();
-    save();
-    return { ok: true, delivered: true, msg: isClosed ? '目标会话已关闭，已在后台自动唤醒并注入消息' : '已直接注入目标会话终端' };
   }
 
   async function flushInbox(projectId, nodeId) {
@@ -249,7 +266,7 @@ function createSwarmDelivery(ctx) {
     return { ok: true, resumed: true, nodeId: node.id, sessionId: node.sessionId, msg: r.msg || '已在目标电脑拉起交互终端恢复原对话' };
   }
 
-  return { resumingNodes, deliverToNode, flushInbox, resumeNodeTerminal };
+  return { resumingNodes, inFlightDeliveries, deliverToNode, flushInbox, resumeNodeTerminal };
 }
 
 module.exports = { createSwarmDelivery };
