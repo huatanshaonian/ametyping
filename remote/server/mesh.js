@@ -17,6 +17,7 @@ const { createMeshStores } = require('./mesh/stores');
 const { createMeshHpc } = require('./mesh/hpc');
 const { createHpcAlerts } = require('./mesh/hpc-alerts');
 const { createHpcIdleWatch } = require('./mesh/hpc-idle');
+const { createBgRuns } = require('./mesh/bg-runs');
 const { createMeshTopology } = require('./mesh/topology');
 const { createMeshTransfer } = require('./mesh/transfer');
 const { createMeshSwarm } = require('./mesh/swarm');
@@ -184,6 +185,7 @@ function createMesh({
 
   ctx.hpcAlerts = createHpcAlerts(ctx);
   ctx.hpcIdle = createHpcIdleWatch(ctx);
+  ctx.bgRuns = createBgRuns(ctx);
   Object.assign(ctx, createMeshHpc(ctx));
   Object.assign(ctx, createMeshTopology(ctx));
   ctx.federation = createFederation(ctx);
@@ -197,6 +199,7 @@ function createMesh({
     getMachines: () => (machines || new Map()),
     liveSessionOf: ctx.liveSessionOf,
     hasPendingJobs: (proj, node) => {
+      if (ctx.bgRuns && ctx.bgRuns.hasPending(proj, node)) return true;
       const q = ctx.computeQueue;
       if (!q || typeof q.list !== 'function') return false;
       const jobs = (q.list({}).jobs || []);
@@ -215,7 +218,7 @@ function createMesh({
     onQuotaExhausted: (proj, node, reason) => ctx.handleQuotaExhausted(proj, node, reason),
     onSpawnTimeout: (proj, node, ageMs) => ctx.handleSpawnTimeout(proj, node, ageMs),
     onResumeNode: (proj, node) => ctx.resumeNodeTerminal(proj.id, node.id),
-    onIdleReply: (proj, node) => lastReply.forwardLastReply(proj, node),
+    onIdleReply: (proj, node, opts) => lastReply.forwardLastReply(proj, node, opts),
     onL3Idle: (proj, masterNode) => ctx.handleL3Idle(proj, masterNode),
     onProjectResumed: () => releaseHeldForProjects(ctx),
   });

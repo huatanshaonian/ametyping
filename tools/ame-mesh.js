@@ -117,12 +117,29 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
   const outStream = fs.createWriteStream(logFile, { flags: 'a' });
   const rpcOpts = { ...opts, cwd: cwd || opts.cwd };
 
-  // Optional Mini-Slurm resource slot acquisition (gpu / cpu)
+  // Optional Mini-Slurm resource slot acquisition (gpu / cpu); resource === 'none' still registers a lightweight bg_run lease so the watchdog knows this node is waiting on a local job.
   let queueJobId = '';
+  let localRunId = '';
   let grantedJob = null;
   let hbTimer = null;
   const cleanRes = resource === 'gpu' || resource === 'cpu' ? resource : 'none';
-  if (cleanRes !== 'none') {
+  if (cleanRes === 'none') {
+    localRunId = `lrun_${startMs}_${process.pid}`;
+    rpc('bg_run', {
+      action: 'start',
+      runId: localRunId,
+      label: label || commandArgs[0],
+      logFile,
+      cwd: cwd || process.cwd(),
+      projectId: projectId || '',
+      nodeId: nodeId || '',
+      sessionId: sessionId || '',
+    }, rpcOpts).catch(() => {});
+    hbTimer = setInterval(() => {
+      rpc('bg_run', { action: 'heartbeat', runId: localRunId }, rpcOpts).catch(() => {});
+    }, 30000);
+    if (hbTimer.unref) hbTimer.unref();
+  } else {
     try {
       const enqPayload = {
         action: 'enqueue',
@@ -176,6 +193,9 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
 
   const releaseSlot = async (ok, reason = '') => {
     if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
+    if (localRunId) {
+      try { await rpc('bg_run', { action: 'stop', runId: localRunId }, rpcOpts); } catch {}
+    }
     if (queueJobId) {
       try { await rpc('queue', { action: 'complete', jobId: queueJobId, ok, reason }, rpcOpts); } catch {}
     }
@@ -218,6 +238,7 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       const evt = {
         source: 'run',
         kind: code === 0 ? 'exit_ok' : 'exit_err',
+        ...(localRunId ? { runId: localRunId } : {}),
         label: label || commandArgs[0],
         exitCode: code,
         durationMs,
@@ -246,6 +267,7 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       const evt = {
         source: 'run',
         kind: 'exit_err',
+        ...(localRunId ? { runId: localRunId } : {}),
         label: label || commandArgs[0],
         exitCode: 1,
         durationMs,
@@ -270,6 +292,21 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
 function watchPidWorker({ pid, label, cwd, projectId, nodeId, sessionId, intervalMs = 2000, opts = {} }) {
   const startMs = Date.now();
   const targetPid = +pid;
+  const rpcOpts = { ...opts, cwd: cwd || opts.cwd };
+  const localRunId = `lwatch_${startMs}_${process.pid}`;
+  rpc('bg_run', {
+    action: 'start',
+    runId: localRunId,
+    label: label || ('进程 PID ' + targetPid),
+    cwd: cwd || process.cwd(),
+    projectId: projectId || '',
+    nodeId: nodeId || '',
+    sessionId: sessionId || '',
+  }, rpcOpts).catch(() => {});
+  const hbTimer = setInterval(() => {
+    rpc('bg_run', { action: 'heartbeat', runId: localRunId }, rpcOpts).catch(() => {});
+  }, 30000);
+  if (hbTimer.unref) hbTimer.unref();
   return new Promise((resolve) => {
     const timer = setInterval(async () => {
       let alive = false;
@@ -281,10 +318,13 @@ function watchPidWorker({ pid, label, cwd, projectId, nodeId, sessionId, interva
       }
       if (!alive) {
         clearInterval(timer);
+        clearInterval(hbTimer);
+        rpc('bg_run', { action: 'stop', runId: localRunId }, rpcOpts).catch(() => {});
         const durationMs = Date.now() - startMs;
         const evt = {
           source: 'run',
           kind: 'pid_exit',
+          runId: localRunId,
           label: label || ('进程 PID ' + targetPid),
           exitCode: 0,
           durationMs,
@@ -294,7 +334,7 @@ function watchPidWorker({ pid, label, cwd, projectId, nodeId, sessionId, interva
           sessionId: sessionId || '',
         };
         try {
-          const r = await rpc('event', evt, { ...opts, cwd: cwd || opts.cwd });
+          const r = await rpc('event', evt, rpcOpts);
           if (!r || !r.ok) savePendingMeshEvent(evt);
         } catch {
           savePendingMeshEvent(evt);

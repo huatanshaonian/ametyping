@@ -676,6 +676,10 @@ function onAgentMessage(m, raw, ws) {
       cur.project = String(s.project || '').slice(0, 60);
       cur.state = String(s.state || 'idle').slice(0, 16);
       cur.asking = typeof s.asking === 'boolean' ? s.asking : undefined;
+      cur.bgWaiting = s.bgWaiting === true;
+      cur.bgKind = cur.bgWaiting && typeof s.bgKind === 'string' ? s.bgKind.slice(0, 24) : '';
+      cur.bgStartedAt = cur.bgWaiting && +s.bgStartedAt > 0 ? +s.bgStartedAt : 0;
+      cur.bgActiveAt = cur.bgWaiting && +s.bgActiveAt > 0 ? +s.bgActiveAt : 0;
       cur.steps = +s.steps || 0;
       cur.t0 = +s.t0 || Date.now(); cur.last = +s.last || Date.now();
       cur.transcriptMtime = +s.transcriptMtime > 0 ? +s.transcriptMtime : (cur.transcriptMtime || 0);

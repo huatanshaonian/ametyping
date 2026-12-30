@@ -98,6 +98,7 @@ function createSessions() {
       const isStartup = START_HOOK_EVENTS.has(d.hookEvent) && d.forceIdle !== true;
       if (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting) {
         s.state = 'idle';
+        s.bgWaiting = Boolean(d.bgWaiting === true);
         s.asking = false;
       }
       if (d.text) {
@@ -124,6 +125,7 @@ function createSessions() {
     if (type === 'done' && s.compacting && s.steps === 0) {
       s.compacting = false;
       s.state = 'idle';
+      s.bgWaiting = false;
       s.asking = false;
       s.last = t;
       const lastLine = s.lines[s.lines.length - 1];
@@ -134,6 +136,7 @@ function createSessions() {
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; }
     if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
     s.state = (type === 'error' && d.turnEnded === true) ? 'idle' : type; s.last = t;
+    s.bgWaiting = false;
     if (s.state === 'waiting') {
       if (typeof d.asking === 'boolean') s.asking = d.asking;
       else s.asking = Boolean(d.text && /确认/.test(String(d.text)));

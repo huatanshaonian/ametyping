@@ -350,7 +350,7 @@ function handleEvent(d, argEvent, eventAt = Date.now()) {
         return ret('/event/idle', { ...base, compacting: true, text: '上下文已压缩' });
       }
       if (d.fullyIdle === false) {
-        return ret('/event/idle', { ...base, forceIdle: true, text: '等待后台任务/子智能体完成…' });
+        return ret('/event/idle', { ...base, forceIdle: true, bgWaiting: true, text: '等待后台任务/子智能体完成…' });
       }
       const lastMsg = d.last_assistant_message || d.finalModelOutput || '';
       const reply = short(lastMsg, 60);

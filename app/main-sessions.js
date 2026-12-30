@@ -496,6 +496,7 @@ function createSessionRuntime({
       const isStartup = START_HOOK_EVENTS.has(d.hookEvent) && d.forceIdle !== true;
       if (!isStartup || s.state === 'ended' || s.state === 'idle' || d.compacting) {
         s.state = 'idle';
+        s.bgWaiting = Boolean(d.bgWaiting === true);
         if (!hasOpenPerms) s.asking = false;
       }
       if (d.text) {
@@ -525,6 +526,7 @@ function createSessionRuntime({
     if (type === 'done' && s.compacting && s.steps === 0) {
       s.compacting = false;
       s.state = 'idle';
+      s.bgWaiting = false;
       if (!hasOpenPerms) s.asking = false;
       s.last = t;
       const prevLine = s.lines[s.lines.length - 1];
@@ -536,6 +538,7 @@ function createSessionRuntime({
     if (type === 'message' || s.state === 'done') { s.steps = 0; s.t0 = t; if (type === 'message' && s.lines.length) s.lines.push({ sep: true, t }); }
     if ((type === 'thinking' || type === 'reading') && !d.compacting) s.steps++;
     s.state = (type === 'error' && d.turnEnded === true) ? 'idle' : type; s.last = t;
+    s.bgWaiting = false;
     if (s.state === 'waiting') {
       if (typeof d.asking === 'boolean') s.asking = d.asking || hasOpenPerms;
       else s.asking = hasOpenPerms || Boolean(d.text && /确认/.test(String(d.text)));
@@ -813,7 +816,7 @@ function createSessionRuntime({
 
   function controlState() {
     return listed().sort((x, y) => x.born - y.born).map((s) => ({
-      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
+      id: s.id, label: sessionLabel(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.bgWaiting ? { bgWaiting: true } : {}), steps: s.steps || 0, via: replyVia(s), bg: sessionLineage().bg.has(s.id),
       pid: s.claudePid || undefined, cwd: s.cwd || undefined,
       t0: s.t0, last: s.last, lines: s.lines.filter((l) => !l.sep).slice(-8), btw: btwList(s), api: s.api || undefined,
       ai: s.ai || undefined, model: s.model || undefined, mesh: s.mesh || undefined,

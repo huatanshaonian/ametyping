@@ -17,6 +17,7 @@ const { agentsOf } = require('./subagents');
 const codexAgents = require('./codex-subagents');
 const agyAgents = require('./agy-subagents');
 const opencodeAgents = require('./opencode-subagents');
+const { createBgLiveness } = require('./bg-liveness');
 
 const TAIL_WORK_STALE_MS = 10 * 60e3;
 const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
@@ -143,6 +144,7 @@ function createSessionScanner({
   const metaSent = new Set();
   const btwSent = new Set();
   const lastConv = new Map();
+  const bgLiveness = createBgLiveness();
   let lastSig = '';
 
   function newestFiles() {
@@ -391,12 +393,15 @@ function createSessionScanner({
           lines.push({ text: lastPet.text, t: lastPet.t, type: lastPet.type });
         }
       }
+      const agents = safeAgents(c.file);
+      const bgInfo = p ? bgLiveness.evaluate({ id, state, pid: Number(p.pid) || 0, petBgWaiting: Boolean(p.bgWaiting), agents }) : null;
       return {
         id,
         label: c.title || (p && p.label) || c.project || 'Claude',
         project: c.project || '',
         state,
         asking,
+        ...(bgInfo ? bgInfo : {}),
         steps: p && Number.isFinite(p.steps) ? Math.max(p.steps, msgSteps) : msgSteps,
         t0: msgs[0] ? msgs[0].t : c.mtime,
         last: c.mtime,
@@ -405,7 +410,7 @@ function createSessionScanner({
         via: p ? p.via : 'off',
         perms: p ? p.perms : [],
         bg: !!(p && p.bg) || line.bg.has(id),
-        agents: safeAgents(c.file),
+        agents,
         api: p && typeof p.api === 'string' ? p.api : undefined,
       };
     });
@@ -431,12 +436,15 @@ function createSessionScanner({
         }
       }
       const diskMtime = (cx && cx.mtime) || (oc && oc.mtime) || (ag && ag.mtime) || (ki && ki.mtime) || 0;
+      const agents = codexAgentRows.get(id) || agyAgentRows.get(id) || opencodeAgentRows.get(id) || [];
+      const bgInfo = bgLiveness.evaluate({ id, state, pid: Number(p.pid) || 0, petBgWaiting: Boolean(p.bgWaiting), agents });
       out.push({
         id,
         label: cx?.title || ag?.title || ki?.title || p.label || defaultName,
         project: p.project || (cx && cx.project) || (ag && ag.project) || (ki && ki.project) || '',
         state,
         asking: Boolean(p.asking || (p.perms && p.perms.length > 0)),
+        ...(bgInfo ? bgInfo : {}),
         steps: Number(p.steps) || 0,
         t0: p.t0,
         last,
@@ -444,7 +452,7 @@ function createSessionScanner({
         lines: lines.slice(-8),
         via: p.via,
         perms: p.perms || [],
-        agents: codexAgentRows.get(id) || agyAgentRows.get(id) || opencodeAgentRows.get(id) || [],
+        agents,
         api: typeof p.api === 'string' ? p.api : undefined,
         model: (cx && cx.model) || (oc && oc.model) || (ag && ag.model) || (ki && ki.model) || p.model || undefined,
         ai: (cx && cx.ai) || (oc && oc.ai) || (ag && ag.ai) || (ki && ki.ai) || p.ai || undefined,
@@ -650,7 +658,7 @@ function createSessionScanner({
       controlOn,
       profiles,
       [...line.parked],
-      ...list.map((s) => [s.id, s.label, s.state, s.asking ? 1 : 0, s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
+      ...list.map((s) => [s.id, s.label, s.state, s.asking ? 1 : 0, s.bgWaiting ? `${s.bgKind || 'bg'}:${Math.floor((s.bgActiveAt || 0) / 30000)}` : '', s.last, s.transcriptMtime || 0, s.via, (s.model && s.model.id) || '', s.perms.map((p) => p.id), tailT(s), s.lines.length ? s.lines[s.lines.length - 1].text : '', (s.agents || []).map((a) => a.id + a.state + (a.act || ''))]),
     ]);
     if (sig !== lastSig || force === true) {
       lastSig = sig;

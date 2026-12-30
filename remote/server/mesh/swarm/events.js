@@ -408,6 +408,9 @@ function createSwarmEvents(ctx, { resumingNodes, deliverToNode }) {
     const isOvertime = d.source === 'run' && d.kind === 'overtime';
     const isIdleWarn = d.source === 'run' && d.kind === 'idle_warn';
     const isNonTerminalRun = isOvertime || isIdleWarn;
+    if (d.source === 'run' && !isNonTerminalRun && ctx.bgRuns && typeof ctx.bgRuns.clearByEvent === 'function') {
+      ctx.bgRuns.clearByEvent(d, d.machine || d.fromMachine || '');
+    }
     const summary = d.summary || (isIdleWarn
       ? `计算作业「${d.label || '后台作业'}」连续 ${d.idleMin || 5}m 无计算活动（${d.graceMin || 10}m 未保留将自动停表）`
       : isOvertime

@@ -672,6 +672,9 @@ function createMeshRoutes(ctx) {
       if (op === 'event') {
         return reply(await emitEvent({ ...d, fromMachine: d.fromMachine || machineName }));
       }
+      if (op === 'bg_run' && ctx.bgRuns) {
+        return reply(ctx.bgRuns.handleRpc(d, { machineName, callerNodeId, callerCwd }));
+      }
       if (op === 'queue') {
         const act = String(d.action || 'list').trim().toLowerCase();
         if (act === 'submit') {

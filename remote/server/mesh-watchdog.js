@@ -8,6 +8,7 @@ const { createSwarmStall } = require('./mesh/watchdog-stall');
 const { createPinnedQuotaWatcher } = require('./mesh/pin-quota');
 const { createTransportRecovery } = require('./mesh/watchdog-transport');
 const { createMasterAlerter } = require('./mesh/watchdog-master-alert');
+const { createBgWatchdog } = require('./mesh/watchdog-bg');
 
 const DEFAULT_CONFIG = {
   idleNudgeMin: 3,
@@ -134,6 +135,7 @@ function createWatchdog({
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   const pinQuota = createPinnedQuotaWatcher({ checkQuota, deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(), now });
   const transport = createTransportRecovery({ deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
+  const bgWatch = createBgWatchdog({ sendToAgent, deliverToNode, masterAlerter, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   let timer = null;
 
   function recordEvent(proj, event) {
@@ -363,6 +365,7 @@ function createWatchdog({
           if (track.stateCategory === 'idle') {
             track.idleNudged = false;
             track.replyForwarded = false;
+            track.waitingReplyDeferred = false;
             track.activeAlerts.delete('W1_IDLE');
             if (node.watchdogAlert && (node.watchdogAlert.code === 'W1_NUDGE' || node.watchdogAlert.code === 'W1_IDLE')) node.watchdogAlert = null;
           }
@@ -632,9 +635,11 @@ function createWatchdog({
 
         // W1-Transport & W1: 瞬态传输中断快速自动续跑 / 干完忘了汇报（含防假唤醒死循环直升 Master）
         const hasInboxWork = Boolean((node.inbox && node.inbox.some((m) => !m.needsManualWake && !m.held)) || (proj.timers || []).some((t) => t && t.nodeId === node.id));
-        const busyWaiting = hasInboxWork || hasPendingJobs(proj, node);
+        const hasManagedJobs = hasPendingJobs(proj, node);
+        const busyWaiting = hasInboxWork || hasManagedJobs;
         const skipThisW1 = guards.skipW1(proj, node, track);
-        const handledTransport = !isQuotaWaiting && !hasQuotaErr && transport.checkNode({
+        const handledBg = !isQuotaWaiting && !hasQuotaErr && bgWatch.checkNode({ proj, node, live, track, cfg, curTime, isIdle, hasManagedJobs, isCowork });
+        const handledTransport = !handledBg && !isQuotaWaiting && !hasQuotaErr && transport.checkNode({
           proj, node, live, track, isIdle, curTime, busyWaiting, isCowork,
         });
         const escalateW1ToMaster = (reasonText, mins) => {
@@ -650,7 +655,7 @@ function createWatchdog({
             tag: `wd-w1-${node.id}`, url: `/#proj=${proj.id}` });
           save();
         };
-        if (!handledTransport && node.role !== 'master' && isIdle && !hasInboxWork && !skipThisW1) {
+        if (!handledBg && !handledTransport && node.role !== 'master' && isIdle && !hasInboxWork && !skipThisW1) {
           const idleDuration = curTime - (track.stateSince || curTime);
           if (idleDuration >= cfg.idleNudgeMin * 60e3 && !track.idleNudged) {
             track.idleNudged = true;
@@ -682,7 +687,8 @@ function createWatchdog({
               };
               if (typeof onIdleReply !== 'function') { if (!isCowork) nudge(); }
               else {
-                Promise.resolve(onIdleReply(proj, node)).catch(() => null).then((r) => {
+                Promise.resolve(onIdleReply(proj, node, { allowWaitingDefer: !track.waitingReplyDeferred })).catch(() => null).then((r) => {
+                  if (r && r.deferred) { track.waitingReplyDeferred = true; track.idleNudged = false; track.stateSince = curTime; return; }
                   if (!(r && r.ok)) { if (!isCowork) nudge(); return; }
                   track.replyForwarded = true;
                   track.unreportedNudgeCount = 0;
@@ -699,7 +705,7 @@ function createWatchdog({
         }
 
         // W3-Stall: 会话文件停写探针（默认 15 分钟 0 写入即联查额度并唤醒 Master，无需等满 60 分钟）
-        if (!isQuotaWaiting && !hasQuotaErr && !handledTransport) {
+        if (!isQuotaWaiting && !hasQuotaErr && !handledTransport && !handledBg) {
           masterAlerter.checkTranscriptStall({
             proj, node, live, track, cfg, curTime, busyWaiting, skipNode: skipThisW1, isCowork,
           });

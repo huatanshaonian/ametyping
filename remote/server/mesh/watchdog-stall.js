@@ -4,6 +4,7 @@
 // state. When every open task waits on the user's decision, the user is told, not the Master.
 'use strict';
 const { activeFederationNodes } = require('./federation');
+const { isNodeBgWaiting } = require('./watchdog-bg');
 
 const WORKING = ['working', 'thinking', 'reading', 'message'];
 const REPEAT_SAME_MS = 3 * 3600e3;   // the same stalled state is not reported again within this
@@ -17,6 +18,7 @@ function createSwarmStall({ liveSessionOf = () => null, hasPendingJobs = () => f
   function excuse(proj, projects, curTime, open, nonMaster) {
     if ((proj.timers || []).length) return 'timer';
     if (nonMaster.some(isWorking)) return 'working';
+    if (nonMaster.some((n) => isNodeBgWaiting(liveOf(n)))) return 'bg_working';
     const masters = (proj.nodes || []).filter((n) => n && !n.archived && n.role === 'master');
     if (masters.some(isWorking)) return 'master';
     if (hasPendingJobs(proj, null)) return 'jobs';

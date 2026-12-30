@@ -249,6 +249,7 @@ describe('Antigravity (agy) Hook & Installer', () => {
     });
     assert.equal(bgWait.endpoint, '/event/idle');
     assert.equal(bgWait.payload.forceIdle, true);
+    assert.equal(bgWait.payload.bgWaiting, true);
 
     // Stop from /compact or token-budget compaction -> idle with compacting: true
     const compactStop = handleEvent({

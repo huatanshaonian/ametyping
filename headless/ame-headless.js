@@ -246,7 +246,7 @@ const recordCliUpdate = cliUpdates.record;
 
 function controlState() {
   return sessions.list().map((s) => ({
-    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), steps: s.steps || 0, via: sessions.via(s),
+    id: s.id, label: sessions.label(s), project: s.project, provider: s.provider, state: s.state, asking: Boolean(s.asking || permissions.list(s.id).length > 0), ...(s.bgWaiting ? { bgWaiting: true } : {}), steps: s.steps || 0, via: sessions.via(s),
     pid: s.claudePid || undefined, cwd: s.cwd || undefined,
     t0: s.t0, last: s.last, lines: s.lines.slice(-8), btw: s.btw && s.btw.length ? btw.list(s) : undefined, api: s.api || undefined,
     ai: s.ai || undefined, model: s.model || undefined,
