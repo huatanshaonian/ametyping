@@ -220,3 +220,43 @@ test('unrelated stale memory does not block other groups, while stale target gro
     assert.throws(()=>f.review.apply({id:applied.remainingId,groups:[0]}),/分析后原记忆已有更新（rule-b）/);
   }finally{f.close();}
 });
+
+test('apply with groupOperations preserves proposed create tier="rule" when omitted and honors explicit tier override',async()=>{
+  const f=fixture(async()=>({
+    summary:'增量审阅',
+    groups:[
+      {
+        title:'新增 L0 规则 A',
+        reason:'用户明确表达的工作原则',
+        category:'tier',
+        operations:[{action:'create',target:'',scope:'global',owner:'',tier:'rule',name:'规则A',body:'正文A'}],
+      },
+      {
+        title:'新增 L0 规则 B',
+        reason:'用户明确表达的工作原则',
+        category:'tier',
+        operations:[{action:'create',target:'',scope:'global',owner:'',tier:'rule',name:'规则B',body:'正文B'}],
+      },
+    ],
+  }));
+  try{
+    f.memory.observe('win',{items:[{path:'C:/Users/TOP/.claude/CLAUDE.md',scope:'machine',owner:'win',provider:'claude',body:'raw source'}]});
+    const auto=await f.review.autoReview();
+    assert.ok(auto.id);
+    // 1. Legacy client payload omitting `tier` in groupOperations must preserve proposed `tier: 'rule'`
+    const r1=f.review.apply({
+      id:auto.id,
+      groups:[0],
+      keepUnselected:true,
+      groupOperations:{0:[{action:'create',target:'',scope:'global',owner:'',name:'规则A',body:'正文A'}]},
+    });
+    assert.equal(f.memory.list().find(x=>x.name==='规则A').tier,'rule');
+    // 2. Explicit tier override (e.g. user changed dropdown to 'wiki') is honored
+    f.review.apply({
+      id:r1.remainingId,
+      groups:[0],
+      groupOperations:{0:[{action:'create',target:'',scope:'global',owner:'',tier:'wiki',name:'规则B',body:'正文B'}]},
+    });
+    assert.equal(f.memory.list().find(x=>x.name==='规则B').tier,'wiki');
+  }finally{f.close();}
+});

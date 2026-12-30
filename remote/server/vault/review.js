@@ -356,7 +356,16 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     if(d.groupOperations&&typeof d.groupOperations==='object'){
       for(const [giStr,ops] of Object.entries(d.groupOperations)){
         const gi=Number(giStr);
-        if(Number.isInteger(gi)&&d.groups.includes(gi)&&Array.isArray(ops)&&ops.length)result.groups[gi].operations=ops;
+        if(Number.isInteger(gi)&&d.groups.includes(gi)&&Array.isArray(ops)&&ops.length){
+          const prevOps=Array.isArray(result.groups[gi].operations)?result.groups[gi].operations:[];
+          result.groups[gi].operations=ops.map((o,idx)=>{
+            if(!o||typeof o!=='object'||o.tier!==undefined)return o;
+            const prev=prevOps[idx];
+            return (prev&&prev.tier&&prev.action===o.action&&(o.action==='create'||prev.target===o.target))
+              ?{...o,tier:prev.tier}
+              :o;
+          });
+        }
       }
     }
     for(const e of d.edits||[]){

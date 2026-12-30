@@ -12,8 +12,32 @@ const categories = {
   defensive: '过度防御修正',
   expression: '生硬/奇怪表达润色',
   outdated: '过时/待更新核对',
-  tier: '层级调整（rule→wiki）',
+  tier: '层级归类调整',
 };
+function categoryLabel(group, snapshotItems = null) {
+  const cat = group && group.category;
+  if (cat !== 'tier') return categories[cat] || cat || '';
+  const ops = Array.isArray(group && group.operations) ? group.operations.filter(o => o && o.action !== 'disable') : [];
+  if (!ops.length) return categories.tier;
+  if (ops.every(o => o.action === 'create')) {
+    const tiers = new Set(ops.map(o => (o.tier === 'rule' ? 'rule' : 'wiki')));
+    if (tiers.size === 1) return tiers.has('rule') ? '新增 L0 规则' : '新增 L2 百科';
+    return '新增分层记忆';
+  }
+  const transitions = new Set();
+  for (const o of ops) {
+    if (o.action !== 'update') continue;
+    const snap = o.before || (Array.isArray(snapshotItems) ? snapshotItems.find(x => x.label === o.target) : null);
+    const from = (snap && snap.tier) || 'rule';
+    const to = (o.tier === 'rule' || o.tier === 'wiki') ? o.tier : from;
+    if (from !== to) transitions.add(`${from}->${to}`);
+  }
+  if (transitions.size === 1) {
+    if (transitions.has('rule->wiki')) return '层级调整（rule→wiki）';
+    if (transitions.has('wiki->rule')) return '层级调整（wiki→rule）';
+  }
+  return categories.tier;
+}
 const statuses = { running: '分析中', ready: '待审阅', failed: '失败', applied: '已应用', discarded: '已丢弃' };
 const EFFORT = { low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '极高' };
 const GROUP = { claude: 'Claude', codex: 'OpenAI（Codex）', magpie: 'Magpie' };
@@ -247,13 +271,20 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           targetSel.value = op.target || '';
           const scope = h('select', { class: 'field', style: 'max-width:120px' }, ...Object.entries(scopes).map(([value, text]) => h('option', { value, text })));
           scope.value = op.scope || 'global';
+          const initTier = op.action === 'create'
+            ? (op.tier === 'rule' ? 'rule' : 'wiki')
+            : ((op.tier === 'rule' || op.tier === 'wiki') ? op.tier : ((before && before.tier === 'wiki') ? 'wiki' : 'rule'));
+          const tier = h('select', { class: 'field', style: 'max-width:145px', title: '记忆层级（L0 静态加载 / L2 按需检索）' },
+            h('option', { value: 'rule', text: 'L0 铁律 (rule)' }),
+            h('option', { value: 'wiki', text: 'L2 百科 (wiki)' }));
+          tier.value = initTier;
           const owner = h('input', { class: 'field', value: op.owner || '', placeholder: '归属（共享全局留空）' });
           const name = h('input', { class: 'field', value: op.name || '', placeholder: '记忆名称' });
           const body = h('textarea', { class: 'field knowledge-body' });
           body.value = op.body || '';
           const syncLock = () => {
             const locked = r.status !== 'ready' || actionSel.value === 'disable';
-            for (const x of [scope, owner, name, body]) x.disabled = locked;
+            for (const x of [scope, tier, owner, name, body]) x.disabled = locked;
             actionSel.disabled = r.status !== 'ready';
             targetSel.disabled = r.status !== 'ready' || actionSel.value === 'create';
             if (actionSel.value === 'create') targetSel.value = '';
@@ -261,32 +292,51 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               targetSel.value = memoryItems[0].label;
               const m = memoryItems[0];
               scope.value = m.scope; owner.value = m.owner || ''; name.value = m.name;
+              tier.value = m.tier === 'wiki' ? 'wiki' : 'rule';
               if (!body.value) body.value = m.body;
             }
           };
           actionSel.addEventListener('change', syncLock);
           targetSel.addEventListener('change', () => {
             const m = memoryItems.find(x => x.label === targetSel.value);
-            if (m) { scope.value = m.scope; owner.value = m.owner || ''; name.value = m.name; if (actionSel.value === 'disable') body.value = m.body; }
+            if (m) {
+              scope.value = m.scope; owner.value = m.owner || ''; name.value = m.name;
+              tier.value = m.tier === 'wiki' ? 'wiki' : 'rule';
+              if (actionSel.value === 'disable') body.value = m.body;
+            }
           });
           syncLock();
-          const entry = { gi, oi, action: actionSel, target: targetSel, scope, owner, name, body };
+          const entry = { gi, oi, action: actionSel, target: targetSel, scope, tier, owner, name, body };
           edits.push(entry);
           groupEdits.push(entry);
           const opDiffWrap = h('div', { class: 'git-diff-live-wrap' });
+          const opTierWrap = h('div');
+          const nmTier = (t) => (t === 'rule' ? 'rule（L0，每次对话加载）' : t === 'wiki' ? 'wiki（L2，按需检索）' : t === 'brief' ? 'brief（L1 简报）' : t);
+          const refreshOpTierLine = () => {
+            const act = actionSel.value;
+            const curBefore = act === 'create' ? null : memoryItems.find(x => x.label === targetSel.value) || before;
+            const from = curBefore ? (curBefore.tier || 'rule') : '';
+            const to = tier.value;
+            opTierWrap.replaceChildren(...(act !== 'disable' && to && (act === 'create' || from !== to)
+              ? [h('div', { class: 'knowledge-banner', style: 'margin:4px 0', text: act === 'create' ? `层级：${nmTier(to)}` : `层级：${nmTier(from)} → ${nmTier(to)}` })]
+              : []));
+          };
           const refreshOpDiff = () => {
             const act = actionSel.value;
-            const beforeBody = before ? before.body : '';
+            const curBefore = act === 'create' ? null : memoryItems.find(x => x.label === targetSel.value) || before;
+            const beforeBody = curBefore ? curBefore.body : '';
             opDiffWrap.replaceChildren(
               renderGitDiff(beforeBody, body.value, {
                 mode: act === 'create' ? 'create' : act === 'disable' ? 'disable' : 'update',
-                title: act === 'create' ? '新增内容预览' : act === 'disable' ? '将停用的原记忆' : `修改对比（v${before?.ref?.revision ?? '?'} → 修订稿）`,
+                title: act === 'create' ? '新增内容预览' : act === 'disable' ? '将停用的原记忆' : `修改对比（v${curBefore?.ref?.revision ?? '?'} → 修订稿）`,
               })
             );
+            refreshOpTierLine();
           };
           body.addEventListener('input', refreshOpDiff);
           actionSel.addEventListener('change', refreshOpDiff);
           targetSel.addEventListener('change', refreshOpDiff);
+          tier.addEventListener('change', refreshOpTierLine);
           refreshOpDiff();
           const opBox = h('div', { class: 'knowledge-op-item' },
             h('div', { class: 'knowledge-card-head' },
@@ -297,18 +347,11 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                 opBox.remove();
               }) : null
             ),
-            (() => {
-              const from = before ? (before.tier || 'rule') : '';
-              const to = op.action === 'create' ? (op.tier === 'rule' ? 'rule' : 'wiki') : (op.tier || from);
-              const nm = (t) => (t === 'rule' ? 'rule（L0，每次对话加载）' : t === 'wiki' ? 'wiki（L2，按需检索）' : t === 'brief' ? 'brief（L1 简报）' : t);
-              return op.action !== 'disable' && to && from !== to
-                ? h('div', { class: 'knowledge-banner', style: 'margin:4px 0', text: op.action === 'create' ? `层级：${nm(to)}` : `层级：${nm(from)} → ${nm(to)}` })
-                : null;
-            })(),
+            opTierWrap,
             opDiffWrap,
             h('details', { class: 'knowledge-version-item' },
               h('summary', { text: '微调字段与正文' }),
-              h('div', { class: 'knowledge-toolbar' }, actionSel, targetSel, scope, owner, name),
+              h('div', { class: 'knowledge-toolbar' }, actionSel, targetSel, scope, tier, owner, name),
               body));
           opsContainer.append(opBox);
         };
@@ -323,6 +366,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               const ops = groupEdits.map(x => ({
                 action: x.action.value, target: x.action.value === 'create' ? '' : x.target.value,
                 scope: x.scope.value, owner: x.scope.value === 'global' ? '' : x.owner.value.trim(),
+                ...(x.action.value !== 'disable' ? { tier: x.tier.value } : {}),
                 name: x.name.value.trim(), body: x.body.value,
               }));
               const res = await applyReview({ id, groups: [gi], groupOperations: { [gi]: ops }, keepUnselected: true });
@@ -375,7 +419,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
         const catBadgeCls = ['conflict', 'defensive', 'outdated'].includes(group.category) ? 'scope-project' : 'scope-global';
         const card = h('section', { class: 'knowledge-proposal' },
           h('label', { class: 'knowledge-proposal-title' }, pick,
-            h('span', { class: 'knowledge-badge ' + catBadgeCls, text: categories[group.category] || group.category }),
+            h('span', { class: 'knowledge-badge ' + catBadgeCls, text: categoryLabel(group, r.snapshot?.items) }),
             h('b', { text: group.title + (r.status === 'applied' ? (r.appliedGroups.includes(gi) ? '（已应用）' : '（未选择）') : '') })),
           h('p', { class: 'ghint', text: group.reason }),
           opsContainer,
@@ -397,6 +441,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               groupOperations[gIdx] = edits.filter(x => x.gi === gIdx).map(x => ({
                 action: x.action.value, target: x.action.value === 'create' ? '' : x.target.value,
                 scope: x.scope.value, owner: x.scope.value === 'global' ? '' : x.owner.value.trim(),
+                ...(x.action.value !== 'disable' ? { tier: x.tier.value } : {}),
                 name: x.name.value.trim(), body: x.body.value,
               }));
             }
@@ -404,7 +449,9 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
               id, groups, groupOperations,
               edits: edits.filter(x => groups.includes(x.gi) && x.oi < (r.result.groups[x.gi]?.operations?.length || 0)).map(x => ({
                 group: x.gi, operation: x.oi, action: x.action.value, target: x.action.value === 'create' ? '' : x.target.value,
-                scope: x.scope.value, owner: x.scope.value === 'global' ? '' : x.owner.value.trim(), name: x.name.value, body: x.body.value,
+                scope: x.scope.value, owner: x.scope.value === 'global' ? '' : x.owner.value.trim(),
+                ...(x.action.value !== 'disable' ? { tier: x.tier.value } : {}),
+                name: x.name.value, body: x.body.value,
               })),
             });
             if (!dead) { notify('所选方案已应用并发布，修订历史已保留'); await applied(); }
@@ -605,6 +652,14 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           const opInputs = [];
           for (const op of p.operations) {
             const scopeSel = h('select', { class: 'field', style: 'max-width:110px' }, ...Object.entries(scopes).map(([k, v]) => h('option', { value: k, text: v, selected: k === op.scope })));
+            const tierFrom = op.before ? (op.before.tier || 'rule') : '';
+            const initTier = op.action === 'create'
+              ? (op.tier === 'rule' ? 'rule' : 'wiki')
+              : ((op.tier === 'rule' || op.tier === 'wiki') ? op.tier : (tierFrom === 'wiki' ? 'wiki' : 'rule'));
+            const tierSel = h('select', { class: 'field', style: 'max-width:145px', title: '记忆层级（L0 静态加载 / L2 按需检索）', disabled: op.action === 'disable' },
+              h('option', { value: 'rule', text: 'L0 铁律 (rule)', selected: initTier === 'rule' }),
+              h('option', { value: 'wiki', text: 'L2 百科 (wiki)', selected: initTier === 'wiki' }));
+            tierSel.value = initTier;
             const ownerIn = h('input', { class: 'field', style: 'max-width:160px', value: op.owner || '', placeholder: '机器/项目' });
             const nameIn = h('input', { class: 'field', value: op.name || '', placeholder: '名称' });
             const bodyIn = h('textarea', { class: 'field knowledge-body' });
@@ -612,12 +667,14 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
             const diffWrap = h('div', { class: 'git-diff-live-wrap' });
             const beforeText = op.before ? (op.before.currentBody ?? op.before.baseBody ?? '') : '';
             // layer change (rule = L0 静态加载, wiki = L2 按需检索): shown on its own line, since the text may not change
-            const tierFrom = op.before ? (op.before.tier || 'rule') : '';
-            const tierTo = op.action === 'create' ? (op.tier === 'rule' ? 'rule' : 'wiki') : (op.tier || tierFrom);
             const tierName = (t) => (t === 'rule' ? 'rule（L0，每次对话加载）' : t === 'wiki' ? 'wiki（L2，按需检索）' : t === 'brief' ? 'brief（L1 简报）' : t);
-            const tierLine = op.action !== 'disable' && tierTo && tierFrom !== tierTo
-              ? h('div', { class: 'knowledge-banner', style: 'margin:4px 0', text: op.action === 'create' ? `层级：${tierName(tierTo)}` : `层级：${tierName(tierFrom)} → ${tierName(tierTo)}` })
-              : null;
+            const tierLineWrap = h('div');
+            const refreshTierLine = () => {
+              const tierTo = tierSel.value;
+              tierLineWrap.replaceChildren(...(op.action !== 'disable' && tierTo && (op.action === 'create' || tierFrom !== tierTo)
+                ? [h('div', { class: 'knowledge-banner', style: 'margin:4px 0', text: op.action === 'create' ? `层级：${tierName(tierTo)}` : `层级：${tierName(tierFrom)} → ${tierName(tierTo)}` })]
+                : []));
+            };
             const refreshDiff = () => {
               diffWrap.replaceChildren(renderGitDiff(beforeText, bodyIn.value, {
                 mode: op.action === 'create' ? 'create' : op.action === 'disable' ? 'disable' : 'update',
@@ -627,14 +684,16 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                     ? `停用：${nameIn.value || op.name}`
                     : `修改对比（当前 v${op.before?.currentRev ?? op.before?.baseRev ?? '?'} → 提案稿）`,
               }));
+              refreshTierLine();
             };
             const markDirty = () => { bodyIn.dataset.dirty = '1'; };
             bodyIn.addEventListener('input', () => { markDirty(); refreshDiff(); });
             nameIn.addEventListener('input', () => { markDirty(); refreshDiff(); });
             ownerIn.addEventListener('input', markDirty);
             scopeSel.addEventListener('change', markDirty);
+            tierSel.addEventListener('change', () => { markDirty(); refreshTierLine(); });
             refreshDiff();
-            opInputs.push({ op, scopeSel, ownerIn, nameIn, bodyIn });
+            opInputs.push({ op, scopeSel, tierSel, ownerIn, nameIn, bodyIn });
 
             opsWrap.append(
               h('div', { class: 'knowledge-op-item' },
@@ -642,11 +701,11 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                   h('b', { text: `${({ create: '新增', update: '修改', disable: '停用' })[op.action] || op.action}：${op.name || '新条目'}` }),
                   h('small', { class: 'knowledge-badge scope-' + (op.scope || 'global'), text: (scopes[op.scope] || op.scope) + (op.owner ? ' · ' + op.owner : '') })
                 ),
-                tierLine,
+                tierLineWrap,
                 diffWrap,
                 h('details', { class: 'knowledge-version-item knowledge-op-edit' },
-                  h('summary', { text: '手动微调正文或归属' }),
-                  h('div', { class: 'knowledge-toolbar' }, scopeSel, ownerIn, nameIn),
+                  h('summary', { text: '手动微调层级、归属或正文' }),
+                  h('div', { class: 'knowledge-toolbar' }, scopeSel, tierSel, ownerIn, nameIn),
                   bodyIn
                 )
               )
@@ -690,6 +749,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
                 target: x.op.action === 'create' ? '' : (x.op.target || ''),
                 scope: x.scopeSel.value,
                 owner: x.scopeSel.value === 'global' ? '' : x.ownerIn.value.trim(),
+                ...(x.op.action !== 'disable' ? { tier: x.tierSel.value } : {}),
                 name: x.nameIn.value.trim(),
                 body: x.bodyIn.value,
               }));
@@ -732,7 +792,7 @@ export function createReviewPanel({ refs, clearSelection = null, get, notify, ap
           box.append(
             h('section', { class: 'knowledge-proposal' },
               h('div', { class: 'knowledge-proposal-title' },
-                h('span', { class: 'knowledge-badge ' + catBadgeCls, text: categories[p.category] || p.category }),
+                h('span', { class: 'knowledge-badge ' + catBadgeCls, text: categoryLabel(p) }),
                 h('span', { class: 'knowledge-badge source-badge', text: kindLbl(p.kind) }),
                 h('b', { text: p.title })
               ),
