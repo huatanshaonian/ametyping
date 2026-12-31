@@ -128,6 +128,7 @@ const computeDispatcher = createComputeDispatcher({
   isOnline,
   // late-bound: `harness` is created below; only read once the agent is connected
   getHarness: () => harness,
+  probeOptions: cfg.computeProbe && typeof cfg.computeProbe === 'object' ? cfg.computeProbe : null,
 });
 
 const meshBridge = createMeshBridge({

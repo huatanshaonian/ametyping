@@ -7,9 +7,12 @@ const path = require('path');
 
 const { createComputeQueue } = require('../server/mesh-compute-queue');
 const {
+  probeGpu,
   probeCpu,
   probeCompute,
   parseNvidiaSmiOutput,
+  parseNvidiaSmiPmonOutput,
+  evaluateGpuBusy,
   parseCpuListCount,
   normalizePciBusId,
   readPciNumaNode,
@@ -775,5 +778,228 @@ describe('mesh-compute-queue (Mini-Slurm multi-GPU & dual-socket NUMA scheduler)
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('excludes Windows/Linux desktop graphics processes (G / C+G) from GPU busy blocking, enforces 8 GiB free-VRAM floor on Windows, and detects non-ignored pure compute (C) workloads even at 0% SM', () => {
+    const queryGpu = (line) => line + '\n';
+    const mockExec = (gpuOut, pmonOut, appsOut = '') => (bin, args) => {
+      assert.equal(bin, 'nvidia-smi');
+      if (args[0] === 'pmon') {
+        if (pmonOut instanceof Error) throw pmonOut;
+        return pmonOut;
+      }
+      if (String(args[0] || '').startsWith('--query-compute-apps')) {
+        return appsOut;
+      }
+      return gpuOut;
+    };
+
+    // 1) Windows WDDM huatanshaonian: 6548/16303 MiB (free 9755 MiB >= 8 GiB) + desktop C+G apps + idle ignored gsv_tts_local -> NOT busy
+    const winDesktopPmon = [
+      '# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command',
+      '# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name',
+      '    0       3016   C+G      -      -      -      -      -      -      0      0    dwm.exe',
+      '    0      12744   C+G      -      -      -      -      -      -      0      0    chrome.exe',
+      '    0      20368   C+G      -      -      -      -      -      -      0      0    NVIDIA Overlay.',
+      '    0      79408   C+G      8      1      -      -      -      -      0      0    webwallpaper64.',
+      '    0       9092     C      -      -      -      -      -      -      0      0    pythonw.exe',
+    ].join('\n');
+    const winTtsApps = '9092, G:\\anaconda\\envs\\gsv_tts_local\\pythonw.exe\n';
+    const parsedWin = parseNvidiaSmiPmonOutput(winDesktopPmon);
+    assert.ok(parsedWin);
+    assert.equal(parsedWin.get(0).computeProcs.length, 1);
+    assert.equal(parsedWin.get(0).graphicsProcs.length, 4);
+    assert.equal(parsedWin.get(0).graphicsProcs[2].command, 'NVIDIA Overlay.');
+
+    const win5080 = probeGpu({
+      platform: 'win32',
+      ignoreProcesses: ['gsv_tts_local'],
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 5080, 00000000:01:00.0, GPU-11111111-1111-1111-1111-111111111111, 14, 6548, 16303'),
+        winDesktopPmon,
+        winTtsApps
+      ),
+    });
+    assert.equal(win5080.hasGpu, true);
+    assert.equal(win5080.gpuBusy, false);
+    assert.equal(win5080.gpus[0].busy, false);
+    assert.equal(win5080.gpus[0].memUsedMiB, 6548); // real VRAM still reported for dashboard display
+    assert.equal(win5080.gpus[0].computeProcs, 1);
+    assert.equal(win5080.gpus[0].graphicsProcs, 4);
+
+    // Queue immediately grants a GPU job on this desktop machine instead of stalling on external busy
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-desktop-'));
+    try {
+      const curTime = 9000000;
+      const q = createComputeQueue({
+        dataDir: tmp,
+        now: () => curTime,
+        getMachineProbe: (m) => (m === 'huatanshaonian' ? { ...win5080, cpuBusy: false, numaNodes: [{ id: 0, cpuList: '0-19', cpuCount: 20, busy: false }], at: curTime } : null),
+      });
+      const j = q.enqueue({ machine: 'huatanshaonian', resource: 'gpu', gpus: 1, label: 'CEM 5080 test' });
+      assert.equal(j.ok, true);
+      assert.equal(j.granted, true);
+      assert.equal(j.job.status, 'running');
+      assert.deepEqual(j.job.assignedGpus, [0]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 2) Windows free-VRAM < 8 GiB (8500/16303 -> 7803 MiB free < 8192 MiB): busy even with ONLY desktop apps + ignored TTS
+    const winLowFree = probeGpu({
+      platform: 'win32',
+      ignoreProcesses: ['gsv_tts_local'],
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 5080, 00000000:01:00.0, GPU-11111111-1111-1111-1111-111111111111, 10, 8500, 16303'),
+        winDesktopPmon,
+        winTtsApps
+      ),
+    });
+    assert.equal(winLowFree.gpuBusy, true);
+    assert.equal(winLowFree.gpus[0].busy, true);
+
+    // 3) Windows non-ignored pure C proc in CPU phase (0% SM, plenty of free VRAM 9000 MiB >= 8 GiB) -> busy immediately!
+    const winStandaloneCpuPhasePmon = [
+      '# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command',
+      '# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name',
+      '    0       3016   C+G      -      -      -      -      -      -      0      0    dwm.exe',
+      '    0       9092     C      -      -      -      -      -      -      0      0    pythonw.exe',
+      '    0      45678     C      -      -      -      -      -      -      0      0    python.exe',
+    ].join('\n');
+    const winStandaloneApps = [
+      '9092, G:\\anaconda\\envs\\gsv_tts_local\\pythonw.exe',
+      '45678, G:\\anaconda\\envs\\cem_occ\\python.exe',
+    ].join('\n');
+    const winStandaloneCpuPhase = probeGpu({
+      platform: 'win32',
+      ignoreProcesses: ['gsv_tts_local'],
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 5080, 00000000:01:00.0, GPU-11111111-1111-1111-1111-111111111111, 5, 7300, 16303'),
+        winStandaloneCpuPhasePmon,
+        winStandaloneApps
+      ),
+    });
+    assert.equal(winStandaloneCpuPhase.gpuBusy, true);
+    assert.equal(winStandaloneCpuPhase.gpus[0].busy, true);
+
+    // 4) Windows ignored TTS saturating SM (>= 25%) still blocks
+    const winTtsActivePmon = [
+      '# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command',
+      '# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name',
+      '    0       9092     C     40      5      -      -      -      -      0      0    pythonw.exe',
+    ].join('\n');
+    const winTtsActive = probeGpu({
+      platform: 'win32',
+      ignoreProcesses: ['gsv_tts_local'],
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 5080, 00000000:01:00.0, GPU-11111111-1111-1111-1111-111111111111, 40, 6500, 16303'),
+        winTtsActivePmon,
+        winTtsApps
+      ),
+    });
+    assert.equal(winTtsActive.gpuBusy, true);
+
+    // 5) Windows desktop-only (no C procs, free VRAM >= 8 GiB): even high desktop GPU util (35%) does NOT block
+    const winDesktopOnlyPmon = [
+      '# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command',
+      '# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name',
+      '    0       3016   C+G      5      2      -      -      -      -      0      0    dwm.exe',
+      '    0      79408   C+G     30      5      -      -      -      -      0      0    webwallpaper64.',
+    ].join('\n');
+    const winDesktopHigh = probeGpu({
+      platform: 'win32',
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 5080, 00000000:01:00.0, GPU-11111111-1111-1111-1111-111111111111, 35, 5000, 16303'),
+        winDesktopOnlyPmon
+      ),
+    });
+    assert.equal(winDesktopHigh.gpuBusy, false);
+    assert.equal(winDesktopHigh.gpus[0].busy, false);
+
+    // Small <= 8 GiB card with desktop-only apps is not locked out by the default 8 GiB free floor
+    const winSmall8G = probeGpu({
+      platform: 'win32',
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 4060, 00000000:01:00.0, GPU-66666666-6666-6666-6666-666666666666, 10, 1800, 8188'),
+        winDesktopOnlyPmon
+      ),
+    });
+    assert.equal(winSmall8G.gpuBusy, false);
+
+    // 6) Windows dell211 real external compute job & remote3080 resident llama-server -> busy
+    const dell211BusyPmon = [
+      '# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command',
+      '# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name',
+      '    0       2192   C+G      -      -      -      -      -      -      0      0    dwm.exe',
+      '    0      23448     C     99      0      -      -      -      -      0      0    python.exe',
+    ].join('\n');
+    const dell211Busy = probeGpu({
+      platform: 'win32',
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 4090, 00000000:01:00.0, GPU-22222222-2222-2222-2222-222222222222, 100, 23988, 24564'),
+        dell211BusyPmon
+      ),
+    });
+    assert.equal(dell211Busy.gpuBusy, true);
+
+    const winHeavyComputePmon = [
+      '# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command',
+      '# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name',
+      '    0       1592   C+G      -      -      -      -      -      -      0      0    dwm.exe',
+      '    0       9088     C      -      -      -      -      -      -      0      0    llama-server.ex',
+    ].join('\n');
+    const winHeavy = probeGpu({
+      platform: 'win32',
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 3080, 00000000:01:00.0, GPU-33333333-3333-3333-3333-333333333333, 0, 7197, 10240'),
+        winHeavyComputePmon
+      ),
+    });
+    assert.equal(winHeavy.gpuBusy, true);
+
+    // 7) Linux multi-GPU (older pmon header without jpg/ofa/ccpm):
+    //    GPU 0 has only desktop G/C+G procs using 4.5 GB -> NOT busy;
+    //    GPU 1 has pure C proc using 5.1 GB (20.8%) at 0% SM -> busy via accurate per-process fb.
+    const linuxPmon = [
+      '# gpu        pid  type    sm   mem   enc   dec    fb   command',
+      '# Idx          #   C/G     %     %     %     %    MB   name',
+      '    0       1001     G     4     2     -     -  2500   Xorg',
+      '    0       1002   C+G     6     3     -     -  2000   chrome',
+      '    1       2001     C     -     -     -     -  5120   python3',
+    ].join('\n');
+    const linuxDual = probeGpu({
+      platform: 'linux',
+      readNumaNode: () => 0,
+      execFileSync: mockExec(
+        [
+          '0, NVIDIA GeForce RTX 4090, 00000000:73:00.0, GPU-44444444-4444-4444-4444-444444444444, 10, 4500, 24564',
+          '1, NVIDIA GeForce RTX 4090, 00000000:A6:00.0, GPU-55555555-5555-5555-5555-555555555555, 0, 5120, 24564',
+        ].join('\n'),
+        linuxPmon
+      ),
+    });
+    assert.equal(linuxDual.gpus[0].busy, false);
+    assert.equal(linuxDual.gpus[1].busy, true);
+    assert.equal(linuxDual.gpuBusy, false);
+
+    // 8) Fallback when pmon fails or returns unparseable output -> preserves card-level threshold behavior
+    const pmonFailed = probeGpu({
+      platform: 'win32',
+      readNumaNode: () => null,
+      execFileSync: mockExec(
+        queryGpu('0, NVIDIA GeForce RTX 5080, 00000000:01:00.0, GPU-11111111-1111-1111-1111-111111111111, 14, 6548, 16303'),
+        new Error('pmon unsupported')
+      ),
+    });
+    assert.equal(pmonFailed.gpuBusy, true);
+    assert.equal(evaluateGpuBusy({ memUsedMiB: 6548, memTotalMiB: 16303, utilPct: 14 }, null), true);
   });
 });

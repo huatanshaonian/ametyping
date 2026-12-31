@@ -23,7 +23,7 @@ const COLAB_PROBE_INTERVAL_MS = 5 * 60 * 1000;
 const AGY_QUOTA_INTERVAL_MS = 5 * 60 * 1000; // `agy usage` is a ~8 s network call, keep it sparse
 const DEFAULT_IDLE_REUSE_STOP_MS = 45 * 1000;
 
-function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, readAgy = readAgyQuota,
+function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = () => null, probeOptions = null, readAgy = readAgyQuota,
   createQjobs = (o) => createQjobManager(o), createCloudJobs = (o) => createCloudJobManager(o),
   runColab = null, runSugon = null, stopColab = stopColabSession,
   idleReuseStopMs = DEFAULT_IDLE_REUSE_STOP_MS }) {
@@ -263,7 +263,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     if (now - lastProbeAt >= 15000) {
       try {
         xidWatcher.maybeRefresh();
-        const probe = probeCompute();
+        const probe = probeCompute(probeOptions || {});
         probe.xid = xidWatcher.get();
         const lastXid = probe.xid.length ? probe.xid[probe.xid.length - 1].at : 0;
         // a lost GPU, an nvidia-smi error or a new Xid goes out at once

@@ -6,8 +6,9 @@ const os = require('os');
 const path = require('path');
 const child_process = require('child_process');
 
-const DEFAULT_GPU_MEM_RATIO = 0.15; // >= 15% VRAM used -> external GPU process active
-const DEFAULT_GPU_UTIL_PCT = 25;    // >= 25% GPU utilization -> busy
+const DEFAULT_GPU_MEM_RATIO = 0.15;        // Linux / fallback: >= 15% VRAM used -> external GPU process active
+const DEFAULT_GPU_WIN_MIN_FREE_MIB = 8192; // Windows: < 8 GiB free VRAM -> busy
+const DEFAULT_GPU_UTIL_PCT = 25;           // >= 25% GPU utilization -> busy
 const DEFAULT_CPU_LOAD_RATIO = 0.85;
 
 function expandCpuList(cpuList) {
@@ -196,7 +197,179 @@ function parseNvidiaSmiOutput(out, {
   return gpus;
 }
 
-function probeGpu({ memRatioThreshold = DEFAULT_GPU_MEM_RATIO, utilThreshold = DEFAULT_GPU_UTIL_PCT, execFileSync = child_process.execFileSync, readNumaNode } = {}) {
+function parseNvidiaSmiPmonOutput(out) {
+  let gpuIdx = -1;
+  let pidIdx = -1;
+  let typeIdx = -1;
+  let smIdx = -1;
+  let fbIdx = -1;
+  let cmdIdx = -1;
+  let sawHeader = false;
+  const byGpu = new Map();
+
+  const ensureGpu = (gpu) => {
+    let entry = byGpu.get(gpu);
+    if (!entry) {
+      entry = { procs: [], computeProcs: [], graphicsProcs: [], hasPerProcFb: false, computeMemMiB: 0, computeUtilPct: 0 };
+      byGpu.set(gpu, entry);
+    }
+    return entry;
+  };
+
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) {
+      if (!sawHeader) {
+        const cols = trimmed.replace(/^#+/, '').trim().toLowerCase().split(/\s+/);
+        const gi = cols.indexOf('gpu');
+        const pi = cols.indexOf('pid');
+        const ti = cols.indexOf('type');
+        if (gi >= 0 && pi >= 0 && ti >= 0) {
+          gpuIdx = gi;
+          pidIdx = pi;
+          typeIdx = ti;
+          smIdx = cols.indexOf('sm');
+          fbIdx = cols.indexOf('fb');
+          cmdIdx = cols.indexOf('command');
+          sawHeader = true;
+        }
+      }
+      continue;
+    }
+    if (!sawHeader) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length <= Math.max(gpuIdx, pidIdx, typeIdx)) continue;
+    const gpu = Number(parts[gpuIdx]);
+    if (!Number.isInteger(gpu) || gpu < 0) continue;
+    const entry = ensureGpu(gpu);
+    const pidRaw = parts[pidIdx];
+    if (pidRaw === '-') continue;
+    const pid = Number(pidRaw);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const type = String(parts[typeIdx] || '').trim().toUpperCase();
+    const smRaw = smIdx >= 0 && smIdx < parts.length ? parts[smIdx] : '-';
+    const smPct = smRaw !== '-' && Number.isFinite(Number(smRaw)) ? Math.max(0, Number(smRaw)) : 0;
+    const fbRaw = fbIdx >= 0 && fbIdx < parts.length ? parts[fbIdx] : '-';
+    const fbMiB = fbRaw !== '-' && Number.isFinite(Number(fbRaw)) ? Math.max(0, Number(fbRaw)) : 0;
+    const command = cmdIdx >= 0 && cmdIdx < parts.length ? parts.slice(cmdIdx).join(' ') : '';
+    const proc = { pid, type, smPct, fbMiB, command };
+    entry.procs.push(proc);
+    if (type === 'C') {
+      entry.computeProcs.push(proc);
+      entry.computeMemMiB += fbMiB;
+      entry.computeUtilPct += smPct;
+      if (fbMiB > 0) entry.hasPerProcFb = true;
+    } else if (type.includes('G')) {
+      entry.graphicsProcs.push(proc);
+    }
+  }
+  return sawHeader ? byGpu : null;
+}
+
+function queryNvidiaComputeAppNames({ execFileSync = child_process.execFileSync } = {}) {
+  const byPid = new Map();
+  try {
+    const out = execFileSync(
+      'nvidia-smi',
+      ['--query-compute-apps=pid,process_name', '--format=csv,noheader'],
+      { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    for (const line of String(out || '').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const comma = trimmed.indexOf(',');
+      if (comma < 0) continue;
+      const pid = Number(trimmed.slice(0, comma).trim());
+      const name = trimmed.slice(comma + 1).trim();
+      if (Number.isInteger(pid) && pid > 0 && name) byPid.set(pid, name);
+    }
+  } catch {}
+  return byPid;
+}
+
+function normalizeIgnorePatterns(ignoreProcesses) {
+  if (!Array.isArray(ignoreProcesses)) return [];
+  return ignoreProcesses.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+}
+
+function isIgnoredComputeProc(proc, patterns) {
+  if (!patterns.length || !proc) return false;
+  const hay = `${proc.fullName || ''} ${proc.command || ''}`.toLowerCase();
+  return patterns.some((pat) => hay.includes(pat));
+}
+
+function evaluateGpuBusy(gpu, pmonEntry, {
+  memRatioThreshold = DEFAULT_GPU_MEM_RATIO,
+  minFreeMemMiB,
+  minFreeMemGiB,
+  utilThreshold = DEFAULT_GPU_UTIL_PCT,
+  ignoreProcesses = [],
+  platform = process.platform,
+} = {}) {
+  const memTotal = Number(gpu && gpu.memTotalMiB) || 0;
+  const memUsed = Number(gpu && gpu.memUsedMiB) || 0;
+  const memFree = Math.max(0, memTotal - memUsed);
+  const utilPct = Number(gpu && gpu.utilPct) || 0;
+  const memRatio = memTotal > 0 ? memUsed / memTotal : 0;
+  // pmon unavailable or GPU absent from pmon -> fallback to card-level thresholds
+  if (!pmonEntry) {
+    return memRatio >= memRatioThreshold || utilPct >= utilThreshold;
+  }
+
+  // Windows free-VRAM guardrail: mark busy when remaining VRAM drops below threshold (default 8 GiB).
+  // Skip the default 8 GiB floor on small cards whose total VRAM <= 8 GiB unless explicitly configured.
+  const explicitMinFree = Number.isFinite(Number(minFreeMemMiB)) && Number(minFreeMemMiB) >= 0
+    ? Number(minFreeMemMiB)
+    : (Number.isFinite(Number(minFreeMemGiB)) && Number(minFreeMemGiB) >= 0 ? Number(minFreeMemGiB) * 1024 : null);
+  const winMinFreeMiB = explicitMinFree !== null ? explicitMinFree : DEFAULT_GPU_WIN_MIN_FREE_MIB;
+  if (platform === 'win32' && memTotal > 0 && winMinFreeMiB > 0) {
+    if (explicitMinFree !== null || memTotal > winMinFreeMiB) {
+      if (memFree < winMinFreeMiB) return true;
+    }
+  }
+
+  // Desktop / graphics processes ('G', 'C+G') are excluded from queue busy blocking;
+  // inspect only pure Compute ('C') processes.
+  const allCompute = Array.isArray(pmonEntry.computeProcs) ? pmonEntry.computeProcs : [];
+  if (allCompute.length === 0) return false;
+
+  const patterns = normalizeIgnorePatterns(ignoreProcesses);
+  const activeCompute = [];
+  let ignoredUtilPct = 0;
+  for (const p of allCompute) {
+    if (isIgnoredComputeProc(p, patterns)) {
+      ignoredUtilPct += Number(p.smPct) || 0;
+    } else {
+      activeCompute.push(p);
+    }
+  }
+
+  // Even an ignored resident helper (e.g. local TTS) blocks if it is actively saturating SM
+  if (ignoredUtilPct >= utilThreshold) return true;
+  if (activeCompute.length === 0) return false;
+
+  // On Windows / WDDM (no per-process VRAM in pmon), any non-ignored pure Compute ('C') process
+  // marks the GPU busy immediately — even at 0% SM (e.g. mid-run CPU phase of a standalone GPU script).
+  if (platform === 'win32' || !pmonEntry.hasPerProcFb) return true;
+
+  // Linux / TCC with accurate per-process framebuffer memory:
+  const activeUtil = activeCompute.reduce((s, p) => s + (Number(p.smPct) || 0), 0);
+  const activeMem = activeCompute.reduce((s, p) => s + (Number(p.fbMiB) || 0), 0);
+  if (activeUtil >= utilThreshold) return true;
+  return memTotal > 0 && (activeMem / memTotal) >= memRatioThreshold;
+}
+
+function probeGpu({
+  memRatioThreshold = DEFAULT_GPU_MEM_RATIO,
+  minFreeMemMiB,
+  minFreeMemGiB,
+  utilThreshold = DEFAULT_GPU_UTIL_PCT,
+  ignoreProcesses = [],
+  platform = process.platform,
+  execFileSync = child_process.execFileSync,
+  readNumaNode,
+} = {}) {
   let out = '';
   let gpuError = '';
   let gpuTimeout = false;
@@ -216,6 +389,48 @@ function probeGpu({ memRatioThreshold = DEFAULT_GPU_MEM_RATIO, utilThreshold = D
   const gpus = parseNvidiaSmiOutput(out, { memRatioThreshold, utilThreshold, readNumaNode });
   const extra = { ...(gpuError ? { gpuError } : {}), ...(gpuTimeout ? { gpuTimeout } : {}) };
   if (!gpus.length) return { hasGpu: false, gpus: [], gpuBusy: false, ...extra };
+
+  // Refine busy detection with process-level pmon so desktop/GUI apps ('G' / 'C+G') do not block the queue
+  if (!gpuError) {
+    let pmonMap = null;
+    try {
+      const pmonOut = execFileSync(
+        'nvidia-smi',
+        ['pmon', '-c', '1', '-s', 'um'],
+        { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      pmonMap = parseNvidiaSmiPmonOutput(pmonOut);
+    } catch {}
+    if (pmonMap) {
+      const patterns = normalizeIgnorePatterns(ignoreProcesses);
+      const hasAnyCompute = [...pmonMap.values()].some((e) => e.computeProcs.length > 0);
+      if (patterns.length && hasAnyCompute) {
+        const appNames = queryNvidiaComputeAppNames({ execFileSync });
+        if (appNames.size) {
+          for (const entry of pmonMap.values()) {
+            for (const p of entry.computeProcs) {
+              if (appNames.has(p.pid)) p.fullName = appNames.get(p.pid);
+            }
+          }
+        }
+      }
+      for (const g of gpus) {
+        const entry = pmonMap.get(g.index) || null;
+        if (!entry) continue;
+        g.busy = evaluateGpuBusy(g, entry, {
+          memRatioThreshold,
+          minFreeMemMiB,
+          minFreeMemGiB,
+          utilThreshold,
+          ignoreProcesses: patterns,
+          platform,
+        });
+        g.computeProcs = entry.computeProcs.length;
+        g.graphicsProcs = entry.graphicsProcs.length;
+      }
+    }
+  }
+
   // Backward-compatible machine-level gpuBusy: true when ALL GPUs are busy
   const gpuBusy = gpus.every((g) => g.busy);
   return { hasGpu: true, gpus, gpuBusy, ...extra };
@@ -375,6 +590,8 @@ module.exports = {
   parseXidLines,
   createXidWatcher,
   parseNvidiaSmiOutput,
+  parseNvidiaSmiPmonOutput,
+  evaluateGpuBusy,
   expandCpuList,
   parseCpuListCount,
   readLinuxPhysicalCountForCpuList,
