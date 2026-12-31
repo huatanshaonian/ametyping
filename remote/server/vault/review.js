@@ -565,7 +565,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     const defaultMonth=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
     const month=typeof opts.month==='string'&&/^\d{4}-\d{2}$/.test(opts.month)?opts.month:defaultMonth;
     const lastMonth=db.prepare("SELECT value FROM vault_meta WHERE key='last_monthly_review_month'").get()?.value||'';
-    if(!opts.force&&lastMonth===month)return {skipped:true,reason:'already-ran-for-month',month};
+    if(!opts.force&&lastMonth&&lastMonth>=month)return {skipped:true,reason:'already-ran-for-month',month,lastMonth};
     if(db.prepare("SELECT count(*) AS n FROM memory_reviews WHERE status='running'").get().n)return {skipped:true,reason:'running',month};
     const enabled=memory.list().filter(m=>m.enabled&&(m.tier||'rule')!=='brief');
     if(!enabled.length)return {skipped:true,reason:'no-memories',month};

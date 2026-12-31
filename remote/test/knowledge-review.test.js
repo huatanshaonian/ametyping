@@ -309,8 +309,12 @@ test('monthlyReview clusters [8-char ID] citations, injects read-only global cat
 
     // 2. Full re-review (full:true) exempts styleLocked so legacy bloated rules can be rewritten
     prompts.length=0;
-    const rFull=await f.review.monthlyReview({force:true,full:true,batchItems:5});
+    const rFull=await f.review.monthlyReview({force:true,full:true,batchItems:5,month:'2026-12'});
     assert.equal(rFull.pendingManual,1,'full:true unlocks styleLocked rewrite');
     assert.ok(prompts.every(p=>!p.includes('"styleLocked":true')),'full:true omits styleLocked flag in snapshot');
+    // Once 2026-12 full check has run, daily-report hook asking for an earlier completed month (2026-11, force:false) must skip
+    const rEarlier=await f.review.monthlyReview({month:'2026-11',force:false,full:true});
+    assert.equal(rEarlier.skipped,true);
+    assert.equal(rEarlier.reason,'already-ran-for-month');
   }finally{f.close();}
 });
