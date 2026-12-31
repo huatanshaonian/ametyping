@@ -17,6 +17,7 @@ const { createMeshStores } = require('./mesh/stores');
 const { createMeshHpc } = require('./mesh/hpc');
 const { createHpcAlerts } = require('./mesh/hpc-alerts');
 const { createHpcIdleWatch } = require('./mesh/hpc-idle');
+const { createHpcQueueStallWatch } = require('./mesh/hpc-queue-stall');
 const { createBgRuns } = require('./mesh/bg-runs');
 const { createMeshTopology } = require('./mesh/topology');
 const { createMeshTransfer } = require('./mesh/transfer');
@@ -186,6 +187,7 @@ function createMesh({
 
   ctx.hpcAlerts = createHpcAlerts(ctx);
   ctx.hpcIdle = createHpcIdleWatch(ctx);
+  ctx.hpcQueueStall = createHpcQueueStallWatch(ctx);
   ctx.bgRuns = createBgRuns(ctx);
   Object.assign(ctx, createMeshHpc(ctx));
   Object.assign(ctx, createMeshTopology(ctx));
@@ -245,6 +247,7 @@ function createMesh({
   const alertTimer = setInterval(() => {
     ctx.hpcAlerts.tick().catch((e) => console.error('HPC 告警检查失败：' + e.message));
     ctx.hpcIdle.tick().catch((e) => console.error('HPC 空跑检查失败：' + e.message));
+    ctx.hpcQueueStall.tick().catch((e) => console.error('HPC 排队阻塞检查失败：' + e.message));
   }, 30000);
   alertTimer.unref();
 

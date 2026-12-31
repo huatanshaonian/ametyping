@@ -723,7 +723,8 @@ function createWatchdog({
         const isWorking = ['working', 'thinking', 'reading', 'message'].includes(liveState);
         if (!isCowork && node.role !== 'master' && node.role !== 'discuss' && isWorking) {
           const silentMaxMin = node.maxSilentMin || cfg.silentAlertMin;
-          const workSilentDuration = curTime - (track.lastProgressAt || curTime);
+          const workAnchor = Math.max(Number(track.lastProgressAt) || 0, Number(track.lastWorkStart) || 0) || curTime;
+          const workSilentDuration = curTime - workAnchor;
           if (workSilentDuration >= silentMaxMin * 60e3 && !track.activeAlerts.has('W3_SILENT')) {
             const w3Summary = `连续工作超过 ${silentMaxMin} 分钟无阶段汇报`;
             track.activeAlerts.add('W3_SILENT');

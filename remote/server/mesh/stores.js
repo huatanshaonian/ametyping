@@ -202,6 +202,8 @@ function createMeshStores(ctx) {
           memTotalMiB: g.memTotalMiB || 0,
           utilPct: g.utilPct || 0,
           busy: Boolean(g.busy),
+          ...(Number.isInteger(g.computeProcs) ? { computeProcs: g.computeProcs } : {}),
+          ...(Number.isInteger(g.graphicsProcs) ? { graphicsProcs: g.graphicsProcs } : {}),
           numaNode: Number.isInteger(g.numaNode) ? g.numaNode : null,
           managedBy: (runningJobs.find((j) => j.resource === 'gpu' && Array.isArray(j.assignedGpus) && j.assignedGpus.includes(g.index)) || {}).id || '',
         }))

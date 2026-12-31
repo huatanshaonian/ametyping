@@ -50,13 +50,15 @@ function createBgWatchdog({
   // Returns true when this node is waiting on a native background task/subagent (so W1 / W3-Stall must skip it).
   function checkNode({ proj, node, live, track, cfg, curTime, isIdle, hasManagedJobs = false, isCowork = false }) {
     if (!proj || !node || !track || node.role === 'master' || node.role === 'discuss') return false;
+    if (hasManagedJobs) track.hadManagedJobsAt = curTime;
     if (!isIdle || hasManagedJobs || !isNodeBgWaiting(live)) {
       resetTrack(node, track, true);
       return false;
     }
 
     if (!track.bgSince) {
-      track.bgSince = Number(live.bgStartedAt) > 0 ? Number(live.bgStartedAt) : curTime;
+      const rawStart = Number(live.bgStartedAt) > 0 ? Number(live.bgStartedAt) : curTime;
+      track.bgSince = Math.max(rawStart, Number(track.hadManagedJobsAt) || 0);
     }
     const rawActive = Number(live.bgActiveAt) > 0 ? Number(live.bgActiveAt) : latestAgentActivity(live);
     const activeAt = Math.max(rawActive || 0, track.bgSince);
