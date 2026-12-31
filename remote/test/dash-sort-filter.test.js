@@ -49,12 +49,14 @@ describe('dashboard live-first sorting & internal/probe test session filtering',
     try {
       const store = createStore(dir);
       const t = Date.now();
-      // 1. Prefixed memory verifier (/plan 你是只读的「记忆核查员」...)
+      // 1. Prefixed memory verifier (/plan and <USER_REQUEST> wrapped)
       store.accept('dell97', { id: 'agy:mem1', from: 0, to: 10, project: 'ametyping', recs: [{ role: 'user', text: '/plan 你是只读的「记忆核查员」。核对记忆', t }] });
-      // 2. OK probe tests
+      store.accept('dell97', { id: 'agy:mem2', from: 0, to: 10, project: 'dell', recs: [{ role: 'user', text: '<USER_REQUEST>\n/plan 你是只读的「记忆核查员」，现在运行在机器 dell97 上。', t }] });
+      // 2. OK probe tests & bare /model probe
       store.accept('dell97', { id: 'agy:ok1', from: 0, to: 10, project: 'dell', recs: [{ role: 'user', text: '/plan Reply with exactly: OK', t }] });
       store.accept('dell211', { id: 'codex:ok2', from: 0, to: 10, project: 'TOP', recs: [{ role: 'user', text: 'reply ONLY the word OK', t }] });
       store.accept('dell211', { id: 'codex:ok3', from: 0, to: 10, project: 'TOP', recs: [{ role: 'user', text: 'Line 1\nLine 2\nReply ok only', t }] });
+      store.accept('dell97', { id: 'c:mod1', from: 0, to: 10, project: 'dell', recs: [{ role: 'user', text: '/model', t }] });
       // 3. Empty shell (no title, only mode/ctx record, zero user/assistant text)
       store.accept('dell97', { id: 'agy:empty1', from: 0, to: 10, project: 'dell', recs: [{ role: 'mode', text: 'auto', t }] });
       // 4. Normal user conversation
@@ -62,9 +64,11 @@ describe('dashboard live-first sorting & internal/probe test session filtering',
       store.flush();
 
       assert.equal(store.isInternal('dell97', 'agy:mem1'), true);
+      assert.equal(store.isInternal('dell97', 'agy:mem2'), true);
       assert.equal(store.isInternal('dell97', 'agy:ok1'), true);
       assert.equal(store.isInternal('dell211', 'codex:ok2'), true);
       assert.equal(store.isInternal('dell211', 'codex:ok3'), true);
+      assert.equal(store.isInternal('dell97', 'c:mod1'), true);
       assert.equal(store.isInternal('dell97', 'agy:empty1'), true);
       assert.equal(store.isInternal('huatanshaonian', 'agy:real1'), false);
     } finally {

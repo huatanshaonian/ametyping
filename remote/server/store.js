@@ -64,7 +64,8 @@ function cleanX(x) {
 // records stored before the agent told a compaction summary from what you said: Claude Code writes it as a "user"
 // message that always begins with this sentence. Read as the note the agent sends now (the files are left as they are).
 const COMPACTED = 'This session is being continued from a previous conversation that ran out of context.';
-const INTERNAL_VERIFY_RE = /^\s*(?:\/[a-z_-]+\s+)?(?:你是只读的「记忆核查员」|reply\s+(?:with\s+exactly:?\s*|only\s+(?:the\s+word\s+)?)?ok(?:\s+only)?\b|line\s+1\b[\s\S]{0,40}\breply\s+ok\s+only\b|请?只(?:回复|说)\s*ok\b)/i;
+const INTERNAL_VERIFY_RE = /^\s*(?:<USER_REQUEST>\s*)?(?:\/[a-z_-]+\s+)?(?:你是只读的「记忆核查员」|reply\s+(?:with\s+exactly:?\s*|only\s+(?:the\s+word\s+)?)?ok(?:\s+only)?\b|line\s+1\b[\s\S]{0,40}\breply\s+ok\s+only\b|请?只(?:回复|说)\s*ok\b)/i;
+const BARE_SLASH_PROBE_RE = /^\s*(?:<USER_REQUEST>\s*)?\/(?:model|usage|status|exit|quit)\s*$/i;
 const asRead = (r) => (r && r.role === 'user' && typeof r.text === 'string' && r.text.startsWith(COMPACTED) ? { ...r, role: 'sys', text: '（上下文已压缩）' } : r);
 // the model a session runs on (OpenCode): { providerID, id }, and the provider mark for its badge { slug, name }
 const cleanModel = (m) => (m && typeof m === 'object' && /^[A-Za-z0-9._-]{1,40}$/.test(String(m.providerID || ''))
@@ -261,20 +262,26 @@ function createStore(dir) {
         let n = 0;
         try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
         let sawMessage = false;
+        let userCount = 0;
+        let onlySlashProbe = true;
         for (const line of buf.toString('utf8', 0, n).split('\n')) {
           if (!line) continue;
           let r;
           try { r = JSON.parse(line); } catch { continue; }
           if (r && r.role === 'user' && typeof r.text === 'string' && r.text.trim()) {
             sawMessage = true;
-            hit = INTERNAL_VERIFY_RE.test(r.text);
-            break;
+            userCount++;
+            if (userCount === 1 && INTERNAL_VERIFY_RE.test(r.text)) {
+              hit = true;
+              break;
+            }
+            if (!BARE_SLASH_PROBE_RE.test(r.text)) onlySlashProbe = false;
           }
           if (r && r.role === 'assistant' && typeof r.text === 'string' && r.text.trim()) {
             sawMessage = true;
           }
         }
-        if (!hit && !sawMessage && !e.title) hit = true;
+        if (!hit && !e.title && (!sawMessage || (userCount > 0 && onlySlashProbe))) hit = true;
       } catch {}
     } else if (!hit && !e.title && (!Array.isArray(e.days) || !e.days.length)) {
       hit = true;
