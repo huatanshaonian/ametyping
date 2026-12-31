@@ -20,7 +20,7 @@ const opencodeAgents = require('./opencode-subagents');
 const { createBgLiveness } = require('./bg-liveness');
 
 const TAIL_WORK_STALE_MS = 10 * 60e3;
-const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const INTERNAL_VERIFY_RE = /^\s*(?:\/[a-z_-]+\s+)?(?:你是只读的「记忆核查员」|reply\s+(?:with\s+exactly:?\s*|only\s+(?:the\s+word\s+)?)?ok(?:\s+only)?\b|line\s+1\b[\s\S]{0,40}\breply\s+ok\s+only\b|请?只(?:回复|说)\s*ok\b)/i;
 const isInternalText = (s) => typeof s === 'string' && INTERNAL_VERIFY_RE.test(s);
 const isInternalMsgs = (msgs) => {
   if (!Array.isArray(msgs)) return false;

@@ -64,7 +64,7 @@ function cleanX(x) {
 // records stored before the agent told a compaction summary from what you said: Claude Code writes it as a "user"
 // message that always begins with this sentence. Read as the note the agent sends now (the files are left as they are).
 const COMPACTED = 'This session is being continued from a previous conversation that ran out of context.';
-const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const INTERNAL_VERIFY_RE = /^\s*(?:\/[a-z_-]+\s+)?(?:你是只读的「记忆核查员」|reply\s+(?:with\s+exactly:?\s*|only\s+(?:the\s+word\s+)?)?ok(?:\s+only)?\b|line\s+1\b[\s\S]{0,40}\breply\s+ok\s+only\b|请?只(?:回复|说)\s*ok\b)/i;
 const asRead = (r) => (r && r.role === 'user' && typeof r.text === 'string' && r.text.startsWith(COMPACTED) ? { ...r, role: 'sys', text: '（上下文已压缩）' } : r);
 // the model a session runs on (OpenCode): { providerID, id }, and the provider mark for its badge { slug, name }
 const cleanModel = (m) => (m && typeof m === 'object' && /^[A-Za-z0-9._-]{1,40}$/.test(String(m.providerID || ''))
@@ -243,8 +243,9 @@ function createStore(dir) {
     if (changed) dirty = true;
     return { changed, title: e.title && e.title !== named ? e.title : undefined };
   }
-  // Detect AmeTyping's own background memory-verification sessions (including pre-existing stored ones whose title
-  // may have been auto-summarized by agy/LLM). Reads at most the first 16 KB of the earliest day's jsonl once.
+  // Detect AmeTyping's own background memory-verification sessions, probe/smoke test sessions
+  // ("Reply with exactly: OK"), and empty shell transcripts with zero user/assistant turns.
+  // Reads at most the first 16 KB of the earliest day's jsonl once per session.
   function isInternal(m, id) {
     const key = `${m}|${id}`;
     const e = state[m] && state[m][id];
@@ -259,16 +260,24 @@ function createStore(dir) {
         const buf = Buffer.alloc(16384);
         let n = 0;
         try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+        let sawMessage = false;
         for (const line of buf.toString('utf8', 0, n).split('\n')) {
           if (!line) continue;
           let r;
           try { r = JSON.parse(line); } catch { continue; }
           if (r && r.role === 'user' && typeof r.text === 'string' && r.text.trim()) {
+            sawMessage = true;
             hit = INTERNAL_VERIFY_RE.test(r.text);
             break;
           }
+          if (r && r.role === 'assistant' && typeof r.text === 'string' && r.text.trim()) {
+            sawMessage = true;
+          }
         }
+        if (!hit && !sawMessage && !e.title) hit = true;
       } catch {}
+    } else if (!hit && !e.title && (!Array.isArray(e.days) || !e.days.length)) {
+      hit = true;
     }
     internalCache.set(key, hit);
     if (hit) { e.internal = true; dirty = true; }

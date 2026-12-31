@@ -486,6 +486,9 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         n.watchdogAlert = null;
         clearedAlerts += 1;
       }
+      if (n && n.machine && n.sessionId && ctx.marks && typeof ctx.marks.set === 'function') {
+        try { ctx.marks.set({ key: `${n.machine}|${n.sessionId}`, pinned: false }); } catch {}
+      }
     }
     if (ctx.watchdog && typeof ctx.watchdog.clearProjectTracking === 'function') {
       ctx.watchdog.clearProjectTracking(proj.id);

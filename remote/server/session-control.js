@@ -9,11 +9,13 @@ const ACTION_MAX = 60;
 const ACTION_WIN = 60e3;
 const MODES = new Set(['auto', 'manual', 'acceptEdits', 'plan', 'bypassPermissions']);
 const str = (v, n) => String(v == null ? '' : v).slice(0, n);
-const INTERNAL_VERIFY_RE = /^\s*你是只读的「记忆核查员」/;
+const INTERNAL_VERIFY_RE = /^\s*(?:\/[a-z_-]+\s+)?(?:你是只读的「记忆核查员」|reply\s+(?:with\s+exactly:?\s*|only\s+(?:the\s+word\s+)?)?ok(?:\s+only)?\b|line\s+1\b[\s\S]{0,40}\breply\s+ok\s+only\b|请?只(?:回复|说)\s*ok\b)/i;
 const isInternalVerifyText = (v) => typeof v === 'string' && INTERNAL_VERIFY_RE.test(v);
+const isSyntheticTestLive = (s) => Boolean(s && /^agy:c-/.test(String(s.id || '')) && !s.cwd && (!s.label || s.label === 'unknown'));
 const isInternalLive = (s) => Boolean(
   s && (
     s.internal === true
+    || isSyntheticTestLive(s)
     || isInternalVerifyText(s.label)
     || (Array.isArray(s.lines) && s.lines.some((l) => l && isInternalVerifyText(String(l.text || '').replace(/^收到：\s*/, ''))))
   )

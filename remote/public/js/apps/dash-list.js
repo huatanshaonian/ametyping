@@ -11,6 +11,7 @@ import * as ctx from '../ctxmenu.js';
 import { askText, confirmBox } from '../dialog.js';
 import { createFilter } from './dash-filter.js';
 import { agentTag } from './dash-agents.js';
+import { isLiveSession, compareSessions, bucketMetrics, compareBuckets } from './dash-sort.js';
 
 const PAGE = 50;
 
@@ -170,8 +171,6 @@ export function createList({ el, current, selected, onSelect, onNote }) {
     const order = [], wanted = new Set();
     const unit = filter.searching() ? '个结果' : filter.view() === 'active' ? '个活动' : '个会话';
     const allView = !filter.searching() && filter.view() === 'all';
-    const pinnedFirst = (a, b) => !!b.mk.pinned - !!a.mk.pinned;
-    const byLast = (a, b) => (b.s.last || 0) - (a.s.last || 0);
     const section = (sk, hd, items, showMachine) => {
       order.push(hd);
       if (collapsed.has(sk)) return;
@@ -184,14 +183,6 @@ export function createList({ el, current, selected, onSelect, onNote }) {
         order.push(mo);
       }
     };
-    const roleRank = (it) => {
-      const n = it.mn && it.mn.node;
-      if (!n) return 4;
-      if (n.archived) return 5;
-      if (n.role === 'master') return 0;
-      if (n.role === 'verifier' || n.role === 'peer' || n.role === 'discuss') return 1;
-      return 2;
-    };
 
     // Tab badge counts
     let activeProjBuckets = 0;
@@ -199,7 +190,7 @@ export function createList({ el, current, selected, onSelect, onNote }) {
       const proj = mesh.byGroup(g.id);
       const rawItems = inGroup.get(g.id);
       const isCompleted = !!(proj && proj.status === 'completed');
-      const hasLive = rawItems.some((it) => it.s && it.s.state !== 'history');
+      const hasLive = rawItems.some(isLiveSession);
       const isQuiet = !rawItems.length || (isCompleted && !hasLive);
       if (!isQuiet) activeProjBuckets++;
     }
@@ -210,16 +201,15 @@ export function createList({ el, current, selected, onSelect, onNote }) {
 
     let quietGrpN = 0;
     if (groupBy === 'project') {
-      // 1. Registered groups / AmeMesh projects first
+      // Collect all visible project/group/folder buckets and sort dynamically by live heat + recent activity
+      // (so actionable / running / live sessions always float to the top regardless of group creation order)
+      const buckets = [];
       for (const g of groups) {
-        const sk = 'g:' + g.id, proj = mesh.byGroup(g.id), hd = head(sk);
-        const rawItems = inGroup.get(g.id);
-        const items = proj
-          ? [...rawItems].sort((a, b) => (!!b.mk.pinned - !!a.mk.pinned) || (roleRank(a) - roleRank(b)) || byLast(a, b))
-          : [...rawItems].sort(byLast).sort(pinnedFirst);
+        const sk = 'g:' + g.id, proj = mesh.byGroup(g.id);
+        const items = [...inGroup.get(g.id)].sort(compareSessions);
         const isCompleted = !!(proj && proj.status === 'completed');
-        const hasLive = items.some((it) => it.s && it.s.state !== 'history');
-        const isQuiet = !items.length || (isCompleted && !hasLive);
+        const metrics = bucketMetrics(items);
+        const isQuiet = !items.length || (isCompleted && !metrics.hasLive);
         if (isQuiet && !filter.searching() && !showQuietGroups) {
           if (allView || (isCompleted && items.length)) quietGrpN++;
           continue;
@@ -227,36 +217,50 @@ export function createList({ el, current, selected, onSelect, onNote }) {
         const archN = proj ? (proj.nodes || []).filter((n) => n.archived).length : 0;
         const doneTag = isCompleted ? ' · 已完结' : '';
         const extra = archN > 0 ? ` · 含${archN}归档` : '';
-        hd.className = 'mc grp' + (collapsed.has(sk) ? ' fold' : ''); hd.dataset.sec = sk; hd.dataset.group = g.id;
-        setText(hd, `${g.name} · ${items.length} ${unit}${doneTag}${extra}`, 'gi', proj);
-        section(sk, hd, items, true);
+        buckets.push({
+          sk,
+          groupId: g.id,
+          proj,
+          items,
+          auto: false,
+          title: `${g.name} · ${items.length} ${unit}${doneTag}${extra}`,
+          ...metrics,
+        });
       }
-
-      // 2. Folder-grouped independent sessions (sorted by latest activity)
-      const autoList = [...autoProjects.entries()].sort((a, b) => {
-        const la = Math.max(...a[1].items.map((x) => x.s.last || 0));
-        const lb = Math.max(...b[1].items.map((x) => x.s.last || 0));
-        return lb - la;
-      });
-      for (const [pk, bucket] of autoList) {
-        const sk = 'p:' + pk, hd = head(sk);
-        const items = [...bucket.items].sort(byLast).sort(pinnedFirst);
-        hd.className = 'mc grp auto-grp' + (collapsed.has(sk) ? ' fold' : '');
-        hd.dataset.sec = sk;
-        delete hd.dataset.group;
-        setText(hd, `${bucket.name} · ${items.length} ${unit}`, 'gi', null);
-        section(sk, hd, items, true);
+      for (const [pk, bucket] of autoProjects.entries()) {
+        const items = [...bucket.items].sort(compareSessions);
+        buckets.push({
+          sk: 'p:' + pk,
+          groupId: '',
+          proj: null,
+          items,
+          auto: true,
+          title: `${bucket.name} · ${items.length} ${unit}`,
+          ...bucketMetrics(items),
+        });
       }
-
-      // 3. Uncategorized sessions (no group and no folder name)
       if (uncategorized.length) {
-        const sk = 'p:__none__', hd = head(sk);
-        const items = [...uncategorized].sort(byLast).sort(pinnedFirst);
-        hd.className = 'mc grp auto-grp' + (collapsed.has(sk) ? ' fold' : '');
-        hd.dataset.sec = sk;
-        delete hd.dataset.group;
-        setText(hd, `未归类 · ${items.length} ${unit}`, 'gi', null);
-        section(sk, hd, items, true);
+        const items = [...uncategorized].sort(compareSessions);
+        buckets.push({
+          sk: 'p:__none__',
+          groupId: '',
+          proj: null,
+          items,
+          auto: true,
+          title: `未归类 · ${items.length} ${unit}`,
+          ...bucketMetrics(items),
+        });
+      }
+
+      buckets.sort(compareBuckets);
+      for (const b of buckets) {
+        const hd = head(b.sk);
+        hd.className = 'mc grp' + (b.auto ? ' auto-grp' : '') + (collapsed.has(b.sk) ? ' fold' : '');
+        hd.dataset.sec = b.sk;
+        if (b.groupId) hd.dataset.group = b.groupId;
+        else delete hd.dataset.group;
+        setText(hd, b.title, 'gi', b.proj);
+        section(b.sk, hd, b.items, true);
       }
 
       if (quietGrpN || showQuietGroups) {
@@ -266,10 +270,17 @@ export function createList({ el, current, selected, onSelect, onNote }) {
         order.push(q);
       }
     } else {
-      // 「按机器」视图：严格按电脑分组，展示每台机器上的全部会话
-      for (const m of machines) {
-        const items = [...(byMachine.get(m.machine) || [])].sort(byLast).sort(pinnedFirst);
-        if (!items.length) continue;
+      // 「按机器」视图：按电脑分组，每台机器内部同样保证在线活会话（待确认→等你回复→进行中→在线）排在历史会话之前
+      const machRows = machines.map((m) => {
+        const items = [...(byMachine.get(m.machine) || [])].sort(compareSessions);
+        return { m, items, ...bucketMetrics(items) };
+      }).filter((x) => x.items.length > 0);
+      machRows.sort((a, b) => {
+        if (a.m.online !== b.m.online) return Number(b.m.online) - Number(a.m.online);
+        if ((a.m.machine === current) !== (b.m.machine === current)) return Number(b.m.machine === current) - Number(a.m.machine === current);
+        return compareBuckets(a, b);
+      });
+      for (const { m, items } of machRows) {
         const sk = 'm:' + m.machine, hd = head(sk);
         hd.className = 'mc' + (m.online ? ' on' : '') + (m.machine === current ? ' cur' : '') + (collapsed.has(sk) ? ' fold' : '');
         hd.dataset.sec = sk;
