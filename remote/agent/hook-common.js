@@ -423,6 +423,173 @@ function matchProjectBriefForPrompt({ prompt = '', sessionId = '', cwd = '', hom
   return parts.join('\n\n---\n\n');
 }
 
+const HOOK_TRIVIAL_RE = /^(?:可以|好的?|行|嗯|继续|收到|同意|明白|没问题|按你说的做|就这样|ok|okay|yes|yep|go ahead|continue|proceed|lgtm|commit|push)(?:[，,。.！!？?\s]*(?:继续|去做|执行|提交|看看|吧|就行|即可|谢谢)*)$/i;
+const HOOK_GENERIC_CMD_RE = /^(?:跑一下(?:单测|单元测试|测试)(?:看看(?:过没过)?)?|看一?下\s*git\s*(?:status|diff|log)|git\s+(?:status|diff|log)\b[^|;&]*|列一下当前目录[^|;&]*|先提交一下代码)$/i;
+
+function cleanHookPrompt(raw) {
+  let s = String(raw || '');
+  const ur = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(s);
+  if (ur) s = ur[1];
+  return s
+    .replace(/<(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|CONTEXT_SUMMARY)>[\s\S]*?<\/(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|CONTEXT_SUMMARY)>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isTrivialHookPrompt(cleaned) {
+  const s = String(cleaned || '').trim();
+  if (s.length < 6) return true;
+  if (/^\/[a-z][\w-]*(?:\s|$)/i.test(s) && s.length < 32) return true;
+  return HOOK_TRIVIAL_RE.test(s) || HOOK_GENERIC_CMD_RE.test(s);
+}
+
+function combineAdditionalContext(...blocks) {
+  return blocks.map((b) => String(b || '').trim()).filter(Boolean).join('\n\n---\n\n');
+}
+
+// Topic-triggered L2 memory auto-prefetch for UserPromptSubmit hooks (~30ms via local mesh-bridge -> NAS).
+// Fails open to '' on timeout/offline and deduplicates injected memory IDs per session for 24h.
+function prefetchMemoriesForPrompt({
+  prompt = '',
+  sessionId = '',
+  cwd = '',
+  client = 'hook',
+  timeoutMs = 550,
+  home = os.homedir(),
+  env = process.env,
+} = {}) {
+  const e = env || process.env;
+  if (e.AME_INTERNAL_SESSION === '1' || e.AME_MEMORY_MODE === 'minimal' || e.AME_MEMORY_PREFETCH === '0') {
+    return Promise.resolve('');
+  }
+  const cleaned = cleanHookPrompt(prompt);
+  if (isTrivialHookPrompt(cleaned)) return Promise.resolve('');
+
+  const meshPort = Number(e.AME_MESH_PORT || e.AME_MESH_BRIDGE_PORT) || 3941;
+  let token = '';
+  let port = meshPort;
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, '.ametyping', `mesh-token-${meshPort}`), 'utf8'));
+    token = String(auth.token || '');
+    if (Number(auth.port) > 0) port = Number(auth.port);
+  } catch {
+    return Promise.resolve('');
+  }
+  if (!token) return Promise.resolve('');
+
+  const sid = String(sessionId || '').trim();
+  const memDir = path.join(home, '.ametyping', 'memory');
+  const stateFile = path.join(memDir, '.prefetched.json');
+  let state = {};
+  if (sid) {
+    try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch {}
+    const now = Date.now();
+    for (const k of Object.keys(state)) {
+      if (!state[k] || now - (state[k].ts || 0) > 86400e3) delete state[k];
+    }
+  }
+  const already = sid && state[sid] && Array.isArray(state[sid].ids) ? state[sid].ids : [];
+
+  const payload = JSON.stringify({
+    service: 'memory',
+    client: String(client || 'hook').slice(0, 40),
+    op: 'prefetch',
+    args: {
+      query: cleaned.slice(0, 4000),
+      cwd: String(cwd || '').slice(0, 500),
+      sessionId: sid.slice(0, 140),
+      excludeIds: already.slice(0, 80),
+      caller: {
+        ...(e.AME_PROJECT_ID || e.AME_MESH_PROJECT_ID ? { projectId: String(e.AME_PROJECT_ID || e.AME_MESH_PROJECT_ID).slice(0, 120) } : {}),
+        ...(sid ? { sessionId: sid.slice(0, 120) } : {}),
+        ...(cwd ? { cwd: String(cwd).slice(0, 500) } : {}),
+      },
+    },
+  });
+
+  const budget = Math.max(80, Math.min(1500, Number(timeoutMs) || 550));
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (text) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(text || '');
+    };
+    const timer = setTimeout(() => {
+      try { req.destroy(); } catch {}
+      done('');
+    }, budget);
+    if (timer.unref) timer.unref();
+
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/mcp/call',
+      method: 'POST',
+      headers: {
+        'X-Ame-Mesh': token,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => {
+        raw += c;
+        if (raw.length > 131072) {
+          try { res.destroy(); } catch {}
+          try { req.destroy(); } catch {}
+          done('');
+        }
+      });
+      res.on('error', () => done(''));
+      res.on('end', () => {
+        if (res.statusCode !== 200) return done('');
+        let parsed = null;
+        try { parsed = JSON.parse(raw || '{}'); } catch { return done(''); }
+        const items = parsed && parsed.ok && parsed.result && Array.isArray(parsed.result.items) ? parsed.result.items : [];
+        if (!items.length) return done('');
+
+        if (sid) {
+          try {
+            fs.mkdirSync(memDir, { recursive: true });
+            let fresh = {};
+            try { fresh = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch {}
+            const now = Date.now();
+            const keys = Object.keys(fresh).filter((k) => fresh[k] && now - (fresh[k].ts || 0) <= 86400e3);
+            if (keys.length > 200) {
+              keys.sort((a, b) => (fresh[b].ts || 0) - (fresh[a].ts || 0));
+              for (const drop of keys.slice(200)) delete fresh[drop];
+            }
+            const prevIds = new Set(fresh[sid] && Array.isArray(fresh[sid].ids) ? fresh[sid].ids : already);
+            for (const it of items) if (it && it.id) prevIds.add(it.id);
+            fresh[sid] = { ts: now, ids: [...prevIds] };
+            const tmp = `${stateFile}.${process.pid}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(fresh), 'utf8');
+            fs.renameSync(tmp, stateFile);
+          } catch {}
+        }
+
+        const scopeLabel = (it) => {
+          if (it.scope === 'project' && it.owner) return `项目:${it.owner}`;
+          if (it.scope === 'machine' && it.owner) return `机器:${it.owner}`;
+          return '共享全局';
+        };
+        const blocks = items.map((it) => {
+          const sid8 = String(it.shortId || String(it.id || '').slice(0, 8));
+          const warn = it.warning ? `\n> ${it.warning}\n` : '';
+          return `### [${sid8}] ${it.name}（${scopeLabel(it)}）${warn}\n${String(it.body || '').trim()}`;
+        });
+        const header = `[Windose 按需预取记忆（共 ${items.length} 条，按当前话题自动匹配）— 当前源码与实测永远优先；若发现过时请调 memory_flag]`;
+        done(`${header}\n\n${blocks.join('\n\n')}`);
+      });
+    });
+    req.on('error', () => done(''));
+    req.end(payload);
+  });
+}
+
 const { parseMeshToolOp, extractToolHint } = require('./caller-identity');
 
 function reportMeshToolHint({ sessionId, toolName, input, cwd = '', env = process.env, home = os.homedir(), timeoutMs = 350 } = {}) {
@@ -483,4 +650,8 @@ module.exports = {
   reportMeshLaunchStage,
   reportMeshToolHint,
   matchProjectBriefForPrompt,
+  cleanHookPrompt,
+  isTrivialHookPrompt,
+  combineAdditionalContext,
+  prefetchMemoriesForPrompt,
 };

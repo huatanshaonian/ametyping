@@ -7,7 +7,7 @@ const os = require('os');
 const fs = require('fs');
 const { aiOf, modelOf } = require('./app/ai-providers');
 const { isWaitingForUserReply } = require('./app/reply-waiting');
-const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
+const { cut, baseName, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt, combineAdditionalContext, prefetchMemoriesForPrompt } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
 const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
 const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
@@ -445,21 +445,37 @@ function run() {
       if (mapped.endpoint) {
         const budget = ctx.notifyBudgetMs();
         if (budget <= 0) return ctx.finish(mapped.stdout || '{}');
-        ctx.setGuardTimeout(budget, mapped.stdout || '{}');
         const p = mapped.payload || {};
+        const sid = String(p.session || '');
+        const normSid = sid.startsWith('agy:') ? sid : (sid ? `agy:${sid}` : '');
+        const isUserPromptTurn = Boolean(
+          (p.hookEvent === 'UserPromptSubmit' || (p.hookEvent === 'PreInvocation' && mapped.endpoint === '/event/message'))
+          && !p.agentId && !p.subagent && p.prompt
+        );
+        const turnBudget = isUserPromptTurn ? Math.max(budget, 950) : budget;
+        ctx.setGuardTimeout(turnBudget, mapped.stdout || '{}');
         const shouldBackfillMesh = Boolean(
           p.session && !p.agentId && !p.subagent
           && ['SessionStart', 'PreInvocation', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hookEvent)
         );
-        await Promise.all([
+        const [, , prefetched] = await Promise.all([
           postLoopbackJson({ route: mapped.endpoint, body: mapped.payload, timeoutMs: budget, parseJson: false }),
           shouldBackfillMesh
             ? reportMeshNodeSession({
-              sessionId: String(p.session).startsWith('agy:') ? p.session : `agy:${p.session}`,
+              sessionId: normSid,
               cwd: p.cwd || '',
               timeoutMs: Math.min(1200, budget),
             })
             : Promise.resolve(false),
+          isUserPromptTurn
+            ? prefetchMemoriesForPrompt({
+              prompt: p.prompt,
+              sessionId: normSid,
+              cwd: p.cwd || '',
+              client: 'agy-hook',
+              timeoutMs: Math.min(550, Math.max(150, turnBudget - 80)),
+            })
+            : Promise.resolve(''),
         ]);
         if (p.hookEvent === 'SessionStart' && !p.agentId && !p.subagent) {
           const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
@@ -469,15 +485,15 @@ function run() {
             });
           }
         }
-        if ((p.hookEvent === 'UserPromptSubmit' || p.hookEvent === 'PreInvocation') && !p.agentId && !p.subagent && p.prompt) {
-          const sid = String(p.session || '');
+        if (isUserPromptTurn) {
           const projBrief = matchProjectBriefForPrompt({
             prompt: p.prompt,
-            sessionId: sid.startsWith('agy:') ? sid : (sid ? `agy:${sid}` : ''),
+            sessionId: normSid,
             cwd: p.cwd || '',
           });
-          if (projBrief) {
-            return ctx.finish({ additionalContext: projBrief });
+          const extra = combineAdditionalContext(projBrief, prefetched);
+          if (extra) {
+            return ctx.finish({ additionalContext: extra });
           }
         }
         return ctx.finish(mapped.stdout || '{}');

@@ -2,7 +2,7 @@
 'use strict';
 // Codex lifecycle + permission adapter. stdout is reserved for the hook protocol.
 const path = require('path');
-const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt } = require('./remote/agent/hook-common');
+const { cutRawWs: cut, looksLikeToolFailure, postLoopbackJson, runJsonHook, readL1BriefIfMain, reportMeshNodeSession, matchProjectBriefForPrompt, combineAdditionalContext, prefetchMemoriesForPrompt } = require('./remote/agent/hook-common');
 const { checkMasterToolUse } = require('./remote/agent/master-guard');
 const { checkMemoryFileWrite } = require('./remote/agent/memory-guard');
 const { detectWake, fallbackReason, takeOverWake } = require('./remote/agent/wake-guard');
@@ -150,9 +150,12 @@ function run() {
       const permission = mapped.route === '/permission';
       const budget = permission ? ctx.permissionTimeoutMs : ctx.notifyBudgetMs();
       if (!permission && budget <= 0) return ctx.finish({});
-      ctx.setGuardTimeout(budget, {});
+      const isUserPromptTurn = !permission && p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && Boolean(p.prompt);
+      const normSid = p.session_id.startsWith('codex:') ? p.session_id : `codex:${p.session_id}`;
+      const turnBudget = isUserPromptTurn ? Math.max(budget, 950) : budget;
+      ctx.setGuardTimeout(turnBudget, {});
       const shouldBackfillMesh = !permission && !p.agent_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
-      const [res] = await Promise.all([
+      const [res, , prefetched] = await Promise.all([
         postLoopbackJson({
           route: mapped.route,
           body: mapped.body,
@@ -161,11 +164,20 @@ function run() {
         }),
         shouldBackfillMesh
           ? reportMeshNodeSession({
-            sessionId: p.session_id.startsWith('codex:') ? p.session_id : `codex:${p.session_id}`,
+            sessionId: normSid,
             cwd: p.cwd || '',
             timeoutMs: Math.min(1200, budget),
           })
           : Promise.resolve(false),
+        isUserPromptTurn
+          ? prefetchMemoriesForPrompt({
+            prompt: p.prompt,
+            sessionId: normSid,
+            cwd: p.cwd || '',
+            client: 'codex-hook',
+            timeoutMs: Math.min(550, Math.max(150, turnBudget - 80)),
+          })
+          : Promise.resolve(''),
       ]);
       if (permission) return ctx.finish(res.ok ? decision(res.data) : {});
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
@@ -179,13 +191,14 @@ function run() {
           });
         }
       }
-      if (p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && p.prompt) {
+      if (isUserPromptTurn) {
         const projBrief = matchProjectBriefForPrompt({ prompt: p.prompt, sessionId: p.session_id, cwd: p.cwd || '' });
-        if (projBrief) {
+        const extra = combineAdditionalContext(projBrief, prefetched);
+        if (extra) {
           return ctx.finish({
             hookSpecificOutput: {
               hookEventName: 'UserPromptSubmit',
-              additionalContext: projBrief,
+              additionalContext: extra,
             },
           });
         }

@@ -27,10 +27,10 @@ const REVIEW_WINDOW_MS=30*86400e3;
 const AUTO_REVIEWABLE_CATEGORIES=new Set(['expression','rewrite','duplicate','outdated','scope','split','tier']);
 // Shared guidance for every review prompt: which tier a memory belongs to, how to merge duplicates, how to cite other memories.
 const TIER_GUIDE='层级与文体口径：'+
-  '1) tier="rule"（L0，每次对话静态加载）只放长期有效的行为规范、判断准则与用户偏好。rule 必须极简干脆（祈使句 / 触发条件→动作，一般 1~4 条短句）：禁止在 rule 标题加“（YYYY-MM-DD 用户意见/实测）”等日期后缀，禁止在 rule 正文写“来源：…”、“- 背景：…”、历史经过、单次项目案例或用户原话引述（反直觉的技术禁令最多附十几个字点明物理后果，如“等不到输入结束会卡死”）。'+
-  '2) tier="wiki"（L2，按需检索，平时不加载）放实测数据、性能数字、版本号、提交号、作业号、环境配置细节、排障案例与完整背景故事，保留精确日期、数值、路径与出处。'+
-  '3) 已发布的 rule 若纯属事实/数据/环境细节/已完结一次性任务，用 category="tier" 的 update 整条改为 tier="wiki"（每条单独成组，每组只放 1 个 operation，不要多条打包）。'+
-  '4) 若一条存量 rule（或新来源）既有核心行为规范/禁令，又夹带了值得长期备查的技术案例、排障细节或实测数据，用 category="split"：原 rule（update, tier="rule"）瘦身为纯祈使规则（去掉背景故事与标题日期后缀），同时把完整的案例、背景、日期与实测数据拆入配对的 wiki（create, tier="wiki"，平时不查，遇问题再按需检索）；若所附“- 背景：某次对话…”仅是过渡性聊天经过、无独立技术备查价值，则直接用 category="rewrite" 删去冗余背景与标题日期后缀，只保留精炼规则。';
+  '1) tier="rule"（L0，每次对话无条件静态加载，严控预算）只放【高频、用户不提特定任务关键词也会在首轮盲踩】的通用行为红线与不变量（如 Shell 语法、Git 工作树/提交边界、禁覆盖文件、算例存 npz、超算投递核实与禁强杀）。rule 必须极简干脆（祈使句 / 触发条件→动作，1~4 条短句）：禁止在 rule 标题加“（YYYY-MM-DD 用户意见/实测）”等日期后缀，禁止在 rule 正文写“来源：…”、“- 背景：…”、历史经过、单次项目案例或用户原话引述（反直觉的技术禁令最多附十几个字点明物理后果，如“等不到输入结束会卡死”）。'+
+  '2) tier="wiki"（L2 按需库，由 UserPromptSubmit 输入钩子在 30ms 内按用户话题自动混合检索预取注入，也可由 memory_search 查询）放两类内容：① 实测数据、性能数字、版本号、提交号、环境配置细节、排障案例与完整背景故事（保留精确日期、数值、路径与出处）；②【有明确任务触发词的低频专项规范/偏好】（如专利审校/答复、组会 PPT 制作与改版、LaTeX 编译、优化动图、编写 Skill、大文件拆模块纯重构等）——因系统已有输入钩子按话题自动预取，**严禁**以“放在 wiki 平时检索不到”为由把低频专项规范升为 L0 rule！对放入 wiki 的专项规范或动作型避坑卡，建议在正文首行加“触发场景：<用户开口会提到的具体任务词或操作对象词，如按钮/CSS/页面/专利/权利要求/幻灯片>”以对齐向量与词项预取。'+
+  '3) 已发布的 rule 若属事实/数据/环境细节/已完结一次性任务、或已被仓库 SKILL.md / 单测 / 静态门禁（如 check-static.js）硬覆盖、或属有明确触发词的低频专项任务规程，用 category="tier" 的 update 整条改为 tier="wiki"（每条单独成组，每组只放 1 个 operation，不要多条打包；低频专项规程降为 wiki 时可顺手补一行“触发场景：…”）。'+
+  '4) 若一条存量 rule（或新来源）既有高频无条件通用铁律，又夹带了值得长期备查的技术案例、排障细节或实测数据，用 category="split"：原 rule（update, tier="rule"）瘦身为纯祈使规则（去掉背景故事与标题日期后缀），同时把完整的案例、背景、日期与实测数据拆入配对的 wiki（create, tier="wiki"）；若所附“- 背景：某次对话…”仅是过渡性聊天经过、无独立技术备查价值，则直接用 category="rewrite" 删去冗余背景与标题日期后缀，只保留精炼规则。';
 const DEDUP_GUIDE='去重口径：讲同一件事的多条记忆（含跨 global/machine/project 的重复）合并为一条：选作用域最贴切、内容最新最全的一条 update 为合并稿，其余 disable，放在同一组（category="duplicate"）。不要新建第三条。';
 const REF_GUIDE='引用口径：正文提到其他记忆时写成「[8位ID] 标题」（ID 取数据里的 shortId），不要只写标题。';
 const SUSPECT_GUIDE='标黄条目：数据里 suspect=1 的条目附有 suspectReason（实测与记忆冲突的说明）。按该说明给出 category="outdated" 的 update，把正文改到与实测一致，不要只降权或保留旧口径。';

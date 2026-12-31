@@ -2,6 +2,7 @@
 'use strict';
 const crypto = require('crypto');
 const { stripProvenance } = require('../../agent/memory-provenance');
+const { createMemoryPrefetch } = require('./prefetch');
 
 const INSTRUCTIONS = [
   'Windose 统一记忆 MCP（windose-memory）。',
@@ -73,15 +74,15 @@ const TOOLS = [
   },
   {
     name: 'memory_propose',
-    description: '提交待审记忆候选到采集区（memory_observed，provider=agent-propose），绝不直接改写正式 memory 表。用户偏好/纠正标 kind="preference"/"correction"（将进人工审批入 L0 rule），实测结论/踩坑/环境事实默认进 L2 wiki。重要文体区分：提议 L0 rule 时，title 不加日期/“用户意见”后缀，body 只写 1~4 条干脆的祈使规则（条件→动作；反直觉禁令最多附十几个字说明技术原因），禁止在 body 里写“- 背景：…”、案例故事、用户原话或一次性任务经过（触发背景与出处请填在 evidence/reason 参数供审批参考；若技术案例/实测数据本身值得长期备查，请另提一条 kind="fact"/"pitfall" 入 L2 wiki）。补充或修正已有条目时传 updates=<已有记忆 ID>，整理时会合并进那条而不是新建。',
+    description: '提交待审记忆候选到采集区（memory_observed，provider=agent-propose），绝不直接改写正式 memory 表。高频、无明确触发词也会盲踩的通用红线标 kind="preference"/"correction"（人工审批进 L0 rule）；实测结论、排障踩坑、环境事实，以及有明确任务触发词的低频专项规范（如专利审校、组会 PPT、LaTeX、动图、写 Skill 等，由 UserPromptSubmit 钩子在 30ms 内按话题自动预取注入）放 L2 wiki（传 tier="wiki" 或 kind="procedure"/"pitfall"/"fact"）。重要文体区分：提议 L0 rule 时，title 不加日期/“用户意见”后缀，body 只写 1~4 条干脆的祈使规则，禁止写“- 背景：…”、案例故事或用户原话（出处填在 evidence/reason）；提议放入 L2 wiki 的专项规范或动作型避坑卡时，在 body 首行加“触发场景：<用户开口会提到的任务或对象词>”以对齐钩子向量检索。补充已有条目时传 updates=<已有记忆 ID>。',
     inputSchema: {
       type: 'object',
       properties: {
         scope: { type: 'string', enum: ['global', 'machine', 'project'], description: '目标作用域' },
         owner: { type: 'string', description: 'project 时填项目 ID，machine 时填机器名，global 可留空' },
-        kind: { type: 'string', enum: ['preference', 'correction', 'fact', 'pitfall', 'procedure', 'reference'], description: '记忆类型：preference/correction 默认提议为 rule（人工审批），fact/pitfall/procedure/reference 默认进 L2 wiki' },
+        kind: { type: 'string', enum: ['preference', 'correction', 'fact', 'pitfall', 'procedure', 'reference'], description: '记忆类型：高频无条件红线用 preference/correction（默认 rule，需人工审批）；有明确触发词的专项规程用 procedure，实测/排坑/配置用 fact/pitfall/reference（均默认进 L2 wiki 由钩子自动预取）' },
         title: { type: 'string', description: '候选记忆标题（rule 标题须简明直接，不带日期或“用户意见/实测”后缀）' },
-        body: { type: 'string', description: '候选记忆正文（rule 只写干脆的行为规范/禁令，不写背景故事、案例经过与原话引述；wiki 才写完整实测数据、日期、路径与案例）' },
+        body: { type: 'string', description: '候选记忆正文（rule 只写干脆的行为规范/禁令，不写背景故事、案例经过与原话引述；wiki 写完整实测数据、日期、路径与细则，专项规程/动作避坑卡首行建议写“触发场景：…”）' },
         evidence: { type: 'string', description: '可选：出处与实测依据（文件:行号、提交号、命令输出或触发本次规则的用户原话/背景，供审阅参考，不占 L0 正文）' },
         tier: { type: 'string', enum: ['rule', 'brief', 'wiki'], description: '可选：建议层级（省略时按 kind 自动推导：preference/correction -> rule，其余 -> wiki）' },
         reason: { type: 'string', description: '可选：提议原因或补充背景（供审阅参考）' },
@@ -121,6 +122,7 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
   const proposeBuckets = new Map(); // "scope:owner" -> number[] timestamps within last 1h
   const PROPOSE_LIMIT_PER_HOUR = 15;
   const normBody = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const prefetchEngine = createMemoryPrefetch({ memory, getEmbed });
 
   function resolveMemoryRow(rawId) {
     const id = String(rawId || '').trim();
@@ -476,7 +478,7 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
     throw Error('未知的 windose-memory 工具：' + name);
   }
 
-  return { tools: TOOLS, call };
+  return { tools: TOOLS, call, prefetch: (args, caller) => prefetchEngine.prefetch(args, caller) };
 }
 
 module.exports = { INSTRUCTIONS, TOOLS, createTools };

@@ -136,6 +136,17 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
       const api = memoryApi();
       if (!memMcp || !api) return { ok: false, msg: '看板服务器未启用统一记忆模块' };
       if (d.op === 'info') return { ok: true, instructions: memMcp.INSTRUCTIONS, tools: api.tools || memMcp.TOOLS };
+      if (d.op === 'prefetch') {
+        if (typeof api.prefetch !== 'function') return { ok: false, msg: '统一记忆预取模块未就绪' };
+        const caller = { machine: m.name, ...(args.caller && typeof args.caller === 'object' ? args.caller : {}) };
+        try {
+          const result = await api.prefetch(args, caller);
+          if (result && Array.isArray(result.items) && result.items.length > 0) {
+            audit('mcp-call', m.name, client || 'hook', 'memory', 'memory_prefetch');
+          }
+          return { ok: true, result };
+        } catch (e) { return { ok: false, msg: e.message }; }
+      }
       if (d.op === 'call') {
         audit('mcp-call', m.name, client, 'memory', String(args.name).slice(0, 40));
         const caller = { machine: m.name, ...(args.caller && typeof args.caller === 'object' ? args.caller : {}) };

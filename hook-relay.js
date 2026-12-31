@@ -16,6 +16,8 @@ const {
   reportMeshNodeSession,
   reportMeshToolHint,
   matchProjectBriefForPrompt,
+  combineAdditionalContext,
+  prefetchMemoriesForPrompt,
 } = require('./remote/agent/hook-common');
 
 const { isWaitingForUserReply } = require('./app/reply-waiting');
@@ -193,9 +195,11 @@ function run() {
         eventAt: ctx.eventAt,
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());
+      const isUserPromptTurn = p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && Boolean(p.prompt);
+      if (isUserPromptTurn) ctx.setGuardTimeout(Math.max(budget, 950), '');
       const shouldBackfillMesh = !p.agent_id && p.session_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
       const shouldReportToolHint = !p.agent_id && p.session_id && p.hook_event_name === 'PreToolUse' && typeof p.tool_name === 'string' && /mesh_/i.test(p.tool_name);
-      await Promise.all([
+      const results = await Promise.all([
         ...PORTS.map((port) => postLoopbackJson({
           port,
           route: `/event/${event}`,
@@ -209,7 +213,17 @@ function run() {
         shouldReportToolHint
           ? reportMeshToolHint({ sessionId: p.session_id, toolName: p.tool_name, input: p.tool_input, cwd: p.cwd || '', timeoutMs: Math.min(350, budget) })
           : Promise.resolve(false),
+        isUserPromptTurn
+          ? prefetchMemoriesForPrompt({
+            prompt: p.prompt,
+            sessionId: p.session_id || '',
+            cwd: p.cwd || '',
+            client: 'claude-hook',
+            timeoutMs: 550,
+          })
+          : Promise.resolve(''),
       ]);
+      const prefetched = results[results.length - 1] || '';
       if (p.hook_event_name === 'SessionStart' && !p.agent_id) {
         const brief = readL1BriefIfMain({ cwd: p.cwd || '' });
         if (brief) {
@@ -221,13 +235,14 @@ function run() {
           });
         }
       }
-      if (p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && p.prompt) {
+      if (isUserPromptTurn) {
         const projBrief = matchProjectBriefForPrompt({ prompt: p.prompt, sessionId: p.session_id || '', cwd: p.cwd || '' });
-        if (projBrief) {
+        const extra = combineAdditionalContext(projBrief, prefetched);
+        if (extra) {
           return ctx.finish({
             hookSpecificOutput: {
               hookEventName: 'UserPromptSubmit',
-              additionalContext: projBrief,
+              additionalContext: extra,
             },
           });
         }

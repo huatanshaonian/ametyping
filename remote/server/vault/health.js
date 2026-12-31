@@ -55,6 +55,7 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
     let total = 0;
     let propose = 0;
     let reads = 0;
+    let prefetch = 0;
     let flags = 0;
     for (const e of entries) {
       if (e.ts < cutoff || e.ts > cur + 60e3) continue;
@@ -64,6 +65,7 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
       byClient[e.client] = (byClient[e.client] || 0) + 1;
       if (e.tool === 'memory_propose') propose++;
       else if (e.tool === 'memory_get' || e.tool === 'memory_search') reads++;
+      else if (e.tool === 'memory_prefetch') { reads++; prefetch++; }
       else if (e.tool === 'memory_flag') flags++;
     }
     return {
@@ -73,6 +75,7 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
       proposePerDay: Number((propose / days).toFixed(2)),
       reads,
       readsPerDay: Number((reads / days).toFixed(2)),
+      prefetch,
       flags,
       byTool,
       byMachine,
@@ -91,7 +94,6 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
     const ruleBytesOf = (m) => Buffer.byteLength(`## 记忆 · ${m.name}\n\n${stripProvenance(m.body).trim()}\n`, 'utf8');
 
     const globalRules = enabled.filter((m) => m.scope === 'global' && tierOf(m) === 'rule');
-    const globalWikis = enabled.filter((m) => m.scope === 'global' && tierOf(m) === 'wiki');
     const globalRuleBytes = globalRules.reduce((s, m) => s + ruleBytesOf(m), 0);
 
     const machineNames = new Set(enabled.filter((m) => m.scope === 'machine' && m.owner).map((m) => m.owner));
@@ -99,11 +101,9 @@ function createMemoryHealth({ vault, memory, review, auditLogPath = '', now = ()
     let maxMachineL0Bytes = globalRuleBytes;
     for (const mName of machineNames) {
       const mRules = enabled.filter((m) => m.scope === 'machine' && m.owner === mName && tierOf(m) === 'rule');
-      const mWikis = enabled.filter((m) => m.scope === 'machine' && m.owner === mName && tierOf(m) === 'wiki');
       const mRuleBytes = mRules.reduce((s, m) => s + ruleBytesOf(m), 0);
-      const rawIndexBytes = [...globalWikis, ...mWikis].reduce((s, x) => s + Buffer.byteLength(`- [${String(x.id).slice(0, 8)}] ${x.name}\n`, 'utf8'), 0);
-      const indexBytes = rawIndexBytes > 0 ? Math.min(3072, rawIndexBytes + 96) : 0;
-      const totalBytes = globalRuleBytes + mRuleBytes + indexBytes;
+      const indexBytes = 0;
+      const totalBytes = globalRuleBytes + mRuleBytes;
       l0ByMachine[mName] = {
         ruleCount: globalRules.length + mRules.length,
         ownRuleCount: mRules.length,

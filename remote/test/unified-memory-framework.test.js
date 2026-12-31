@@ -161,17 +161,18 @@ describe('Unified Memory Framework (P1 + P2 + P3)', () => {
       assert.equal(fs.existsSync(archivedFile), true, 'legacy auto-memory safely archived');
       assert.equal(fs.readFileSync(archivedFile, 'utf8'), '25KB progress snapshot');
 
-      // 2) Global CLAUDE.md contains L0 rule, Writing Trigger Rules, .ame/state/ guidance, and truncated <=3KB L2 wiki index
+      // 2) Global CLAUDE.md contains L0 rule, Writing Trigger Rules, .ame/state/ guidance, and omits static L2 wiki dump (replaced by Hook auto-prefetch)
       const globalClaude = fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8');
-      assert.match(globalClaude, /可按需读取的 L2 记忆索引/);
-      assert.match(globalClaude, /\[00000001\] CST 与 FEKO.*\[⚠️疑似过时\]/);
-      assert.match(globalClaude, /另有 \d+ 条 L2 记忆/);
+      assert.match(globalClaude, /按需自动预取与主动检索/);
+      assert.match(globalClaude, /UserPromptSubmit/);
       assert.match(globalClaude, /\.ame\/state\//);
+      assert.ok(!globalClaude.includes('可按需读取的 L2 记忆索引'), 'static truncated 3KB wiki title dump retired');
+      assert.ok(!globalClaude.includes('CST 与 FEKO 电磁仿真测试条目'), 'wiki titles no longer bloat static L0 startup file');
       assert.ok(!globalClaude.includes('这段正文不应出现在静态托管块里'));
 
-      // 3) Project AGENTS.md / CLAUDE.md got the project's L2 wiki index even with 0 project L0 rules, and .ame/ was git-excluded
+      // 3) Project AGENTS.md / CLAUDE.md got the compact wiki-only project routing stub even with 0 project L0 rules, and .ame/ was git-excluded
       const projAgents = fs.readFileSync(path.join(projDir, 'AGENTS.md'), 'utf8');
-      assert.match(projAgents, /\[52e03a34\] CST 2022\.5 默认开 APM/);
+      assert.match(projAgents, /本项目共有 1 条 L2 专项记忆/);
       assert.ok(!projAgents.includes('51.18'));
       assert.ok(excludedCalls.some((c) => c.names.includes('.ame/')), '.ame/ must be added to git exclude');
     } finally {
@@ -277,19 +278,22 @@ describe('Unified Memory Framework (P1 + P2 + P3)', () => {
       fs.writeFileSync(auditFile, [
         '2026-12-27T10:00:00.000Z mcp-call pc-a antigravity-client memory memory_get',
         '2026-12-27T11:00:00.000Z mcp-call pc-a claude-code memory memory_search',
+        '2026-12-27T11:30:00.000Z mcp-call pc-a agy-hook memory memory_prefetch',
         '2026-12-27T12:00:00.000Z mcp-call pc-a claude-code memory memory_propose',
         '2026-12-10T12:00:00.000Z mcp-call dell97 codex-mcp-client memory memory_search',
         '2026-12-27T12:05:00.000Z mcp-call pc-a claude-code hpc hpc_jobs',
       ].join('\n') + '\n');
 
       const health = createMemoryHealth({ vault, memory: mem, review: rev, auditLogPath: auditFile, now: () => nowTs }).compute();
-      assert.equal(health.usage.w7.total, 3);
-      assert.equal(health.usage.w7.reads, 2);
+      assert.equal(health.usage.w7.total, 4);
+      assert.equal(health.usage.w7.reads, 3);
+      assert.equal(health.usage.w7.prefetch, 1);
       assert.equal(health.usage.w7.propose, 1);
-      assert.equal(health.usage.w28.total, 4);
+      assert.equal(health.usage.w28.total, 5);
       assert.equal(health.usage.w28.byMachine.dell97, 1);
       assert.equal(health.inventory.ruleCount, 2);
       assert.equal(health.inventory.wikiCount, 1);
+      assert.equal(health.l0.byMachine['pc-a'].indexBytes, 0);
       assert.ok(health.l0.byMachine['pc-a'].totalBytes > 0);
     } finally {
       vault.close();

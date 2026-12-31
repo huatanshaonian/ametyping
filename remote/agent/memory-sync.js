@@ -141,34 +141,18 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
   function render(items){
     return items.map(x=>`## ${{global:'共享全局',machine:'本机',project:'项目'}[x.scope]||'记忆'} · ${x.name}${x.suspect===1?' [⚠️ 疑似过时]':''}\n\n${stripProvenance(x.body).trim()}\n`).join('\n');
   }
-  function renderWikiIndex(wikiItems,{maxBytes=3072,showScope=false}={}){
-    if(!Array.isArray(wikiItems)||!wikiItems.length)return '';
-    const sorted=[...wikiItems].sort((a,b)=>(Number(b.updated)||0)-(Number(a.updated)||0)||String(a.name||'').localeCompare(String(b.name||'')));
-    const head='## 可按需读取的 L2 记忆索引（调 `memory_get(id="8位ID")` 读取正文）\n\n';
-    let used=Buffer.byteLength(head,'utf8');
-    const lines=[];
-    let omitted=0;
-    for(const x of sorted){
-      const shortId=String(x.id||'').slice(0,8);
-      const scopeTag=showScope&&x.scope==='machine'?' [本机]':'';
-      const susTag=x.suspect===1?' [⚠️疑似过时]':'';
-      const line=`- [${shortId}] ${String(x.name||'').trim()}${scopeTag}${susTag}`;
-      const b=Buffer.byteLength(line+'\n','utf8');
-      if(lines.length>0&&used+b>maxBytes-100){omitted++;continue;}
-      lines.push(line);
-      used+=b;
-    }
-    if(omitted>0)lines.push(`- …另有 ${omitted} 条 L2 记忆，请用 \`memory_search\` 或 \`memory_list\` 按需检索`);
-    return head+lines.join('\n')+'\n';
+  function renderWikiOnlyProjectStub(targetKey,wikiCount){
+    if(!wikiCount)return '';
+    return `## 项目 · ${targetKey} 按需记忆入口\n\n本项目共有 ${wikiCount} 条 L2 专项记忆（由输入钩子按当前话题自动混合预取注入；需主动深查时调 \`memory_search(project="${targetKey}")\` 或 \`memory_list(project="${targetKey}")\`）。\n`;
   }
   const GLOBAL_ROUTING_AXIOM=[
     '## 共享全局 · MCP 路由速查表与实测压倒记忆公理',
     '',
     '- **实测压倒记忆（单一真源）**：长期记忆唯一真源为 NAS 统一库；当前代码与实测输出永远高于历史记忆，发现过时或冲突立即调 `memory_flag(id="...", reason="...")`。',
     '- **windose-memory 写入触发规则（调 `memory_propose`，Hook 已物理拦截直接写本地记忆文件）**：',
-    '  - **应当提交**：① 用户纠正做法或明确表达偏好（传 `kind="correction"` 或 `"preference"`，由用户审批进 L0）；② 实测得出可复用结论（参数、版本兼容、性能数据，传 `kind="fact"` 或 `"pitfall"` 并附 `evidence` 文件行号/提交号，入 L2 wiki）；③ 发现环境事实（路径、机器配置、服务地址，传 `kind="reference"`）；④ 同一坑第二次出现。已有相关条目时传 `updates="<该条 ID>"` 补充，不另起一条。',
+    '  - **应当提交**：① 高频、无明确触发词也会盲踩的通用红线/纠正（传 `kind="correction"` 或 `"preference"`，由用户审批进 L0 rule）；② 有明确触发词的低频专项规程（专利、PPT、LaTeX、写 Skill 等，传 `kind="procedure"` 并在正文首行加 `触发场景：…`，入 L2 wiki 由钩子自动预取）；③ 实测得出可复用结论/踩坑（传 `kind="fact"` 或 `"pitfall"` 并附 `evidence` 文件行号/提交号，入 L2 wiki）；④ 发现环境事实（传 `kind="reference"`）。已有相关条目时传 `updates="<该条 ID>"` 补充，不另起一条。',
     '  - **不应提交**：任务阶段进度/计划快照（请写到当前工作区 `.ame/state/<名称>.md` 或 AmeMesh 黑板/任务表，不进记忆库）、随代码修复即失效的临时绕过、直接读代码/git 即可查到的信息、未经确认的推测。',
-    '- **按需读取记忆**：上方「L2 记忆索引」列出了可用条目，碰到相关主题调 `memory_get(id="8位ID")` 读正文；跨项目检索调 `memory_search` / `memory_brief(project="...")` / `memory_list`。',
+    '- **按需自动预取与主动检索**：L2 专项规程与排障经验由 `UserPromptSubmit` 输入钩子按当前话题自动混合预取注入（~30 ms）；需跨项目深查或读取完整条目时调 `memory_search` / `memory_get(id="8位ID")` / `memory_brief(project="...")` / `memory_list`。',
     '- **其他 MCP 路由**：`windose-research`（历史研究档案只读追溯）、`windose-literature`（Zotero 文献检索与原文核验）、`windose-hpc`（Mini-Slurm / 曙光 / Colab 算力提交与日志）、`ame-mesh`（多机协同派活、黑板、跨机大文件直传 `mesh_transfer` 与后台长计算 `mesh_run`）。',
   ].join('\n');
   function update(file,content,{forceReset=false}={}){
@@ -256,13 +240,14 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         const briefFile=path.join(root,'briefs',targetKey+'.md');
         if(briefItems.length)atomic(briefFile,render(briefItems));
         else try{if(fs.existsSync(briefFile))fs.unlinkSync(briefFile);}catch{}
-        const wikiIndex=renderWikiIndex(wikiItems,{maxBytes:3072,showScope:t.target==='global'});
-        const parts=[render(ruleItems).trim(),wikiIndex.trim()].filter(Boolean);
+        const renderedRules=render(ruleItems).trim();
+        const projStub=(t.target!=='global'&&!renderedRules&&wikiItems.length)?renderWikiOnlyProjectStub(targetKey,wikiItems.length).trim():'';
+        const parts=[renderedRules,projStub].filter(Boolean);
         let body=parts.length?parts.join('\n\n')+'\n':'';
-        if(t.target==='global'&&body.trim()){
+        if(t.target==='global'&&(body.trim()||wikiItems.length)){
           const projList=(bundle.projects||[]).filter(p=>p&&p.id).map(p=>p.name&&p.name!==p.id?`${p.id}(${p.name})`:p.id);
           const projLine=projList.length?`\n- **已登记项目 L1/L2 索引**（跨目录提及这些项目时可调 \`memory_brief(project="...")\` 或 \`memory_list(project="...")\`）：${projList.join('、')}`:'';
-          body=body.trimEnd()+'\n\n'+GLOBAL_ROUTING_AXIOM+projLine+'\n';
+          body=(body.trimEnd()?body.trimEnd()+'\n\n':'')+GLOBAL_ROUTING_AXIOM+projLine+'\n';
         }
         let content=body;
         // Keep startup instructions small; full, untruncated documents remain in generated Markdown files.

@@ -127,14 +127,14 @@ function createMeshBridge({
       let d = {};
       try { d = JSON.parse(body || '{}'); } catch { return out(400, { ok: false, msg: 'invalid json' }); }
       if (!mcpEnabled) return out(200, { ok: false, msg: '这台电脑的 agent 关掉了 MCP 转发（agent.json 里 "mcp": false）' });
-      if (!['literature', 'research', 'hpc', 'memory'].includes(d.service) || !['info', 'call', 'pdf'].includes(d.op)) {
+      if (!['literature', 'research', 'hpc', 'memory'].includes(d.service) || !['info', 'call', 'pdf', 'prefetch'].includes(d.op)) {
         return out(400, { ok: false, msg: '不支持的请求' });
       }
       if (!isOnline()) return out(200, { ok: false, msg: '本机 agent 还没连上看板服务器' });
       const rid = 'mcp-' + crypto.randomBytes(8).toString('hex');
       const timer = setTimeout(() => {
         if (mcpPending.delete(rid)) out(200, { ok: false, msg: '看板服务器响应超时' });
-      }, d.op === 'pdf' ? 600e3 : 120e3);
+      }, d.op === 'pdf' ? 600e3 : d.op === 'prefetch' ? 2500 : 120e3);
       if (timer.unref) timer.unref();
       mcpPending.set(rid, {
         parts: [],
