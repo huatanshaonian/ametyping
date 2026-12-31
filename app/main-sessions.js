@@ -906,7 +906,7 @@ function createSessionRuntime({
         pendingMeshLaunches.push({ cwd: d.cwd, mesh: meshInfo, at: Date.now() });
         if (typeof d.resume === 'string' && sessions.has(d.resume)) sessions.get(d.resume).mesh = meshInfo;
       }
-      return out(200, await launch(d.cwd, d.prompt || '', typeof d.resume === 'string' ? d.resume : '', ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude', d.api, d.meshEnv, d.model));
+      return out(200, await launch(d.cwd, d.prompt || '', typeof d.resume === 'string' ? d.resume : '', ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude', d.api, d.meshEnv, d.model, d.effort));
     }
     if (req.method === 'POST' && req.url === '/control/decide') {
       if (typeof d.session !== 'string' || !permissions.list(d.session).some((p) => p.id === d.id)) return out(200, { ok: false, msg: '这个确认已经结束了' });

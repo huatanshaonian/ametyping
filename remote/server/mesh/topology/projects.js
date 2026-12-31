@@ -4,6 +4,7 @@
 const { normalizeRoleAlias, EDGE_TYPES } = require('../../mesh-repair');
 const { recordHistoricalBoundaries } = require('../git-baseline-sync');
 const { releaseHeldForProjects } = require('../held-events');
+const { normalizeEffort } = require('../../../../app/cli-effort');
 const {
   MAX_PROJECTS,
   MAX_NODES,
@@ -616,6 +617,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         tool: inferredTool,
         pool: cleanStr(d.pool, 60),
         model: cleanStr(d.model, 120),
+        ...(normalizeEffort(d.effort) ? { effort: normalizeEffort(d.effort) } : {}),
         pinModel: Boolean(d.pinModel),
         ...(d.api ? { api: cleanStr(d.api, 40) } : {}),
         cwd: cleanStr(d.cwd, 500),
@@ -656,6 +658,7 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (TOOLS.includes(d.tool)) node.tool = d.tool;
       if (typeof d.pool === 'string') node.pool = cleanStr(d.pool, 60);
       if (typeof d.model === 'string') node.model = cleanStr(d.model, 120);
+      if (typeof d.effort === 'string') { const ef = normalizeEffort(d.effort); if (ef) node.effort = ef; else delete node.effort; }
       if (typeof d.api === 'string' && d.api.trim()) node.api = cleanStr(d.api, 40);
       if (typeof d.cwd === 'string' && d.cwd.trim()) node.cwd = cleanStr(d.cwd, 500);
       if (typeof d.goal === 'string') node.goal = cleanStr(d.goal, 1000);

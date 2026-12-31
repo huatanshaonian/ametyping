@@ -2,6 +2,7 @@
 'use strict';
 const { spawn } = require('child_process');
 const { sleep, findCliInChain, sendMultiline, waitCliStarted, findWinCommand } = require('./cli-common');
+const { codexModelEffortArgs } = require('./cli-effort');
 const { ownHooksOnly } = require('./codex-trust');
 
 const CODEX_EXE = /^codex\.exe$/i;
@@ -164,17 +165,14 @@ function command(env) {
   return findWinCommand('codex', env || process.env);
 }
 
-function codexModelArgs(model) {
-  const m = typeof model === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(model.trim()) ? model.trim() : '';
-  if (!m) return [];
-  const ef = /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(m);
-  return ef ? ['--model', ef[1], '-c', `model_reasoning_effort="${ef[2].toLowerCase()}"`] : ['--model', m];
+function codexModelArgs(model, effort = '') {
+  return codexModelEffortArgs(model, effort);
 }
 
-function resume(id, cwd, text, model = '') {
+function resume(id, cwd, text, model = '', effort = '') {
   const c = command();
   if (!c || !/^[0-9a-f-]{36}$/.test(String(id))) return null;
-  const p = spawn(c.exe, [...c.args, 'exec', 'resume', '--skip-git-repo-check', ...codexModelArgs(model), id, '-'], {
+  const p = spawn(c.exe, [...c.args, 'exec', 'resume', '--skip-git-repo-check', ...codexModelArgs(model, effort), id, '-'], {
     cwd,
     windowsHide: true,
     stdio: ['pipe', 'ignore', 'ignore'],

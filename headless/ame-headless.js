@@ -351,7 +351,7 @@ async function onControl(req, res, body) {
         return out(200, { ok: false, alreadyRunning: true, pid: recovered.s.claudePid, msg: '这个会话还开着' });
       }
     }
-    const launched = await launch({ cwd: d.cwd, prompt: d.prompt || '', resume, tool: ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude', env: withEnv ? withEnv.env : process.env, api: d.api, meshEnv: d.meshEnv, model: d.model, onCliUpdate: recordCliUpdate });
+    const launched = await launch({ cwd: d.cwd, prompt: d.prompt || '', resume, tool: ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude', env: withEnv ? withEnv.env : process.env, api: d.api, meshEnv: d.meshEnv, model: d.model, effort: d.effort, onCliUpdate: recordCliUpdate });
     if (launched && launched.ok && resume && !resume.startsWith('opencode:')) {
       if (Number.isInteger(launched.pid) && launched.pid > 0) {
         adopter.adoptProcess(resume, { pid: launched.pid, comm: proc.comm(launched.pid), target: launched.target || null }, { cwd: d.cwd });

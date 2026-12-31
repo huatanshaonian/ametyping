@@ -4,6 +4,7 @@ const path = require('path');
 const { normalizeRoleAlias } = require('../../mesh-repair');
 const { resolveConcurrencyCaps, projectCapHit, capLabel } = require('../../mesh-model-router');
 const { recordHistoricalBoundaries, refreshNodeBaseline } = require('../git-baseline-sync');
+const { EFFORT_LEVELS, normalizeEffort, isValidEffortInput } = require('../../../../app/cli-effort');
 const {
   TOOLS,
   SPAWN_ALLOWED_KEYS,
@@ -131,6 +132,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       pool = '',
       tool = '',
       model = '',
+      effort = '',
       api = '',
       pinModel,
       alias = '',
@@ -255,6 +257,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
         msg: `不支持的 tool 值「${cleanTool}」（仅支持 ${TOOLS.join(' / ')}）；常规派活推荐不传 tool，直接传 pool（如 fast-coder / flagship / heavy-reasoner）。`,
       };
     }
+    if (!isValidEffortInput(effort)) {
+      return { ok: false, msg: `不支持的 effort 值「${String(effort)}」（仅支持 ${EFFORT_LEVELS.join(' / ')}）。` };
+    }
+    const cleanEffort = normalizeEffort(effort);
     const uncPath = uncWorkspaceOf(proj, machine, cwd);
     if (cleanTool === 'codex' && uncPath) {
       return {
@@ -313,6 +319,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
         if (goal) targetNode.goal = cleanStr(goal, 1000);
         if (stopCondition) targetNode.stopCondition = cleanStr(stopCondition, 1000);
         if (resolvedModel) targetNode.model = sessionModelString(resolvedModel, normResumeSid) || resolvedModel;
+        if (cleanEffort) targetNode.effort = cleanEffort;
         if (typeof pinModel === 'boolean') targetNode.pinModel = pinModel;
         if (normBoundariesR.length) {
           recordHistoricalBoundaries(targetNode, normBoundariesR);
@@ -332,6 +339,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           tool: resumeTool,
           pool: cleanPool || (roleDef && roleDef.defaultPool) || 'fast-coder',
           model: sessionModelString(resolvedModel, normResumeSid) || resolvedModel,
+          ...(cleanEffort ? { effort: cleanEffort } : {}),
           pinModel: typeof pinModel === 'boolean' ? pinModel : Boolean(hasExplicitTool && cleanModel && !cleanPool),
           ...(api ? { api } : {}),
           cwd,
@@ -612,6 +620,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
             tool: attemptTool,
             pool: effectivePool,
             model: attemptModel,
+            ...(cleanEffort ? { effort: cleanEffort } : {}),
             pinModel: pinModel === true,
             ...(api ? { api } : {}),
             cwd,
@@ -649,6 +658,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           prompt: deliverPromptFor(attemptTool, launchPrompt),
           tool: attemptTool,
           ...(attemptModel ? { model: attemptModel } : {}),
+          ...(cleanEffort ? { effort: cleanEffort } : {}),
           api: api ? { id: api, local: true } : undefined,
           env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
           meshEnv: workerMeshEnv,
@@ -716,6 +726,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       // hand off within it; node.route says the model was the Master's choice, not the pool's
       pool: cleanPool || (roleDef && roleDef.defaultPool) || (cleanRole === 'master' ? 'flagship' : 'fast-coder'),
       model: cleanModel,
+      ...(cleanEffort ? { effort: cleanEffort } : {}),
       pinModel: typeof pinModel === 'boolean' ? pinModel : Boolean(hasExplicitTool && cleanModel && !cleanPool),
       ...(api ? { api } : {}),
       cwd,
@@ -744,6 +755,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       prompt: deliverPromptFor(explicitTool, fullPrompt),
       tool: explicitTool,
       ...(cleanModel ? { model: cleanModel } : {}),
+      ...(cleanEffort ? { effort: cleanEffort } : {}),
       api: api ? { id: api, local: true } : undefined,
       env: { AME_MEMORY_MODE: cleanMemoryMode, AME_MESH_WORKER: '1' },
       meshEnv: workerMeshEnv,

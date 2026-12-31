@@ -37,7 +37,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
     n.pendingCloseNotified = false;
   }
 
-  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', pinModel, machine = '', alias = '', boardRefs = null, closeTerminal, openTerminal = true, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
+  async function reviewNode({ projectId, nodeId, action = 'approve', note = '', pool = '', tool = '', model = '', effort = '', pinModel, machine = '', alias = '', boardRefs = null, closeTerminal, openTerminal = true, forceClose = false, summarize, fromNodeId, fromMachine, fromSessionId, callerCwd, _origin } = {}) {
     const safeFromNodeId = fromNodeId && fromNodeId !== nodeId ? fromNodeId : undefined;
     const resolved = resolveCaller({ projectId, nodeId: safeFromNodeId, machine: fromMachine, sessionId: fromSessionId, callerCwd });
     let proj = resolved.project;
@@ -413,7 +413,7 @@ function createSwarmReview(ctx, { deliverToNode, resumeNodeTerminal, boardProxie
         target,
         pool,
         tool,
-        model,
+        model, effort,
         pinModel,
         machine,
         alias,

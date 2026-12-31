@@ -2,6 +2,7 @@
 'use strict';
 const { judgeL3Stall } = require('../../mesh-auto-judge');
 const { buildHandoffBrief } = require('../../mesh-handoff-brief');
+const { EFFORT_LEVELS, normalizeEffort, isValidEffortInput } = require('../../../../app/cli-effort');
 const { archiveGate } = require('../federation');
 const { holdPinnedQuota } = require('../pin-quota');
 const {
@@ -156,7 +157,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
   }
 
   async function handoffNode({
-    proj, target, pool = '', tool = '', model = '', pinModel, machine = '', alias = '', boardRefs = null, note = '', reason = '',
+    proj, target, pool = '', tool = '', model = '', effort = '', pinModel, machine = '', alias = '', boardRefs = null, note = '', reason = '',
     exclude = [], closeTerminal = true, forceClose = false, auto = false, callerNode = null, allowMaster = false,
     summarize = true, userAction = false,
   } = {}) {
@@ -191,6 +192,8 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
       if (cleanTool && !TOOLS.includes(cleanTool)) {
         return { ok: false, msg: `不支持的工具：${cleanTool}（支持 ${TOOLS.join(', ')}）` };
       }
+      if (!isValidEffortInput(effort)) return { ok: false, msg: `不支持的 effort 值「${String(effort)}」（仅支持 ${EFFORT_LEVELS.join(' / ')}）` };
+      const effectiveEffort = normalizeEffort(effort) || ((auto || (!cleanModel && !explicitPool)) ? normalizeEffort(target.effort || '') : '');
 
       const plan = handoffRoutePlan({ tool: cleanTool, model: cleanModel, pool: explicitPool, pools: modelRouter.getPools(),
         fallbackPool: target.pool || (roleDef && roleDef.defaultPool) || (isMaster ? 'flagship' : 'fast-coder') });
@@ -304,7 +307,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           role: target.role,
           tool: fbTool,
           pool: effectivePool,
-          model: fbModel,
+          model: fbModel, ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           pinModel: typeof pinModel === 'boolean' ? pinModel : Boolean(!auto && direct && cleanModel && !explicitPool),
           cwd: relayCwd,
           goal: target.goal,
@@ -368,7 +371,7 @@ function createSwarmRecovery(ctx, { postBoard, projectModelCounts, getConcurrenc
           cwd: relayCwd,
           prompt: deliverPromptFor(fbTool, relayPrompt),
           tool: fbTool,
-          ...(fbModel ? { model: fbModel } : {}),
+          ...(fbModel ? { model: fbModel } : {}), ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           ...(newNode.gitBaseline && newNode.gitBaseline.headSha ? { baselineHeadSha: newNode.gitBaseline.headSha } : {}),
           env: isMaster
             ? (newNode.memoryMode ? { AME_MEMORY_MODE: newNode.memoryMode } : {})

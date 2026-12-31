@@ -12,6 +12,7 @@ const { modeFromScreen } = require('./permission-mode');
 const { tidyScreen, plainScreen } = require('./screen-text');
 const { createDraftGuard, inspectTerminalScreen } = require('./terminal-input-guard');
 const { sleep, cleanMeshEnv } = require('./cli-common');
+const { cleanModelId, normalizeEffort, opencodeModelWithEffort, cliModelEffortArgs } = require('./cli-effort');
 const codexCli = require('./codex-cli');
 const daemon = require('./codex-daemon');
 const menu = require('./codex-menu');
@@ -403,7 +404,7 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
   // resume: a past conversation's id -- `claude --resume <id>` there instead of a new session (its folder, from its
   // own transcript, is what the agent passes as cwd); a Codex thread's ("codex:<id>") -- `codex resume <id>`
   // tool: 'codex' | 'agy' -- a new Codex or Antigravity session instead of Claude Code's
-  async function launch(cwd, prompt, resume = '', tool = 'claude', apiArg = null, meshEnv = null, modelArg = null) {
+  async function launch(cwd, prompt, resume = '', tool = 'claude', apiArg = null, meshEnv = null, modelArg = null, effortArg = null) {
     const mEnv = cleanMeshEnv(meshEnv);
     const thread = /^codex:/.test(resume) ? resume.slice(6) : '';
     const agyThread = /^agy:/.test(resume) ? resume.slice(4) : '';
@@ -415,7 +416,8 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     const normMod = isAgyTarget ? agyRecords.agyDisplayToSlug(rawMod)
       : (isKiroTarget && rawMod.toLowerCase() === 'auto') ? ''
       : rawMod;
-    const model = normMod && /^[A-Za-z0-9._:/-]{1,120}$/.test(normMod) ? normMod : '';
+    const model = cleanModelId(normMod);
+    const effort = normalizeEffort(effortArg);
     const openMode = !!ocThread || (!resume && tool === 'opencode');
     if (resume && !openMode && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(thread || agyThread || kiroThread || resume)) return { ok: false, msg: '无效请求' };
     if (resume && openMode && !opencode.isId(ocThread)) return { ok: false, msg: '无效请求' };
@@ -448,9 +450,10 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       // opening it with -s (opencode.createSession). If that fails the TUI starts with its default model instead.
       let presetSid = '';
       let modelNote = '';
-      if (!ocThread && model && model.includes('/')) {
-        const made = await opencode.createSession({ cwd, model, env: process.env });
-        if (made.ok) presetSid = made.id; else modelNote = `（没能预设模型 ${model}：${made.msg}，用的是默认模型）`;
+      const ocModel = opencodeModelWithEffort(model, effort);
+      if (!ocThread && ocModel && ocModel.includes('/')) {
+        const made = await opencode.createSession({ cwd, model: ocModel, env: process.env });
+        if (made.ok) presetSid = made.id; else modelNote = `（没能预设模型 ${ocModel}：${made.msg}，用的是默认模型）`;
       }
       const spec = opencode.launchSpec({ resume: ocThread, session: presetSid, prompt });
       if (!spec) return { ok: false, msg: '找不到 opencode' };
@@ -473,11 +476,8 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
     const api = (codex || agy || kiro) ? null : claudeApi.localApi(apiArg);
     if (!codex && !agy && !kiro && apiArg && !api) return { ok: false, msg: '这台电脑的本地启动入口不可用，请检查 cc-environments 配置' };
     const first = String(prompt || '').trim();
-    // a Codex pool model may carry its reasoning effort as a suffix (gpt-6.3-astra-high): the model is passed without
-    // it and the effort as model_reasoning_effort (Codex has no separate model id per effort). Also passed on resume so
-    // a reopened session keeps its own model instead of drifting to whatever default the CLI's settings hold now.
-    const codexEffort = model && codex ? /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(String(model)) : null;
-    const modelArgs = model ? (codexEffort ? ['--model', codexEffort[1], '-c', `model_reasoning_effort="${codexEffort[2].toLowerCase()}"`] : ['--model', model]) : [];
+    const targetTool = codex ? 'codex' : agy ? 'agy' : kiro ? 'kiro' : 'claude';
+    const modelArgs = cliModelEffortArgs(targetTool, model, effort);
     // (Codex/agy/kiro first message is typed into it once it is up, not passed along: it may be started through
     // cmd.exe, where a sentence with quotes or an & in it does not survive as an argument)
     const viaCmdShim = Boolean(codex && cx && /cmd\.exe$/i.test(cx.exe));

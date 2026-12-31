@@ -24,6 +24,7 @@ const { agyDisplayToSlug } = require('../app/agy-records');
 const { kiroBin, threadOf: kiroThreadOf } = require('./kiro');
 const { findUnixBin } = require('./cli-bin');
 const { cleanMeshEnv } = require('../app/cli-common');
+const { cleanModelId, normalizeEffort, opencodeModelWithEffort, cliModelEffortArgs } = require('../app/cli-effort');
 const { prepareCodexTrust } = require('../app/codex-trust');
 const { ensureClaudeTrust } = require('../app/claude-trust');
 const { isCodexTrustPrompt, codexTrustNeedsUp, questionTitle, hooksReview, optionMoves } = require('../app/codex-cli');
@@ -103,35 +104,29 @@ async function followMeshResume({
   return { stage: 'resume_failed', outcome, detail };
 }
 
-function cleanModel(v) {
-  return typeof v === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(v.trim()) ? v.trim() : '';
+function formatArgs(args) {
+  return args.map((a) => ' ' + (/^--?[a-z-]+$/i.test(a) ? a : q(a))).join('');
 }
 
-// a Codex pool model may carry its reasoning effort as a suffix (gpt-6.3-astra-high): Codex has no model id per
-// effort, so the model goes without it and the effort as model_reasoning_effort (as app/remote-control.js does)
-function codexModelFlag(m) {
-  const e = /^(.+)-(low|medium|high|xhigh|max|ultra)$/i.exec(m || '');
-  return !m ? '' : e ? ' --model ' + q(e[1]) + ' -c ' + q(`model_reasoning_effort="${e[2].toLowerCase()}"`) : ' --model ' + q(m);
-}
-
-function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model = '', trustArgs = [] }) {
+function buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model = '', effort = '', trustArgs = [] }) {
   const trimmed = prompt && prompt.trim();
   const isAgy = Boolean(agy || agyThread);
   const isKiro = Boolean(kiro || kiroThread);
   const rawMod = typeof model === 'string' ? model.trim() : '';
   const m = isAgy ? agyDisplayToSlug(rawMod)
     : (isKiro && rawMod.toLowerCase() === 'auto') ? ''
-    : cleanModel(rawMod);
-  const mFlag = m ? ' --model ' + q(m) : '';
+    : cleanModelId(rawMod);
+  const targetTool = (codex || thread) ? 'codex' : isAgy ? 'agy' : isKiro ? 'kiro' : 'claude';
+  const mFlag = formatArgs(cliModelEffortArgs(targetTool, m, effort));
   const codexNoUpdate = ' -c check_for_update_on_startup=false';
   const codexTrust = Array.isArray(trustArgs) && trustArgs.length
     ? trustArgs.map((a) => ' ' + q(a)).join('')
     : '';
   const codexFlags = codexNoUpdate + codexTrust;
-  return thread ? codexFlags + codexModelFlag(m) + ' resume ' + q(thread) : agyThread ? mFlag + ' --conversation ' + q(agyThread)
+  return thread ? codexFlags + mFlag + ' resume ' + q(thread) : agyThread ? mFlag + ' --conversation ' + q(agyThread)
     : kiroThread ? ' chat --resume-id ' + q(kiroThread) + mFlag : kiro ? ' chat' + mFlag + (trimmed ? ' ' + q(prompt) : '')
     : agy ? mFlag + (trimmed ? ' -i ' + q(trimmed) : '')
-    : codex ? codexFlags + codexModelFlag(m) + (trimmed ? ' ' + q(prompt) : '')
+    : codex ? codexFlags + mFlag + (trimmed ? ' ' + q(prompt) : '')
     : resume ? mFlag + ' --resume ' + q(resume) : mFlag + (trimmed ? ' ' + q(prompt) : '');
 }
 
@@ -140,13 +135,14 @@ const claudeBin = (env) => findUnixBin('claude', env);
 // cwd: a folder the agent already checked; env: a recent session's environment (or null); prompt: optional first message;
 // resume: a past conversation's id -- `claude --resume <id>` in its folder instead of a new session; a Codex thread's
 // ("codex:<id>") -- `codex resume <id>`
-function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = null, meshEnv = null, model = '', onCliUpdate = null }) {
+function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = null, meshEnv = null, model = '', effort = '', onCliUpdate = null }) {
   return new Promise((resolve) => {
     const mEnv = cleanMeshEnv(meshEnv);
     const thread = threadOf(resume);
     const agyThread = agyThreadOf(resume);
     const kiroThread = kiroThreadOf(resume);
-    const cleanMod = cleanModel(model) || ((agyThread || (!resume && tool === 'agy')) ? agyDisplayToSlug(model) : '');
+    const cleanMod = cleanModelId(model) || ((agyThread || (!resume && tool === 'agy')) ? agyDisplayToSlug(model) : '');
+    const cleanEffort = normalizeEffort(effort);
     const ocThread = /^opencode:/.test(resume) ? opencode.rawId(resume) : '';
     const openMode = !!ocThread || (!resume && tool === 'opencode');
     if (resume && openMode) { if (!opencode.isId(ocThread)) return resolve({ ok: false, msg: '无效请求' }); }
@@ -171,9 +167,10 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
           resolve({ ok: true, msg: (ocThread ? `已在 tmux 会话「${name}」里接着这个 OpenCode 对话（ssh 上去 tmux attach -t ${name} 可接手）` : `已在 tmux 会话「${name}」里启动 OpenCode（ssh 上去 tmux attach -t ${name} 可接手）`) + modelNote });
         });
       };
-      if (!ocThread && cleanMod.includes('/')) {
-        opencode.createSession({ cwd, model: cleanMod, env: { ...process.env, ...(env || {}) } })
-          .then((made) => start(made.ok ? made.id : '', made.ok ? '' : `（没能预设模型 ${cleanMod}：${made.msg}，用的是默认模型）`));
+      const ocModel = opencodeModelWithEffort(cleanMod, cleanEffort);
+      if (!ocThread && ocModel.includes('/')) {
+        opencode.createSession({ cwd, model: ocModel, env: { ...process.env, ...(env || {}) } })
+          .then((made) => start(made.ok ? made.id : '', made.ok ? '' : `（没能预设模型 ${ocModel}：${made.msg}，用的是默认模型）`));
       } else start('', '');
       return;
     }
@@ -214,7 +211,7 @@ function launch({ cwd, prompt, env, resume = '', tool = 'claude', api: apiArg = 
     const codexTrust = codex ? prepareCodexTrust(cwd, { codexHome: (env && env.CODEX_HOME) || '' }) : null;
     // a mesh worker's folder already passed the project's workspace check: trust it up front (answerTrust stays)
     if (!codex && !agy && !kiro && !resume && mEnv) { try { ensureClaudeTrust(cwd, { file: path.join(os.homedir(), '.claude.json') }); } catch {} }
-    const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod, trustArgs: codexTrust ? codexTrust.cliArgs : [] });
+    const tail = buildTail({ thread, agyThread, kiroThread, kiro, agy, codex, resume, prompt, model: cleanMod, effort: cleanEffort, trustArgs: codexTrust ? codexTrust.cliArgs : [] });
     // NO_COLOR / TERM=dumb from an agent that started the service would leave the CLI without colours (mesh-launch.js)
     const cmd = `. ${q(envFile)}; rm -f ${q(envFile)}; [ -f ${q(pre)} ] && . ${q(pre)}; unset CLAUDE_CONFIG_DIR NO_COLOR; [ "$TERM" = dumb ] && unset TERM; ${direct}${explicit}${viaProxy}exec ${q(bin)}${settings}${tail}`;
     newSession(['new-session', '-d', '-P', '-F', '#{pane_pid}\t#{pane_id}\t#{socket_path}', '-s', name, '-c', cwd, cmd], tag, (err, stdout, stderr) => {

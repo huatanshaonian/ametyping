@@ -64,6 +64,7 @@ function createSwarmDelivery(ctx) {
       id: sid,
       ...(node.cwd ? { cwd: node.cwd } : {}),
       ...(resumeModel ? { model: resumeModel } : {}),
+      ...(node.effort ? { effort: node.effort } : {}),
       ...(rawApi ? { api: { id: rawApi, local: true } } : {}),
       meshEnv: {
         AME_PROJECT_ID: proj.id,

@@ -4,6 +4,7 @@
 const fs = require('fs');
 const http = require('http');
 const { cleanMeshEnv } = require('../../app/cli-common');
+const { cleanModelId, normalizeEffort } = require('../../app/cli-effort');
 const agyRecords = require('../../app/agy-records');
 const codexRecords = require('../../app/codex-records');
 const kiroRecords = require('../../app/kiro-records');
@@ -181,12 +182,14 @@ function createPetClient({
       gitBaseline = collectGitAudit(cwd);
       const meshEnv = cleanMeshEnv(d.meshEnv);
       const tool = ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? d.tool : 'claude';
-      const model = typeof d.model === 'string' && /^[A-Za-z0-9._:/-]{1,120}$/.test(d.model.trim()) ? d.model.trim() : undefined;
+      const model = cleanModelId(d.model) || undefined;
+      const effort = normalizeEffort(d.effort) || undefined;
       r = await petCall('POST', '/control/launch', {
         cwd,
         prompt: d.prompt,
         tool,
         ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         api: ['codex', 'opencode', 'agy', 'kiro'].includes(d.tool) ? undefined : api || undefined,
         ...(meshEnv ? { meshEnv } : {}),
       });
@@ -199,10 +202,12 @@ function createPetClient({
       if (!cwd) return { ok: false, msg: '这台电脑上找不到这个会话的记录' };
       const meshEnv = cleanMeshEnv(d.meshEnv);
       const resumeModel = resolveResumeModel(d.id, f, d.model);
+      const effort = normalizeEffort(d.effort) || undefined;
       r = await petCall('POST', '/control/launch', {
         cwd,
         resume: d.id,
         ...(resumeModel ? { model: resumeModel } : {}),
+        ...(effort ? { effort } : {}),
         api: /^(codex|opencode|agy|kiro):/.test(d.id) ? undefined : api || undefined,
         ...(meshEnv ? { meshEnv } : {}),
       });
