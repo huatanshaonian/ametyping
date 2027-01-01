@@ -551,6 +551,7 @@ function createMeshRoutes(ctx) {
             ...(Array.isArray(out.tracks) ? { tracks: out.tracks } : {}),
             ...(Array.isArray(out.unlockedTasks) && out.unlockedTasks.length ? { unlockedTasks: out.unlockedTasks } : {}),
             ...(out.lane ? { lane: out.lane, created: Boolean(out.created) } : {}),
+            ...(out.needsConfirm ? { needsConfirm: true, asked: out.asked, similar: out.similar } : {}),
             ...(Array.isArray(out.lanes) ? { scope: out.scope, state: out.state, total: out.total, lanes: out.lanes } : {}),
           };
         } else if (out.project) {

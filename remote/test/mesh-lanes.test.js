@@ -20,7 +20,7 @@ describe('mesh visual branch lanes', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function setup({ withParent = false } = {}) {
+  function setup({ withParent = false, embedClient = null } = {}) {
     const machines = new Map([['pc-a', {
       name: 'pc-a', online: true, control: true, files: true,
       mcpStatus: { clients: [{ id: 'agy', present: true }, { id: 'claude', present: true }] },
@@ -31,6 +31,7 @@ describe('mesh visual branch lanes', () => {
       machines,
       getMagpie: () => ({ status: () => ({ accounts: [{ provider: 'claude', status: 'ok', windows: [{ name: '5h', remaining: 90, limit: 100 }] }] }) }),
       dispatchControl: async (machine, payload) => (payload.t === 'launch' ? { ok: true } : { ok: true }),
+      ...(embedClient ? { getEmbed: () => ({ client: embedClient }) } : {}),
     });
     mesh.modelRouter.savePools({ 'fast-coder': [{ harness: 'agy', model: 'gemini-3-pro' }] });
     const ws = [{ machine: 'pc-a', path: 'D:\\repo', mode: 'rw' }];
@@ -45,6 +46,92 @@ describe('mesh visual branch lanes', () => {
     pool: 'fast-coder', alias, goal: `${alias} 的目标`, stopCondition: '交卷', prompt: '见契约', ...extra,
   });
   const proj = (pid) => mesh.getProject(pid);
+
+  // Fake embedding service: names sharing a concept keyword get the same one-hot vector (cosine 1), others orthogonal.
+  function fakeEmbed(concepts) {
+    const calls = [];
+    const other = new Map();
+    const client = {
+      async embed(texts) {
+        calls.push(texts.length);
+        return { vectors: texts.map((t) => {
+          const v = new Float32Array(64);
+          const hit = concepts.findIndex((k) => t.includes(k));
+          if (hit >= 0) v[hit] = 1;
+          else { if (!other.has(t)) other.set(t, concepts.length + other.size); v[other.get(t)] = 1; }
+          return v;
+        }) };
+      },
+    };
+    return { client, calls };
+  }
+
+  it('an id only matches an id: names sharing an ASCII prefix stay separate; spacing, case and full-width brackets still match', async () => {
+    const { pid } = setup();
+    const a = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'MoM 电尺寸网格' });
+    const b = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'MoM 性能审计' });
+    assert.equal(b.created, true, b.msg);
+    assert.notEqual(a.lane.id, b.lane.id);
+    const c = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'GPU 降阶模型（后面再说）' });
+    const d = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'gpu降阶模型(后面再说)' });
+    assert.equal(d.created, false);
+    assert.equal(d.lane.id, c.lane.id);
+    const byId = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: a.lane.id, docs: ['docs/mom.md'] });
+    assert.equal(byId.lane.id, a.lane.id);
+    assert.deepEqual(byId.lane.docs.map((x) => x.path), ['docs/mom.md']);
+  });
+
+  it('a name close to an existing lane (embedding) is not created until confirmed; vectors are cached', async () => {
+    const fe = fakeEmbed(['降阶']);
+    const { pid } = setup({ embedClient: fe.client });
+    const first = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'GPU 降阶模型' });
+    assert.equal(first.created, true);
+    const ask = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '降阶模型调研' });
+    assert.equal(ask.needsConfirm, true);
+    assert.equal(ask.created, false);
+    assert.deepEqual(ask.similar.map((x) => [x.id, x.score]), [[first.lane.id, 1]]);
+    assert.match(ask.msg, /confirmNew/);
+    assert.equal(proj(pid).tracks.filter((t) => t.visual).length, 1, 'nothing created while asking');
+    const other = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '网格加密' });
+    assert.equal(other.created, true, 'an unrelated name is created without asking');
+    const forced = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '降阶模型调研', confirmNew: true });
+    assert.equal(forced.created, true);
+    assert.equal(fe.calls.reduce((s, n) => s + n, 0), 3, 'each distinct name is embedded once (the first lane has nothing to compare with)');
+  });
+
+  it('mesh_spawn with a close lane name still spawns, leaves the node unhung and lane_attach hangs or detaches it', async () => {
+    const fe = fakeEmbed(['预条件']);
+    const { pid } = setup({ embedClient: fe.client });
+    const a = await spawn(pid, 'aca-study', { lane: 'ACA 预条件调研' });
+    assert.ok(a.lane);
+    const b = await spawn(pid, 'aca-impl', { lane: 'ACA 预条件实现' });
+    assert.equal(b.ok, true, 'a lane question never blocks the spawn');
+    assert.equal(b.lane, undefined);
+    assert.equal(b.laneConfirm.nodeId, b.node.id);
+    assert.deepEqual(b.laneConfirm.similar.map((x) => x.id), [a.lane.id]);
+    assert.equal(proj(pid).nodes.find((n) => n.alias === 'aca-impl').lane, undefined);
+    const att = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: a.lane.id });
+    assert.equal(att.ok, true, att.msg);
+    assert.equal(proj(pid).nodes.find((n) => n.alias === 'aca-impl').lane, a.lane.id);
+    const det = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: '' });
+    assert.equal(det.ok, true);
+    assert.equal(proj(pid).nodes.find((n) => n.alias === 'aca-impl').lane, undefined);
+    const again = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: 'ACA 预条件实现' });
+    assert.equal(again.needsConfirm, true);
+    const fresh = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: 'ACA 预条件实现', confirmNew: true });
+    assert.equal(fresh.created, true);
+    assert.equal(proj(pid).nodes.find((n) => n.alias === 'aca-impl').lane, fresh.lane.id);
+  });
+
+  it('when the embedding service fails, a name containing (or contained in) an existing lane name still asks', async () => {
+    const { pid } = setup({ embedClient: { async embed() { throw new Error('timeout after 2000ms'); } } });
+    await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '降阶模型' });
+    const ask = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '降阶模型调研' });
+    assert.equal(ask.needsConfirm, true);
+    assert.equal(ask.similar[0].score, null);
+    const other = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '网格加密' });
+    assert.equal(other.created, true);
+  });
 
   it('lane_add draws a visual lane with docs and origin, creates no channel and merges docs by path', async () => {
     const { pid } = setup();

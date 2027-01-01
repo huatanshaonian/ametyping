@@ -38,6 +38,7 @@ function createMesh({
   getVault = () => null, // NAS knowledge vault (handoff briefs read the predecessor's native transcript)
   vaultRush = null, // async (machine, sessions) => [{key,session,size}] | null: agent rescans now and uploads those first
   getTodos = () => [],
+  getEmbed = () => null, // managed embedding service (embed/index.js openManaged); lanes use .client for similar-name checks
   dispatchControl = null, // async (machineName, payload) => { ok, msg }
   onChange = () => {},
   audit = () => {},
@@ -117,6 +118,7 @@ function createMesh({
     getVault,
     vaultRush,
     getTodos,
+    getEmbed,
     dispatchControl,
     onChange,
     audit,
