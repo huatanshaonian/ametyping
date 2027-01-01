@@ -41,6 +41,14 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
     owner.updatedAt = Date.now();
   }
 
+  // A task's track may be written as an existing lane / track name (visual lanes have opaque ids); otherwise an id.
+  function trackRef(proj, raw) {
+    const norm = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+    const want = norm(cleanStr(raw, 48));
+    const hit = want && (proj.tracks || []).find((t) => t && norm(t.name) === want);
+    return hit ? hit.id : (sanitizeTrackId(raw) || 'main');
+  }
+
   function ensureTrackRecord(proj, trackId, opts = {}) {
     proj.tracks = Array.isArray(proj.tracks) ? proj.tracks : [];
     const id = sanitizeTrackId(trackId) || 'main';
@@ -214,7 +222,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       if (!title) return { ok: false, msg: '任务标题不能为空' };
       if (proj.tasks.length >= 200) return { ok: false, msg: '项目任务数量已达上限 (200)' };
       const now = Date.now();
-      const trackId = sanitizeTrackId(d.track) || 'main';
+      const trackId = trackRef(proj, d.track);
       if (trackId !== 'main') ensureTrackRecord(proj, trackId);
       const task = {
         id: cleanStr(d.taskId || d.id, 40) || idGen('task'),
@@ -272,7 +280,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       if (typeof d.title === 'string' && d.title.trim()) task.title = cleanStr(d.title, 200);
       if (typeof d.desc === 'string') task.desc = cleanStr(d.desc, 2000);
       if (typeof d.track === 'string') {
-        const nextTrack = sanitizeTrackId(d.track) || 'main';
+        const nextTrack = trackRef(proj, d.track);
         task.track = nextTrack;
         if (nextTrack !== 'main') ensureTrackRecord(proj, nextTrack);
       }

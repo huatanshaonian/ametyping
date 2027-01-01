@@ -2,19 +2,22 @@
 // Mirrors remote/server/mesh/swarm/lanes.js: a lane has no channel and no lead; the project's Master still runs it.
 import { h } from '../util.js';
 
-export const LANE_STATE_LABEL = { idea: '构想', active: '推进中', quiet: '已沉寂' };
-export const LANE_FILTERS = [['all', '全部泳道'], ['idea', '只看构想'], ['active', '只看推进中']];
+export const LANE_STATE_LABEL = { idea: '构想', active: '推进中', stalled: '停滞', done: '已收口' };
+export const LANE_FILTERS = [['all', '全部泳道'], ['idea', '只看构想'], ['active', '只看推进中'], ['stalled', '只看停滞'], ['done', '只看已收口']];
+const STALE_DAYS = 3;
+const BUSY = new Set(['thinking', 'working', 'reading', 'message']);
 
-// A node's lane; a handoff successor inherits its predecessor's lane (same rule as the server).
-export function nodeLane(proj, node) {
+// The node a lane comes from: itself, or the predecessor a handoff successor inherits it from (same rule as the server).
+function laneSource(proj, node) {
   let cur = node;
   for (let i = 0; cur && i < 6; i++) {
-    if (cur.lane) return cur.lane;
+    if (cur.lane) return cur;
     const edge = (proj.edges || []).find((e) => e && e.type === 'handoff' && e.to === cur.id);
     cur = edge ? (proj.nodes || []).find((n) => n && n.id === edge.from) : null;
   }
-  return '';
+  return null;
 }
+export const nodeLane = (proj, node) => ((laneSource(proj, node) || {}).lane || '');
 
 export function laneNodes(proj, track) {
   return (proj.nodes || []).filter((n) => n && nodeLane(proj, n) === track.id);
@@ -24,8 +27,16 @@ export function laneState(proj, track) {
   const nodes = laneNodes(proj, track);
   const tasks = (proj.tasks || []).filter((t) => t && (t.track || 'main') === track.id);
   if (!nodes.length && !tasks.length) return 'idea';
-  if (nodes.some((n) => !n.archived) || tasks.some((t) => t.status !== 'done')) return 'active';
-  return 'quiet';
+  const open = nodes.filter((n) => !n.archived && n.reviewStatus !== 'done');
+  if (!open.length && tasks.every((t) => t.status === 'done')) return 'done';
+  const now = Date.now();
+  let last = Math.max(Number(track.createdAt) || 0, Number(track.origin && track.origin.at) || 0);
+  for (const n of open) {
+    if (BUSY.has(n.liveState) || (n.reviewStatus === 'waiting' && Number(n.waitingUntil) > now)) return 'active';
+    last = Math.max(last, Number(n.lastPostAt) || 0, Number(n.updatedAt) || 0, Number(n.last) || 0);
+  }
+  for (const t of tasks) last = Math.max(last, Number(t.updatedAt) || 0);
+  return now - last > STALE_DAYS * 86400e3 ? 'stalled' : 'active';
 }
 
 // [{ track, depth }]: main first, then every lane right after its parent (lanes without a known parent hang on main;
@@ -63,9 +74,12 @@ function docChip(doc) {
   return h('code', { class: 'pm-ln-chip doc', title: `${full}${doc.note ? '\n' + doc.note : ''}`, text: short });
 }
 
-function nodeChip(n) {
+function nodeChip(proj, n) {
   const alias = n.alias || n.label || n.id;
-  return h('span', { class: `pm-ln-chip node${n.archived ? ' off' : ''}`, title: `${n.machine || ''} · ${n.role || 'worker'}${n.goal ? '\n' + n.goal : ''}`, text: `@${alias}` });
+  const src = laneSource(proj, n);
+  const via = src && src.id !== n.id ? `\n交接自 ${src.alias || src.id}，继承其分支` : '';
+  const off = n.archived || n.reviewStatus === 'done';
+  return h('span', { class: `pm-ln-chip node${off ? ' off' : ''}${via ? ' via' : ''}`, title: `${n.machine || ''} · ${n.role || 'worker'}${off ? ' · 已结单' : ''}${n.goal ? '\n' + n.goal : ''}${via}`, text: `@${alias}${via ? ' ⇠' : ''}` });
 }
 
 // Origin (#seq / task), docs and nodes of a lane. `compact` keeps the header short (counts instead of every node).
@@ -84,16 +98,18 @@ export function laneChips(proj, track, { compact = false } = {}) {
   }
   kids.push(...docs.map(docChip));
   if (compact && nodes.length > 2) kids.push(h('span', { class: 'pm-ln-chip node', title: nodes.map((n) => n.alias || n.id).join('、'), text: `节点 ${nodes.length}` }));
-  else kids.push(...nodes.map(nodeChip));
+  else kids.push(...nodes.map((n) => nodeChip(proj, n)));
   return kids.length ? h('div', { class: 'pm-ln-chips' }, ...kids) : null;
 }
 
 // The single row-wide cell of a lane that has no tasks yet: its docs, nodes and artifacts on one strip.
 export function laneStripCell(proj, track) {
   const state = laneState(proj, track);
-  const arts = [...new Set(laneNodes(proj, track).flatMap((n) => n.artifacts || []))].slice(0, 6);
+  const seen = new Set();
+  const arts = laneNodes(proj, track).flatMap((n) => (n.artifacts || []).map((a) => [a, n.alias || n.id]))
+    .filter(([a]) => !seen.has(a) && seen.add(a)).slice(0, 6);
   return h('div', { class: `pm-rm-cell pm-ln-strip st-${state}`, style: 'grid-column: 2 / -1' },
     laneChips(proj, track) || h('span', { class: 'pm-ln-empty', text: state === 'idea' ? '构想：还没有派人，也没有任务' : '（无任务）' }),
-    arts.length ? h('div', { class: 'pm-ln-chips' }, ...arts.map((a) => h('code', { class: 'pm-ln-chip art', title: a, text: String(a).split(/[\\/]/).pop() }))) : null
+    arts.length ? h('div', { class: 'pm-ln-chips' }, ...arts.map(([a, from]) => h('code', { class: 'pm-ln-chip art', title: `${a}\n来自 @${from}`, text: String(a).split(/[\\/]/).pop() }))) : null
   );
 }

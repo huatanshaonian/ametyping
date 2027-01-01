@@ -66,9 +66,12 @@ describe('mesh visual branch lanes', () => {
     return { client, calls };
   }
 
-  it('an id only matches an id: names sharing an ASCII prefix stay separate; spacing, case and full-width brackets still match', async () => {
+  it('ids are opaque ln-xxxxxxxx; names sharing an ASCII prefix stay separate; spacing, case and full-width brackets still match', async () => {
     const { pid } = setup();
     const a = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'MoM 电尺寸网格' });
+    assert.match(a.lane.id, /^ln-[0-9a-f]{8}$/);
+    const zh = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '纯中文的方向' });
+    assert.match(zh.lane.id, /^ln-[0-9a-f]{8}$/);
     const b = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'MoM 性能审计' });
     assert.equal(b.created, true, b.msg);
     assert.notEqual(a.lane.id, b.lane.id);
@@ -89,7 +92,8 @@ describe('mesh visual branch lanes', () => {
     const ask = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '降阶模型调研' });
     assert.equal(ask.needsConfirm, true);
     assert.equal(ask.created, false);
-    assert.deepEqual(ask.similar.map((x) => [x.id, x.score]), [[first.lane.id, 1]]);
+    assert.deepEqual(ask.similar.map((x) => [x.name, x.score]), [['GPU 降阶模型', 1]]);
+    assert.doesNotMatch(ask.msg, /ln-/, 'messages name lanes, never ids');
     assert.match(ask.msg, /confirmNew/);
     assert.equal(proj(pid).tracks.filter((t) => t.visual).length, 1, 'nothing created while asking');
     const other = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '网格加密' });
@@ -108,9 +112,9 @@ describe('mesh visual branch lanes', () => {
     assert.equal(b.ok, true, 'a lane question never blocks the spawn');
     assert.equal(b.lane, undefined);
     assert.equal(b.laneConfirm.nodeId, b.node.id);
-    assert.deepEqual(b.laneConfirm.similar.map((x) => x.id), [a.lane.id]);
+    assert.deepEqual(b.laneConfirm.similar.map((x) => x.name), ['ACA 预条件调研']);
     assert.equal(proj(pid).nodes.find((n) => n.alias === 'aca-impl').lane, undefined);
-    const att = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: a.lane.id });
+    const att = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: 'ACA 预条件调研' });
     assert.equal(att.ok, true, att.msg);
     assert.equal(proj(pid).nodes.find((n) => n.alias === 'aca-impl').lane, a.lane.id);
     const det = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'aca-impl', lane: '' });
@@ -133,6 +137,62 @@ describe('mesh visual branch lanes', () => {
     assert.equal(other.created, true);
   });
 
+  it('state: a signed-off (approved, not archived) node makes the lane done; an open node quiet for 3 days makes it stalled', async (t) => {
+    const { pid } = setup();
+    const a = await spawn(pid, 'mom-diag-r2', { lane: '合入与发布' });
+    await spawn(pid, 'fdtd-w', { lane: 'FDTD 提速' });
+    const rv = await mesh.reviewNode({ projectId: pid, nodeId: a.node.id, action: 'approve', _origin: 'ui' });
+    assert.equal(rv.ok, true, rv.msg);
+    assert.equal(proj(pid).nodes.find((n) => n.alias === 'mom-diag-r2').archived, false);
+    const state = async (name) => (await mesh.manageTask({ action: 'lane_find', projectId: pid, query: name })).lanes[0].state;
+    assert.equal(await state('合入与发布'), 'done');
+    assert.equal(await state('FDTD 提速'), 'active');
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 4 * 86400e3 });
+    try {
+      assert.equal(await state('FDTD 提速'), 'stalled');
+      assert.equal(await state('合入与发布'), 'done', 'a finished lane never turns stalled');
+    } finally { t.mock.timers.reset(); }
+  });
+
+  it('similarity skips the new lane\'s own ancestors and compares names without their shared leading words', async () => {
+    const fe = fakeEmbed(['待办', '提速', '其余']); // one-hot per keyword: without prefix removal both 待办 names would match
+    const { pid } = setup({ embedClient: fe.client });
+    await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'FDTD' });
+    const sub = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'FDTD 其余开销', parent: 'FDTD' });
+    assert.equal(sub.created, true, 'a child containing its parent\'s name is not asked about the parent');
+    const a = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '待办：FDTD 步进核微调', parent: 'FDTD' });
+    assert.equal(a.created, true, a.msg);
+    const b = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '待办：FDTD 共形几何构建', parent: 'FDTD' });
+    assert.equal(b.created, true, 'a shared prefix alone does not make two names similar');
+    const top = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'FDTD 提速', parent: 'FDTD' });
+    assert.equal(top.created, true);
+    const dup = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'FDTD 提速二期' });
+    assert.equal(dup.needsConfirm, true, 'a name that is an existing one plus more words still asks');
+    const elsewhere = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'FDTD 其余开销二', parent: 'FDTD 提速' });
+    assert.equal(elsewhere.needsConfirm, true, 'lanes outside the ancestor chain are still compared');
+  });
+
+  it('lane_attach takes several nodes at once; lane_find reports inherited nodes and where each artifact came from', async () => {
+    const { pid } = setup();
+    const a = await spawn(pid, 'mom-diag');
+    await spawn(pid, 'ppt-rev');
+    const bad = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeIds: ['mom-diag', 'nobody'], lane: 'MoM 网格' });
+    assert.equal(bad.ok, false);
+    assert.equal(proj(pid).tracks.some((t) => t.name === 'MoM 网格'), false, 'nothing changed when a node is missing');
+    const both = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeIds: ['mom-diag', 'ppt-rev'], lane: 'MoM 网格' });
+    assert.equal(both.ok, true, both.msg);
+    assert.deepEqual(both.lane.nodes.map((n) => n.alias).sort(), ['mom-diag', 'ppt-rev']);
+    const succ = mesh.upsertNode(pid, { machine: 'pc-a', sessionId: 'succ-2', role: 'worker', alias: 'mom-diag-r2' }).node;
+    mesh.addEdge(pid, { from: a.node.id, to: succ.id, type: 'handoff' });
+    await mesh.manageTask({ action: 'add', projectId: pid, taskId: 'A1', title: '出图', track: 'MoM 网格', artifacts: ['out/vvd.npz'] });
+    const f = (await mesh.manageTask({ action: 'lane_find', projectId: pid, query: 'MoM' })).lanes[0];
+    assert.match(f.nodes.find((n) => n.alias === 'mom-diag-r2').via, /交接自 mom-diag/);
+    assert.equal(f.nodes.find((n) => n.alias === 'mom-diag').via, undefined);
+    assert.deepEqual(f.artifacts, [{ path: 'out/vvd.npz', from: '任务 A1' }]);
+    const main = await mesh.manageTask({ action: 'lane_attach', projectId: pid, targetNodeId: 'ppt-rev', lane: '主线' });
+    assert.equal(main.ok, false, 'the main track is not a branch');
+  });
+
   it('lane_add draws a visual lane with docs and origin, creates no channel and merges docs by path', async () => {
     const { pid } = setup();
     const r = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'GPU 降阶模型', seq: 41, docs: [{ path: 'docs/ideas/rom.md', machine: 'pc-a', note: '先放着' }] });
@@ -140,7 +200,7 @@ describe('mesh visual branch lanes', () => {
     assert.equal(r.created, true);
     assert.equal(r.lane.kind, 'branch');
     assert.equal(r.lane.state, 'idea');
-    assert.equal(r.lane.parent, 'main');
+    assert.equal(r.lane.parent, '主线');
     assert.equal(r.lane.origin.seq, 41);
     const tr = proj(pid).tracks.find((t) => t.id === r.lane.id);
     assert.equal(tr.visual, true);
@@ -154,7 +214,7 @@ describe('mesh visual branch lanes', () => {
     assert.deepEqual(again.lane.docs.map((d) => d.path), ['docs/ideas/rom.md', 'docs/ideas/rom-2.md']);
 
     const child = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '子方向', parent: 'GPU 降阶模型' });
-    assert.equal(child.lane.parent, r.lane.id);
+    assert.equal(child.lane.parent, 'GPU 降阶模型');
 
     // track_upsert on a visual lane (e.g. rename from the UI) keeps it channel-less and lead-less
     const up = await mesh.manageTask({ action: 'track_upsert', projectId: pid, trackId: r.lane.id, name: '降阶模型', leadNodeId: 'x', channel: 'rom' });
@@ -201,11 +261,12 @@ describe('mesh visual branch lanes', () => {
     const byGoal = await mesh.manageTask({ action: 'lane_find', projectId: pid, query: 'feko-w 目标' });
     assert.deepEqual(byGoal.lanes.map((l) => l.name), ['FEKO 参照']);
 
-    // a lane whose only task is done and that has no node -> quiet
-    const q = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '已收口' });
-    await mesh.manageTask({ action: 'add', projectId: pid, taskId: 'Q1', title: '收口', track: q.lane.id, status: 'done' });
-    const quiet = await mesh.manageTask({ action: 'lane_find', projectId: pid, state: 'quiet' });
-    assert.deepEqual(quiet.lanes.map((l) => l.name), ['已收口']);
+    // a lane whose only task is done and that has no node -> done; a task's track may be written as the lane name
+    const q = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '已收口的线' });
+    const qt = await mesh.manageTask({ action: 'add', projectId: pid, taskId: 'Q1', title: '收口', track: '已收口的线', status: 'done' });
+    assert.equal(qt.task.track, q.lane.id);
+    const done = await mesh.manageTask({ action: 'lane_find', projectId: pid, state: 'done' });
+    assert.deepEqual(done.lanes.map((l) => l.name), ['已收口的线']);
 
     const sib = mesh.saveProject({ name: '兄弟子局', parentId }).project;
     await mesh.manageTask({ action: 'lane_add', projectId: sib.id, name: '兄弟的构想' });
