@@ -10,6 +10,7 @@ const {
   buildLexicalIndex,
   scoreDocLexical,
   passesOfflineLexicalGate,
+  preprocessAmeMeshPrompt,
 } = require('../../agent/memory-lexical');
 
 const DEFAULT_MIN_SCORE = 0.515;
@@ -117,7 +118,11 @@ function createMemoryPrefetch({
 
   async function prefetch(args = {}, caller = {}) {
     const t0 = Date.now();
-    const cleaned = cleanPromptText(args.query || args.prompt || '');
+    const pre = preprocessAmeMeshPrompt(args.query || args.prompt || '');
+    if (pre.skip) {
+      return { skipped: true, reason: pre.reason || 'mesh-envelope', items: [], ms: Date.now() - t0 };
+    }
+    const cleaned = pre.text;
     if (isTrivialPrompt(cleaned)) {
       return { skipped: true, reason: 'trivial', items: [], ms: Date.now() - t0 };
     }

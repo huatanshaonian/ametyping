@@ -181,8 +181,86 @@ function passesOfflineLexicalGate(entry, top1Score, bgMean, bgStd, poolSize) {
   return true;
 }
 
+const MESH_ENVELOPE_RE = /^\s*\[(?:AmeMesh[ \]]|系统通知\s*·)/;
+const MESH_INITIAL_SPAWN_RE = /^\s*\[AmeMesh (?:协同任务契约|轻量协同会话 \(Cowork\)|人机讨论会话背景|标准化交接接力)\s*\|/;
+
+function unwrapPromptXml(raw) {
+  let s = String(raw || '');
+  const ur = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(s);
+  if (ur) s = ur[1];
+  return s
+    .replace(/<(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|CONTEXT_SUMMARY)>[\s\S]*?<\/(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|CONTEXT_SUMMARY)>/gi, ' ')
+    .trim();
+}
+
+// Classify & distill AmeMesh terminal envelopes:
+// - Ongoing runtime AmeMesh auto-injections (board notices, auto-forwards, watchdog, timers, compute/transfer events,
+//   runtime mesh_send commands/reports/cowork replies, resume envelopes) -> skipped (`skip: true, reason: 'mesh-envelope'`).
+// - Initial node spawn contracts (`[AmeMesh 协同任务契约 | ...]`, Cowork, Discuss, Handoff) -> allowed once at launch,
+//   distilling only the actual task goal, boundaries, doneWhen & instructions while stripping AmeMesh protocol boilerplate.
+function preprocessAmeMeshPrompt(raw) {
+  const unwrapped = unwrapPromptXml(raw);
+  if (!MESH_ENVELOPE_RE.test(unwrapped)) {
+    return { skip: false, isMeshSpawn: false, text: unwrapped.replace(/\s+/g, ' ').trim() };
+  }
+  if (!MESH_INITIAL_SPAWN_RE.test(unwrapped)) {
+    return { skip: true, reason: 'mesh-envelope', isMeshSpawn: false, text: '' };
+  }
+
+  const lines = unwrapped.split(/\r?\n/);
+  const parts = [];
+  let inDoneWhen = false;
+  let inExecBody = false;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (inExecBody) {
+      if (/^-\s*\[必做第一步\]|^-\s*最近黑板记录[：:]|^-\s*交接必读黑板楼层/.test(line)) {
+        inExecBody = false;
+        continue;
+      }
+      parts.push(line);
+      continue;
+    }
+    if (/^具体执行指令[：:]\s*$/.test(line.trim())) {
+      inExecBody = true;
+      inDoneWhen = false;
+      continue;
+    }
+    if (inDoneWhen) {
+      if (/^\s+\d+[.)、]\s*/.test(line)) {
+        parts.push(line.replace(/^\s+\d+[.)、]\s*/, ''));
+        continue;
+      }
+      inDoneWhen = false;
+    }
+    const goalM = /^-\s*(?:讨论主题|协作目标|本阶段目标|继承目标|主控交接补充指令|已过户到你名下的未完成任务)(?:（[^）]*）)?[：:]\s*(.*)$/.exec(line);
+    if (goalM) {
+      if (goalM[1].trim()) parts.push(goalM[1].trim());
+      continue;
+    }
+    if (/^\s+-\s*\[[^\]]+\]/.test(line)) {
+      parts.push(line.replace(/^\s+-\s*\[[^\]]+\]\s*(?:\([^)]*\)\s*)?/, ''));
+      continue;
+    }
+    const boundM = /^-\s*允许修改边界(?:（[^）]*）)?[：:]\s*(.+)$/.exec(line);
+    if (boundM) {
+      parts.push(boundM[1].trim());
+      continue;
+    }
+    if (/^-\s*验收条件(?:（[^）]*）)?[：:]/.test(line)) {
+      inDoneWhen = true;
+      continue;
+    }
+  }
+  const distilled = (parts.length ? parts.join(' ') : lines.slice(1).join(' ')).replace(/\s+/g, ' ').trim();
+  return { skip: false, isMeshSpawn: true, text: distilled };
+}
+
 module.exports = {
   SYNONYM_GROUPS,
+  MESH_ENVELOPE_RE,
+  MESH_INITIAL_SPAWN_RE,
+  preprocessAmeMeshPrompt,
   extractTerms,
   maximalMatchedTerms,
   buildLexicalIndex,

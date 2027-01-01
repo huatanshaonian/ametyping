@@ -479,6 +479,94 @@ describe('Topic-triggered UserPromptSubmit Memory Auto-Prefetch', () => {
       } finally {
         fs.rmSync(offlineHome, { recursive: true, force: true });
       }
+
+      // 8) AmeMesh runtime auto-injected envelopes (board notices, watchdog, compute/transfer events, mesh_send)
+      //    are completely skipped (zero prefetch & zero bridge HTTP calls!), while initial worker/cowork spawn contracts ARE distilled & prefetched once!
+      slowMode = false;
+      memory.project({ id: 'ametyping', name: 'AmeTyping', paths: [{ machine: 'pc-main', path: 'D:/ametyping' }] });
+      memory.save({
+        scope: 'project', owner: 'ametyping', tier: 'wiki',
+        name: 'AmeTyping 视觉改动须真实渲染截图审阅',
+        body: '触发场景：修改前端页面、按钮、卡片、CSS 样式、布局。\n- 用无头 Chrome 真实渲染截图审阅。',
+      });
+      memory.save({
+        scope: 'global', owner: '', tier: 'wiki',
+        name: '组会 PPT 制作与改版规则',
+        body: '触发场景：制作或改版组会 PPT、幻灯片。\n- 改版不重排大纲、不动封面，另存新编号。',
+      });
+
+      const callsBeforeRuntime = prefetchCalls;
+      for (const runtimeEnvelope of [
+        '[AmeMesh 黑板通知 #374 | 项目：AmeTyping | 来自：worker-ui | 发给：你=主控会话 (node_1)]\n@主控会话 给看板记忆卡片加个筛选按钮，调一下 CSS 样式，并把专利权利要求书初稿和组会 PPT 幻灯片改完',
+        '[AmeMesh Watchdog 提醒] 当前节点已空闲，请把专利权利要求书和组会 PPT 幻灯片的筛选按钮 CSS 样式用 mesh_report 交卷',
+        '[AmeMesh 计算进程结束事件 | 项目：VVD | 机器：dell97]\n作业名称：专利权利要求书与组会 PPT 幻灯片\n退出码：0',
+        '[AmeMesh 节点汇报 | 项目：AmeTyping | 来自：worker-1 -> master]\n汇报内容：已完成筛选按钮 CSS 样式与组会 PPT 幻灯片',
+        '[AmeMesh 主控任务指令 | 项目：AmeTyping | 来自：master]\n具体指令：继续修改筛选按钮 CSS 样式与专利权利要求书',
+        '[系统通知 · 独立模式已开启] 父课题「组会 PPT 与专利权利要求书」已切换为独立模式',
+      ]) {
+        const srvSkip = await memMcp.prefetch({ query: runtimeEnvelope }, { machine: 'pc-main', cwd: 'D:/ametyping' });
+        assert.equal(srvSkip.skipped, true);
+        assert.equal(srvSkip.reason, 'mesh-envelope');
+        assert.equal(srvSkip.items.length, 0);
+
+        const hookSkip = await runHookProcess('codex-hook.js', {
+          hook_event_name: 'UserPromptSubmit',
+          session_id: 'codex-mesh-runtime-skip',
+          cwd: 'D:/ametyping',
+          prompt: runtimeEnvelope,
+        }, {
+          env: hookEnv,
+        });
+        assert.equal(JSON.parse(hookSkip.stdout || '{}')?.hookSpecificOutput?.additionalContext, undefined, 'runtime AmeMesh envelope must inject zero additionalContext');
+      }
+      assert.equal(prefetchCalls, callsBeforeRuntime, 'runtime AmeMesh envelopes must make 0 bridge HTTP calls');
+
+      // Initial Worker spawn contract ([AmeMesh 协同任务契约 | ...]) distills task assignment and prefetches once!
+      const initialSpawnContract = [
+        '[AmeMesh 协同任务契约 | 项目：AmeTyping UI 优化]',
+        '- 主控节点：主控会话 (pc-main)',
+        '- 节点身份标识（调用 mesh_board_post / mesh_send / mesh_run 时务必携带）：projectId="proj_1", nodeId="node_w1", role="worker"',
+        '- 工作目录：D:/ametyping',
+        '- 本阶段目标（Goal）：给看板记忆卡片加个筛选按钮，调一下 CSS 样式',
+        '- 停机与检视边界：完成指定目标时用 mesh_report 交卷，遇到阻塞时发帖说明',
+        '- 允许修改边界（Boundaries，严禁越界修改其他文件）：remote/public/js/apps/knowledge.js',
+        '- 交卷协议：必须使用 mesh_report 按顺序回填 doneWhenStatus',
+        '',
+        '具体执行指令：',
+        '请调整卡片顶部筛选按钮间距与悬停颜色。',
+      ].join('\n');
+
+      const spawnRes = await runHookProcess('codex-hook.js', {
+        hook_event_name: 'UserPromptSubmit',
+        session_id: 'codex-mesh-initial-spawn-1',
+        cwd: 'D:/ametyping',
+        prompt: initialSpawnContract,
+      }, {
+        env: hookEnv,
+      });
+      const spawnJson = JSON.parse(spawnRes.stdout);
+      assert.match(spawnJson.hookSpecificOutput.additionalContext, /视觉改动须真实渲染截图审阅/, 'initial spawn contract prefetches UI visual wiki');
+
+      // Initial Cowork contract ([AmeMesh 轻量协同会话 (Cowork) | ...]) also prefetches once!
+      const coworkContract = [
+        '[AmeMesh 轻量协同会话 (Cowork) | 项目：周报协同]',
+        '- 发起搭档：主控 (pc-main)',
+        '- 协作目标（Goal）：明天导师例会要汇报进展，帮我改一版幻灯片',
+        '',
+        '具体执行指令：',
+        '先列出大纲与新增图片清单。',
+      ].join('\n');
+      const coworkRes = await runHookProcess('agy-hook.js', {
+        conversationId: 'agy-cowork-initial-1',
+        hook_event_name: 'PreInvocation',
+        invocationNum: 1,
+        lastUserInput: `<USER_REQUEST>${coworkContract}</USER_REQUEST>`,
+        cwd: 'C:/Users/TOP/Desktop',
+      }, {
+        args: ['PreInvocation'],
+        env: hookEnv,
+      });
+      assert.match(JSON.parse(coworkRes.stdout).additionalContext || '', /组会 PPT 制作与改版规则/, 'initial Cowork contract prefetches PPT wiki');
     } finally {
       if (bridgeSrv) await new Promise((r) => bridgeSrv.close(r));
       vault.close();

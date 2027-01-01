@@ -12,6 +12,7 @@ const {
   buildLexicalIndex,
   scoreDocLexical,
   passesOfflineLexicalGate,
+  preprocessAmeMeshPrompt,
 } = require('./memory-lexical');
 
 function cut(s, n = 100, ellipsis = false) {
@@ -345,7 +346,9 @@ function reportMeshLaunchStage({ stage, detail = '', env = process.env, home = o
 function matchProjectBriefForPrompt({ prompt = '', sessionId = '', cwd = '', home = os.homedir(), env = process.env } = {}) {
   const e = env || process.env;
   if (e.AME_MEMORY_MODE === 'minimal' || e.AME_MESH_WORKER === '1') return '';
-  const text = String(prompt || '').trim();
+  const pre = preprocessAmeMeshPrompt(prompt);
+  if (pre.skip) return '';
+  const text = pre.text;
   if (!text) return '';
 
   const briefsDir = path.join(home, '.ametyping', 'memory', 'briefs');
@@ -640,7 +643,9 @@ function prefetchMemoriesForPrompt({
   if (e.AME_INTERNAL_SESSION === '1' || e.AME_MEMORY_MODE === 'minimal' || e.AME_MEMORY_PREFETCH === '0') {
     return Promise.resolve('');
   }
-  const cleaned = cleanHookPrompt(prompt);
+  const pre = preprocessAmeMeshPrompt(prompt);
+  if (pre.skip) return Promise.resolve('');
+  const cleaned = pre.text;
   if (isTrivialHookPrompt(cleaned)) return Promise.resolve('');
 
   const sid = String(sessionId || '').trim();
