@@ -1,11 +1,14 @@
 'use strict';
 // Mini-Slurm queued-job starvation / external-block detector:
 // `reclaimStale`, `hpc_idle`, and `overtime` only monitor `running` jobs, while watchdog W1/W3/W8 skip
-// nodes that own any `queued` job (`hasPendingJobs === true`). If a local job stays `queued` (`startedAt === 0`)
-// for >= queueBlockAlertMin (default 15m) while NO same-resource Mini-Slurm job is running on that machine,
-// it is blocked by an external condition (external GPU compute process, <8 GiB free VRAM, host offline, GPU health
-// fault, or RAM/CPU admission) rather than waiting for a prior queued job to finish.
-// Alerts the owner node (or Master) once per stuck job with the exact probe diagnosis and clears on start/cancel.
+// nodes that own any `queued` job (`hasPendingJobs === true`). If local queued jobs stay `queued`
+// (`startedAt === 0`) while NO same-resource Mini-Slurm job is running on that machine for >= queueBlockAlertMin
+// (default 15m) *since the slot actually became idle* (max of earliest createdAt, last competing endedAt of a
+// job that ran, and lastRunningSeenAt), they are blocked by an external condition (external GPU compute process,
+// <8 GiB free VRAM, host offline, GPU health fault, or RAM/CPU admission) rather than waiting in a serial queue
+// or crossing a multi-second handoff gap between consecutive jobs.
+// Aggregates alerts by (machine, projectId, resource) so one stalled machine produces one consolidated alert
+// instead of per-job storms, and clears once the queue empties or a competing job starts running again.
 
 const { pausedBy } = require('./helpers');
 
@@ -13,6 +16,15 @@ const DEFAULT_QUEUE_BLOCK_MIN = 15;
 
 function fmtGiB(mib) {
   return (Number(mib || 0) / 1024).toFixed(1);
+}
+
+function isLocalQueueJob(job) {
+  return Boolean(job && job.machine && job.providerType !== 'colab' && job.providerType !== 'sugon');
+}
+
+function matchesResource(job, targetResource) {
+  if (targetResource === 'gpu') return job.resource === 'gpu';
+  return true;
 }
 
 function diagnoseQueueBlock(job, { liveMachine = null, health = null } = {}) {
@@ -60,74 +72,143 @@ function diagnoseQueueBlock(job, { liveMachine = null, health = null } = {}) {
 }
 
 function createHpcQueueStallWatch(ctx, { blockMin = DEFAULT_QUEUE_BLOCK_MIN, now = () => Date.now() } = {}) {
-  const warned = new Map(); // jobId -> { at, reason }
+  const warned = new Map(); // `${machine}|${projectId}|${resource}` -> { at, reason, count, jobIds }
+  const lastRunningSeenAt = new Map(); // `${machine}|gpu` or `${machine}|*` -> ts
 
-  function hasCompetingRunningJob(jobs, job) {
-    return jobs.some((r) => {
-      if (!r || r.status !== 'running' || r.machine !== job.machine) return false;
-      if (job.resource === 'gpu') return r.resource === 'gpu';
-      return true;
-    });
+  function hasCompetingRunningJob(jobs, machine, resource) {
+    return jobs.some((r) => isLocalQueueJob(r) && r.status === 'running' && r.machine === machine && matchesResource(r, resource));
+  }
+
+  function lastCompetingEndedAt(jobs, machine, resource) {
+    let latest = 0;
+    for (const r of jobs) {
+      if (!isLocalQueueJob(r) || r.machine !== machine || !matchesResource(r, resource)) continue;
+      // Ignore queued-and-cancelled jobs (startedAt === 0): they never held a compute slot.
+      if (!(Number(r.startedAt) > 0)) continue;
+      const endedAt = Number(r.endedAt) || 0;
+      if (endedAt > latest) latest = endedAt;
+    }
+    return latest;
+  }
+
+  function recordRunningSnapshot(jobs, curTime) {
+    for (const r of jobs) {
+      if (!isLocalQueueJob(r) || r.status !== 'running') continue;
+      lastRunningSeenAt.set(`${r.machine}|*`, curTime);
+      if (r.resource === 'gpu') lastRunningSeenAt.set(`${r.machine}|gpu`, curTime);
+    }
+  }
+
+  function lastBusySeen(machine, resource) {
+    return lastRunningSeenAt.get(`${machine}|${resource === 'gpu' ? 'gpu' : '*'}`) || 0;
+  }
+
+  function pickTargetNode(proj, groupJobs) {
+    const activeNodes = (proj.nodes || []).filter((n) => n && !n.archived);
+    const ownerIds = [...new Set(groupJobs.map((j) => j.nodeId).filter(Boolean))];
+    if (ownerIds.length === 1) {
+      const owner = activeNodes.find((n) => n.id === ownerIds[0]);
+      if (owner) return owner;
+    }
+    const master = activeNodes.find((n) => n.role === 'master');
+    if (master) return master;
+    for (const id of ownerIds) {
+      const match = activeNodes.find((n) => n.id === id);
+      if (match) return match;
+    }
+    return null;
   }
 
   async function tick(curTime = now()) {
     const q = ctx.computeQueue;
     if (!q || typeof q.list !== 'function') return { checked: 0, alerted: 0 };
     const jobs = (q.list({}).jobs || []);
-    const activeQueuedIds = new Set();
-    for (const j of jobs) {
-      if (j && j.status === 'queued') activeQueuedIds.add(j.id);
+
+    recordRunningSnapshot(jobs, curTime);
+
+    const groups = new Map();
+    let checked = 0;
+    for (const job of jobs) {
+      if (!isLocalQueueJob(job) || job.status !== 'queued' || Number(job.startedAt) > 0) continue;
+      checked++;
+      const resource = job.resource || 'none';
+      const projectId = job.projectId || '';
+      const key = `${job.machine}|${projectId}|${resource}`;
+      let g = groups.get(key);
+      if (!g) {
+        g = { key, machine: job.machine, projectId, resource, jobs: [] };
+        groups.set(key, g);
+      }
+      g.jobs.push(job);
     }
-    for (const id of [...warned.keys()]) {
-      if (!activeQueuedIds.has(id)) warned.delete(id);
+
+    for (const key of [...warned.keys()]) {
+      const g = groups.get(key);
+      if (!g || hasCompetingRunningJob(jobs, g.machine, g.resource)) {
+        warned.delete(key);
+      }
     }
 
     const cfgMin = Number(ctx.watchdog && typeof ctx.watchdog.getConfig === 'function' && ctx.watchdog.getConfig().queueBlockAlertMin);
     const effectiveMin = cfgMin > 0 ? cfgMin : blockMin;
     const thresholdMs = effectiveMin * 60e3;
     const projects = (ctx.data && Array.isArray(ctx.data.projects)) ? ctx.data.projects : [];
-    let checked = 0;
     let alerted = 0;
 
-    for (const job of jobs) {
-      if (!job || job.status !== 'queued' || Number(job.startedAt) > 0 || job.providerType === 'colab' || job.providerType === 'sugon' || !job.machine) continue;
-      checked++;
-      const createdAt = Number(job.createdAt) || 0;
-      if (!(createdAt > 0) || curTime - createdAt < thresholdMs) continue;
-      if (warned.has(job.id)) continue;
-      if (hasCompetingRunningJob(jobs, job)) continue;
+    for (const g of groups.values()) {
+      if (hasCompetingRunningJob(jobs, g.machine, g.resource)) continue;
+      if (warned.has(g.key)) continue;
 
-      const proj = job.projectId ? projects.find((p) => p && p.id === job.projectId) : null;
+      g.jobs.sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+      const createdTimes = g.jobs.map((j) => Number(j.createdAt) || 0).filter((t) => t > 0);
+      if (!createdTimes.length) continue;
+      const earliestCreatedAt = createdTimes[0];
+      const lastEnded = lastCompetingEndedAt(jobs, g.machine, g.resource);
+      const lastSeen = lastBusySeen(g.machine, g.resource);
+      const blockedSince = Math.max(earliestCreatedAt, lastEnded, lastSeen);
+      if (curTime - blockedSince < thresholdMs) continue;
+
+      const proj = g.projectId ? projects.find((p) => p && p.id === g.projectId) : null;
       if (proj && (proj.status === 'completed' || proj.watchdogPaused || pausedBy(proj, projects))) continue;
 
-      const liveMachine = ctx.machines && typeof ctx.machines.get === 'function' ? ctx.machines.get(job.machine) : null;
-      const health = typeof q.healthFor === 'function' ? q.healthFor(job.machine) : null;
-      const reason = diagnoseQueueBlock(job, { liveMachine, health });
-      const waitMin = Math.max(1, Math.round((curTime - createdAt) / 60e3));
-      warned.set(job.id, { at: curTime, reason });
+      const headJob = g.jobs[0];
+      const liveMachine = ctx.machines && typeof ctx.machines.get === 'function' ? ctx.machines.get(g.machine) : null;
+      const health = typeof q.healthFor === 'function' ? q.healthFor(g.machine) : null;
+      const reason = diagnoseQueueBlock(headJob, { liveMachine, health });
+      const waitMin = Math.max(1, Math.round((curTime - blockedSince) / 60e3));
+      const count = g.jobs.length;
+      const jobIds = g.jobs.map((j) => j.id);
+      warned.set(g.key, { at: curTime, reason, count, jobIds });
       alerted++;
 
-      const summary = `计算作业「${job.label || job.id}」在 ${job.machine} 排队 ${waitMin} 分钟仍未开跑：${reason}`;
+      const sample = g.jobs.slice(0, 5).map((j) => `${j.label || j.id} (${j.id})`).join('、');
+      const more = count > 5 ? ` 等共 ${count} 个` : '';
+      const summary = count === 1
+        ? `计算作业「${headJob.label || headJob.id}」在 ${g.machine} 空转阻塞 ${waitMin} 分钟仍未开跑：${reason}`
+        : `机器 ${g.machine} 上共 ${count} 个 ${g.resource} 排队作业已空转阻塞 ${waitMin} 分钟仍未开跑（${sample}${more}）：${reason}`;
+
       if (proj) {
-        const targetNode = (job.nodeId && (proj.nodes || []).find((n) => n && !n.archived && n.id === job.nodeId))
-          || (proj.nodes || []).find((n) => n && !n.archived && n.role === 'master')
-          || null;
+        const targetNode = pickTargetNode(proj, g.jobs);
         if (typeof ctx.recordEvent === 'function') {
           ctx.recordEvent(proj, {
             source: 'watchdog',
             kind: 'HPC_QUEUE_BLOCKED',
-            machine: job.machine,
+            machine: g.machine,
             nodeId: targetNode ? targetNode.id : null,
             summary,
-            payload: { jobId: job.id, resource: job.resource || 'none', waitMin, reason },
+            payload: { jobId: headJob.id, jobIds: jobIds.slice(0, 20), count, resource: g.resource, waitMin, reason },
           });
         }
         if (targetNode && typeof ctx.deliverToNode === 'function') {
-          const text = `[AmeMesh 算力排队阻塞预警 | 项目：${proj.name} | 机器：${job.machine}]\n`
-            + `作业：${job.label || job.id} (${job.id}，resource=${job.resource || 'none'})\n`
-            + `已排队：${waitMin} 分钟（startedAt=0，尚未开跑）\n`
+          const jobLine = count === 1
+            ? `作业：${headJob.label || headJob.id} (${headJob.id}，resource=${g.resource})`
+            : `受阻作业（共 ${count} 个，resource=${g.resource}）：${sample}${more}`;
+          const cancelHint = count === 1 ? `调 hpc_cancel(jobId="${headJob.id}") 取消` : `调 hpc_cancel 取消`;
+          const text = `[AmeMesh 算力排队阻塞预警 | 项目：${proj.name} | 机器：${g.machine}]\n`
+            + `${jobLine}\n`
+            + `已空转阻塞：${waitMin} 分钟（本机无同资源在跑作业且队列未拉起）\n`
             + `诊断原因：${reason}\n`
-            + `请立即核查 hpc_jobs / mesh_status：若该机器被外部进程或显存门槛阻断，请决定改投其他空闲算力机、调 hpc_cancel(jobId="${job.id}") 取消，或用 mesh_board_post 开头写 [blocked] 上报主控裁定（勿继续静默干等）。`;
+            + `请立即核查 hpc_jobs / mesh_status：若该机器被外部进程或显存门槛阻断，请决定改投其他空闲算力机、${cancelHint}，或用 mesh_board_post 开头写 [blocked] 上报主控裁定（勿继续静默干等）。`;
           await Promise.resolve(ctx.deliverToNode(proj, targetNode, text, {
             holdWhenWatchdogPaused: true,
             isEvent: true,
@@ -136,11 +217,14 @@ function createHpcQueueStallWatch(ctx, { blockMin = DEFAULT_QUEUE_BLOCK_MIN, now
         }
       }
       if (typeof ctx.notify === 'function') {
+        const bodyLead = count === 1
+          ? `${proj ? proj.name + ' / ' : ''}${headJob.label || headJob.id}`
+          : `${proj ? proj.name + ' / ' : ''}共 ${count} 个 ${g.resource} 排队作业（${headJob.label || headJob.id} 等）`;
         Promise.resolve(ctx.notify({
-          title: `算力排队阻塞 · ${job.machine} (${waitMin}m 未开跑)`,
-          body: `${proj ? proj.name + ' / ' : ''}${job.label || job.id}：${reason}`,
-          tag: `hpc-qblock-${job.id}`,
-          url: `/#infra?tab=compute&job=${encodeURIComponent(job.id)}`,
+          title: `算力排队阻塞 · ${g.machine} (${waitMin}m 未开跑${count > 1 ? ` · ${count}单` : ''})`,
+          body: `${bodyLead}：${reason}`,
+          tag: `hpc-qblock-${g.machine}-${g.projectId || 'global'}-${g.resource}`,
+          url: `/#infra?tab=compute&job=${encodeURIComponent(headJob.id)}`,
         })).catch(() => {});
       }
     }

@@ -53,9 +53,13 @@ describe('HPC queue stall alert, W3_SILENT continuous-work anchor, and W1_BG_CHE
     const rSerial = await watch.tick(t0 + 20 * 60e3);
     assert.equal(rSerial.alerted, 0);
 
-    // Remove competing running job -> now blocked externally past 15m -> alerts once with exact probe diagnosis
+    // Competing job ends at t0 + 20m: must NOT false-fire during the handoff window (e.g. 5s later)
     jobs = [jobs[0]];
-    const r1 = await watch.tick(t0 + 20 * 60e3);
+    const rHandoff = await watch.tick(t0 + 20 * 60e3 + 5000);
+    assert.equal(rHandoff.alerted, 0);
+
+    // After 15m of true idle blockage since slot freed (t0 + 35m) -> alerts once with exact probe diagnosis
+    const r1 = await watch.tick(t0 + 35 * 60e3);
     assert.equal(r1.alerted, 1);
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].to, 'node_w1');
@@ -65,13 +69,13 @@ describe('HPC queue stall alert, W3_SILENT continuous-work anchor, and W1_BG_CHE
     assert.equal(events[0].kind, 'HPC_QUEUE_BLOCKED');
 
     // Deduplicated on next tick
-    const r2 = await watch.tick(t0 + 25 * 60e3);
+    const r2 = await watch.tick(t0 + 40 * 60e3);
     assert.equal(r2.alerted, 0);
     assert.equal(delivered.length, 1);
 
     // Cleared when job starts or cancels
     jobs = [];
-    await watch.tick(t0 + 26 * 60e3);
+    await watch.tick(t0 + 41 * 60e3);
     assert.equal(watch.warned.size, 0);
 
     // Offline host diagnosis
@@ -114,6 +118,108 @@ describe('HPC queue stall alert, W3_SILENT continuous-work anchor, and W1_BG_CHE
     assert.equal(r.alerted, 1);
     assert.equal(delivered.length, 1);
     assert.match(delivered[0].text, /GPU 健康异常被阻断（内核报 Xid 79）/);
+  });
+
+  it('ignores 3s handoff gap after prior job ends, aggregates 44 queued jobs into 1 alert, ignores queued-cancel endedAt, and re-arms after recovery', async () => {
+    const t0 = 1_700_000_000_000;
+    const preQueuedAt = t0 - 1626 * 60e3; // submitted yesterday
+    const worker = { id: 'node_w1', alias: 'datacat-w', role: 'worker', machine: 'dell211', sessionId: 'c-w', archived: false };
+    const master = { id: 'node_m', alias: 'master', role: 'master', machine: 'dell211', sessionId: 'c-m', archived: false };
+    const proj = { id: 'proj_1', name: 'CEM', status: 'active', nodes: [master, worker], events: [] };
+
+    const queued44 = Array.from({ length: 44 }, (_, i) => ({
+      id: `qjob_q${String(i + 1).padStart(2, '0')}`,
+      projectId: 'proj_1',
+      nodeId: 'node_w1',
+      machine: 'dell211',
+      resource: 'gpu',
+      mode: 'remote',
+      providerType: 'local-agent',
+      status: 'queued',
+      startedAt: 0,
+      createdAt: preQueuedAt + i * 1000,
+      label: `CORE_P1_04_${i + 1}`,
+    }));
+    const prevDone = {
+      id: 'qjob_prev',
+      projectId: 'proj_1',
+      machine: 'dell211',
+      resource: 'gpu',
+      mode: 'remote',
+      providerType: 'local-agent',
+      status: 'done',
+      startedAt: t0 - 10 * 60e3,
+      endedAt: t0 - 2000, // ended 2 seconds ago
+    };
+    let jobs = [prevDone, ...queued44];
+    const events = [];
+    const delivered = [];
+    const notified = [];
+
+    const watch = createHpcQueueStallWatch({
+      data: { projects: [proj] },
+      machines: new Map([['dell211', {
+        name: 'dell211',
+        online: true,
+        computeProbe: { hasGpu: true, gpus: [{ index: 0, memUsedMiB: 11571, memTotalMiB: 24576, utilPct: 0, busy: true, computeProcs: 1 }] },
+      }]]),
+      computeQueue: { list: () => ({ jobs }), healthFor: () => ({ degraded: false, reasons: [] }) },
+      recordEvent: (_p, e) => events.push(e),
+      deliverToNode: async (_p, n, text) => { delivered.push({ to: n.id, text }); return { ok: true }; },
+      notify: async (n) => { notified.push(n); return { sent: 1 }; },
+    }, { blockMin: 15 });
+
+    // 1) During the 2s handoff gap right after prevDone exited -> ZERO false alarms!
+    const rGap = await watch.tick(t0);
+    assert.equal(rGap.checked, 44);
+    assert.equal(rGap.alerted, 0);
+    assert.equal(notified.length, 0);
+    assert.equal(delivered.length, 0);
+
+    // 2) A queued-and-cancelled job (startedAt=0, endedAt recent) must NOT reset the idle-block timer
+    jobs.push({
+      id: 'qjob_cancelled_queued',
+      projectId: 'proj_1',
+      machine: 'dell211',
+      resource: 'gpu',
+      mode: 'remote',
+      providerType: 'local-agent',
+      status: 'cancelled',
+      startedAt: 0,
+      endedAt: t0 + 14 * 60e3,
+    });
+
+    // 3) Truly blocked for 15m after prevDone.endedAt -> exactly ONE consolidated alert for all 44 jobs, reporting ~15m (not 1626m)
+    const rBlocked = await watch.tick(t0 + 15 * 60e3);
+    assert.equal(rBlocked.alerted, 1);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].payload.count, 44);
+    assert.equal(events[0].payload.waitMin, 15);
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0].text, /共 44 个/);
+    assert.match(delivered[0].text, /15 分钟/);
+    assert.doesNotMatch(delivered[0].text, /1626/);
+    assert.equal(notified.length, 1);
+    assert.equal(notified[0].tag, 'hpc-qblock-dell211-proj_1-gpu');
+    assert.match(notified[0].title, /44单/);
+
+    // 4) Adding another queued job while still blocked must NOT fire a second alert
+    jobs.push({ ...queued44[0], id: 'qjob_q45', createdAt: t0 + 16 * 60e3, label: 'CORE_P1_04_45' });
+    const rDup = await watch.tick(t0 + 18 * 60e3);
+    assert.equal(rDup.alerted, 0);
+    assert.equal(notified.length, 1);
+
+    // 5) Once a competing GPU job runs again, warned clears and re-arms for future stalls
+    const runningNow = { id: 'qjob_q01', projectId: 'proj_1', machine: 'dell211', resource: 'gpu', mode: 'remote', providerType: 'local-agent', status: 'running', startedAt: t0 + 20 * 60e3 };
+    jobs = [runningNow, ...queued44.slice(1)];
+    await watch.tick(t0 + 20 * 60e3);
+    assert.equal(watch.warned.size, 0);
+
+    // Next job finishes at t0 + 30m, then stalls again for 15m -> alerts cleanly a second time
+    jobs = [{ ...runningNow, status: 'done', endedAt: t0 + 30 * 60e3 }, ...queued44.slice(1)];
+    assert.equal((await watch.tick(t0 + 30 * 60e3 + 3000)).alerted, 0);
+    assert.equal((await watch.tick(t0 + 45 * 60e3)).alerted, 1);
+    assert.equal(notified.length, 2);
   });
 
   it('W3_SILENT does NOT false-fire seconds after a long-idle worker wakes up, and still fires after 60m continuous work', () => {
