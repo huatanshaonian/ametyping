@@ -545,6 +545,8 @@ function createMeshRoutes(ctx) {
           out = {
             ok: !!out.ok,
             ...(out.msg ? { msg: out.msg } : {}),
+            ...(out.warning ? { warning: out.warning } : {}),
+            ...(out.userOwned ? { userOwned: true } : {}),
             ...(pid ? { projectId: pid } : {}),
             ...(out.task ? { task: out.task } : {}),
             ...(out.track ? { track: out.track } : {}),

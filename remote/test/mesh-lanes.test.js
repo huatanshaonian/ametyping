@@ -386,6 +386,43 @@ describe('mesh visual branch lanes', () => {
     assert.equal(agentEdit.track.name, 'Master 改名后');
   });
 
+  it('allows long desc (up to 4000 chars) + optional summary, warns on overflow, and track_upsert preserves/backfills doc machine', async () => {
+    const { pid } = setup();
+    const longDesc = '实测结论段：' + 'A'.repeat(1200);
+    const created = await mesh.manageTask({
+      action: 'lane_add', projectId: pid, fromMachine: 'pc-a',
+      name: '长说明与文档测试', summary: '一句话总结：双卡提速 1.99×', desc: longDesc,
+      docs: [{ path: 'docs/a.md', note: '主报告' }],
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.warning, undefined);
+    assert.equal(created.lane.summary, '一句话总结：双卡提速 1.99×');
+    assert.equal(created.lane.desc.length, longDesc.length);
+    assert.deepEqual(created.lane.docs, [{ machine: 'pc-a', path: 'docs/a.md', note: '主报告' }]);
+
+    // track_upsert without machine keeps existing doc's machine & note and backfills caller machine for new docs
+    const upDocs = mesh.manageTrack({
+      action: 'upsert', projectId: pid, fromMachine: 'pc-a',
+      trackId: created.lane.id, name: '长说明与文档测试',
+      docs: [{ path: 'docs/a.md' }, { path: 'docs/b.md', note: '新增附表' }],
+    });
+    assert.equal(upDocs.ok, true);
+    assert.deepEqual(upDocs.track.docs, [
+      { machine: 'pc-a', path: 'docs/a.md', note: '主报告' },
+      { machine: 'pc-a', path: 'docs/b.md', note: '新增附表' },
+    ]);
+
+    // Overflowing desc (>4000 chars) clips cleanly and returns an explicit warning instead of silent truncation
+    const tooLong = 'B'.repeat(4200);
+    const clipped = mesh.manageTrack({
+      action: 'upsert', projectId: pid, fromMachine: 'pc-a',
+      trackId: created.lane.id, name: '长说明与文档测试', desc: tooLong,
+    });
+    assert.equal(clipped.ok, true);
+    assert.equal(clipped.track.desc.length, 4000);
+    assert.match(clipped.warning, /超过 4000 字/);
+  });
+
   it('board posts carry their lane (author, or the single lane of addressed nodes) and can be read per lane', async () => {
     const { pid } = setup();
     const w = await spawn(pid, 'fdtd-w', { lane: 'FDTD' });

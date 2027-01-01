@@ -49,6 +49,9 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
     return hit ? hit.id : (sanitizeTrackId(raw) || 'main');
   }
 
+  const TRACK_SUMMARY_MAX = 160;
+  const TRACK_DESC_MAX = 4000;
+
   function ensureTrackRecord(proj, trackId, opts = {}) {
     proj.tracks = Array.isArray(proj.tracks) ? proj.tracks : [];
     const id = sanitizeTrackId(trackId) || 'main';
@@ -59,7 +62,8 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
         name: cleanStr(opts.name, 48) || (id === 'main' ? '主线' : id),
         leadNodeId: cleanStr(opts.leadNodeId, 60),
         channel: cleanStr(opts.channel, 40) || id,
-        desc: cleanStr(opts.desc, 200),
+        ...(cleanStr(opts.summary, TRACK_SUMMARY_MAX) ? { summary: cleanStr(opts.summary, TRACK_SUMMARY_MAX) } : {}),
+        desc: cleanStr(opts.desc, TRACK_DESC_MAX),
         order: Number.isFinite(opts.order) ? opts.order : (id === 'main' ? 0 : proj.tracks.length + 1),
         createdAt: Date.now(),
       };
@@ -106,23 +110,35 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
         ? cleanStr(d.channel, 40).replace(/^#+/, '').toLowerCase()
         : (existing ? existing.channel : id);
       const channel = (id === 'main') ? 'main' : (rawCh || id);
-      const desc = typeof d.desc === 'string' ? cleanStr(d.desc, 200) : (existing ? existing.desc : '');
+      const rawSummary = typeof d.summary === 'string' ? d.summary.trim() : null;
+      const summary = rawSummary !== null ? cleanStr(rawSummary, TRACK_SUMMARY_MAX) : (existing ? (existing.summary || '') : '');
+      const rawDesc = typeof d.desc === 'string' ? d.desc.trim() : null;
+      const desc = rawDesc !== null ? cleanStr(rawDesc, TRACK_DESC_MAX) : (existing ? existing.desc : '');
+      const warnings = [];
+      if (rawSummary !== null && rawSummary.length > TRACK_SUMMARY_MAX) {
+        warnings.push(`一句话总结(summary)超过 ${TRACK_SUMMARY_MAX} 字（原 ${rawSummary.length} 字），已在第 ${TRACK_SUMMARY_MAX} 字处截断`);
+      }
+      if (rawDesc !== null && rawDesc.length > TRACK_DESC_MAX) {
+        warnings.push(`展开说明(desc)超过 ${TRACK_DESC_MAX} 字（原 ${rawDesc.length} 字），已在第 ${TRACK_DESC_MAX} 字处截断`);
+      }
       const order = Number.isFinite(d.order) ? d.order : (existing ? existing.order : (id === 'main' ? 0 : proj.tracks.length + 1));
+      const defaultMachine = (resolved.node && resolved.node.machine) || cleanStr(d.fromMachine || d.machine, 60);
 
       if (existing) {
         if (existing.visual && existing.createdByUser && !fromUi) {
           const normEq = (a, b) => String(a || '').normalize('NFKC').trim() === String(b || '').normalize('NFKC').trim();
           const wantsName = typeof d.name === 'string' && d.name.trim() && !normEq(d.name, existing.name);
-          const wantsDesc = typeof d.desc === 'string' && !normEq(d.desc, existing.desc);
+          const wantsSummary = rawSummary !== null && !normEq(summary, existing.summary);
+          const wantsDesc = rawDesc !== null && !normEq(desc, existing.desc);
           const wantsParent = (typeof d.parentTrackId === 'string' || typeof d.parent === 'string')
             && cleanStr(d.parentTrackId || d.parent, 48)
             && cleanStr(d.parentTrackId || d.parent, 48) !== (existing.parentTrackId || 'main');
           const wantsDocs = Array.isArray(d.docs);
-          if (wantsName || wantsDesc || wantsParent || wantsDocs) {
+          if (wantsName || wantsSummary || wantsDesc || wantsParent || wantsDocs) {
             return {
               ok: false,
               userOwned: true,
-              msg: '这条泳道分支由用户创建，Master/Agent 不能修改其名称、说明、归属或文档；仅可调整状态（planned=true/false 或 done=true/false）。',
+              msg: '这条泳道分支由用户创建，Master/Agent 不能修改其名称、总结、说明、归属或文档；仅可调整状态（planned=true/false 或 done=true/false）。',
             };
           }
           if (typeof d.planned === 'boolean') existing.planned = d.planned;
@@ -134,6 +150,10 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
         existing.name = name;
         existing.leadNodeId = existing.visual ? '' : leadNodeId;
         existing.channel = existing.visual ? 'main' : channel;
+        if (rawSummary !== null) {
+          if (summary) existing.summary = summary;
+          else delete existing.summary;
+        }
         existing.desc = desc;
         existing.order = order;
         if (existing.visual) {
@@ -162,20 +182,23 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
             existing.parentTrackId = nextParent;
           }
           if (Array.isArray(d.docs)) {
+            const prevDocs = Array.isArray(existing.docs) ? existing.docs : [];
             existing.docs = d.docs
               .slice(0, 20)
               .map((it) => (typeof it === 'string' ? { path: it } : (it && typeof it === 'object' ? it : null)))
               .filter((x) => x && cleanStr(x.path, 400))
-              .map((x) => ({
-                machine: cleanStr(x.machine, 60),
-                path: cleanStr(x.path, 400),
-                ...(cleanStr(x.note, 200) ? { note: cleanStr(x.note, 200) } : {}),
-              }));
+              .map((x) => {
+                const p = cleanStr(x.path, 400);
+                const prev = prevDocs.find((pd) => pd && pd.path === p) || null;
+                const mach = cleanStr(x.machine, 60) || (prev && prev.machine) || defaultMachine;
+                const note = cleanStr(x.note, 200) || (x.note === undefined && prev && prev.note ? prev.note : '');
+                return { machine: mach, path: p, ...(note ? { note } : {}) };
+              });
           }
         }
       } else {
         if (proj.tracks.length >= 24) return { ok: false, msg: '项目泳道数量已达上限 (24)' };
-        proj.tracks.push({ id, name, leadNodeId, channel, desc, order, createdAt: Date.now() });
+        proj.tracks.push({ id, name, leadNodeId, channel, ...(summary ? { summary } : {}), desc, order, createdAt: Date.now() });
       }
 
       // 子泳道自动建立同名黑板频道，并仅订阅小队长（绝不自动订阅主 Master）
@@ -213,7 +236,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
 
       save();
       const ep = enrichProject(proj);
-      return { ok: true, track: ep.tracks.find((x) => x.id === id), tracks: ep.tracks, project: ep };
+      return { ok: true, ...(warnings.length ? { warning: warnings.join('；') } : {}), track: ep.tracks.find((x) => x.id === id), tracks: ep.tracks, project: ep };
     }
 
     if (action === 'remove') {

@@ -55,7 +55,8 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         name: cleanStr(tr.name, 48) || (id === 'main' ? '主线' : id),
         leadNodeId: visual ? '' : (cleanStr(tr.leadNodeId, 60) || (id === 'main' && masterNode ? masterNode.id : '')),
         channel: visual ? 'main' : (cleanStr(tr.channel, 40) || id),
-        desc: cleanStr(tr.desc, 200),
+        ...(cleanStr(tr.summary, 160) ? { summary: cleanStr(tr.summary, 160) } : {}),
+        desc: cleanStr(tr.desc, 4000),
         order: Number.isFinite(tr.order) ? tr.order : (id === 'main' ? 0 : i + 1),
         createdAt: tr.createdAt || proj.createdAt || Date.now(),
         ...(visual ? {

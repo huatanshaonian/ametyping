@@ -19,6 +19,8 @@ const { cleanStr } = require('../helpers');
 const MAX_LANES = 200;        // visual lanes per project (sub-project tracks keep their own cap of 24)
 const FIND_LIMIT = 30;
 const HANDOFF_DEPTH = 6;
+const SUMMARY_MAX = 160;
+const DESC_MAX = 4000;
 // Qwen3-Embedding-4B, first 1024 dims, on names with the shared prefix removed. 2027-01-02, 23 hand-labelled name
 // pairs from the VVD project: 9/10 same-direction pairs >= 0.70 (the miss: EFIE 预条件 / 积分方程预条件 0.633) and
 // 1/13 different-direction pairs >= 0.70 (ACA 预条件调研 / ACA 预条件实现 0.761). Without prefix removal 7/13 asked.
@@ -166,8 +168,15 @@ function createSwarmLanes(ctx) {
     return out.sort((a, b) => (b.score ?? 1) - (a.score ?? 1)).slice(0, 3);
   }
 
-  // spec: a lane name, or { name, parent, seq, taskId, desc, docs, planned, done }.
-  // Returns { ok, track, created } or { ok: true, pending: true, similar } when a close lane exists and !confirmNew.
+  function clipWarn(raw, max, label) {
+    const src = typeof raw === 'string' ? raw.trim() : '';
+    const value = cleanStr(src, max);
+    const warning = src.length > max ? `${label}超过 ${max} 字（原 ${src.length} 字），已在第 ${max} 字处截断` : '';
+    return { value, warning };
+  }
+
+  // spec: a lane name, or { name, parent, seq, taskId, summary, desc, docs, planned, done }.
+  // Returns { ok, track, created, warning? } or { ok: true, pending: true, similar } when a close lane exists and !confirmNew.
   async function ensureLane(proj, spec, by = '', machine = '', { confirmNew = false, fromUi = false } = {}) {
     const s = typeof spec === 'string' ? { name: spec } : (spec && typeof spec === 'object' ? spec : {});
     const name = cleanStr(s.name, 48);
@@ -175,6 +184,9 @@ function createSwarmLanes(ctx) {
     proj.tracks = Array.isArray(proj.tracks) ? proj.tracks : [];
     let track = findTrack(proj, name);
     if ((track && track.id === 'main') || MAIN_NAMES.has(normName(name))) return { ok: false, msg: '主线不是分支：不挂分支就不传 lane' };
+    const sumClip = clipWarn(s.summary, SUMMARY_MAX, '一句话总结(summary)');
+    const descClip = clipWarn(s.desc, DESC_MAX, '展开说明(desc)');
+    const warnings = [sumClip.warning, descClip.warning].filter(Boolean);
     let created = false;
     if (!track) {
       if (proj.tracks.filter((t) => t && t.visual).length >= MAX_LANES) return { ok: false, msg: `项目分支泳道已达上限（${MAX_LANES}）` };
@@ -194,7 +206,8 @@ function createSwarmLanes(ctx) {
         ...(fromUi ? { createdByUser: true } : {}),
         channel: 'main',
         leadNodeId: '',
-        desc: cleanStr(s.desc, 200),
+        ...(sumClip.value ? { summary: sumClip.value } : {}),
+        desc: descClip.value,
         order: proj.tracks.length + 1,
         createdAt: Date.now(),
         origin: {
@@ -210,20 +223,25 @@ function createSwarmLanes(ctx) {
     } else if (track.visual) {
       const incomingDocs = normalizeDocs(s.docs, machine);
       if (track.createdByUser && !fromUi) {
-        const wantsDesc = typeof s.desc === 'string' && s.desc.trim() && cleanStr(s.desc, 200) !== (track.desc || '');
-        if (wantsDesc || incomingDocs.length) {
-          return { ok: false, userOwned: true, msg: '这条泳道分支由用户创建，Master/Agent 不能修改其名称、说明、归属或文档；仅可调整状态（planned=true/false 或 done=true/false）或挂接节点推进。' };
+        const wantsSum = typeof s.summary === 'string' && s.summary.trim() && sumClip.value !== (track.summary || '');
+        const wantsDesc = typeof s.desc === 'string' && s.desc.trim() && descClip.value !== (track.desc || '');
+        if (wantsSum || wantsDesc || incomingDocs.length) {
+          return { ok: false, userOwned: true, msg: '这条泳道分支由用户创建，Master/Agent 不能修改其名称、总结、说明、归属或文档；仅可调整状态（planned=true/false 或 done=true/false）或挂接节点推进。' };
         }
         if (typeof s.planned === 'boolean') track.planned = s.planned;
         if (typeof s.done === 'boolean') track.manualDone = s.done;
         return { ok: true, track, created: false };
       }
-      if (typeof s.desc === 'string' && s.desc.trim()) track.desc = cleanStr(s.desc, 200);
+      if (typeof s.summary === 'string') {
+        if (sumClip.value) track.summary = sumClip.value;
+        else delete track.summary;
+      }
+      if (typeof s.desc === 'string' && s.desc.trim()) track.desc = descClip.value;
       if (typeof s.planned === 'boolean') track.planned = s.planned;
       if (typeof s.done === 'boolean') track.manualDone = s.done;
     }
     mergeDocs(track, normalizeDocs(s.docs, machine));
-    return { ok: true, track, created };
+    return { ok: true, track, created, ...(warnings.length ? { warning: warnings.join('；') } : {}) };
   }
 
   const askMsg = (asked, similar, how) => `已有相近的泳道分支：${similar.map((x) => `「${x.name}」${x.score != null ? `（相似度 ${x.score}）` : '（名字互相包含）'}`).join('、')}，`
@@ -299,6 +317,7 @@ function createSwarmLanes(ctx) {
       ...(track.createdByUser ? { createdByUser: true } : {}),
       ...(track.manualDone === true ? { manualDone: true } : {}),
       parent: nameOf(proj, track.parentTrackId || 'main'),
+      ...(track.summary ? { summary: track.summary } : {}),
       ...(track.desc ? { desc: track.desc } : {}),
       origin: track.origin || null,
       docs: track.docs || [],
@@ -332,7 +351,7 @@ function createSwarmLanes(ctx) {
     const fromUi = d._origin === 'ui';
     const by = fromUi ? '用户' : (resolved.node ? (resolved.node.alias || resolved.node.id) : '');
     const r = await ensureLane(proj, {
-      name: d.name, parent: d.parent || d.parentTrackId, seq: d.seq, taskId: d.taskId, desc: d.desc, docs: d.docs,
+      name: d.name, parent: d.parent || d.parentTrackId, seq: d.seq, taskId: d.taskId, summary: d.summary, desc: d.desc, docs: d.docs,
       ...(typeof d.planned === 'boolean' ? { planned: d.planned } : {}),
       ...(typeof d.done === 'boolean' ? { done: d.done } : {}),
     }, by, (resolved.node && resolved.node.machine) || cleanStr(d.fromMachine || d.machine, 60), { confirmNew: d.confirmNew === true, fromUi });
@@ -342,7 +361,7 @@ function createSwarmLanes(ctx) {
         msg: askMsg(r.asked, r.similar, '是同一方向就用 lane_add(name=<已有分支名>, docs=...) 补挂文档；确实是新方向就加 confirmNew=true 再调一次。') };
     }
     save();
-    return { ok: true, created: r.created, lane: summarize(proj, r.track), project: enrichProject(proj) };
+    return { ok: true, created: r.created, ...(r.warning ? { warning: r.warning } : {}), lane: summarize(proj, r.track), project: enrichProject(proj) };
   }
 
   // Hang existing nodes on a lane (after a similar-name ask, a spawn without lane, or a backfill); lane="" detaches.
@@ -394,7 +413,7 @@ function createSwarmLanes(ctx) {
         if (!tr || tr.id === 'main') continue;
         if (state !== 'all' && laneState(p, tr) !== state) continue;
         if (words.length) {
-          const hay = [tr.name, tr.desc, ...(tr.docs || []).flatMap((x) => [x.path, x.note]),
+          const hay = [tr.name, tr.summary, tr.desc, ...(tr.docs || []).flatMap((x) => [x.path, x.note]),
             ...laneNodes(p, tr).flatMap((n) => [n.alias, n.goal])].filter(Boolean).join(' ').toLowerCase();
           if (!words.every((w) => hay.includes(w))) continue;
         }

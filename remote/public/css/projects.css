@@ -3251,9 +3251,21 @@ body.night .clippy-mini-pill:hover {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 12px;
-  max-height: 225px;
+  max-height: 280px;
   overflow-y: auto;
 }
+.pm-rm-root.is-fullscreen .pm-rm-detail { max-height: 36vh; }
+.pm-rm-det-sum {
+  padding: 4px 8px;
+  background: var(--hl-bg);
+  border: 1px solid var(--hl-line);
+  border-left: 3px solid var(--border);
+  font-size: var(--fs-ui);
+  font-weight: bold;
+  color: var(--ink);
+  line-height: 1.45;
+}
+.pm-rm-det-desc:empty { display: none; }
 .pm-rm-detail[hidden] { display: none; }
 .pm-rm-det-main, .pm-rm-det-side {
   display: flex;
