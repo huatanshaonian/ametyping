@@ -139,13 +139,13 @@ const getJSON = (url, method = 'GET') => new Promise((resolve, reject) => {
     await openTab('roadmap');
     await sleep(900);
     console.log('ROADMAP:', JSON.stringify(await evalJs(`(() => ({
-      lanes: [...document.querySelectorAll('.pm-rm-lane-hd')].map((e) => e.innerText.replace(/\\s+/g, ' ').slice(0, 60)),
-      strips: document.querySelectorAll('.pm-ln-strip').length,
-      chips: document.querySelectorAll('.pm-ln-chip').length,
+      tiles: [...document.querySelectorAll('.pm-rm-tile')].map((e) => e.innerText.replace(/\\s+/g, ' ').slice(0, 60)),
+      spine: document.querySelectorAll('.pm-rm-tile.is-spine').length,
+      forks: document.querySelectorAll('.pm-rm-tile.is-fork').length,
       cards: document.querySelectorAll('.pm-rm-card').length,
     }))()`)));
     await shot('lanes-01-roadmap.png');
-    await evalJs(`(() => { const s = [...document.querySelectorAll('select.pm-rm-filter')].find((x) => [...x.options].some((o) => o.value === 'idea')); s.value = 'idea'; s.dispatchEvent(new Event('change')); })()`);
+    await evalJs(`(() => { const b = [...document.querySelectorAll('.pm-rm-pill-btn')].find((x) => /构想/.test(x.textContent)); if (b) b.click(); })()`);
     await sleep(500);
     await shot('lanes-02-roadmap-ideas.png');
 

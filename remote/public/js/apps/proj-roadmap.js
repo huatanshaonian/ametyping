@@ -1,11 +1,29 @@
 // Swimlane Roadmap (推进泳道图) tab for AmeMesh Projects.
-// Displays main track + sub-project tracks as horizontal swimlanes across phase columns,
-// with orthogonal Win98-style SVG dependency arrows (highlighting cross-track sync points).
+// Horizontal main spine + forked branch cell grid (with 2-column herringbone packing for >=3 forks),
+// 5-state lane badges (构想 / 待办 / 推进中 / 停滞 / 已收口), inline detail drawer, compose/edit + @master alert,
+// and dedicated viewport fullscreen toggle. Also supports classic phase/task-only projects seamlessly.
 import { h } from '../util.js';
 import * as mesh from '../mesh.js';
-import { confirmBox } from '../dialog.js';
 import { TASK_STATUSES } from './proj-const.js';
-import { LANE_FILTERS, LANE_STATE_LABEL, orderTracks, laneVisible, laneState, laneChips, laneStripCell } from './proj-lanes.js';
+import {
+  laneSource,
+  laneNodes,
+  laneTasks,
+  laneState,
+  laneStateBadgeText,
+  parseLaneTitle,
+  cleanLaneDesc,
+  miniIcon,
+  buildTrackTree,
+} from './proj-lanes.js';
+import {
+  openLaneComposeDialog,
+  openTrackDialog,
+  openTaskEditDialog,
+  notifyMasterAboutLane,
+} from './proj-roadmap-dialogs.js';
+
+export { openLaneComposeDialog, openTrackDialog, openTaskEditDialog };
 
 const STATUS_LABEL = Object.fromEntries(TASK_STATUSES);
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -56,282 +74,18 @@ function buildPhases(tasks) {
     const hasUnnamed = tasks.some((t) => !String(t.phase || '').trim());
     const cols = named.map((name) => ({ key: name, label: name }));
     if (hasUnnamed) cols.push({ key: '__unassigned__', label: '待排阶段' });
-    const phaseOf = (t) => {
-      const ph = String(t.phase || '').trim();
-      return ph || '__unassigned__';
-    };
+    const phaseOf = (t) => String(t.phase || '').trim() || '__unassigned__';
     return { cols, phaseOf };
   }
   let maxD = 0;
   for (const d of depths.values()) if (d > maxD) maxD = d;
   const colCount = Math.max(1, maxD + 1);
   const cols = [];
-  for (let i = 0; i < colCount; i++) {
-    cols.push({ key: `stage-${i}`, label: `阶段 ${i + 1}` });
-  }
+  for (let i = 0; i < colCount; i++) cols.push({ key: `stage-${i}`, label: `阶段 ${i + 1}` });
   const phaseOf = (t) => `stage-${depths.get(t.id) || 0}`;
   return { cols, phaseOf };
 }
 
-export function openTrackDialog(proj, existingTrack, { say }) {
-  const isEdit = Boolean(existingTrack);
-  const isMain = isEdit && existingTrack.id === 'main';
-  const isLane = isEdit && Boolean(existingTrack.visual); // visual branch lane: no lead, no channel
-  const nodes = proj.nodes || [];
-  const nameIn = h('input', {
-    class: 'field',
-    type: 'text',
-    value: isEdit ? (existingTrack.name || '') : '',
-    placeholder: '例如：GPU 求解器子项目 / 网格前处理',
-  });
-  const idIn = h('input', {
-    class: 'field',
-    type: 'text',
-    value: isEdit ? (existingTrack.id || '') : '',
-    disabled: isEdit,
-    placeholder: '英文标识，如 sub-solver（留空自动生成）',
-  });
-  const chIn = h('input', {
-    class: 'field',
-    type: 'text',
-    value: isEdit ? (existingTrack.channel || '') : '',
-    disabled: isMain || isLane,
-    placeholder: '绑定黑板频道名（留空与泳道 ID 同名）',
-  });
-  const leadSel = h('select', { class: 'field', disabled: isLane },
-    h('option', { value: '', text: '（暂不指定负责人）' }),
-    ...nodes.map((n) => h('option', {
-      value: n.id,
-      selected: isEdit && existingTrack.leadNodeId === n.id,
-      text: `${n.alias || n.label || n.id} (${n.machine} · ${n.role || 'worker'})`,
-    }))
-  );
-  const descIn = h('input', {
-    class: 'field',
-    type: 'text',
-    value: isEdit ? (existingTrack.desc || '') : '',
-    placeholder: '可选，说明该子项目目标与主线汇合方式',
-  });
-
-  const done = () => wrap.remove();
-  const delBtn = (isEdit && !isMain)
-    ? h('button', {
-      class: 'btn no',
-      type: 'button',
-      text: '删除泳道',
-      onclick: async () => {
-        if (!(await confirmBox(`确定删除子泳道「${existingTrack.name}」吗？其下任务将保留并归入主线。`, { danger: true }))) return;
-        done();
-        const r = await mesh.track({ action: 'remove', projectId: proj.id, trackId: existingTrack.id });
-        say(r.ok ? `已删除子泳道「${existingTrack.name}」` : (r.msg || '删除泳道失败'));
-      },
-    })
-    : null;
-
-  const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
-    h('div', { class: 'dlgt' },
-      h('span', { text: isEdit ? `编辑泳道：${existingTrack.name}` : '新建子项目泳道' }),
-      h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })
-    ),
-    h('div', { class: 'dlgb' },
-      h('label', { class: 'xnote-lbl', text: '泳道名称：' }),
-      nameIn,
-      h('label', { class: 'xnote-lbl', text: '泳道 ID：' }),
-      idIn,
-      h('label', { class: 'xnote-lbl', text: '负责人（小队长）：' }),
-      leadSel,
-      h('label', { class: 'xnote-lbl', text: '专属黑板频道：' }),
-      chIn,
-      h('label', { class: 'xnote-lbl', text: '说明：' }),
-      descIn,
-      isLane ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：这是纯可视化的泳道分支，不建频道、不设负责人，仍归本项目 Master 管。' }) : null,
-      !isMain && !isLane ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：子泳道会自动创建同名黑板频道并仅订阅小队长，日常讨论不会打扰主 Master；当子泳道任务解锁主线任务、达成里程碑或受阻时，系统自动唤醒主 Master。' }) : null,
-      h('div', { class: 'dlga' },
-        delBtn,
-        h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
-        h('button', { class: 'btn go', type: 'submit', text: isEdit ? '保存泳道' : '创建泳道' })
-      )
-    )
-  );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = nameIn.value.trim();
-    if (!name) { nameIn.focus(); return; }
-    const trackId = isEdit ? existingTrack.id : idIn.value.trim();
-    const channel = isMain ? 'main' : chIn.value.trim().replace(/^#+/, '');
-    done();
-    say(isEdit ? '正在保存泳道…' : '正在创建子项目泳道…');
-    const r = await mesh.track({
-      action: 'upsert',
-      projectId: proj.id,
-      ...(trackId ? { trackId } : {}),
-      name,
-      leadNodeId: leadSel.value || '',
-      ...(channel ? { channel } : {}),
-      desc: descIn.value.trim(),
-    });
-    say(r.ok ? (isEdit ? '已保存泳道设置' : `已创建子泳道「${name}」`) : (r.msg || '操作失败'));
-  });
-  form.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
-  const wrap = h('div', { class: 'dlg' }, form);
-  wrap.addEventListener('pointerdown', (e) => { if (e.target === wrap) done(); });
-  document.body.append(wrap);
-  nameIn.focus();
-}
-
-export function openTaskEditDialog(proj, existingTask, { say, defaultTrack = 'main', defaultPhase = '' }) {
-  const isEdit = Boolean(existingTask);
-  const nodes = proj.nodes || [];
-  const tracks = Array.isArray(proj.tracks) && proj.tracks.length
-    ? proj.tracks
-    : [{ id: 'main', name: '主线' }];
-  const existingTasks = proj.tasks || [];
-  const existingPhases = [...new Set(existingTasks.map((t) => String(t.phase || '').trim()).filter(Boolean))];
-
-  const titleIn = h('input', {
-    class: 'field',
-    type: 'text',
-    value: isEdit ? (existingTask.title || '') : '',
-    placeholder: '例如：完成网格接口定义与参考解校验',
-  });
-  const trackSel = h('select', { class: 'field' },
-    ...tracks.map((tr) => h('option', {
-      value: tr.id,
-      selected: (isEdit ? (existingTask.track || 'main') : defaultTrack) === tr.id,
-      text: `${tr.name} (${tr.id})`,
-    }))
-  );
-  const phaseListId = `pm-rm-phases-${proj.id}`;
-  const phaseDatalist = h('datalist', { id: phaseListId },
-    ...existingPhases.map((ph) => h('option', { value: ph }))
-  );
-  const phaseIn = h('input', {
-    class: 'field',
-    type: 'text',
-    list: phaseListId,
-    value: isEdit ? (existingTask.phase || '') : (defaultPhase === '__unassigned__' ? '' : defaultPhase),
-    placeholder: '例如：Phase 1 · 接口定稿（留空按依赖自动排布）',
-  });
-  const statusSel = h('select', { class: 'field' },
-    ...TASK_STATUSES.map(([st, lbl]) => h('option', {
-      value: st,
-      selected: (isEdit ? (existingTask.status || 'pending') : 'pending') === st,
-      text: lbl,
-    }))
-  );
-  const ownerSel = h('select', { class: 'field' },
-    h('option', { value: '', text: '（暂不指派，待认领）' }),
-    ...nodes.map((n) => h('option', {
-      value: n.id,
-      selected: isEdit && existingTask.ownerNodeId === n.id,
-      text: `${n.alias || n.label || n.id} (${n.machine} · ${n.role || 'worker'})`,
-    }))
-  );
-  const milestoneChk = h('input', {
-    type: 'checkbox',
-    checked: isEdit ? Boolean(existingTask.milestone) : false,
-  });
-  const blockedIn = h('input', {
-    class: 'field',
-    type: 'text',
-    value: isEdit && Array.isArray(existingTask.blockedBy) ? existingTask.blockedBy.join(', ') : '',
-    placeholder: existingTasks.length
-      ? `可选，逗号分隔前置任务 ID（可跨泳道），如 ${existingTasks.filter((x) => !isEdit || x.id !== existingTask.id).slice(0, 3).map((x) => x.id).join(', ')}`
-      : '可选，逗号分隔前置任务 ID（可跨泳道）',
-  });
-  const descIn = h('textarea', {
-    class: 'field xnote-ta',
-    rows: 2,
-    placeholder: '可选，任务详细说明或验收口径',
-  });
-  descIn.value = isEdit ? (existingTask.desc || '') : '';
-  const boundIn = h('textarea', {
-    class: 'field xnote-ta',
-    rows: 2,
-    placeholder: '可选，逗号或换行分隔允许修改的文件/目录边界',
-  });
-  boundIn.value = isEdit && Array.isArray(existingTask.boundaries) ? existingTask.boundaries.join('\n') : '';
-
-  const done = () => wrap.remove();
-  const delBtn = isEdit
-    ? h('button', {
-      class: 'btn no',
-      type: 'button',
-      text: '删除任务',
-      onclick: async () => {
-        if (!(await confirmBox(`确定删除任务 [${existingTask.id}]「${existingTask.title}」吗？`, { danger: true }))) return;
-        done();
-        const r = await mesh.task({ action: 'remove', projectId: proj.id, taskId: existingTask.id });
-        say(r.ok ? `已删除任务 [${existingTask.id}]` : (r.msg || '删除任务失败'));
-      },
-    })
-    : null;
-
-  const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
-    h('div', { class: 'dlgt' },
-      h('span', { text: isEdit ? `编辑任务 [${existingTask.id}]` : '新建推进任务' }),
-      h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })
-    ),
-    h('div', { class: 'dlgb' },
-      h('label', { class: 'xnote-lbl', text: '任务标题：' }),
-      titleIn,
-      h('div', { class: 'pm-rm-dlg-grid' },
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '所属泳道：' }), trackSel),
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '所属阶段 (Phase)：' }), phaseIn, phaseDatalist)
-      ),
-      h('div', { class: 'pm-rm-dlg-grid' },
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '任务状态：' }), statusSel),
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '负责节点：' }), ownerSel)
-      ),
-      h('label', { class: 'pm-chk pm-rm-ms-chk' },
-        milestoneChk,
-        '标记为关键里程碑（子泳道达成时自动向主线汇报）'
-      ),
-      h('label', { class: 'xnote-lbl', text: '前置依赖 (blockedBy，支持跨泳道任务 ID)：' }),
-      blockedIn,
-      h('label', { class: 'xnote-lbl', text: '任务说明：' }),
-      descIn,
-      h('label', { class: 'xnote-lbl', text: '文件边界 (boundaries)：' }),
-      boundIn,
-      h('div', { class: 'dlga' },
-        delBtn,
-        h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
-        h('button', { class: 'btn go', type: 'submit', text: isEdit ? '保存更改' : '创建任务' })
-      )
-    )
-  );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const title = titleIn.value.trim();
-    if (!title) { titleIn.focus(); return; }
-    const blockedBy = blockedIn.value.split(/[,，\s]+/).map((s) => s.trim()).filter((s) => s && (!isEdit || s !== existingTask.id));
-    const boundaries = boundIn.value.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean);
-    done();
-    say(isEdit ? '正在保存任务…' : '正在创建任务…');
-    const r = await mesh.task({
-      action: isEdit ? 'update' : 'add',
-      projectId: proj.id,
-      ...(isEdit ? { taskId: existingTask.id } : {}),
-      title,
-      desc: descIn.value.trim(),
-      track: trackSel.value || 'main',
-      phase: phaseIn.value.trim(),
-      milestone: milestoneChk.checked,
-      status: statusSel.value,
-      ownerNodeId: ownerSel.value || '',
-      blockedBy,
-      boundaries,
-    });
-    say(r.ok ? (isEdit ? `已更新任务 [${existingTask.id}]` : '已创建推进任务') : (r.msg || '操作失败'));
-  });
-  form.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
-  const wrap = h('div', { class: 'dlg' }, form);
-  wrap.addEventListener('pointerdown', (e) => { if (e.target === wrap) done(); });
-  document.body.append(wrap);
-  titleIn.focus();
-}
-
-// 绑定 missionId 的父任务：取子协作局名称与任务进度（子局不在列表里时只显示 ID）
 function missionOfTask(t) {
   if (!t || !t.missionId) return null;
   const m = mesh.get(t.missionId);
@@ -348,80 +102,429 @@ function missionOfTask(t) {
 
 export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject }) {
   let curProj = proj;
-  let filterMode = 'all'; // all | open | milestone
+  let stateFilter = 'all'; // all | active | todo | idea | stalled | done (visual mode)
+  let taskFilter = 'all';  // all | open | milestone (classic task mode)
+  let selectedLaneId = null;
+  let hoverLaneId = null;
   let hoverTaskId = null;
+  let isFullscreen = false;
   let destroyed = false;
   let rafId = 0;
 
-  const summaryBar = h('div', { class: 'pm-rm-summary' });
-  const filterSel = h('select', {
-    class: 'field pm-rm-filter',
-    onchange: (e) => { filterMode = e.target.value; renderBoard(); },
-  },
-    h('option', { value: 'all', text: '显示全部任务' }),
-    h('option', { value: 'open', text: '仅未完成任务' }),
-    h('option', { value: 'milestone', text: '仅关键里程碑' })
-  );
-  let laneFilter = 'all'; // all | idea | active (visual branch lanes only; main / sub-project tracks always shown)
-  const laneSel = h('select', {
-    class: 'field pm-rm-filter',
-    onchange: (e) => { laneFilter = e.target.value; renderBoard(); },
-  }, ...LANE_FILTERS.map(([v, t]) => h('option', { value: v, text: t })));
-  const toolbar = h('div', { class: 'pm-rm-toolbar' },
-    h('button', {
-      class: 'btn go',
-      type: 'button',
-      text: '＋ 新建泳道 (子项目)',
-      onclick: () => openTrackDialog(curProj, null, { say }),
-    }),
-    h('button', {
-      class: 'btn',
-      type: 'button',
-      text: '＋ 新建任务',
-      onclick: () => openTaskEditDialog(curProj, null, { say }),
-    }),
-    filterSel,
-    laneSel,
-    h('div', { class: 'pm-rm-legend' },
-      h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line same' }), '同轨依赖'),
-      h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line cross' }), '跨泳道关联'),
-      h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line ok' }), '已打通')
-    )
-  );
-
+  const topBar = h('div', { class: 'pm-rm-bar' });
   const stageWrap = h('div', { class: 'pm-rm-stage-wrap' });
-  const gridEl = h('div', { class: 'pm-rm-grid' });
+  const boardEl = h('div', { class: 'pm-rm-board' });
   const svgLayer = svgEl('svg', { class: 'pm-rm-svg', 'aria-hidden': 'true' });
-  const canvasBox = h('div', { class: 'pm-rm-canvas' }, svgLayer, gridEl);
+  const canvasBox = h('div', { class: 'pm-rm-canvas' }, svgLayer, boardEl);
   stageWrap.append(canvasBox);
+  const detailEl = h('section', { class: 'pm-rm-detail', hidden: true });
+  const workspaceEl = h('div', { class: 'pm-rm-workspace' }, stageWrap, detailEl);
+  const root = h('div', { class: 'pm-rm-root' }, topBar, workspaceEl);
 
-  const root = h('div', { class: 'pm-rm-root' }, summaryBar, toolbar, stageWrap);
+  let laneCardMap = new Map();  // trackId -> HTMLElement
+  let taskCardMap = new Map();  // taskId -> HTMLElement
+  let forkEdges = [];           // { parentId, childId, pathEl, dotEl }
+  let taskEdges = [];           // { from, to, cross, done, pathEl }
+  let currentTree = { spine: [], childrenMap: new Map(), byId: new Map() };
+  let currentMode = 'spine';    // 'spine' | 'phase'
+  let spineHeaderEls = [];      // ordered HTMLElements along the main horizontal spine
 
-  let cardEls = new Map(); // taskId -> HTMLElement
-  let edgeRecords = []; // { from, to, cross, done, pathEl }
-
-  function applyHoverHighlight() {
-    if (!hoverTaskId) {
-      for (const el of cardEls.values()) el.classList.remove('is-hi', 'is-dim');
-      for (const rec of edgeRecords) rec.pathEl.classList.remove('is-hi', 'is-dim');
-      return;
+  let fsPlaceholder = null;
+  function setFullscreen(next) {
+    const want = Boolean(next);
+    if (want === isFullscreen) return;
+    isFullscreen = want;
+    if (isFullscreen) {
+      if (root.parentNode && root.parentNode !== document.body) {
+        fsPlaceholder = document.createComment('pm-rm-fs');
+        root.parentNode.insertBefore(fsPlaceholder, root);
+        document.body.appendChild(root);
+      }
+      root.classList.add('is-fullscreen');
+    } else {
+      root.classList.remove('is-fullscreen');
+      if (fsPlaceholder && fsPlaceholder.parentNode) {
+        fsPlaceholder.parentNode.insertBefore(root, fsPlaceholder);
+        fsPlaceholder.remove();
+      }
+      fsPlaceholder = null;
     }
-    const related = new Set([hoverTaskId]);
-    for (const rec of edgeRecords) {
-      if (rec.from === hoverTaskId || rec.to === hoverTaskId) {
-        related.add(rec.from);
-        related.add(rec.to);
+    renderBoard();
+  }
+
+  function onKeyDown(e) {
+    if (e.key === 'Escape' && isFullscreen && !document.querySelector('.dlg')) {
+      e.stopPropagation();
+      setFullscreen(false);
+    }
+  }
+  window.addEventListener('keydown', onKeyDown);
+
+  function collectDescendants(id, childrenMap, out = new Set()) {
+    for (const k of childrenMap.get(id) || []) {
+      if (!out.has(k.id)) {
+        out.add(k.id);
+        collectDescendants(k.id, childrenMap, out);
       }
     }
-    for (const [id, el] of cardEls.entries()) {
-      el.classList.toggle('is-hi', related.has(id));
-      el.classList.toggle('is-dim', !related.has(id));
+    return out;
+  }
+
+  function applyHighlight() {
+    if (hoverTaskId) {
+      const relTasks = new Set([hoverTaskId]);
+      for (const rec of taskEdges) {
+        if (rec.from === hoverTaskId || rec.to === hoverTaskId) {
+          relTasks.add(rec.from);
+          relTasks.add(rec.to);
+        }
+      }
+      for (const [id, el] of taskCardMap.entries()) {
+        el.classList.toggle('is-hi', relTasks.has(id));
+        el.classList.toggle('is-dim', !relTasks.has(id));
+      }
+      for (const rec of taskEdges) {
+        const hit = rec.from === hoverTaskId || rec.to === hoverTaskId;
+        rec.pathEl.classList.toggle('is-hi', hit);
+        rec.pathEl.classList.toggle('is-dim', !hit);
+      }
+      return;
     }
-    for (const rec of edgeRecords) {
-      const hit = rec.from === hoverTaskId || rec.to === hoverTaskId;
-      rec.pathEl.classList.toggle('is-hi', hit);
-      rec.pathEl.classList.toggle('is-dim', !hit);
+
+    for (const el of taskCardMap.values()) el.classList.remove('is-hi', 'is-dim');
+    for (const rec of taskEdges) rec.pathEl.classList.remove('is-hi', 'is-dim');
+
+    const focusId = hoverLaneId || selectedLaneId;
+    if (!focusId) {
+      for (const el of laneCardMap.values()) el.classList.remove('is-dim');
+      for (const fe of forkEdges) {
+        fe.pathEl.classList.remove('is-hi', 'is-dim');
+        fe.dotEl.classList.remove('is-hi', 'is-dim');
+      }
+      return;
     }
+    const { childrenMap, byId } = currentTree;
+    const activeSet = new Set([focusId]);
+    // Ancestors up to main spine
+    let cur = byId.get(focusId);
+    for (let i = 0; cur && i < 6; i++) {
+      const pid = cur.parentTrackId;
+      if (pid && byId.has(pid)) {
+        activeSet.add(pid);
+        cur = byId.get(pid);
+      } else break;
+    }
+    // Descendants down the tree
+    collectDescendants(focusId, childrenMap, activeSet);
+
+    for (const [id, el] of laneCardMap.entries()) {
+      el.classList.toggle('is-dim', !activeSet.has(id));
+    }
+    for (const fe of forkEdges) {
+      const hit = activeSet.has(fe.parentId) && activeSet.has(fe.childId);
+      fe.pathEl.classList.toggle('is-hi', hit);
+      fe.pathEl.classList.toggle('is-dim', !hit);
+      fe.dotEl.classList.toggle('is-hi', hit);
+      fe.dotEl.classList.toggle('is-dim', !hit);
+    }
+  }
+
+  function updateSelectionClasses() {
+    for (const [id, el] of laneCardMap.entries()) el.classList.toggle('is-sel', id === selectedLaneId);
+    applyHighlight();
+  }
+
+  function renderDetail() {
+    if (!selectedLaneId || !currentTree.byId.has(selectedLaneId)) {
+      detailEl.hidden = true;
+      return;
+    }
+    const p = curProj;
+    const tr = currentTree.byId.get(selectedLaneId);
+    const st = laneState(p, tr);
+    const parent = tr.parentTrackId && currentTree.byId.has(tr.parentTrackId) ? currentTree.byId.get(tr.parentTrackId) : null;
+    const kids = currentTree.childrenMap.get(tr.id) || [];
+    const nodes = laneNodes(p, tr);
+    const tasks = laneTasks(p, tr, { absorbMainOwned: true });
+    const docs = Array.isArray(tr.docs) ? tr.docs : [];
+    const origin = tr.origin || {};
+    const arts = [];
+    const seenArt = new Set();
+    for (const n of nodes) {
+      for (const a of n.artifacts || []) {
+        if (a && !seenArt.has(a)) { seenArt.add(a); arts.push({ path: a, from: n.alias || n.id }); }
+      }
+    }
+    for (const t of tasks) {
+      for (const a of t.artifacts || []) {
+        if (a && !seenArt.has(a)) { seenArt.add(a); arts.push({ path: a, from: `任务 ${t.id}` }); }
+      }
+    }
+
+    const canTogglePlan = tr.visual && (st === 'idea' || st === 'todo');
+    const togglePlanBtn = canTogglePlan
+      ? h('button', {
+        class: 'btn pm-rm-mini-btn',
+        type: 'button',
+        text: st === 'idea' ? '→ 转为待办' : '→ 退回构想',
+        title: st === 'idea' ? '已定计划，转为「待办」状态' : '暂缓排期，退回「构想」状态',
+        onclick: async () => {
+          const nextPlanned = st === 'idea';
+          const r = await mesh.track({ action: 'upsert', projectId: p.id, trackId: tr.id, name: tr.name, planned: nextPlanned });
+          say(r && r.ok ? `已将「${tr.name}」设为${nextPlanned ? '待办' : '构想'}` : ((r && r.msg) || '更新失败'));
+        },
+      })
+      : null;
+
+    const toggleDoneBtn = tr.visual
+      ? h('button', {
+        class: 'btn pm-rm-mini-btn',
+        type: 'button',
+        text: st === 'done' && tr.manualDone ? '↺ 重开' : (st !== 'done' ? '✓ 标记收口' : null),
+        title: tr.manualDone ? '撤销手动收口，恢复按节点/待办自动状态' : '手动判定该分支已完成收口',
+        onclick: async () => {
+          const nextDone = !(st === 'done' && tr.manualDone);
+          const r = await mesh.track({ action: 'upsert', projectId: p.id, trackId: tr.id, name: tr.name, done: nextDone });
+          say(r && r.ok ? (nextDone ? `已将「${tr.name}」标记为已收口` : `已重新打开「${tr.name}」`) : ((r && r.msg) || '更新失败'));
+        },
+      })
+      : null;
+    const showDoneBtn = Boolean(toggleDoneBtn && toggleDoneBtn.textContent);
+
+    detailEl.hidden = false;
+    detailEl.replaceChildren(...[
+      h('div', { class: 'pm-rm-det-main' },
+        h('div', { class: 'pm-rm-det-hd' },
+          h('span', { class: `pm-rm-st st-${st}`, text: laneStateBadgeText(st) }),
+          h('span', { class: 'pm-rm-det-title', text: tr.name || tr.id }),
+          tr.createdByUser ? h('span', { class: 'pm-rm-det-seq', title: '由用户在界面创建：Agent 不可修改内容或删除，仅可改状态或挂节点推进', text: '用户创建' }) : null,
+          h('span', {
+            class: 'pm-rm-det-origin',
+            text: parent
+              ? `↳ 分叉自：${parseLaneTitle(parent.name, false).title}`
+              : (tr.visual ? '● 主线推进块' : `● 子泳道 #${tr.channel || tr.id}`),
+          }),
+          origin.seq ? h('span', { class: 'pm-rm-det-seq', text: `黑板 #${origin.seq}` }) : null,
+          h('div', { class: 'pm-rm-det-acts' },
+            togglePlanBtn,
+            showDoneBtn ? toggleDoneBtn : null,
+            tr.visual ? h('button', {
+              class: 'btn pm-rm-mini-btn',
+              type: 'button',
+              title: '在主黑板 @master 提醒主控阅读这条泳道',
+              text: '@master 读',
+              onclick: () => notifyMasterAboutLane(p, tr, { say, mode: 'ping' }),
+            }) : null,
+            tr.visual ? h('button', {
+              class: 'btn pm-rm-mini-btn',
+              type: 'button',
+              text: '＋子分叉',
+              onclick: () => openLaneComposeDialog(p, null, { say, defaultParent: tr.id, defaultPlanned: false }),
+            }) : null,
+            h('button', {
+              class: 'btn pm-rm-mini-btn',
+              type: 'button',
+              text: '＋任务',
+              onclick: () => openTaskEditDialog(p, null, { say, defaultTrack: tr.id }),
+            }),
+            !tr.visual && tr.channel ? h('button', {
+              class: 'btn pm-rm-mini-btn',
+              type: 'button',
+              text: `#${tr.channel}`,
+              onclick: () => { if (typeof onOpenChannel === 'function') onOpenChannel(tr.channel); },
+            }) : null,
+            h('button', {
+              class: 'btn pm-rm-mini-btn',
+              type: 'button',
+              text: '编辑',
+              onclick: () => openTrackDialog(p, tr, { say }),
+            }),
+            h('button', {
+              class: 'btn pm-rm-mini-btn',
+              type: 'button',
+              text: '×',
+              title: '关闭详情',
+              onclick: () => { selectedLaneId = null; renderDetail(); updateSelectionClasses(); scheduleDrawEdges(); },
+            })
+          )
+        ),
+        h('p', { class: 'pm-rm-det-desc', text: tr.desc || '（暂无详细说明，点「编辑」可补充想法或计划）' }),
+        kids.length ? h('div', { class: 'pm-rm-det-sec' },
+          h('span', { class: 'pm-rm-det-lbl', text: `从此格分出的子分支 (${kids.length})：` }),
+          h('div', { class: 'pm-rm-det-chips' }, ...kids.map((k) => {
+            const kst = laneState(p, k);
+            return h('button', {
+              class: `btn pm-rm-mini-btn pm-rm-kid-jump st-${kst}`,
+              type: 'button',
+              text: `${kst === 'todo' ? '☐' : (kst === 'idea' ? '◌' : '↳')} ${parseLaneTitle(k.name, true).title}`,
+              onclick: () => { selectedLaneId = k.id; renderDetail(); updateSelectionClasses(); },
+            });
+          }))
+        ) : null
+      ),
+      h('div', { class: 'pm-rm-det-side' },
+        nodes.length ? h('div', { class: 'pm-rm-det-sec' },
+          h('span', { class: 'pm-rm-det-lbl', text: `关联执行节点 (${nodes.length})：` }),
+          h('div', { class: 'pm-rm-det-chips' }, ...nodes.map((n) => {
+            const src = laneSource(p, n);
+            const via = src && src.id !== n.id ? ` ⇠${src.alias || src.id}` : '';
+            const off = n.archived || n.reviewStatus === 'done';
+            return h('span', {
+              class: `pm-rm-det-chip node${off ? ' off' : ''}`,
+              title: `${n.machine || ''} · ${n.role || 'worker'}${off ? ' · 已结单' : ''}${n.goal ? '\n' + n.goal : ''}`,
+              text: `@${n.alias || n.id}${via} (${n.machine || '?'})`,
+            });
+          }))
+        ) : null,
+        tasks.length ? h('div', { class: 'pm-rm-det-sec' },
+          h('span', { class: 'pm-rm-det-lbl', text: `关联任务 (${tasks.length})：` }),
+          h('div', { class: 'pm-rm-det-chips' }, ...tasks.map((t) =>
+            h('button', {
+              class: `pm-rm-det-chip task st-${t.status || 'pending'}`,
+              type: 'button',
+              title: `${t.title}\n点击编辑任务`,
+              text: `[${t.id}] ${t.title}`,
+              onclick: () => openTaskEditDialog(p, t, { say }),
+            })
+          ))
+        ) : null,
+        docs.length ? h('div', { class: 'pm-rm-det-sec' },
+          h('span', { class: 'pm-rm-det-lbl', text: `挂载文档 (${docs.length})：` }),
+          h('div', { class: 'pm-rm-det-chips' }, ...docs.map((d) =>
+            h('code', {
+              class: 'pm-rm-det-chip doc',
+              title: `${d.machine ? d.machine + ':' : ''}${d.path}${d.note ? '\n' + d.note : ''}`,
+              text: String(d.path || '').split(/[\\/]/).pop() || d.path,
+            })
+          ))
+        ) : null,
+        arts.length ? h('div', { class: 'pm-rm-det-sec' },
+          h('span', { class: 'pm-rm-det-lbl', text: `代表产物 (${arts.length} 项)：` }),
+          h('div', { class: 'pm-rm-det-chips' }, ...arts.slice(0, 5).map((a) =>
+            h('code', {
+              class: 'pm-rm-det-chip',
+              title: `${a.path}\n来自 @${a.from}`,
+              text: String(a.path).split(/[\\/]/).pop(),
+            })
+          ))
+        ) : null
+      )
+    ].filter(Boolean));
+  }
+
+  function buildTaskCard(t, { crossTaskIds, compact = false } = {}) {
+    const p = curProj;
+    const nodes = p.nodes || [];
+    const owner = nodes.find((n) => n.id === t.ownerNodeId);
+    const ownerName = owner ? (owner.alias || owner.label || owner.id) : (t.ownerNodeId || '待认领');
+    const st = t.status || 'pending';
+    const isCross = crossTaskIds && crossTaskIds.has(t.id);
+    const deps = Array.isArray(t.blockedBy) ? t.blockedBy.filter(Boolean) : [];
+    const mission = missionOfTask(t);
+    const awaitingAccept = st === 'review' && Boolean(mission);
+
+    const card = h('div', {
+      class: `pm-rm-card st-${st}${compact ? ' is-compact' : ''}${t.milestone ? ' is-ms' : ''}${isCross ? ' is-cross' : ''}${mission ? ' has-mission' : ''}${awaitingAccept ? ' is-accept' : ''}`,
+      'data-task-id': t.id,
+      tabindex: '0',
+      title: `${t.title || ''}${t.desc ? '\n' + t.desc : ''}`,
+      onclick: (e) => { e.stopPropagation(); openTaskEditDialog(curProj, t, { say }); },
+      onmouseenter: () => { hoverTaskId = t.id; applyHighlight(); },
+      onmouseleave: () => { hoverTaskId = null; applyHighlight(); },
+    },
+      h('div', { class: 'pm-rm-card-top' },
+        h('code', { class: 'pm-rm-card-id', text: t.id }),
+        t.milestone ? h('span', { class: 'pm-rm-ms-badge', text: '◆里程碑' }) : null,
+        h('span', { class: `pm-rm-st-badge st-${st}`, text: awaitingAccept ? '待验收' : (STATUS_LABEL[st] || st) })
+      ),
+      h('div', { class: 'pm-rm-card-title', text: t.title || '(无标题)' }),
+      mission ? h('button', {
+        class: `pm-rm-mission${mission.completed ? ' done' : ''}`,
+        type: 'button',
+        title: mission.exists ? `进入子协作局「${mission.name}」（子局任务 ${mission.done}/${mission.total}）` : `子协作局 ${mission.id} 不在当前列表`,
+        onclick: (e) => {
+          e.stopPropagation();
+          if (typeof onSelectProject === 'function') onSelectProject(mission.id);
+        },
+      },
+        h('span', { class: 'pm-rm-mission-name', text: `↳ 子协作局：${mission.name}` }),
+        mission.exists ? h('span', { class: 'pm-rm-mission-cnt', text: `(${mission.done}/${mission.total})` }) : null
+      ) : null,
+      awaitingAccept ? h('div', { class: 'pm-rm-accept', text: '⚑ 子局已结项 · 待总 Master 验收' }) : null,
+      mission && st === 'in_progress' && t.rejectNote
+        ? h('div', { class: 'pm-rm-reject', title: t.rejectNote, text: `↺ 已打回：${t.rejectNote}` })
+        : null,
+      h('div', { class: 'pm-rm-card-foot' },
+        h('span', { class: 'pm-rm-card-owner', text: `@${ownerName}` }),
+        deps.length ? h('span', { class: 'pm-rm-card-dep', text: `前置 ${deps.length}` }) : null,
+        isCross ? h('span', { class: 'pm-rm-cross-badge', text: '⇄跨轨' }) : null
+      )
+    );
+    taskCardMap.set(t.id, card);
+    return card;
+  }
+
+  function buildLaneCard(tr, { isSpine, index = 0, forkCount = 0, crossTaskIds, inlineTasks = [] }) {
+    const p = curProj;
+    const st = laneState(p, tr);
+    const nodes = laneNodes(p, tr);
+    const tasks = laneTasks(p, tr, { absorbMainOwned: isSpine });
+    const docs = Array.isArray(tr.docs) ? tr.docs : [];
+    const origin = tr.origin || {};
+    const artsCount = nodes.reduce((s, n) => s + ((n.artifacts || []).length), 0);
+    const { title, badge } = parseLaneTitle(tr.name, !isSpine);
+    const desc = cleanLaneDesc(tr.desc);
+    const topBadge = badge || (origin.seq ? `#${origin.seq}` : (!tr.visual && tr.channel ? `#${tr.channel}` : ''));
+
+    const card = h('div', {
+      class: `pm-rm-tile ${isSpine ? 'is-spine' : 'is-fork'} st-${st}${selectedLaneId === tr.id ? ' is-sel' : ''}`,
+      'data-lane-id': tr.id,
+      'data-state': st,
+      title: `${tr.name || tr.id}${tr.desc ? '\n' + tr.desc : ''}`,
+      onclick: () => {
+        selectedLaneId = selectedLaneId === tr.id ? null : tr.id;
+        renderDetail();
+        updateSelectionClasses();
+        scheduleDrawEdges();
+      },
+      onmouseenter: () => { hoverLaneId = tr.id; applyHighlight(); },
+      onmouseleave: () => { hoverLaneId = null; applyHighlight(); },
+    },
+      h('div', { class: 'pm-rm-t-top' },
+        isSpine ? h('span', { class: 'pm-rm-step-no', text: `#${index + 1}` }) : null,
+        topBadge ? h('span', { class: 'pm-rm-t-badge', text: topBadge, title: topBadge }) : null,
+        h('span', { class: `pm-rm-st st-${st}`, text: laneStateBadgeText(st) })
+      ),
+      h('div', { class: 'pm-rm-t-title', text: title }),
+      desc ? h('div', { class: 'pm-rm-t-desc', text: desc }) : null,
+      inlineTasks.length ? h('div', { class: 'pm-rm-t-tasks' },
+        ...inlineTasks.map((t) => buildTaskCard(t, { crossTaskIds, compact: true }))
+      ) : null,
+      h('div', { class: 'pm-rm-t-foot' },
+        nodes.length ? h('span', { class: 'pm-rm-meta', text: `@${nodes.length}`, title: nodes.map((n) => '@' + (n.alias || n.id)).join('、') }) : null,
+        docs.length ? h('span', { class: 'pm-rm-meta doc', title: docs.map((d) => d.path).join('\n') }, miniIcon('doc'), String(docs.length)) : null,
+        artsCount ? h('span', { class: 'pm-rm-meta', title: `产物 ${artsCount} 项` }, miniIcon('art'), String(artsCount)) : null,
+        tasks.length ? h('span', { class: 'pm-rm-meta task', text: `✓${tasks.filter((t) => t.status === 'done').length}/${tasks.length}`, title: tasks.map((t) => `${t.id}: ${t.title}`).join('\n') }) : null,
+        isSpine && forkCount > 0 ? h('span', { class: 'pm-rm-meta fork-cnt', title: `从此格分出 ${forkCount} 条分支` }, miniIcon('fork'), String(forkCount)) : null
+      )
+    );
+    laneCardMap.set(tr.id, card);
+    return card;
+  }
+
+  // Render a fork node plus any deeper descendants (depth >= 3) nested neatly beneath it.
+  function renderForkBranch(tr, { visibleSet, crossTaskIds }) {
+    const p = curProj;
+    const ownTasks = (p.tasks || []).filter((t) => t && (t.track || 'main') === tr.id);
+    const card = buildLaneCard(tr, { isSpine: false, crossTaskIds, inlineTasks: ownTasks });
+    const subKids = (currentTree.childrenMap.get(tr.id) || []).filter((k) => visibleSet.has(k.id));
+    if (!subKids.length) return card;
+    return h('div', { class: 'pm-rm-sub-group' },
+      card,
+      h('div', { class: 'pm-rm-sub-kids' },
+        ...subKids.map((sk) => renderForkBranch(sk, { visibleSet, crossTaskIds }))
+      )
+    );
   }
 
   function drawEdges() {
@@ -429,9 +532,9 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     const baseRect = canvasBox.getBoundingClientRect();
     const w = Math.max(canvasBox.offsetWidth, canvasBox.scrollWidth, 1);
     const hPx = Math.max(canvasBox.offsetHeight, canvasBox.scrollHeight, 1);
-    // Compensate for global UI zoom / CSS transform scale (e.g. Windose 115% scale)
     const scaleX = (baseRect.width > 0 && canvasBox.offsetWidth > 0) ? (baseRect.width / canvasBox.offsetWidth) : 1;
     const scaleY = (baseRect.height > 0 && canvasBox.offsetHeight > 0) ? (baseRect.height / canvasBox.offsetHeight) : 1;
+
     svgLayer.setAttribute('width', String(w));
     svgLayer.setAttribute('height', String(hPx));
     svgLayer.setAttribute('viewBox', `0 0 ${w} ${hPx}`);
@@ -440,35 +543,118 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     const defs = svgEl('defs');
     const makeMarker = (id, cls) => {
       const m = svgEl('marker', {
-        id,
-        viewBox: '0 0 8 8',
-        refX: '7',
-        refY: '4',
-        markerWidth: '6',
-        markerHeight: '6',
-        orient: 'auto',
+        id, viewBox: '0 0 8 8', refX: '7', refY: '4', markerWidth: '6', markerHeight: '6', orient: 'auto',
       });
       m.appendChild(svgEl('path', { d: 'M0,1 L7,4 L0,7 Z', class: cls }));
       return m;
     };
+    defs.appendChild(makeMarker('pm-rm-arr-spine', 'pm-rm-arrow spine'));
     defs.appendChild(makeMarker('pm-rm-arr-same', 'pm-rm-arrow same'));
     defs.appendChild(makeMarker('pm-rm-arr-cross', 'pm-rm-arrow cross'));
     defs.appendChild(makeMarker('pm-rm-arr-ok', 'pm-rm-arrow ok'));
     svgLayer.appendChild(defs);
 
-    const tasks = curProj.tasks || [];
-    const byId = new Map(tasks.map((t) => [t.id, t]));
-    edgeRecords = [];
+    const rel = (el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        left: (r.left - baseRect.left) / scaleX,
+        right: (r.right - baseRect.left) / scaleX,
+        top: (r.top - baseRect.top) / scaleY,
+        bottom: (r.bottom - baseRect.top) / scaleY,
+        cx: (r.left - baseRect.left + r.width / 2) / scaleX,
+        cy: (r.top - baseRect.top + r.height / 2) / scaleY,
+      };
+    };
 
-    // Group edges sharing same source/target to offset orthogonal rails slightly
-    const edges = [];
+    forkEdges = [];
+    taskEdges = [];
+
+    // 1. Horizontal main spine connectors
+    const liveSpineEls = spineHeaderEls.filter((el) => el && el.isConnected);
+    for (let i = 0; i < liveSpineEls.length - 1; i++) {
+      const a = rel(liveSpineEls[i]);
+      const b = rel(liveSpineEls[i + 1]);
+      const y = Math.round(Math.min(a.cy, b.cy));
+      if (b.left > a.right + 4) {
+        svgLayer.appendChild(svgEl('path', {
+          d: `M ${a.right} ${y} H ${b.left - 2}`,
+          class: 'pm-rm-line-spine',
+          'marker-end': 'url(#pm-rm-arr-spine)',
+        }));
+        svgLayer.appendChild(svgEl('circle', { cx: a.right, cy: y, r: 2.8, class: 'pm-rm-node-dot' }));
+      }
+    }
+
+    // 2. Branch tree connectors (spine -> forks, and depth >= 2 -> depth >= 3)
+    if (currentMode === 'spine') {
+      const drawForkLink = (parentId, child, dStr, dotX, dotY) => {
+        const st = laneState(curProj, child);
+        const stCls = st === 'idea' ? ' is-idea' : (st === 'todo' ? ' is-todo' : (st === 'stalled' ? ' is-stalled' : ''));
+        const pathEl = svgEl('path', { d: dStr, class: `pm-rm-line-fork${stCls}` });
+        const dotEl = svgEl('circle', { cx: dotX, cy: dotY, r: 2.8, class: `pm-rm-fork-dot${stCls}` });
+        svgLayer.appendChild(pathEl);
+        svgLayer.appendChild(dotEl);
+        forkEdges.push({ parentId, childId: child.id, pathEl, dotEl });
+      };
+
+      for (const s of currentTree.spine) {
+        const pEl = laneCardMap.get(s.id);
+        if (!pEl) continue;
+        const kids = (currentTree.childrenMap.get(s.id) || []).filter((k) => laneCardMap.has(k.id));
+        if (!kids.length) continue;
+        const pr = rel(pEl);
+        const isDouble = kids.length >= 3;
+
+        if (isDouble) {
+          const spineX = Math.round(pr.cx);
+          svgLayer.appendChild(svgEl('circle', { cx: spineX, cy: pr.bottom, r: 3.4, class: 'pm-rm-node-dot' }));
+          kids.forEach((k, idx) => {
+            const kr = rel(laneCardMap.get(k.id));
+            const isLeft = idx % 2 === 0;
+            const tx = isLeft ? kr.right : kr.left;
+            const ty = Math.round(kr.cy);
+            drawForkLink(s.id, k, `M ${spineX} ${pr.bottom} V ${ty} H ${tx}`, tx, ty);
+          });
+        } else {
+          const trunkX = Math.round(pr.left + 6);
+          svgLayer.appendChild(svgEl('circle', { cx: trunkX, cy: pr.bottom, r: 3.4, class: 'pm-rm-node-dot' }));
+          for (const k of kids) {
+            const kr = rel(laneCardMap.get(k.id));
+            const ty = Math.round(kr.cy);
+            drawForkLink(s.id, k, `M ${trunkX} ${pr.bottom} V ${ty} H ${kr.left}`, kr.left, ty);
+          }
+        }
+      }
+
+      // Deeper levels (depth >= 2 -> depth >= 3)
+      for (const [pid, kids] of currentTree.childrenMap.entries()) {
+        if (currentTree.spine.some((s) => s.id === pid)) continue;
+        const pEl = laneCardMap.get(pid);
+        if (!pEl) continue;
+        const liveKids = kids.filter((k) => laneCardMap.has(k.id));
+        if (!liveKids.length) continue;
+        const pr = rel(pEl);
+        const trunkX = Math.round(pr.left + 7);
+        svgLayer.appendChild(svgEl('circle', { cx: trunkX, cy: pr.bottom, r: 3, class: 'pm-rm-node-dot' }));
+        for (const k of liveKids) {
+          const kr = rel(laneCardMap.get(k.id));
+          const ty = Math.round(kr.cy);
+          drawForkLink(pid, k, `M ${trunkX} ${pr.bottom} V ${ty} H ${kr.left}`, kr.left, ty);
+        }
+      }
+    }
+
+    // 3. Task blockedBy dependency arrows (same-track & cross-track)
+    const tasks = curProj.tasks || [];
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    const depEdges = [];
     for (const t of tasks) {
-      if (!cardEls.has(t.id)) continue;
+      if (!taskCardMap.has(t.id)) continue;
       for (const depId of t.blockedBy || []) {
-        if (!cardEls.has(depId)) continue;
-        const src = byId.get(depId);
+        if (!taskCardMap.has(depId)) continue;
+        const src = taskById.get(depId);
         if (!src) continue;
-        edges.push({
+        depEdges.push({
           from: depId,
           to: t.id,
           cross: (src.track || 'main') !== (t.track || 'main'),
@@ -476,35 +662,25 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
         });
       }
     }
-
-    edges.forEach((edge, idx) => {
-      const fromEl = cardEls.get(edge.from);
-      const toEl = cardEls.get(edge.to);
+    depEdges.forEach((edge, idx) => {
+      const fromEl = taskCardMap.get(edge.from);
+      const toEl = taskCardMap.get(edge.to);
       if (!fromEl || !toEl) return;
-      const r1 = fromEl.getBoundingClientRect();
-      const r2 = toEl.getBoundingClientRect();
-      const x1 = (r1.right - baseRect.left) / scaleX;
-      const y1 = (r1.top + r1.height / 2 - baseRect.top) / scaleY;
-      const x2 = (r2.left - baseRect.left) / scaleX;
-      const y2 = (r2.top + r2.height / 2 - baseRect.top) / scaleY;
-
+      const r1 = rel(fromEl);
+      const r2 = rel(toEl);
+      const offset = ((idx % 3) - 1) * 4;
       let dStr;
-      const laneOffset = ((idx % 3) - 1) * 4;
-      if (x2 >= x1 + 12) {
-        // Route vertical segment strictly inside the column gutter right before target card
-        // so cross-column & cross-lane edges never cut across intermediate cards
-        const gutterX = Math.max(x1 + 8, Math.round(x2 - 14 + laneOffset));
-        dStr = `M ${x1} ${y1} H ${gutterX} V ${y2} H ${x2 - 2}`;
+      if (r2.left >= r1.right + 12) {
+        const gutterX = Math.max(r1.right + 7, Math.round(r2.left - 12 + offset));
+        dStr = `M ${r1.right} ${r1.cy} H ${gutterX} V ${r2.cy} H ${r2.left - 2}`;
       } else {
-        // Same column or backward dependency: exit bottom/top, travel in left gutter of target
-        const goDown = y2 >= y1;
-        const startY = (goDown ? (r1.bottom - baseRect.top) : (r1.top - baseRect.top)) / scaleY;
-        const startX = Math.round((r1.left + r1.width / 2 - baseRect.left) / scaleX + laneOffset);
+        const goDown = r2.cy >= r1.cy;
+        const startY = goDown ? r1.bottom : r1.top;
+        const startX = Math.round(r1.cx + offset);
         const stubY = goDown ? startY + 8 : startY - 8;
-        const entryX = Math.max(8, Math.round(x2 - 12 + laneOffset));
-        dStr = `M ${startX} ${startY} V ${stubY} H ${entryX} V ${y2} H ${x2 - 2}`;
+        const entryX = Math.max(6, Math.round(r2.left - 10 + offset));
+        dStr = `M ${startX} ${startY} V ${stubY} H ${entryX} V ${r2.cy} H ${r2.left - 2}`;
       }
-
       const kindCls = edge.done ? 'ok' : (edge.cross ? 'cross' : 'same');
       const markerId = edge.done ? 'pm-rm-arr-ok' : (edge.cross ? 'pm-rm-arr-cross' : 'pm-rm-arr-same');
       const pathEl = svgEl('path', {
@@ -513,10 +689,10 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
         'marker-end': `url(#${markerId})`,
       });
       svgLayer.appendChild(pathEl);
-      edgeRecords.push({ ...edge, pathEl });
+      taskEdges.push({ ...edge, pathEl });
     });
 
-    applyHoverHighlight();
+    applyHighlight();
   }
 
   function scheduleDrawEdges() {
@@ -530,207 +706,270 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
   function renderBoard() {
     const p = curProj;
     const allTasks = p.tasks || [];
-    const nodes = p.nodes || [];
     const tracks = Array.isArray(p.tracks) && p.tracks.length
       ? p.tracks
       : [{ id: 'main', name: '主线', leadNodeId: '', channel: 'main' }];
+    const hasVisualLanes = tracks.some((t) => t && t.visual);
 
-    // Summary stats
-    const total = allTasks.length;
-    const counts = { pending: 0, in_progress: 0, review: 0, done: 0, blocked: 0 };
-    const byId = new Map(allTasks.map((t) => [t.id, t]));
+    const byTaskId = new Map(allTasks.map((t) => [t.id, t]));
     const crossTaskIds = new Set();
-    let crossEdgesCount = 0;
     for (const t of allTasks) {
-      if (Object.prototype.hasOwnProperty.call(counts, t.status)) counts[t.status]++;
       for (const depId of t.blockedBy || []) {
-        const src = byId.get(depId);
+        const src = byTaskId.get(depId);
         if (src && (src.track || 'main') !== (t.track || 'main')) {
-          crossEdgesCount++;
           crossTaskIds.add(src.id);
           crossTaskIds.add(t.id);
         }
       }
     }
-    const pct = total ? Math.round((counts.done / total) * 100) : 0;
 
-    summaryBar.replaceChildren(
-      h('div', { class: 'pm-rm-prog-cell' },
-        h('span', { class: 'pm-rm-prog-lbl', text: '整体推进' }),
-        h('div', { class: 'pm-rm-meter' },
-          h('div', { class: 'pm-rm-meter-fill', style: `width:${pct}%` })
-        ),
-        h('span', { class: 'pm-rm-prog-num', text: `${counts.done}/${total} (${pct}%)` })
-      ),
-      h('div', { class: 'pm-rm-stats' },
-        ...TASK_STATUSES.map(([st, lbl]) =>
-          h('span', { class: `pm-rm-stat st-${st}`, text: `${lbl} ${counts[st]}` })
-        ),
-        h('span', { class: 'pm-rm-stat is-cross', text: `泳道 ${tracks.length} · 跨轨关联 ${crossEdgesCount}` }),
-        (() => {
-          const linked = allTasks.filter((t) => t.missionId);
-          if (!linked.length) return null;
-          const accept = linked.filter((t) => t.status === 'review').length;
-          return h('span', {
-            class: `pm-rm-stat is-mission${accept ? ' has-accept' : ''}`,
-            text: `子局任务 ${linked.length}${accept ? ` · 待验收 ${accept}` : ''}`,
-          });
-        })()
-      )
-    );
+    laneCardMap = new Map();
+    taskCardMap = new Map();
+    spineHeaderEls = [];
 
-    const visibleTasks = allTasks.filter((t) => {
-      if (filterMode === 'open') return t.status !== 'done';
-      if (filterMode === 'milestone') return Boolean(t.milestone);
-      return true;
+    const fsBtn = h('button', {
+      class: 'btn' + (isFullscreen ? ' go' : ''),
+      type: 'button',
+      title: isFullscreen ? '退出全屏（Esc）' : '全屏查看推进泳道图',
+      text: isFullscreen ? '✕ 退出全屏' : '⛶ 全屏',
+      onclick: () => setFullscreen(!isFullscreen),
+    });
+    const addLaneBtn = h('button', {
+      class: 'btn go',
+      type: 'button',
+      title: '往泳道挂一条新构想或待办，可同时在黑板 @master 提醒主控阅读',
+      text: '＋ 挂灵感/待办',
+      onclick: () => openLaneComposeDialog(curProj, null, { say, defaultParent: selectedLaneId || 'main' }),
+    });
+    const addTaskBtn = h('button', {
+      class: 'btn',
+      type: 'button',
+      text: '＋ 任务',
+      onclick: () => openTaskEditDialog(curProj, null, { say, defaultTrack: selectedLaneId || 'main' }),
+    });
+    const addSubBtn = h('button', {
+      class: 'btn',
+      type: 'button',
+      title: '新建带独立黑板频道的子项目泳道',
+      text: '＋ 子泳道',
+      onclick: () => openTrackDialog(curProj, null, { say }),
     });
 
     if (!allTasks.length && tracks.length <= 1) {
-      cardEls.clear();
-      gridEl.replaceChildren(
+      currentMode = 'spine';
+      currentTree = { spine: [], childrenMap: new Map(), byId: new Map() };
+      topBar.replaceChildren(...[
+        isFullscreen ? h('b', { class: 'pm-rm-fs-title', text: p.name }) : null,
+        h('div', { class: 'pm-rm-bar-acts' }, addLaneBtn, addTaskBtn, addSubBtn, fsBtn),
+      ].filter(Boolean));
+      boardEl.replaceChildren(
         h('div', { class: 'pm-rm-empty' },
-          h('b', { text: '尚未建立推进任务或子项目泳道' }),
-          h('p', { text: '点击上方「＋ 新建泳道 (子项目)」拆分独立推进线，或点击「＋ 新建任务」/ 由 Master 调用 mesh_task 建立阶段任务与前置依赖，系统将自动绘制泳道推进图。' })
+          h('b', { text: '尚未建立推进任务或泳道分支' }),
+          h('p', { text: '点「＋ 挂灵感/待办」记录方向并提醒 Master 阅读，或点「＋ 任务」由 Master 排布主线与分叉格。' })
         )
       );
+      detailEl.hidden = true;
       scheduleDrawEdges();
       return;
     }
 
+    if (hasVisualLanes) {
+      currentMode = 'spine';
+      currentTree = buildTrackTree(tracks);
+      const { spine, childrenMap, byId } = currentTree;
+      const allBranchTracks = [...byId.values()];
+      const counts = { all: allBranchTracks.length, active: 0, todo: 0, idea: 0, stalled: 0, done: 0 };
+      for (const t of allBranchTracks) counts[laneState(p, t)]++;
+
+      const filterDefs = [
+        ['all', `全部 ${counts.all}（主线 ${spine.length} · 分叉 ${Math.max(0, counts.all - spine.length)}）`, null],
+        ['active', `推进中 ${counts.active}`, 'active'],
+        ['todo', `待办 ${counts.todo}`, 'todo'],
+        ['idea', `构想 ${counts.idea}`, 'idea'],
+        ['stalled', `停滞 ${counts.stalled}`, 'stalled'],
+        ['done', `已收口 ${counts.done}`, 'done'],
+      ];
+
+      topBar.replaceChildren(...[
+        isFullscreen ? h('b', { class: 'pm-rm-fs-title', text: p.name }) : null,
+        h('div', { class: 'pm-rm-filter-pills' },
+          ...filterDefs
+            .filter(([k]) => k === 'all' || counts[k] > 0 || k === 'todo' || k === 'idea')
+            .map(([k, txt, dot]) => h('button', {
+              class: 'pm-rm-pill-btn' + (stateFilter === k ? ' on' : ''),
+              type: 'button',
+              onclick: () => { stateFilter = k; renderBoard(); },
+            }, dot ? h('span', { class: `pm-rm-dot ${dot}` }) : null, txt))
+        ),
+        h('div', { class: 'pm-rm-legend' },
+          h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line spine' }), '主线'),
+          h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line fork' }), '推进/收口'),
+          h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line todo' }), '待办'),
+          h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line idea' }), '构想')
+        ),
+        h('div', { class: 'pm-rm-bar-acts' }, addLaneBtn, addTaskBtn, addSubBtn, fsBtn),
+      ].filter(Boolean));
+
+      // Compute visible branch set (any matching branch keeps its descendants / ancestors)
+      const visibleSet = new Set();
+      for (const t of allBranchTracks) {
+        if (stateFilter === 'all' || laneState(p, t) === stateFilter) visibleSet.add(t.id);
+      }
+
+      // Main tasks not absorbed by any spine branch's ownerNodeId stay as standalone spine task tiles
+      const absorbedTaskIds = new Set();
+      for (const s of spine) {
+        for (const t of laneTasks(p, s, { absorbMainOwned: true })) {
+          if ((t.track || 'main') === 'main') absorbedTaskIds.add(t.id);
+        }
+      }
+      const standaloneMainTasks = allTasks.filter((t) => (t.track || 'main') === 'main' && !absorbedTaskIds.has(t.id));
+
+      const cols = [];
+      // 1) Standalone main tasks (if any, e.g. M1 -> M2 before branch work)
+      standaloneMainTasks.forEach((t, idx) => {
+        const card = buildTaskCard(t, { crossTaskIds });
+        card.classList.add('is-spine-task');
+        spineHeaderEls.push(card);
+        cols.push(h('div', { class: 'pm-rm-h-col col-leaf' },
+          h('div', { class: 'pm-rm-spine-wrap' }, card),
+          h('div', { class: 'pm-rm-leaf-end', title: `主线任务 #${idx + 1}` }, h('span', { class: 'pm-rm-leaf-dot' }))
+        ));
+      });
+
+      // 2) Spine lanes (depth 1 under main) + their forked branch grids
+      spine.forEach((s, idx) => {
+        const allKids = childrenMap.get(s.id) || [];
+        const visibleKids = allKids.filter((k) => {
+          if (visibleSet.has(k.id)) return true;
+          const desc = collectDescendants(k.id, childrenMap);
+          return [...desc].some((id) => visibleSet.has(id));
+        });
+        const isDouble = visibleKids.length >= 3;
+        const colCls = isDouble ? 'col-double' : (visibleKids.length > 0 ? 'col-single' : 'col-leaf');
+        const directTasks = allTasks.filter((t) => (t.track || 'main') === s.id);
+        const spineCard = buildLaneCard(s, {
+          isSpine: true,
+          index: idx,
+          forkCount: allKids.length,
+          crossTaskIds,
+          inlineTasks: directTasks,
+        });
+        if (stateFilter !== 'all' && !visibleSet.has(s.id) && !visibleKids.length) {
+          spineCard.classList.add('is-filtered-muted');
+        }
+        spineHeaderEls.push(spineCard);
+        const forkNodes = visibleKids.map((k) => renderForkBranch(k, { visibleSet, crossTaskIds }));
+        cols.push(h('div', { class: `pm-rm-h-col ${colCls}` },
+          h('div', { class: `pm-rm-spine-wrap${isDouble ? ' is-double-hdr' : ''}` }, spineCard),
+          forkNodes.length
+            ? h('div', { class: `pm-rm-h-forks ${isDouble ? 'double' : 'single'}` }, ...forkNodes)
+            : h('div', { class: 'pm-rm-leaf-end', title: '无衍生分叉' }, h('span', { class: 'pm-rm-leaf-dot' }))
+        ));
+      });
+
+      boardEl.replaceChildren(h('div', { class: 'pm-rm-h-board' }, ...cols));
+      renderDetail();
+      scheduleDrawEdges();
+      return;
+    }
+
+    // Classic task + phase mode (no visual branch lanes): unified horizontal spine columns by phase
+    currentMode = 'phase';
+    currentTree = { spine: [], childrenMap: new Map(), byId: new Map() };
+    detailEl.hidden = true;
+
+    const counts = { pending: 0, in_progress: 0, review: 0, done: 0, blocked: 0 };
+    for (const t of allTasks) if (Object.prototype.hasOwnProperty.call(counts, t.status)) counts[t.status]++;
+    const total = allTasks.length;
+    const pct = total ? Math.round((counts.done / total) * 100) : 0;
+
+    const taskFilterSel = h('select', {
+      class: 'field pm-rm-filter',
+      onchange: (e) => { taskFilter = e.target.value; renderBoard(); },
+    },
+      h('option', { value: 'all', selected: taskFilter === 'all', text: '全部任务' }),
+      h('option', { value: 'open', selected: taskFilter === 'open', text: '仅未完成' }),
+      h('option', { value: 'milestone', selected: taskFilter === 'milestone', text: '仅里程碑' })
+    );
+
+    const subTracks = tracks.filter((t) => t && t.id !== 'main');
+    topBar.replaceChildren(...[
+      isFullscreen ? h('b', { class: 'pm-rm-fs-title', text: p.name }) : null,
+      h('div', { class: 'pm-rm-prog-cell' },
+        h('span', { class: 'pm-rm-prog-lbl', text: '推进' }),
+        h('div', { class: 'pm-rm-meter' }, h('div', { class: 'pm-rm-meter-fill', style: `width:${pct}%` })),
+        h('span', { class: 'pm-rm-prog-num', text: `${counts.done}/${total} (${pct}%)` })
+      ),
+      taskFilterSel,
+      subTracks.length ? h('div', { class: 'pm-rm-subtrack-pills' },
+        ...subTracks.map((tr) => h('button', {
+          class: 'pm-rm-sub-pill',
+          type: 'button',
+          title: `点击编辑子泳道「${tr.name}」${tr.channel ? ' · #' + tr.channel : ''}`,
+          text: `↳ ${tr.name}`,
+          onclick: () => openTrackDialog(curProj, tr, { say }),
+        }))
+      ) : null,
+      h('div', { class: 'pm-rm-legend' },
+        h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line same' }), '同轨'),
+        h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line cross' }), '跨泳道'),
+        h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line ok' }), '已打通')
+      ),
+      h('div', { class: 'pm-rm-bar-acts' }, addLaneBtn, addTaskBtn, addSubBtn, fsBtn),
+    ].filter(Boolean));
+
+    const visibleTasks = allTasks.filter((t) => {
+      if (taskFilter === 'open') return t.status !== 'done';
+      if (taskFilter === 'milestone') return Boolean(t.milestone);
+      return true;
+    });
+
     const { cols, phaseOf } = buildPhases(visibleTasks.length ? visibleTasks : allTasks);
-    gridEl.style.gridTemplateColumns = `150px repeat(${cols.length}, minmax(182px, 1fr))`;
+    const phaseCols = cols.map((col, idx) => {
+      const colAll = visibleTasks.filter((t) => phaseOf(t) === col.key);
+      const colDone = colAll.filter((t) => t.status === 'done').length;
+      const mainTasks = colAll.filter((t) => (t.track || 'main') === 'main');
 
-    const children = [];
-    // Corner header
-    children.push(h('div', { class: 'pm-rm-corner', text: '泳道 / 推进阶段' }));
-    // Column headers
-    for (const col of cols) {
-      const colTasks = allTasks.filter((t) => phaseOf(t) === col.key);
-      const colDone = colTasks.filter((t) => t.status === 'done').length;
-      children.push(h('div', { class: 'pm-rm-col-hd' },
-        h('span', { class: 'pm-rm-col-title', text: col.label }),
-        h('span', { class: 'pm-rm-col-cnt', text: `${colDone}/${colTasks.length}` })
-      ));
-    }
-
-    cardEls = new Map();
-    for (const { track: tr, depth } of orderTracks(tracks)) {
-      if (!laneVisible(p, tr, laneFilter)) continue;
-      const isMain = tr.id === 'main';
-      const isLane = Boolean(tr.visual);
-      const laneTasks = allTasks.filter((t) => (t.track || 'main') === tr.id);
-      const laneDone = laneTasks.filter((t) => t.status === 'done').length;
-      const lanePct = laneTasks.length ? Math.round((laneDone / laneTasks.length) * 100) : 0;
-      const leadNode = tr.leadNodeId
-        ? nodes.find((n) => n.id === tr.leadNodeId || n.alias === tr.leadNodeId)
-        : (isMain ? nodes.find((n) => n.role === 'master') : null);
-      const leadName = leadNode ? (leadNode.alias || leadNode.label || leadNode.id) : (tr.leadNodeId || '');
-
-      const lnState = isLane ? laneState(p, tr) : '';
-      children.push(h('div', {
-        class: `pm-rm-lane-hd${isMain ? ' is-main' : (isLane ? ` is-lane st-${lnState}` : ' is-sub')}`,
-        ...(depth ? { style: `padding-left: calc(var(--sp-4) + ${depth * 12}px)` } : {}),
-      },
-        h('div', { class: 'pm-rm-lane-top' },
-          h('span', { class: `pm-rm-lane-tag${isMain ? ' main' : (isLane ? ' lane' : ' sub')}`, text: isMain ? '主线' : (isLane ? '↳ 分支' : '子泳道') }),
-          h('b', { class: 'pm-rm-lane-name', text: tr.name || tr.id, title: tr.desc || tr.name || tr.id })
+      const headerBox = h('div', { class: 'pm-rm-phase-spine' },
+        h('div', { class: 'pm-rm-phase-hd' },
+          h('span', { class: 'pm-rm-step-no', text: `#${idx + 1}` }),
+          h('b', { class: 'pm-rm-phase-title', text: col.label }),
+          h('span', { class: 'pm-rm-col-cnt', text: `${colDone}/${colAll.length}` })
         ),
-        isLane ? h('div', { class: 'pm-rm-lane-meta' },
-          h('span', { class: `pm-ln-state st-${lnState}`, text: LANE_STATE_LABEL[lnState] || lnState })
-        ) : h('div', { class: 'pm-rm-lane-meta' },
-          leadName ? h('span', { class: 'pm-rm-lane-lead', text: `@${leadName}` }) : h('span', { class: 'pm-rm-lane-lead muted', text: '未定负责人' }),
-          tr.channel ? h('button', {
-            class: 'pm-rm-lane-ch',
-            type: 'button',
-            title: `跳转到黑板 #${tr.channel} 频道`,
-            text: `#${tr.channel}`,
-            onclick: () => { if (typeof onOpenChannel === 'function') onOpenChannel(tr.channel); },
-          }) : null
-        ),
-        isLane && laneTasks.length ? laneChips(p, tr, { compact: true }) : null,
-        isLane && !laneTasks.length ? null : h('div', { class: 'pm-rm-lane-prog' },
-          h('div', { class: 'pm-rm-meter sm' },
-            h('div', { class: 'pm-rm-meter-fill', style: `width:${lanePct}%` })
+        mainTasks.length
+          ? h('div', { class: 'pm-rm-phase-cards' }, ...mainTasks.map((t) => buildTaskCard(t, { crossTaskIds })))
+          : h('div', { class: 'pm-rm-phase-empty', text: '主线无任务' })
+      );
+      spineHeaderEls.push(headerBox);
+
+      const subBlocks = [];
+      for (const tr of subTracks) {
+        const trTasks = colAll.filter((t) => (t.track || 'main') === tr.id);
+        if (!trTasks.length) continue;
+        subBlocks.push(h('div', { class: 'pm-rm-sub-block' },
+          h('div', { class: 'pm-rm-sub-block-hd' },
+            h('span', { class: 'pm-rm-sub-block-name', text: `↳ ${tr.name || tr.id}` }),
+            tr.channel ? h('button', {
+              class: 'pm-rm-lane-ch',
+              type: 'button',
+              text: `#${tr.channel}`,
+              onclick: () => { if (typeof onOpenChannel === 'function') onOpenChannel(tr.channel); },
+            }) : null
           ),
-          h('span', { class: 'pm-rm-lane-cnt', text: `${laneDone}/${laneTasks.length}` })
-        ),
-        h('div', { class: 'pm-rm-lane-acts' },
-          h('button', {
-            class: 'btn pm-rm-mini-btn',
-            type: 'button',
-            text: '＋任务',
-            onclick: () => openTaskEditDialog(curProj, null, { say, defaultTrack: tr.id }),
-          }),
-          h('button', {
-            class: 'btn pm-rm-mini-btn',
-            type: 'button',
-            text: '编辑',
-            onclick: () => openTrackDialog(curProj, tr, { say }),
-          })
-        )
-      ));
-
-      if (isLane && !laneTasks.length) { // a lane without tasks: one row-wide strip with its docs / nodes / artifacts
-        children.push(laneStripCell(p, tr));
-        continue;
+          ...trTasks.map((t) => buildTaskCard(t, { crossTaskIds }))
+        ));
       }
-      for (const col of cols) {
-        const cellTasks = visibleTasks.filter((t) => (t.track || 'main') === tr.id && phaseOf(t) === col.key);
-        const cell = h('div', { class: `pm-rm-cell${isMain ? ' is-main' : ' is-sub'}` },
-          ...cellTasks.map((t) => {
-            const owner = nodes.find((n) => n.id === t.ownerNodeId);
-            const ownerName = owner ? (owner.alias || owner.label || owner.id) : (t.ownerNodeId || '待认领');
-            const st = t.status || 'pending';
-            const isCross = crossTaskIds.has(t.id);
-            const deps = Array.isArray(t.blockedBy) ? t.blockedBy.filter(Boolean) : [];
-            const mission = missionOfTask(t);
-            const awaitingAccept = st === 'review' && Boolean(mission);
-            const card = h('div', {
-              class: `pm-rm-card st-${st}${t.milestone ? ' is-ms' : ''}${isCross ? ' is-cross' : ''}${mission ? ' has-mission' : ''}${awaitingAccept ? ' is-accept' : ''}`,
-              'data-task-id': t.id,
-              tabindex: '0',
-              title: `${t.title || ''}${t.desc ? '\n' + t.desc : ''}`,
-              onclick: () => openTaskEditDialog(curProj, t, { say }),
-              onmouseenter: () => { hoverTaskId = t.id; applyHoverHighlight(); },
-              onmouseleave: () => { hoverTaskId = null; applyHoverHighlight(); },
-            },
-              h('div', { class: 'pm-rm-card-top' },
-                h('code', { class: 'pm-rm-card-id', text: t.id }),
-                t.milestone ? h('span', { class: 'pm-rm-ms-badge', text: '◆里程碑' }) : null,
-                h('span', { class: `pm-rm-st-badge st-${st}`, text: awaitingAccept ? '待验收' : (STATUS_LABEL[st] || st) })
-              ),
-              h('div', { class: 'pm-rm-card-title', text: t.title || '(无标题)' }),
-              mission ? h('button', {
-                class: `pm-rm-mission${mission.completed ? ' done' : ''}`,
-                type: 'button',
-                title: mission.exists ? `进入子协作局「${mission.name}」（子局任务 ${mission.done}/${mission.total}）` : `子协作局 ${mission.id} 不在当前列表`,
-                onclick: (e) => {
-                  e.stopPropagation();
-                  if (typeof onSelectProject === 'function') onSelectProject(mission.id);
-                },
-              },
-                h('span', { class: 'pm-rm-mission-name', text: `↳ 子协作局：${mission.name}` }),
-                mission.exists ? h('span', { class: 'pm-rm-mission-cnt', text: `(${mission.done}/${mission.total})` }) : null
-              ) : null,
-              awaitingAccept ? h('div', { class: 'pm-rm-accept', text: '⚑ 子局已结项 · 待总 Master 验收' }) : null,
-              mission && st === 'in_progress' && t.rejectNote
-                ? h('div', { class: 'pm-rm-reject', title: t.rejectNote, text: `↺ 已打回：${t.rejectNote}` })
-                : null,
-              h('div', { class: 'pm-rm-card-foot' },
-                h('span', { class: 'pm-rm-card-owner', text: `@${ownerName}` }),
-                deps.length ? h('span', { class: 'pm-rm-card-dep', text: `前置 ${deps.length}` }) : null,
-                isCross ? h('span', { class: 'pm-rm-cross-badge', text: '⇄跨轨' }) : null
-              )
-            );
-            cardEls.set(t.id, card);
-            return card;
-          })
-        );
-        children.push(cell);
-      }
-    }
 
-    gridEl.replaceChildren(...children);
+      return h('div', { class: 'pm-rm-h-col col-phase' },
+        headerBox,
+        subBlocks.length
+          ? h('div', { class: 'pm-rm-phase-subs' }, ...subBlocks)
+          : h('div', { class: 'pm-rm-leaf-end' }, h('span', { class: 'pm-rm-leaf-dot' }))
+      );
+    });
+
+    boardEl.replaceChildren(h('div', { class: 'pm-rm-h-board is-phase-mode' }, ...phaseCols));
     scheduleDrawEdges();
   }
 
@@ -748,6 +987,8 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     },
     destroy() {
       destroyed = true;
+      if (isFullscreen) setFullscreen(false);
+      window.removeEventListener('keydown', onKeyDown);
       if (rafId) cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
     },
