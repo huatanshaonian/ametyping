@@ -535,6 +535,66 @@ describe('mesh-watchdog', () => {
       assert.equal(workerNode.watchdogAlert, null);
     });
 
+    it('W7: does not re-nudge after mesh_board_read (lastReadSeq >= lastMentionedSeq) or across a server restart once worked on', () => {
+      let curTime = 2500000;
+      const sentMsgs = [];
+      let liveState = 'idle';
+      const readNode = {
+        id: 'node-read',
+        alias: 'master-read',
+        role: 'master',
+        machine: 'pc-a',
+        sessionId: 'sess-read',
+        reviewStatus: 'running',
+        lastMentionedSeq: 495,
+        lastMentionedAt: curTime,
+        lastPostSeq: 494,
+        lastReadSeq: 495,
+        inbox: [],
+      };
+      const workedNode = {
+        id: 'node-worked',
+        alias: 'master-worked',
+        role: 'master',
+        machine: 'pc-a',
+        sessionId: 'sess-worked',
+        reviewStatus: 'running',
+        lastMentionedSeq: 495,
+        lastMentionedAt: curTime,
+        lastPostSeq: 494,
+        lastReadSeq: 493,
+        inbox: [],
+      };
+      const proj = { id: 'proj-w7-persist', name: 'W7 持久化测试', nodes: [readNode, workedNode], events: [], tasks: [] };
+
+      const makeWd = () => createWatchdog({
+        dataDir: tmpDir,
+        getProjects: () => [proj],
+        getMachines: () => new Map([['pc-a', { name: 'pc-a', online: true }]]),
+        liveSessionOf: (m, sid) => ({ online: true, state: sid === 'sess-worked' ? liveState : 'idle', asking: false, lastAct: '', last: curTime }),
+        sendToAgent: async (machine, payload) => { sentMsgs.push({ machine, payload }); return { ok: true }; },
+        now: () => curTime,
+      });
+
+      const wd1 = makeWd();
+      wd1.tick();
+      // workedNode wakes up and works after @495, then returns to idle without posting
+      curTime += 60e3;
+      liveState = 'working';
+      wd1.tick();
+      assert.equal(workedNode.lastWorkAt, curTime);
+      curTime += 60e3;
+      liveState = 'idle';
+      wd1.tick();
+
+      // Simulate NAS server restart: brand new watchdog instance (in-memory tracks reset to 0)
+      const wd2 = makeWd();
+      wd2.tick();
+      curTime += 25 * 60e3;
+      wd2.tick();
+      assert.equal(sentMsgs.length, 0, 'neither readNode nor restarted workedNode should receive W7 nudge');
+    });
+
     it('W7: triggers onQuotaExhausted immediately when unanswered idle node shows quota/429 error', () => {
       let curTime = 3000000;
       const quotaCalls = [];

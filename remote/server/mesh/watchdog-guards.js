@@ -70,9 +70,17 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
   const spawnTimeoutsInFlight = new Set();
 
   // called before track.stateCategory moves on: a switch into working starts a new round of work (W1 below)
-  function noteCategory(track, category, curTime = Date.now()) {
+  // and persists node.lastWorkAt so a server restart never forgets that an older @mention was already worked on.
+  function noteCategory(track, category, curTime = Date.now(), node = null) {
     if (['working', 'idle', 'asking'].includes(category)) track.seenActive = true;
-    if (category === 'working' && track.stateCategory !== 'working') track.lastWorkStart = curTime;
+    if (category === 'working' && track.stateCategory !== 'working') {
+      track.lastWorkStart = curTime;
+      if (node) {
+        const hadPendingMention = (Number(node.lastMentionedAt) || 0) > (Number(node.lastWorkAt) || 0);
+        node.lastWorkAt = curTime;
+        if (hadPendingMention) save();
+      }
+    }
   }
 
   // W1 ("done but said nothing") does not apply to a node that posted on the board in this round of work: a
@@ -232,11 +240,17 @@ function createWatchdogGuards({ hasPendingJobs = () => false, onSpawnTimeout = n
   }
 
   // W7 is for an @ nobody picked up (not delivered, stuck, never woke). It counts as handled once the node, after
-  // the @, posted or acted through mesh (send, review, task, decision, report) or simply went to work on it.
+  // the @, read that floor via mesh_board_read (lastReadSeq >= lastMentionedSeq), posted or acted through mesh,
+  // or woke up and went to work on it (persisted in node.lastWorkAt across server restarts).
   function mentionHandled(node, track) {
+    const seq = Number(node.lastMentionedSeq) || 0;
+    if (seq > 0 && (Number(node.lastReadSeq) || 0) >= seq) return true;
     const at = Number(node.lastMentionedAt) || 0;
     if (!at) return true;
-    return (Number(node.lastPostAt) || 0) >= at || (Number(node.lastActAt) || 0) >= at || (Number(track.lastWorkStart) || 0) > at;
+    return (Number(node.lastPostAt) || 0) >= at
+      || (Number(node.lastActAt) || 0) >= at
+      || (Number(node.lastWorkAt) || 0) > at
+      || (Number(track.lastWorkStart) || 0) > at;
   }
 
   return { noteCategory, postedThisRound, skipW1, mentionHandled, resumeExited, checkResume, resumeWaiting, holdExit, flagNoSession, sweepSpawnTimeouts };

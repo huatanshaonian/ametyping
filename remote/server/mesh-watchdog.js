@@ -362,7 +362,7 @@ function createWatchdog({
         } else {
           category = liveState || 'unknown';
         }
-        guards.noteCategory(track, category, curTime);
+        guards.noteCategory(track, category, curTime, node);
 
         if (track.stateCategory !== category) {
           if (category === 'working') {
