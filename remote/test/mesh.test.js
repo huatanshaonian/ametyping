@@ -303,7 +303,7 @@ test('caller identity injection, callerCwd resolution without sessionId, and aut
 
     const launch = dispatched[0].payload;
     assert.equal(launch.t, 'launch');
-    assert.deepEqual(launch.meshEnv, { AME_PROJECT_ID: projId, AME_NODE_ID: workerNodeId });
+    assert.deepEqual(launch.meshEnv, { AME_PROJECT_ID: projId, AME_NODE_ID: workerNodeId, AME_NODE_ROLE: 'worker' });
     assert.match(launch.prompt, new RegExp(`projectId="${projId}", nodeId="${workerNodeId}"`));
 
     // b) scopedViewFor & reportResult resolve the worker node via callerCwd even when sessionId is empty

@@ -439,6 +439,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
     const workerMeshEnv = {
       AME_PROJECT_ID: proj.id,
       AME_NODE_ID: workerNodeId,
+      ...(cleanRole ? { AME_NODE_ROLE: cleanRole } : {}),
       ...(defaultAmeCpus > 0 ? { AME_CPUS: String(defaultAmeCpus) } : {}),
     };
 

@@ -6,6 +6,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { createRemoteControl, cleanMeshEnv } = require('./remote-control');
+const { createMeshWindowLayout } = require('./mesh-window-layout');
 const { createLocator } = require('./session-locate');
 const { lineage } = require('./running-sessions');
 const transcript = require('./transcript');
@@ -435,6 +436,7 @@ function createSessionRuntime({
     const id = d.session || 'unknown', t = Date.now();
     if (type === 'quit') {
       const q = sessions.get(id);
+      meshWindowLayout.onSessionEnded(id, q && q.mesh && q.mesh.nodeId ? q.mesh.nodeId : '');
       if (q && q.provider === 'codex') codexSessions.forget(q.rawSession);
       if (q && q.provider === 'agy') agySessions.forget(q.rawSession);
       if (q && q.provider === 'kiro') kiroSessions.forget(q.rawSession);
@@ -560,6 +562,7 @@ function createSessionRuntime({
       else if (type === 'waiting') win.webContents.send('claude', s.replyWaiting && !s.asking ? 'reply-waiting' : 'waiting');
       else win.webContents.send('claude', type === 'paused' ? (anyWorking(id) ? 'thinking' : 'idle') : type);
     }
+    meshWindowLayout.onSessionActivity(s, type).catch(() => {});
     if (text || type === 'done') pushBubble(id);
   }
 
@@ -706,6 +709,10 @@ function createSessionRuntime({
   ipcMain.on('chat-select', (_e, id) => { chatSel = id; pushChat(true); });
 
   const cliUpdates = createCliUpdateTracker();
+  const meshWindowLayout = createMeshWindowLayout({
+    sessions,
+    home: () => app.getPath('home'),
+  });
   const { chatSend, chatKey, chatScreen, launch, btwList } = createRemoteControl({
     sessions,
     permissions,
@@ -715,6 +722,7 @@ function createSessionRuntime({
     home: () => app.getPath('home'),
     onBtw: btwToChat,
     onCliUpdate: cliUpdates.record,
+    onWindowLaunched: (info) => meshWindowLayout.onLaunched(info),
   });
   ipcMain.handle('chat-send', (_e, id, text) => (String(text || '').trim() ? chatSend(id, String(text)) : { ok: false, msg: '' }));
   ipcMain.handle('bubble-focus-terminal', async (_e, id) => {
