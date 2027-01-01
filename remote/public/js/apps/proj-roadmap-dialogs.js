@@ -22,10 +22,12 @@ export async function notifyMasterAboutLane(proj, lane, { say, mode = 'ping', ex
   const head = mode === 'create'
     ? `用户在项目画布新增${stLabel}`
     : (mode === 'edit' ? `用户更新了项目画布${stLabel}` : `用户请你阅读项目画布${stLabel}`);
+  const sum = String(lane.summary || '').trim();
   const desc = String(lane.desc || '').trim();
   const docs = Array.isArray(lane.docs) ? lane.docs.map((d) => d.path).filter(Boolean) : [];
   const lines = [
     `@master [${head}] 挂在「${pName}」下：「${lane.name}」`,
+    sum ? `总结：${sum}` : null,
     desc ? `说明：${desc}` : null,
     docs.length ? `文档：${docs.slice(0, 4).join('、')}` : null,
     extraNote ? `补充：${extraNote}` : null,
@@ -102,10 +104,18 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       }))
   );
 
+  const sumIn = h('input', {
+    class: 'field',
+    type: 'text',
+    maxlength: '160',
+    value: isEdit ? (existingLane.summary || '') : '',
+    placeholder: '可选，一句精炼结论或要点（画布卡片上优先展示，留空则取下方展开说明前两行）',
+  });
+
   const descIn = h('textarea', {
     class: 'field xnote-ta',
-    rows: 3,
-    placeholder: '写清楚想法、目标、计划步骤或已知数字（Master 读取后能直接理解背景）…',
+    rows: 4,
+    placeholder: '展开写清楚想法、实测数据、计划步骤或编号清单（上限 4000 字，点开卡片可完整展开阅读）…',
   });
   descIn.value = isEdit ? (existingLane.desc || '') : '';
 
@@ -150,7 +160,9 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       nameIn,
       h('label', { class: 'xnote-lbl', text: '从哪条主线 / 分支长出来：' }),
       parentSel,
-      h('label', { class: 'xnote-lbl', text: '灵感说明 / 计划要点：' }),
+      h('label', { class: 'xnote-lbl', text: '一句话总结（可选，卡片摘要）：' }),
+      sumIn,
+      h('label', { class: 'xnote-lbl', text: '展开说明 / 详细计划（上限 4000 字）：' }),
       descIn,
       h('label', { class: 'xnote-lbl', text: '关联文档路径（可选，每行一条）：' }),
       docsIn,
@@ -171,8 +183,13 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
     const name = nameIn.value.trim();
     if (!name) { nameIn.focus(); return; }
     const parentVal = parentSel.value || 'main';
+    const summary = sumIn.value.trim();
     const desc = descIn.value.trim();
-    const docs = docsIn.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((p) => ({ path: p }));
+    const prevDocs = isEdit && Array.isArray(existingLane.docs) ? existingLane.docs : [];
+    const docs = docsIn.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((p) => {
+      const prev = prevDocs.find((d) => d && d.path === p);
+      return prev ? { ...prev, path: p } : { path: p };
+    });
     const shouldNotify = notifyChk.checked;
     done();
 
@@ -185,13 +202,14 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
         name,
         parentTrackId: parentVal,
         planned,
+        summary,
         desc,
         docs,
       });
       if (!r || !r.ok) { say((r && r.msg) || '保存失败'); return; }
-      const saved = r.track || { ...existingLane, name, parentTrackId: parentVal, planned, desc, docs };
+      const saved = r.track || { ...existingLane, name, parentTrackId: parentVal, planned, summary, desc, docs };
       if (shouldNotify) await notifyMasterAboutLane(proj, saved, { say, mode: 'edit' });
-      else say(`已保存「${name}」`);
+      else say(`已保存「${name}」${r.warning ? '（提示：' + r.warning + '）' : ''}`);
       return;
     }
 
@@ -202,6 +220,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       name,
       parent: parentVal,
       planned,
+      ...(summary ? { summary } : {}),
       desc,
       docs,
     };
@@ -214,9 +233,9 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
     }
     if (!r || !r.ok) { say((r && r.msg) || '挂上画布失败'); return; }
     const createdTrack = (r.project && (r.project.tracks || []).find((t) => t.id === (r.lane && r.lane.id)))
-      || { id: r.lane && r.lane.id, name, parentTrackId: parentVal, planned, desc, docs, visual: true };
+      || { id: r.lane && r.lane.id, name, parentTrackId: parentVal, planned, summary, desc, docs, visual: true };
     if (shouldNotify) await notifyMasterAboutLane(proj, createdTrack, { say, mode: 'create' });
-    else say(`已挂上${planned ? '待办' : '构想'}「${name}」`);
+    else say(`已挂上${planned ? '待办' : '构想'}「${name}」${r.warning ? '（提示：' + r.warning + '）' : ''}`);
   });
 
   form.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });

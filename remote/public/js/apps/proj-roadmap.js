@@ -348,7 +348,8 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
             })
           )
         ),
-        h('p', { class: 'pm-rm-det-desc', text: tr.desc || '（暂无详细说明，点「编辑」可补充想法或计划）' }),
+        tr.summary ? h('div', { class: 'pm-rm-det-sum', text: tr.summary }) : null,
+        h('p', { class: 'pm-rm-det-desc', text: tr.desc || (tr.summary ? '' : '（暂无详细说明，点「编辑」可补充想法或计划）') }),
         kids.length ? h('div', { class: 'pm-rm-det-sec' },
           h('span', { class: 'pm-rm-det-lbl', text: `从此格分出的子分支 (${kids.length})：` }),
           h('div', { class: 'pm-rm-det-chips' }, ...kids.map((k) => {
@@ -473,14 +474,14 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     const origin = tr.origin || {};
     const artsCount = nodes.reduce((s, n) => s + ((n.artifacts || []).length), 0);
     const { title, badge } = parseLaneTitle(tr.name, !isSpine);
-    const desc = cleanLaneDesc(tr.desc);
+    const cardSnippet = String(tr.summary || '').trim() || cleanLaneDesc(tr.desc);
     const topBadge = badge || (origin.seq ? `#${origin.seq}` : (!tr.visual && tr.channel ? `#${tr.channel}` : ''));
 
     const card = h('div', {
       class: `pm-rm-tile ${isSpine ? 'is-spine' : 'is-fork'} st-${st}${selectedLaneId === tr.id ? ' is-sel' : ''}`,
       'data-lane-id': tr.id,
       'data-state': st,
-      title: `${tr.name || tr.id}${tr.desc ? '\n' + tr.desc : ''}`,
+      title: `${tr.name || tr.id}${tr.summary ? '\n' + tr.summary : ''}${tr.desc ? '\n' + tr.desc : ''}`,
       onclick: () => {
         selectedLaneId = selectedLaneId === tr.id ? null : tr.id;
         renderDetail();
@@ -496,7 +497,7 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
         h('span', { class: `pm-rm-st st-${st}`, text: laneStateBadgeText(st) })
       ),
       h('div', { class: 'pm-rm-t-title', text: title }),
-      desc ? h('div', { class: 'pm-rm-t-desc', text: desc }) : null,
+      cardSnippet ? h('div', { class: 'pm-rm-t-desc', text: cardSnippet }) : null,
       inlineTasks.length ? h('div', { class: 'pm-rm-t-tasks' },
         ...inlineTasks.map((t) => buildTaskCard(t, { crossTaskIds, compact: true }))
       ) : null,
