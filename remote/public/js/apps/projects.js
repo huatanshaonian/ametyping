@@ -78,6 +78,7 @@ function mount(initialProjectId, initialOpts = {}) {
 
   function normalizeTab(t) {
     if (t === 'xfer') return 'vfs';
+    if (t === 'canvas') return 'roadmap';
     return ['research', 'roadmap', 'board', 'topo', 'vfs', 'events'].includes(t) ? t : 'research';
   }
 
@@ -473,17 +474,18 @@ function mount(initialProjectId, initialOpts = {}) {
         ]
       : [
           ['research', '研究与计算', icon('magnifying_glass', true), ''],
-          ['roadmap', '推进泳道', icon('tree', true), roadmapSuffix],
+          ['roadmap', '项目画布', icon('tree', true), roadmapSuffix, '项目画布 (Canvas)：主线与分支推进视图'],
           ['board', '黑板与任务', icon('notepad_file', true), boardSuffix],
           ['topo', '协同拓扑与契约', icon('projects', true), reviewCount ? ` (${reviewCount})` : ''],
           ['vfs', '跨机目录与权限', icon('tree', true), vfsSuffix],
           ['events', '触发器与看门狗', icon('clock', true), (proj.triggers || []).length ? ` (${(proj.triggers || []).length})` : ''],
         ];
     if (!tabs.some(([k]) => k === activeTab)) activeTab = tabs[0][0];
-    tabBar.replaceChildren(...tabs.map(([k, label, ic, suffix]) =>
+    tabBar.replaceChildren(...tabs.map(([k, label, ic, suffix, tip]) =>
       h('button', {
         class: 'pm-tab' + (activeTab === k ? ' active' : ''),
         type: 'button',
+        ...(tip ? { title: tip } : {}),
         onclick: () => { activeTab = k; renderMain(); },
       }, h('img', { src: ic, alt: '' }), label + suffix)
     ));

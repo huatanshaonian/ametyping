@@ -725,7 +725,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_task',
-    description: '管理当前项目的共享任务板（Shared Task List），支持任务依赖 blockedBy 自动解锁与文件边界 boundaries 声明。lane_add / lane_attach / lane_find 管理纯可视化的泳道分支（不建频道、不设负责人，仍归本项目 Master 管）：有灵感还没计划时用 lane_add(..., planned=false) 记为构想；已有计划但还没开工时用 lane_add(..., planned=true) 记为待办；用户说「开始推进 xxx 时留下的构想/待办」时先 lane_find。新名字与已有分支相近时不会直接建，会返回 needsConfirm 和 similar：同一方向就改用已有分支名，确实是新方向就加 confirmNew=true。分支一律用名字指代，不用记 ID；名字不要带「待办」之类的状态词，状态会自动推算。',
+    description: '管理当前项目的共享任务板与项目画布（Canvas，原推进泳道），支持任务依赖 blockedBy 自动解锁与文件边界 boundaries 声明。lane_add / lane_attach / lane_find 管理项目画布（Canvas）上的可视化分支（不建频道、不设负责人，仍归本项目 Master 管）：有灵感还没计划时用 lane_add(..., planned=false) 记为构想；已有计划但还没开工时用 lane_add(..., planned=true) 记为待办；用户说「开始推进 xxx 时留下的构想/待办」时先 lane_find。新名字与已有分支相近时不会直接建，会返回 needsConfirm 和 similar：同一方向就改用已有分支名，确实是新方向就加 confirmNew=true。分支一律用名字指代，不用记 ID；名字不要带「待办」之类的状态词，状态会自动推算。',
     inputSchema: {
       type: 'object',
       properties: {

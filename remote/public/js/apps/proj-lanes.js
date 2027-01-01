@@ -1,4 +1,4 @@
-// Visual branch lanes helpers (推进泳道图): 5-state derivation (idea / todo / active / stalled / done),
+// Visual branch lanes helpers (项目画布 / Canvas): 5-state derivation (idea / todo / active / stalled / done),
 // tree building, title/summary normalization, crisp monochrome icons and legacy compatibility exports.
 // Mirrors remote/server/mesh/swarm/lanes.js.
 import { h } from '../util.js';
@@ -12,7 +12,7 @@ export const LANE_STATE_LABEL = {
 };
 
 export const LANE_FILTERS = [
-  ['all', '全部泳道'],
+  ['all', '全部分支'],
   ['active', '推进中'],
   ['todo', '待办'],
   ['idea', '构想'],

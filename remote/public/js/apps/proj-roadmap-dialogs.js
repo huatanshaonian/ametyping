@@ -1,4 +1,4 @@
-// Modal dialogs for Swimlane Roadmap (推进泳道图):
+// Modal dialogs for Project Canvas (项目画布 / Canvas):
 //   - openLaneComposeDialog: add/edit visual branch lane (构想 vs 待办, parent track, docs, optional @master board alert)
 //   - openTrackDialog: edit/create sub-project track (delegates visual lanes to openLaneComposeDialog)
 //   - openTaskEditDialog: create/edit roadmap task
@@ -20,8 +20,8 @@ export async function notifyMasterAboutLane(proj, lane, { say, mode = 'ping', ex
   const stLabel = LANE_STATE_LABEL[st] || (isLanePlanned(lane) ? '待办' : '构想');
   const pName = parentNameOf(proj, lane.parentTrackId);
   const head = mode === 'create'
-    ? `用户在泳道新增${stLabel}`
-    : (mode === 'edit' ? `用户更新了泳道${stLabel}` : `用户请你阅读泳道${stLabel}`);
+    ? `用户在项目画布新增${stLabel}`
+    : (mode === 'edit' ? `用户更新了项目画布${stLabel}` : `用户请你阅读项目画布${stLabel}`);
   const desc = String(lane.desc || '').trim();
   const docs = Array.isArray(lane.docs) ? lane.docs.map((d) => d.path).filter(Boolean) : [];
   const lines = [
@@ -130,7 +130,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       type: 'button',
       text: '删除分支',
       onclick: async () => {
-        if (!(await confirmBox(`确定删除泳道分支「${existingLane.name}」吗？其下任务将归入主线。`, { danger: true }))) return;
+        if (!(await confirmBox(`确定删除画布分支「${existingLane.name}」吗？其下任务将归入主线。`, { danger: true }))) return;
         done();
         const r = await mesh.track({ action: 'remove', projectId: proj.id, trackId: existingLane.id });
         say(r && r.ok ? `已删除分支「${existingLane.name}」` : ((r && r.msg) || '删除失败'));
@@ -140,7 +140,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
 
   const form = h('form', { class: 'dlgbox xnote-dlg pm-rm-lane-dlg', autocomplete: 'off' },
     h('div', { class: 'dlgt' },
-      h('span', { text: isEdit ? `编辑泳道分支：${existingLane.name}` : '挂一条新灵感 / 待办到泳道' }),
+      h('span', { text: isEdit ? `编辑画布分支：${existingLane.name}` : '挂一条新灵感 / 待办到项目画布' }),
       h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })
     ),
     h('div', { class: 'dlgb' },
@@ -161,7 +161,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       h('div', { class: 'dlga' },
         delBtn,
         h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
-        h('button', { class: 'btn go', type: 'submit', text: isEdit ? '保存更改' : '挂上泳道' })
+        h('button', { class: 'btn go', type: 'submit', text: isEdit ? '保存更改' : '挂上画布' })
       )
     )
   );
@@ -177,7 +177,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
     done();
 
     if (isEdit) {
-      say('正在保存泳道分支…');
+      say('正在保存画布分支…');
       const r = await mesh.track({
         action: 'upsert',
         projectId: proj.id,
@@ -195,7 +195,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       return;
     }
 
-    say('正在挂上泳道分支…');
+    say('正在挂上画布分支…');
     const payload = {
       action: 'lane_add',
       projectId: proj.id,
@@ -212,7 +212,7 @@ export function openLaneComposeDialog(proj, existingLane, { say, defaultParent =
       if (!go) { say('已取消新建'); return; }
       r = await mesh.task({ ...payload, confirmNew: true });
     }
-    if (!r || !r.ok) { say((r && r.msg) || '挂上泳道失败'); return; }
+    if (!r || !r.ok) { say((r && r.msg) || '挂上画布失败'); return; }
     const createdTrack = (r.project && (r.project.tracks || []).find((t) => t.id === (r.lane && r.lane.id)))
       || { id: r.lane && r.lane.id, name, parentTrackId: parentVal, planned, desc, docs, visual: true };
     if (shouldNotify) await notifyMasterAboutLane(proj, createdTrack, { say, mode: 'create' });
@@ -252,7 +252,7 @@ export function openTrackDialog(proj, existingTrack, { say }) {
     type: 'text',
     value: isEdit ? (existingTrack.channel || '') : '',
     disabled: isMain,
-    placeholder: '绑定黑板频道名（留空与泳道 ID 同名）',
+    placeholder: '绑定黑板频道名（留空与分支 ID 同名）',
   });
   const leadSel = h('select', { class: 'field' },
     h('option', { value: '', text: '（暂不指定负责人）' }),
@@ -274,25 +274,25 @@ export function openTrackDialog(proj, existingTrack, { say }) {
     ? h('button', {
       class: 'btn no',
       type: 'button',
-      text: '删除泳道',
+      text: '删除分支',
       onclick: async () => {
-        if (!(await confirmBox(`确定删除子泳道「${existingTrack.name}」吗？其下任务将保留并归入主线。`, { danger: true }))) return;
+        if (!(await confirmBox(`确定删除频道分支「${existingTrack.name}」吗？其下任务将保留并归入主线。`, { danger: true }))) return;
         done();
         const r = await mesh.track({ action: 'remove', projectId: proj.id, trackId: existingTrack.id });
-        say(r.ok ? `已删除子泳道「${existingTrack.name}」` : (r.msg || '删除泳道失败'));
+        say(r.ok ? `已删除频道分支「${existingTrack.name}」` : (r.msg || '删除分支失败'));
       },
     })
     : null;
 
   const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
     h('div', { class: 'dlgt' },
-      h('span', { text: isEdit ? `编辑子泳道：${existingTrack.name}` : '新建独立频道子泳道' }),
+      h('span', { text: isEdit ? `编辑频道分支：${existingTrack.name}` : '新建独立频道分支' }),
       h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })
     ),
     h('div', { class: 'dlgb' },
-      h('label', { class: 'xnote-lbl', text: '泳道名称：' }),
+      h('label', { class: 'xnote-lbl', text: '分支名称：' }),
       nameIn,
-      h('label', { class: 'xnote-lbl', text: '泳道 ID：' }),
+      h('label', { class: 'xnote-lbl', text: '分支 ID：' }),
       idIn,
       h('label', { class: 'xnote-lbl', text: '负责人（小队长）：' }),
       leadSel,
@@ -300,11 +300,11 @@ export function openTrackDialog(proj, existingTrack, { say }) {
       chIn,
       h('label', { class: 'xnote-lbl', text: '说明：' }),
       descIn,
-      !isMain ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：子泳道会自动创建同名黑板频道并仅订阅小队长；若只想记录灵感或方向分支，请点顶部「＋ 挂灵感/待办」。' }) : null,
+      !isMain ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：独立频道分支会自动创建同名黑板频道并仅订阅小队长；若只想在项目画布记录灵感或方向分支，请点顶部「＋ 挂灵感/待办」。' }) : null,
       h('div', { class: 'dlga' },
         delBtn,
         h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
-        h('button', { class: 'btn go', type: 'submit', text: isEdit ? '保存泳道' : '创建泳道' })
+        h('button', { class: 'btn go', type: 'submit', text: isEdit ? '保存分支' : '创建分支' })
       )
     )
   );
@@ -315,7 +315,7 @@ export function openTrackDialog(proj, existingTrack, { say }) {
     const trackId = isEdit ? existingTrack.id : idIn.value.trim();
     const channel = isMain ? 'main' : chIn.value.trim().replace(/^#+/, '');
     done();
-    say(isEdit ? '正在保存泳道…' : '正在创建子泳道…');
+    say(isEdit ? '正在保存分支…' : '正在创建频道分支…');
     const r = await mesh.track({
       action: 'upsert',
       projectId: proj.id,
@@ -325,7 +325,7 @@ export function openTrackDialog(proj, existingTrack, { say }) {
       ...(channel ? { channel } : {}),
       desc: descIn.value.trim(),
     });
-    say(r.ok ? (isEdit ? '已保存泳道设置' : `已创建子泳道「${name}」`) : (r.msg || '操作失败'));
+    say(r.ok ? (isEdit ? '已保存分支设置' : `已创建频道分支「${name}」`) : (r.msg || '操作失败'));
   });
   form.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
   const wrap = h('div', { class: 'dlg' }, form);
@@ -391,8 +391,8 @@ export function openTaskEditDialog(proj, existingTask, { say, defaultTrack = 'ma
     type: 'text',
     value: isEdit && Array.isArray(existingTask.blockedBy) ? existingTask.blockedBy.join(', ') : '',
     placeholder: existingTasks.length
-      ? `可选，逗号分隔前置任务 ID（可跨泳道），如 ${existingTasks.filter((x) => !isEdit || x.id !== existingTask.id).slice(0, 3).map((x) => x.id).join(', ')}`
-      : '可选，逗号分隔前置任务 ID（可跨泳道）',
+      ? `可选，逗号分隔前置任务 ID（可跨分支），如 ${existingTasks.filter((x) => !isEdit || x.id !== existingTask.id).slice(0, 3).map((x) => x.id).join(', ')}`
+      : '可选，逗号分隔前置任务 ID（可跨分支）',
   });
   const descIn = h('textarea', {
     class: 'field xnote-ta',
@@ -431,7 +431,7 @@ export function openTaskEditDialog(proj, existingTask, { say, defaultTrack = 'ma
       h('label', { class: 'xnote-lbl', text: '任务标题：' }),
       titleIn,
       h('div', { class: 'pm-rm-dlg-grid' },
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '所属泳道：' }), trackSel),
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '所属画布分支：' }), trackSel),
         h('div', {}, h('label', { class: 'xnote-lbl', text: '所属阶段 (Phase)：' }), phaseIn, phaseDatalist)
       ),
       h('div', { class: 'pm-rm-dlg-grid' },
@@ -440,9 +440,9 @@ export function openTaskEditDialog(proj, existingTask, { say, defaultTrack = 'ma
       ),
       h('label', { class: 'pm-chk pm-rm-ms-chk' },
         milestoneChk,
-        '标记为关键里程碑（子泳道达成时自动向主线汇报）'
+        '标记为关键里程碑（子分支达成时自动向主线汇报）'
       ),
-      h('label', { class: 'xnote-lbl', text: '前置依赖 (blockedBy，支持跨泳道任务 ID)：' }),
+      h('label', { class: 'xnote-lbl', text: '前置依赖 (blockedBy，支持跨分支任务 ID)：' }),
       blockedIn,
       h('label', { class: 'xnote-lbl', text: '任务说明：' }),
       descIn,
