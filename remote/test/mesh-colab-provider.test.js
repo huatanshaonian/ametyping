@@ -1609,8 +1609,11 @@ describe('mesh-compute-queue Colab provider integration', () => {
       assert.equal(dispatched[1].reuseSessionId, 'ame_batch_sess1');
       assert.equal(dispatched[1].reuseGpu, 'T4');
 
-      // Complete j2 with reusable session when NO j3 is queued -> server immediately asks gateway to stop session!
+      // An empty queue preserves the session until expiry or an incompatible dispatch.
       q.complete(j2.job.id, { ok: true, exitCode: 0, reusableSessionId: 'ame_batch_sess1', colabActiveGpu: 'T4' });
+      assert.equal(stoppedIdle.length, 0);
+      assert.equal(q.colabHold().jobId, j2.job.id);
+      q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'T4', reuseSession: true, batchId: 'OTHER', command: 'echo 3' });
       assert.equal(stoppedIdle.length, 1);
       assert.equal(stoppedIdle[0].sessionId, 'ame_batch_sess1');
 
@@ -1642,6 +1645,26 @@ describe('mesh-compute-queue Colab provider integration', () => {
       assert.equal(rReuse.stopped, false);
       assert.equal(reuseCalls.some((c) => c[0] === 'new'), false, 'must skip colab new when reusing live session');
       assert.equal(reuseCalls.some((c) => c[0] === 'stop'), false, 'must hand session to dispatcher watchdog');
+
+      for (const [gpu, reuseSession, expected] of [
+        ['A100', 'auto', true], ['G4', 'auto', true], ['H100', false, false], ['T4', true, true], ['T4', 'auto', false],
+      ]) {
+        const failedExec = makeSimpleDetachedExec(nonce, { exitCode: 1 });
+        const calls = [];
+        const result = await runColabJob({
+          jobId: 'qjob_script', gpu, fallbackGpus: [], reuseSession, reuseSessionId: 'ame_batch_sess1',
+          reuseGpu: gpu, command: 'exit 1', pollIntervalMs: 0, nonce,
+          execFn: async (bin, args) => {
+            calls.push(args[0]);
+            if (args[0] === 'exec') return failedExec(args);
+            return { ok: true, code: 0, stdout: args[0] === 'usage' ? 'Current balance: 200.00 compute units' : 'Session READY', stderr: '' };
+          },
+        });
+        assert.equal(result.ok, false);
+        assert.equal(result.exitCode, 1);
+        assert.equal(result.sessionKept, expected, gpu + ' ' + result.error);
+        assert.equal(calls.includes('stop'), !expected);
+      }
 
       // 4) Dispatcher local idle auto-stop watchdog guarantees billing stop even if server never sends colab-stop-session
       const watchdogStopped = [];

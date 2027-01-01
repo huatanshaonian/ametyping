@@ -140,9 +140,23 @@ describe('HPC failure escalation', () => {
     assert.equal(pushed.length, 0);
   });
 
-  it('does not count a busy inbox as handled and gives the worker time after actual delivery', async () => {
+  it('delivers a failed Colab hold to a working worker via the native queue', async () => {
+    sessions.get(worker.sessionId).state = 'working';
+    const job = enqueue({ providerType: 'colab', batchId: 'wave', colabGpu: 'A100' });
+    await end(job, 1, { colab: { reusable: true, sessionId: 'live', gpu: 'A100' } });
+    const message = sent.find(p => p.t === 'send');
+    assert.equal(message.id, worker.sessionId);
+    assert.match(message.text, /A100.*batchId=wave.*hpc_colab_hold/);
+    const alert = disk().hpcAlerts[job.id];
+    assert.equal(alert.due, alert.since + GRACE_MS);
+    assert.equal(sent.filter(p => p.t === 'send').length, 1);
+    mesh.computeQueue.releaseColab();
+  });
+
+  it('does not count a permission-blocked inbox as handled and gives the worker time after actual delivery', async () => {
     const session = sessions.get(worker.sessionId);
     session.state = 'working';
+    session.asking = true;
     const job = enqueue();
     await end(job);
     const data = disk();
@@ -150,6 +164,7 @@ describe('HPC failure escalation', () => {
     assert.equal(node.inbox[0].hpcKey, job.id);
     assert.equal(sent.filter((p) => p.t === 'send').length, 0);
     session.state = 'idle';
+    session.asking = false;
     mesh.onMachineState('gpu', [session]);
     await new Promise((resolve) => setImmediate(resolve));
     const after = disk().hpcAlerts[job.id];

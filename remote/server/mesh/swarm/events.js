@@ -109,6 +109,7 @@ function createSwarmEvents(ctx, { resumingNodes, inFlightDeliveries = new Set(),
 
   function onMachineState(machineName, sessionsList, opts = {}) {
     const retryOnly = Boolean(opts && opts.retryOnly === true);
+    if (!retryOnly) ctx.colabHolds?.onState(machineName, sessionsList || []);
     let dirty = false;
     const now = Date.now();
     if (!retryOnly) {

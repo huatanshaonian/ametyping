@@ -596,6 +596,7 @@ function onAgentMessage(m, raw, ws) {
     return;
   }
   if (d.t === 'compute-heartbeat' && typeof d.jobId === 'string') { mesh.computeQueue.heartbeat(d.jobId, { ...d, machine: m.name }); return; }
+  if (d.t === 'colab-hold-result') return mesh.colabHolds.onResult(m.name, d);
   if (d.t === 'compute-done' && typeof d.jobId === 'string') { mesh.onComputeDone(m.name, d); return; }
   if (d.t === 'local-quota' && d.quota && typeof d.quota === 'object') { mesh.onLocalQuota(m.name, d.quota); return; }
   if (d.t === 'model-catalog' && d.models && typeof d.models === 'object') { mesh.onModelCatalog(m.name, d); return; }

@@ -671,6 +671,7 @@ async function runColabJob({
   reuseSessionId = '',
   reuseGpu = '',
   keepSessionOnSuccess = false,
+  reuseSession = false,
   command = '',
   cwd = '',
   uploadPaths = [],
@@ -843,6 +844,9 @@ async function runColabJob({
     controlFallbackProxies: ctrlFallbacks,
   });
 
+  // The dispatcher has disarmed its idle timer. Release the handed-off VM if
+  // preflight exits before the normal per-session cleanup takes ownership.
+  let unclaimedReuse = cleanStr(reuseSessionId, 120);
   try {
     // 1) Pre-flight CCU balance red-line check
     const usage = await probeColabUsage(run, { bin: colabBin, now, sleepFn: doSleep, signal, proxy, controlFallbackProxies: ctrlFallbacks });
@@ -902,7 +906,7 @@ async function runColabJob({
     let acquireAttempts = 0;
     let mayHaveLeakedSession = false;
 
-    const cleanReuseSid = cleanStr(reuseSessionId, 120);
+    const cleanReuseSid = unclaimedReuse;
     if (cleanReuseSid && !(signal && signal.aborted)) {
       hbState.phase = 'acquiring';
       hbState.sessionId = cleanReuseSid;
@@ -922,6 +926,8 @@ async function runColabJob({
       } catch {}
     }
 
+    if (unclaimedReuse && !reusedSession) await stopSessionBestEffort(unclaimedReuse);
+    unclaimedReuse = '';
     if (!selectedGpu) {
       hbState.phase = 'acquiring';
       hbState.sessionId = '';
@@ -1136,6 +1142,8 @@ async function runColabJob({
     let stopped = false;
     let stopError = '';
     let sessionKept = false;
+    let scriptFailed = false;
+    let sessionGone = false;
     let oomSuspected = false;
     let oomKillCount = 0;
     let memTotalMiB = 0;
@@ -1214,7 +1222,7 @@ async function runColabJob({
           return { res, cliCode, parsed, fellBack: pi > 0, usedProxy: chain[pi] };
         }
         const rawErr = stripUpdateBanner((res && (res.stderr || res.stdout)) || '');
-        if (isSessionGoneError(rawErr)) break;
+        if (isSessionGoneError(rawErr)) { sessionGone = true; break; }
       }
       return { res: lastRes, cliCode: lastCode, parsed: lastParsed, fellBack: false, usedProxy: proxy };
     };
@@ -1229,6 +1237,7 @@ async function runColabJob({
         lastRes = res;
         if (code === 0) return res;
         const errTxt = stripUpdateBanner((res && (res.stderr || res.stdout)) || '');
+        if (isSessionGoneError(errTxt)) { sessionGone = true; return res; }
         if (attempt < TRANSFER_MAX_RETRIES && isTransientNetError(errTxt)) {
           const msg = `[colab-runner] ${label} 第 ${attempt}/${TRANSFER_MAX_RETRIES} 次遇瞬态超时/断连，${TRANSFER_RETRY_DELAY_MS / 1000}s 后重试`;
           pushLines(msg);
@@ -1637,6 +1646,7 @@ async function runColabJob({
             const done = parsed.done || {};
             absorbMem(done);
             exitCode = Number.isFinite(Number(done.exitCode)) ? Math.trunc(Number(done.exitCode)) : 1;
+            scriptFailed = Number.isInteger(done.exitCode) && done.exitCode !== 0;
             oomKillCount = Number(done.oomKillCount) || 0;
             oomSuspected = Boolean(done.oomSuspected) || isOomExitCode(exitCode);
             if (exitCode === 0) {
@@ -1743,6 +1753,7 @@ async function runColabJob({
         }
       }
     } catch (e) {
+      scriptFailed = false;
       ok = false;
       if (!errMsg) {
         errMsg = cleanStr((e && e.message) || 'Colab 作业执行异常', 220);
@@ -1754,7 +1765,9 @@ async function runColabJob({
       }
       for (const f of localTempFiles) safeUnlink(f);
 
-      if (ok && keepSessionOnSuccess && sessionId && !timedOut && !cancelled && !(signal && signal.aborted)) {
+      // A reported script exit is distinct from upload, transport or VM failure.
+      const reusable = reuseSession === true || (reuseSession === 'auto' && ['A100', 'H100', 'G4'].includes(selectedGpu));
+      if (((ok && keepSessionOnSuccess) || ((ok || scriptFailed) && reusable)) && !sessionGone && sessionId && !timedOut && !cancelled && !(signal && signal.aborted)) {
         sessionKept = true;
         stopped = false;
       } else {
@@ -1847,6 +1860,7 @@ async function runColabJob({
       error: errMsg,
     };
   } finally {
+    if (unclaimedReuse) await stopSessionBestEffort(unclaimedReuse);
     if (hbTimer) {
       clearInterval(hbTimer);
       hbTimer = null;

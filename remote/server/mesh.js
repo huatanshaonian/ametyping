@@ -318,6 +318,7 @@ function createMesh({
     roleStore: ctx.roleStore,
     modelRouter: ctx.modelRouter,
     computeQueue: ctx.computeQueue,
+    colabHolds: ctx.colabHolds,
     hpcIdle: ctx.hpcIdle,
     keepAliveJob: (jobId, by) => ctx.hpcIdle.keepAlive(jobId, by),
     listSkills: ctx.listSkills,

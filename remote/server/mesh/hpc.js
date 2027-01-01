@@ -204,7 +204,11 @@ function createMeshHpc(ctx) {
         if (draining) { computeQueue.requeue(job.id, `Colab 网关机 ${gwMachine} 正在重启，重连后自动派发`); return; }
         return dispatchFailed(job, `Google Colab 网关机 ${gwMachine || '(未就绪)'} 不在线或未开启远程控制，无法执行 Colab 作业`);
       }
-      if (gwMachine && job.machine !== gwMachine) job.machine = gwMachine;
+      if (gwMachine && job.machine !== gwMachine) {
+        job.machine = gwMachine;
+        delete job.reuseSessionId;
+        delete job.reuseGpu;
+      }
       try {
         sock.send(JSON.stringify({
           t: 'colab-exec',
@@ -212,7 +216,7 @@ function createMeshHpc(ctx) {
           gpu: job.colabGpu || 'A100',
           fallbackGpus: Array.isArray(job.fallbackGpus) ? job.fallbackGpus : ['L4', 'T4'],
           highMem: Boolean(job.colabHighMem),
-          reuseSession: Boolean(job.reuseSession),
+          reuseSession: job.reuseSession,
           ...(job.reuseSessionId ? { reuseSessionId: job.reuseSessionId } : {}),
           ...(job.reuseGpu ? { reuseGpu: job.reuseGpu } : {}),
           acquireRetries: Number.isFinite(Number(job.acquireRetries)) ? Number(job.acquireRetries) : 0,
@@ -282,11 +286,11 @@ function createMeshHpc(ctx) {
     }
   }
 
-  function stopIdleColabSession({ machine = '', sessionId = '' } = {}) {
+  function stopIdleColabSession({ machine = '', sessionId = '', jobId = '' } = {}) {
     if (!sessionId) return;
-    const { sock } = resolveColabGateway(machine);
-    if (sock) {
-      try { sock.send(JSON.stringify({ t: 'colab-stop-session', sessionId })); } catch {}
+    const { sock, machine: target } = resolveColabGateway(machine);
+    if (sock && target === machine) {
+      try { sock.send(JSON.stringify({ t: 'colab-stop-session', sessionId, jobId })); } catch {}
     }
   }
 
@@ -346,7 +350,7 @@ function createMeshHpc(ctx) {
     const exitCode = Number.isFinite(Number(d.exitCode)) ? Number(d.exitCode) : 1;
     const ok = exitCode === 0;
     const durationMs = Math.max(0, Number(d.durationMs) || 0);
-    const tail = typeof d.tail === 'string' ? d.tail.slice(-2000) : '';
+    let tail = typeof d.tail === 'string' ? d.tail.slice(-2000) : '';
     if (Array.isArray(d.acquireEvents) && d.acquireEvents.length) {
       colabStats.record(d.acquireEvents);
       const colabProv = computeQueue.getProvider('colab');
@@ -357,7 +361,8 @@ function createMeshHpc(ctx) {
     const r = computeQueue.complete(jobId, {
       slurmJobId: d.slurmJobId, profileId: d.profileId,
       memPeakGiB: d.memPeakGiB,
-      reusableSessionId: d.colab && d.colab.reusable ? (d.colab.sessionId || '') : '',
+      gateway: machineName, holdUntil: d.colab?.holdUntil,
+      reusableSessionId: d.colab?.reusable && !d.colab.cancelled && !d.colab.timedOut && !d.colab.stopped ? (d.colab.sessionId || '') : '',
       colabActiveGpu: (d.colab && d.colab.gpu) || '',
       ok,
       reason: ok ? '' : (cleanStr(d.error, 160) || `exit ${exitCode}`),
@@ -368,10 +373,18 @@ function createMeshHpc(ctx) {
     // A kill or a replayed completion can arrive after the terminal state was saved.
     if (!r.job) return;
     if (r.duplicate) {
+      if (r.job.status === 'cancelled' && d.colab?.reusable && machineName === r.job.machine) {
+        stopIdleColabSession({ machine: machineName, jobId, sessionId: d.colab.sessionId });
+      }
       if (ok && r.job.machine === machineName && r.job.heartbeatLost) ctx.hpcAlerts.recovered(r.job);
       return;
     }
     const job = r.job;
+    const held = computeQueue.colabHold();
+    if (held?.jobId === jobId) {
+      tail += '\n[Colab] ' + held.gpu + ' 已保留至 ' + new Date(held.until).toISOString()
+        + '，同批复接 batchId=' + (held.batchId || '空') + '，管理用 hpc_colab_hold(action="status", jobId="' + jobId + '")';
+    }
     if (job.providerType === 'sugon' && !ok) {
       onSugonAlert(machineName || job.machine, {
         profileId: d.profileId || job.sugonProfile || '',
@@ -653,6 +666,7 @@ function createMeshHpc(ctx) {
 
   return {
     computeQueue,
+    colabHolds: require('./colab-holds').createColabHolds(ctx, computeQueue, resolveColabGateway),
     onColabStatus,
     onSugonStatus,
     onSugonAlert,

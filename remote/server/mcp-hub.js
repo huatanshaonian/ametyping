@@ -123,7 +123,7 @@ function createMcpHub({ machines, lit = null, mesh = null, researchDb = () => nu
       if (d.op === 'call') {
         audit('mcp-call', m.name, client, 'hpc', String(args.name).slice(0, 40));
         try {
-          const hpcApi = hpcMcp.createHpcTools({ mesh });
+          const hpcApi = hpcMcp.createHpcTools({ mesh, caller: { ...args.caller, machine: m.name } });
           return { ok: true, result: await hpcApi.call(String(args.name || ''), args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) };
         } catch (e) {
           return { ok: false, msg: e.message };

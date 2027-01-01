@@ -486,7 +486,8 @@ function handleServerMessage(socket, raw, isBinary) {
     return computeDispatcher.runRemoteColab(d);
   }
   if (d.t === 'colab-kill' && typeof d.jobId === 'string') return computeDispatcher.killRemoteColab(d.jobId, d.reason);
-  if (d.t === 'colab-stop-session' && typeof d.sessionId === 'string') return computeDispatcher.stopIdleColabSession(d.sessionId);
+  if (d.t === 'colab-hold') return computeDispatcher.updateColabHold(d);
+  if (d.t === 'colab-stop-session' && typeof d.sessionId === 'string') return computeDispatcher.stopIdleColabSession(d.sessionId, d.jobId);
   if (d.t === 'sugon-exec' && typeof d.jobId === 'string') {
     if (shuttingDown) { sendJSON({ t: 'compute-rejected', jobId: d.jobId, reason: 'agent-restarting' }); return; }
     return computeDispatcher.runRemoteSugon(d);

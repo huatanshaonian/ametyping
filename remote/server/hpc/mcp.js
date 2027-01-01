@@ -59,7 +59,7 @@ const TOOLS = [
         colabGpu: { type: 'string', enum: ['H100', 'A100', 'G4', 'L4', 'T4'], description: 'Colab GPU 型号（首选）' },
         fallbackGpus: { type: 'array', items: { type: 'string', enum: ['H100', 'A100', 'G4', 'L4', 'T4'] }, description: '可选：Colab 备选降级 GPU 列表（传空数组 [] 表示仅抢首选卡不降级；默认 ["L4","T4"]）' },
         colabHighMem: { type: 'boolean', description: '可选：是否申请 Colab 高内存机型（--high-mem）。标准 T4 主机内存仅约 12.7 GB，高内存 T4 约 51 GB；大 FDTD/网格/后处理作业建议默认开启 colabHighMem: true 以避免 OOM (-9/137/247)' },
-        reuseSession: { type: 'boolean', description: '可选：Colab 同批短作业是否复用同一运行时会话（默认 false）。仅在同批有下一排队作业且配置兼容时复接，否则立即 colab stop（网关另有 45s 兜底自动停表，避免漏停）' },
+        reuseSession: { type: 'boolean', description: 'Colab 正常完成或脚本报错后同批复接。A100/H100/G4 默认保留15分钟，其余卡显式开启后45秒。false 即退卡。' },
         acquireRetries: { type: 'integer', minimum: 0, maximum: 30, description: '可选：Colab 抢卡重试轮数（默认 0；遇 412/无库存时按退避等待重抢，遇 400 无资格自动剔除，遇 429/冷却立即停止保护账号）' },
         acquireWaitSec: { type: 'integer', minimum: 5, maximum: 300, description: '可选：Colab 抢卡基础退避间隔秒数（默认 30，逐轮 1.5x 退避上限 180s + 随机抖动）' },
         acquireTimeoutMin: { type: 'integer', minimum: 0, maximum: 360, description: '可选：Colab 抢卡最大总等待时长（分钟，0 表示仅受 acquireRetries 限制）' },
@@ -94,6 +94,16 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: 'hpc_colab_hold',
+    description: '管理作业结束后的闲置 Colab 卡。原节点 request 申请延长 1–60 分钟，项目 Master 用 requestId approve/reject。空闲询问须原节点用 confirm 加确认码 requestId 明确回复，超时退卡。release 主动退卡。身份取自当前 Mesh 会话。',
+    inputSchema: { type: 'object', required: ['jobId', 'action'], properties: {
+      jobId: { type: 'string' },
+      action: { type: 'string', enum: ['status', 'request', 'approve', 'reject', 'confirm', 'release'] },
+      minutes: { type: 'integer', minimum: 1, maximum: 60 },
+      reason: { type: 'string' }, requestId: { type: 'string' },
+    } },
   },
   {
     name: 'hpc_prioritize',
@@ -142,7 +152,7 @@ const TOOLS = [
   },
 ];
 
-function createHpcTools({ mesh }) {
+function createHpcTools({ mesh, caller }) {
   async function call(name, args = {}) {
     const tool = TOOLS.find((t) => t.name === name);
     if (!tool) throw new Error('未知工具：' + name);
@@ -152,6 +162,7 @@ function createHpcTools({ mesh }) {
     }
     if (!mesh || !mesh.computeQueue) throw new Error('看板服务器未启用 Mini-Slurm 算力队列');
 
+    if (name === 'hpc_colab_hold') return mesh.colabHolds.call(args, caller);
     if (name === 'hpc_status') {
       const q = mesh.computeQueue.list({});
       const machines = typeof mesh.machinesSummary === 'function' ? mesh.machinesSummary() : [];
@@ -200,7 +211,7 @@ function createHpcTools({ mesh }) {
         colabGpu: args.colabGpu || '',
         fallbackGpus: Array.isArray(args.fallbackGpus) ? args.fallbackGpus : undefined,
         colabHighMem: Boolean(args.colabHighMem),
-        reuseSession: Boolean(args.reuseSession),
+        reuseSession: args.reuseSession,
         acquireRetries: args.acquireRetries,
         acquireWaitSec: args.acquireWaitSec,
         acquireTimeoutMin: args.acquireTimeoutMin,
