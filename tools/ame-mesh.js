@@ -211,6 +211,8 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
     shell: useShell,
     env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
+    // 输出已全部写入 logFile；Windows 上不加此项会因父进程无控制台而弹出空白 cmd 窗口
+    windowsHide: true,
   });
 
   function handleChunk(chunk) {
@@ -410,7 +412,7 @@ async function runBgMcp(args = {}, opts = {}) {
   const child = child_process.spawn(
     process.execPath,
     [__filename, '__run_worker', JSON.stringify(workerPayload)],
-    { detached: true, stdio: 'ignore', cwd }
+    { detached: true, stdio: 'ignore', cwd, windowsHide: true }
   );
   child.unref();
   return {
@@ -1020,7 +1022,7 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
     const child = child_process.spawn(
       process.execPath,
       [__filename, '__run_worker', JSON.stringify(runPayload)],
-      { detached: true, stdio: 'ignore', cwd }
+      { detached: true, stdio: 'ignore', cwd, windowsHide: true }
     );
     child.unref();
     console.log(JSON.stringify({ ok: true, bg: true, pid: child.pid, label, logFile }, null, 2));
@@ -1048,7 +1050,7 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
     const child = child_process.spawn(
       process.execPath,
       [__filename, '__watch_worker', JSON.stringify({ pid, label, cwd, projectId, nodeId, sessionId, intervalMs })],
-      { detached: true, stdio: 'ignore', cwd }
+      { detached: true, stdio: 'ignore', cwd, windowsHide: true }
     );
     child.unref();
     console.log(JSON.stringify({ ok: true, bg: true, pid: child.pid, watchingPid: pid }, null, 2));
