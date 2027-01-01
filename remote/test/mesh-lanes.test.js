@@ -338,6 +338,54 @@ describe('mesh visual branch lanes', () => {
     assert.equal(cyc.track.parentTrackId, 'main');
   });
 
+  it('user-created lanes block Agent content edits & deletion, while allowing state changes (planned / done) and UI full edits', async () => {
+    const { pid } = setup();
+    const userLane = await mesh.manageTask({
+      action: 'lane_add', projectId: pid, _origin: 'ui',
+      name: '用户灵感：共形缓存', desc: '原始灵感文字', planned: false,
+    });
+    assert.equal(userLane.ok, true);
+    assert.equal(userLane.lane.createdByUser, true);
+    assert.equal(userLane.lane.state, 'idea');
+
+    // Agent cannot change name, desc, parent, docs or remove a user-created lane
+    const badRename = mesh.manageTrack({ action: 'upsert', projectId: pid, _origin: 'agent', trackId: userLane.lane.id, name: '被改名' });
+    assert.equal(badRename.ok, false);
+    assert.equal(badRename.userOwned, true);
+    const badDesc = await mesh.manageTask({ action: 'lane_add', projectId: pid, _origin: 'agent', name: '用户灵感：共形缓存', desc: '篡改说明' });
+    assert.equal(badDesc.ok, false);
+    assert.equal(badDesc.userOwned, true);
+    const badDel = mesh.manageTrack({ action: 'remove', projectId: pid, _origin: 'agent', trackId: userLane.lane.id });
+    assert.equal(badDel.ok, false);
+    assert.equal(badDel.userOwned, true);
+
+    // Agent CAN change state: promote idea -> todo, mark done, reopen
+    const toTodo = mesh.manageTrack({ action: 'upsert', projectId: pid, _origin: 'agent', trackId: userLane.lane.id, planned: true });
+    assert.equal(toTodo.ok, true);
+    assert.equal((await mesh.manageTask({ action: 'lane_find', projectId: pid, query: '共形缓存' })).lanes[0].state, 'todo');
+
+    const toDone = await mesh.manageTask({ action: 'lane_add', projectId: pid, _origin: 'agent', name: '用户灵感：共形缓存', done: true });
+    assert.equal(toDone.ok, true);
+    assert.equal(toDone.lane.state, 'done');
+
+    const reopen = mesh.manageTrack({ action: 'upsert', projectId: pid, _origin: 'agent', trackId: userLane.lane.id, done: false });
+    assert.equal(reopen.ok, true);
+    assert.equal((await mesh.manageTask({ action: 'lane_find', projectId: pid, query: '共形缓存' })).lanes[0].state, 'todo');
+
+    // UI user CAN still edit content freely
+    const uiEdit = mesh.manageTrack({ action: 'upsert', projectId: pid, _origin: 'ui', trackId: userLane.lane.id, name: '共形缓存 v2', desc: '用户自己改的说明' });
+    assert.equal(uiEdit.ok, true);
+    assert.equal(uiEdit.track.name, '共形缓存 v2');
+    assert.equal(uiEdit.track.desc, '用户自己改的说明');
+
+    // Agent-created lane CAN be freely edited and deleted by Agent
+    const agentLane = await mesh.manageTask({ action: 'lane_add', projectId: pid, _origin: 'agent', name: 'Master 建的分支', desc: '初版' });
+    assert.equal(agentLane.lane.createdByUser, undefined);
+    const agentEdit = mesh.manageTrack({ action: 'upsert', projectId: pid, _origin: 'agent', trackId: agentLane.lane.id, name: 'Master 改名后', desc: '新版', planned: true });
+    assert.equal(agentEdit.ok, true);
+    assert.equal(agentEdit.track.name, 'Master 改名后');
+  });
+
   it('board posts carry their lane (author, or the single lane of addressed nodes) and can be read per lane', async () => {
     const { pid } = setup();
     const w = await spawn(pid, 'fdtd-w', { lane: 'FDTD' });

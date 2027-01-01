@@ -276,12 +276,28 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
       })
       : null;
 
+    const toggleDoneBtn = tr.visual
+      ? h('button', {
+        class: 'btn pm-rm-mini-btn',
+        type: 'button',
+        text: st === 'done' && tr.manualDone ? '↺ 重开' : (st !== 'done' ? '✓ 标记收口' : null),
+        title: tr.manualDone ? '撤销手动收口，恢复按节点/待办自动状态' : '手动判定该分支已完成收口',
+        onclick: async () => {
+          const nextDone = !(st === 'done' && tr.manualDone);
+          const r = await mesh.track({ action: 'upsert', projectId: p.id, trackId: tr.id, name: tr.name, done: nextDone });
+          say(r && r.ok ? (nextDone ? `已将「${tr.name}」标记为已收口` : `已重新打开「${tr.name}」`) : ((r && r.msg) || '更新失败'));
+        },
+      })
+      : null;
+    const showDoneBtn = Boolean(toggleDoneBtn && toggleDoneBtn.textContent);
+
     detailEl.hidden = false;
     detailEl.replaceChildren(...[
       h('div', { class: 'pm-rm-det-main' },
         h('div', { class: 'pm-rm-det-hd' },
           h('span', { class: `pm-rm-st st-${st}`, text: laneStateBadgeText(st) }),
           h('span', { class: 'pm-rm-det-title', text: tr.name || tr.id }),
+          tr.createdByUser ? h('span', { class: 'pm-rm-det-seq', title: '由用户在界面创建：Agent 不可修改内容或删除，仅可改状态或挂节点推进', text: '用户创建' }) : null,
           h('span', {
             class: 'pm-rm-det-origin',
             text: parent
@@ -291,6 +307,7 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
           origin.seq ? h('span', { class: 'pm-rm-det-seq', text: `黑板 #${origin.seq}` }) : null,
           h('div', { class: 'pm-rm-det-acts' },
             togglePlanBtn,
+            showDoneBtn ? toggleDoneBtn : null,
             tr.visual ? h('button', {
               class: 'btn pm-rm-mini-btn',
               type: 'button',

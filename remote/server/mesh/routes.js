@@ -318,7 +318,7 @@ function createMeshRoutes(ctx) {
       return true;
     }
     if (p === '/api/mesh/task') {
-      const r = await manageTask(d);
+      const r = await manageTask({ ...d, _origin: 'ui' });
       if (r.ok) audit('mesh-task', ip, String(d.action || ''), String(d.taskId || d.title || '').slice(0, 40));
       json(res, 200, r);
       return true;
@@ -336,7 +336,7 @@ function createMeshRoutes(ctx) {
       return true;
     }
     if (p === '/api/mesh/track') {
-      const r = manageTrack(d);
+      const r = manageTrack({ ...d, _origin: 'ui' });
       if (r.ok) audit('mesh-track', ip, String(d.action || ''), String(d.trackId || d.id || d.name || '').slice(0, 40));
       json(res, 200, r);
       return true;
@@ -644,7 +644,7 @@ function createMeshRoutes(ctx) {
         return reply(r);
       }
       if (op === 'task') {
-        const r = await manageTask({ ...d, fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
+        const r = await manageTask({ ...d, _origin: 'agent', fromNodeId: callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
         return reply(r);
       }
       if (op === 'decision') {
@@ -656,7 +656,7 @@ function createMeshRoutes(ctx) {
         return reply(r);
       }
       if (op === 'track') {
-        const r = manageTrack({ ...d, fromNodeId: d.fromNodeId || callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
+        const r = manageTrack({ ...d, _origin: 'agent', fromNodeId: d.fromNodeId || callerNodeId, fromMachine: d.fromMachine || machineName, fromSessionId: d.fromSessionId || d.sessionId, callerCwd });
         return reply(r);
       }
       if (op === 'workspace') {

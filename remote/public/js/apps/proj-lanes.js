@@ -60,6 +60,7 @@ export function laneTasks(proj, track, { absorbMainOwned = false } = {}) {
 }
 
 export function laneState(proj, track) {
+  if (track && track.manualDone === true) return 'done';
   const nodes = laneNodes(proj, track);
   const tasks = laneTasks(proj, track);
   if (!nodes.length && !tasks.length) return isLanePlanned(track) ? 'todo' : 'idea';

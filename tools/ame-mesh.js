@@ -730,8 +730,9 @@ const MCP_TOOLS = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'add', 'claim', 'update', 'remove', 'track_list', 'track_upsert', 'track_remove', 'lane_add', 'lane_attach', 'lane_find'], description: '任务板与推进泳道操作（含 track_* 管理主线/子项目泳道，lane_* 管理纯可视化泳道分支）' },
-        parent: { type: 'string', description: 'lane_add：从哪条泳道长出来（写泳道名称，默认主线）' },
-        planned: { type: 'boolean', description: 'lane_add：区分构想与待办——false/省略=构想（有灵感暂无计划），true=待办（已有计划尚未开工）' },
+        parent: { type: 'string', description: 'lane_add / track_upsert：从哪条泳道长出来（写泳道名称或 ID，默认主线）' },
+        planned: { type: 'boolean', description: 'lane_add / track_upsert：区分构想与待办——false/省略=构想（有灵感暂无计划），true=待办（已有计划尚未开工）' },
+        done: { type: 'boolean', description: 'lane_add / track_upsert：手动将泳道分支判定为已收口（done=true）或重开（done=false）；用户创建的分支（createdByUser=true）Agent 不可修改名称/说明/归属/文档或删除，仅可调整 planned/done 状态或挂接节点推进' },
         seq: { type: 'number', description: 'lane_add：来源黑板楼层号（可选）' },
         docs: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, machine: { type: 'string' }, note: { type: 'string' } }, required: ['path'] }, description: 'lane_add：挂在分支上的文档（写具体路径，如 docs/ideas/xxx.md；machine 省略为调用方所在电脑）' },
         query: { type: 'string', description: 'lane_find：关键词（空格分隔，需全部命中；匹配名称、说明、文档路径与挂载节点的目标）' },

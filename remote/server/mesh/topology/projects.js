@@ -62,6 +62,8 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
           visual,
           parentTrackId: cleanStr(tr.parentTrackId, 32) || 'main',
           ...(typeof tr.planned === 'boolean' ? { planned: tr.planned } : {}),
+          ...(tr.createdByUser === true ? { createdByUser: true } : {}),
+          ...(typeof tr.manualDone === 'boolean' ? { manualDone: tr.manualDone } : {}),
           origin: tr.origin || null,
           docs: Array.isArray(tr.docs) ? tr.docs : [],
         } : {}),

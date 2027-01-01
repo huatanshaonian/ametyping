@@ -93,6 +93,8 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       return { ok: true, tracks: ep.tracks, project: ep };
     }
 
+    const fromUi = d._origin === 'ui';
+
     if (action === 'upsert' || action === 'add' || action === 'update') {
       const rawId = sanitizeTrackId(d.trackId || d.id || d.channel || d.name);
       const id = rawId || (d.name ? `sub-${Date.now().toString(36).slice(-4)}` : '');
@@ -108,6 +110,27 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       const order = Number.isFinite(d.order) ? d.order : (existing ? existing.order : (id === 'main' ? 0 : proj.tracks.length + 1));
 
       if (existing) {
+        if (existing.visual && existing.createdByUser && !fromUi) {
+          const normEq = (a, b) => String(a || '').normalize('NFKC').trim() === String(b || '').normalize('NFKC').trim();
+          const wantsName = typeof d.name === 'string' && d.name.trim() && !normEq(d.name, existing.name);
+          const wantsDesc = typeof d.desc === 'string' && !normEq(d.desc, existing.desc);
+          const wantsParent = (typeof d.parentTrackId === 'string' || typeof d.parent === 'string')
+            && cleanStr(d.parentTrackId || d.parent, 48)
+            && cleanStr(d.parentTrackId || d.parent, 48) !== (existing.parentTrackId || 'main');
+          const wantsDocs = Array.isArray(d.docs);
+          if (wantsName || wantsDesc || wantsParent || wantsDocs) {
+            return {
+              ok: false,
+              userOwned: true,
+              msg: '这条泳道分支由用户创建，Master/Agent 不能修改其名称、说明、归属或文档；仅可调整状态（planned=true/false 或 done=true/false）。',
+            };
+          }
+          if (typeof d.planned === 'boolean') existing.planned = d.planned;
+          if (typeof d.done === 'boolean') existing.manualDone = d.done;
+          save();
+          const ep = enrichProject(proj);
+          return { ok: true, track: ep.tracks.find((x) => x.id === id), tracks: ep.tracks, project: ep };
+        }
         existing.name = name;
         existing.leadNodeId = existing.visual ? '' : leadNodeId;
         existing.channel = existing.visual ? 'main' : channel;
@@ -115,6 +138,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
         existing.order = order;
         if (existing.visual) {
           if (typeof d.planned === 'boolean') existing.planned = d.planned;
+          if (typeof d.done === 'boolean') existing.manualDone = d.done;
           if (typeof d.parentTrackId === 'string' || typeof d.parent === 'string') {
             const rawP = cleanStr(d.parentTrackId || d.parent, 48);
             const normP = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
@@ -195,6 +219,10 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
     if (action === 'remove') {
       const id = sanitizeTrackId(d.trackId || d.id);
       if (!id || id === 'main') return { ok: false, msg: '默认主线泳道 main 不可删除' };
+      const target = proj.tracks.find((x) => x && x.id === id);
+      if (target && target.visual && target.createdByUser && !fromUi) {
+        return { ok: false, userOwned: true, msg: '这条泳道分支由用户创建，Master/Agent 不能删除；如需收口请调用 track_upsert(trackId=..., done=true) 标记完成。' };
+      }
       const before = proj.tracks.length;
       proj.tracks = proj.tracks.filter((x) => x && x.id !== id);
       for (const t of proj.tasks || []) {

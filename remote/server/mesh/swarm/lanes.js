@@ -166,9 +166,9 @@ function createSwarmLanes(ctx) {
     return out.sort((a, b) => (b.score ?? 1) - (a.score ?? 1)).slice(0, 3);
   }
 
-  // spec: a lane name, or { name, parent, seq, taskId, desc, docs }.
+  // spec: a lane name, or { name, parent, seq, taskId, desc, docs, planned, done }.
   // Returns { ok, track, created } or { ok: true, pending: true, similar } when a close lane exists and !confirmNew.
-  async function ensureLane(proj, spec, by = '', machine = '', { confirmNew = false } = {}) {
+  async function ensureLane(proj, spec, by = '', machine = '', { confirmNew = false, fromUi = false } = {}) {
     const s = typeof spec === 'string' ? { name: spec } : (spec && typeof spec === 'object' ? spec : {});
     const name = cleanStr(s.name, 48);
     if (!name) return { ok: false, msg: '泳道名称不能为空' };
@@ -190,6 +190,8 @@ function createSwarmLanes(ctx) {
         visual: true,
         parentTrackId: parentId,
         ...(typeof s.planned === 'boolean' ? { planned: s.planned } : {}),
+        ...(typeof s.done === 'boolean' ? { manualDone: s.done } : {}),
+        ...(fromUi ? { createdByUser: true } : {}),
         channel: 'main',
         leadNodeId: '',
         desc: cleanStr(s.desc, 200),
@@ -206,8 +208,19 @@ function createSwarmLanes(ctx) {
       proj.tracks.push(track);
       created = true;
     } else if (track.visual) {
+      const incomingDocs = normalizeDocs(s.docs, machine);
+      if (track.createdByUser && !fromUi) {
+        const wantsDesc = typeof s.desc === 'string' && s.desc.trim() && cleanStr(s.desc, 200) !== (track.desc || '');
+        if (wantsDesc || incomingDocs.length) {
+          return { ok: false, userOwned: true, msg: '这条泳道分支由用户创建，Master/Agent 不能修改其名称、说明、归属或文档；仅可调整状态（planned=true/false 或 done=true/false）或挂接节点推进。' };
+        }
+        if (typeof s.planned === 'boolean') track.planned = s.planned;
+        if (typeof s.done === 'boolean') track.manualDone = s.done;
+        return { ok: true, track, created: false };
+      }
       if (typeof s.desc === 'string' && s.desc.trim()) track.desc = cleanStr(s.desc, 200);
       if (typeof s.planned === 'boolean') track.planned = s.planned;
+      if (typeof s.done === 'boolean') track.manualDone = s.done;
     }
     mergeDocs(track, normalizeDocs(s.docs, machine));
     return { ok: true, track, created };
@@ -249,6 +262,7 @@ function createSwarmLanes(ctx) {
   const signedOff = (n) => Boolean(n.archived || n.reviewStatus === 'done');
 
   function laneState(proj, track, now = Date.now()) {
+    if (track && track.manualDone === true) return 'done';
     const nodes = laneNodes(proj, track);
     const tasks = laneTasks(proj, track);
     if (!nodes.length && !tasks.length) return isLanePlanned(track) ? 'todo' : 'idea';
@@ -282,6 +296,8 @@ function createSwarmLanes(ctx) {
       kind: track.visual ? 'branch' : 'sub',
       state: laneState(proj, track),
       planned: isLanePlanned(track),
+      ...(track.createdByUser ? { createdByUser: true } : {}),
+      ...(track.manualDone === true ? { manualDone: true } : {}),
       parent: nameOf(proj, track.parentTrackId || 'main'),
       ...(track.desc ? { desc: track.desc } : {}),
       origin: track.origin || null,
@@ -313,11 +329,13 @@ function createSwarmLanes(ctx) {
     const proj = resolved.project;
     if (!proj) return { ok: false, msg: '找不到所属项目' };
     if (resolved.isCrossProject) return { ok: false, crossProject: true, msg: '不能在其他项目里建泳道分支；请核对 projectId。' };
-    const by = resolved.node ? (resolved.node.alias || resolved.node.id) : (d._origin === 'ui' ? '管理员' : '');
+    const fromUi = d._origin === 'ui';
+    const by = fromUi ? '用户' : (resolved.node ? (resolved.node.alias || resolved.node.id) : '');
     const r = await ensureLane(proj, {
       name: d.name, parent: d.parent || d.parentTrackId, seq: d.seq, taskId: d.taskId, desc: d.desc, docs: d.docs,
       ...(typeof d.planned === 'boolean' ? { planned: d.planned } : {}),
-    }, by, (resolved.node && resolved.node.machine) || cleanStr(d.fromMachine || d.machine, 60), { confirmNew: d.confirmNew === true });
+      ...(typeof d.done === 'boolean' ? { done: d.done } : {}),
+    }, by, (resolved.node && resolved.node.machine) || cleanStr(d.fromMachine || d.machine, 60), { confirmNew: d.confirmNew === true, fromUi });
     if (!r.ok) return r;
     if (r.pending) {
       return { ok: true, created: false, needsConfirm: true, asked: r.asked, similar: r.similar,
