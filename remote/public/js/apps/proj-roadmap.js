@@ -5,6 +5,7 @@ import { h } from '../util.js';
 import * as mesh from '../mesh.js';
 import { confirmBox } from '../dialog.js';
 import { TASK_STATUSES } from './proj-const.js';
+import { LANE_FILTERS, LANE_STATE_LABEL, orderTracks, laneVisible, laneState, laneChips, laneStripCell } from './proj-lanes.js';
 
 const STATUS_LABEL = Object.fromEntries(TASK_STATUSES);
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -75,6 +76,7 @@ function buildPhases(tasks) {
 export function openTrackDialog(proj, existingTrack, { say }) {
   const isEdit = Boolean(existingTrack);
   const isMain = isEdit && existingTrack.id === 'main';
+  const isLane = isEdit && Boolean(existingTrack.visual); // visual branch lane: no lead, no channel
   const nodes = proj.nodes || [];
   const nameIn = h('input', {
     class: 'field',
@@ -93,10 +95,10 @@ export function openTrackDialog(proj, existingTrack, { say }) {
     class: 'field',
     type: 'text',
     value: isEdit ? (existingTrack.channel || '') : '',
-    disabled: isMain,
+    disabled: isMain || isLane,
     placeholder: '绑定黑板频道名（留空与泳道 ID 同名）',
   });
-  const leadSel = h('select', { class: 'field' },
+  const leadSel = h('select', { class: 'field', disabled: isLane },
     h('option', { value: '', text: '（暂不指定负责人）' }),
     ...nodes.map((n) => h('option', {
       value: n.id,
@@ -142,7 +144,8 @@ export function openTrackDialog(proj, existingTrack, { say }) {
       chIn,
       h('label', { class: 'xnote-lbl', text: '说明：' }),
       descIn,
-      !isMain ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：子泳道会自动创建同名黑板频道并仅订阅小队长，日常讨论不会打扰主 Master；当子泳道任务解锁主线任务、达成里程碑或受阻时，系统自动唤醒主 Master。' }) : null,
+      isLane ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：这是纯可视化的泳道分支，不建频道、不设负责人，仍归本项目 Master 管。' }) : null,
+      !isMain && !isLane ? h('div', { class: 'pm-rm-dlg-hint', text: '提示：子泳道会自动创建同名黑板频道并仅订阅小队长，日常讨论不会打扰主 Master；当子泳道任务解锁主线任务、达成里程碑或受阻时，系统自动唤醒主 Master。' }) : null,
       h('div', { class: 'dlga' },
         delBtn,
         h('button', { class: 'btn', type: 'button', text: '取消', onclick: done }),
@@ -359,6 +362,11 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     h('option', { value: 'open', text: '仅未完成任务' }),
     h('option', { value: 'milestone', text: '仅关键里程碑' })
   );
+  let laneFilter = 'all'; // all | idea | active (visual branch lanes only; main / sub-project tracks always shown)
+  const laneSel = h('select', {
+    class: 'field pm-rm-filter',
+    onchange: (e) => { laneFilter = e.target.value; renderBoard(); },
+  }, ...LANE_FILTERS.map(([v, t]) => h('option', { value: v, text: t })));
   const toolbar = h('div', { class: 'pm-rm-toolbar' },
     h('button', {
       class: 'btn go',
@@ -373,6 +381,7 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
       onclick: () => openTaskEditDialog(curProj, null, { say }),
     }),
     filterSel,
+    laneSel,
     h('div', { class: 'pm-rm-legend' },
       h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line same' }), '同轨依赖'),
       h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line cross' }), '跨泳道关联'),
@@ -605,8 +614,10 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     }
 
     cardEls = new Map();
-    for (const tr of tracks) {
+    for (const { track: tr, depth } of orderTracks(tracks)) {
+      if (!laneVisible(p, tr, laneFilter)) continue;
       const isMain = tr.id === 'main';
+      const isLane = Boolean(tr.visual);
       const laneTasks = allTasks.filter((t) => (t.track || 'main') === tr.id);
       const laneDone = laneTasks.filter((t) => t.status === 'done').length;
       const lanePct = laneTasks.length ? Math.round((laneDone / laneTasks.length) * 100) : 0;
@@ -615,12 +626,18 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
         : (isMain ? nodes.find((n) => n.role === 'master') : null);
       const leadName = leadNode ? (leadNode.alias || leadNode.label || leadNode.id) : (tr.leadNodeId || '');
 
-      children.push(h('div', { class: `pm-rm-lane-hd${isMain ? ' is-main' : ' is-sub'}` },
+      const lnState = isLane ? laneState(p, tr) : '';
+      children.push(h('div', {
+        class: `pm-rm-lane-hd${isMain ? ' is-main' : (isLane ? ` is-lane st-${lnState}` : ' is-sub')}`,
+        ...(depth ? { style: `padding-left: calc(var(--sp-4) + ${depth * 12}px)` } : {}),
+      },
         h('div', { class: 'pm-rm-lane-top' },
-          h('span', { class: `pm-rm-lane-tag${isMain ? ' main' : ' sub'}`, text: isMain ? '主线' : '子泳道' }),
+          h('span', { class: `pm-rm-lane-tag${isMain ? ' main' : (isLane ? ' lane' : ' sub')}`, text: isMain ? '主线' : (isLane ? '↳ 分支' : '子泳道') }),
           h('b', { class: 'pm-rm-lane-name', text: tr.name || tr.id, title: tr.desc || tr.name || tr.id })
         ),
-        h('div', { class: 'pm-rm-lane-meta' },
+        isLane ? h('div', { class: 'pm-rm-lane-meta' },
+          h('span', { class: `pm-ln-state st-${lnState}`, text: LANE_STATE_LABEL[lnState] || lnState })
+        ) : h('div', { class: 'pm-rm-lane-meta' },
           leadName ? h('span', { class: 'pm-rm-lane-lead', text: `@${leadName}` }) : h('span', { class: 'pm-rm-lane-lead muted', text: '未定负责人' }),
           tr.channel ? h('button', {
             class: 'pm-rm-lane-ch',
@@ -630,7 +647,8 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
             onclick: () => { if (typeof onOpenChannel === 'function') onOpenChannel(tr.channel); },
           }) : null
         ),
-        h('div', { class: 'pm-rm-lane-prog' },
+        isLane && laneTasks.length ? laneChips(p, tr, { compact: true }) : null,
+        isLane && !laneTasks.length ? null : h('div', { class: 'pm-rm-lane-prog' },
           h('div', { class: 'pm-rm-meter sm' },
             h('div', { class: 'pm-rm-meter-fill', style: `width:${lanePct}%` })
           ),
@@ -652,6 +670,10 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
         )
       ));
 
+      if (isLane && !laneTasks.length) { // a lane without tasks: one row-wide strip with its docs / nodes / artifacts
+        children.push(laneStripCell(p, tr));
+        continue;
+      }
       for (const col of cols) {
         const cellTasks = visibleTasks.filter((t) => (t.track || 'main') === tr.id && phaseOf(t) === col.key);
         const cell = h('div', { class: `pm-rm-cell${isMain ? ' is-main' : ' is-sub'}` },

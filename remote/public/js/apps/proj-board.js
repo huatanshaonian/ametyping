@@ -43,9 +43,20 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
     placeholder: '按关键词、作者或 #楼层筛选…',
   });
   const refreshBtn = h('button', { class: 'btn', type: 'button', text: '刷新' });
+  let filterLane = 'all'; // a post's lane is derived server-side from its author / addressed node (mesh/swarm/lanes.js)
+  const laneSel = h('select', { class: 'field pm-board-kind', hidden: true });
+  const laneName = (id) => ((curProj.tracks || []).find((t) => t.id === id) || {}).name || id;
+  function renderLaneFilter(p) {
+    const lanes = (p.tracks || []).filter((t) => t && t.visual);
+    if (filterLane !== 'all' && !lanes.some((t) => t.id === filterLane)) filterLane = 'all';
+    laneSel.hidden = !lanes.length;
+    laneSel.replaceChildren(h('option', { value: 'all', text: '全部泳道' }),
+      ...lanes.map((t) => h('option', { value: t.id, text: `↳ ${t.name || t.id}`, selected: t.id === filterLane })));
+  }
   const filterBarEl = h('div', { class: 'pm-board-filter' },
     h('span', { class: 'pm-sec-title', text: '共享黑板流' }),
     kindSel,
+    laneSel,
     searchIn,
     refreshBtn
   );
@@ -589,6 +600,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
     const q = filterQuery.trim().toLowerCase();
     const filtered = entries.filter((e) => {
       if (filterKind !== 'all' && (e.kind || 'post') !== filterKind) return false;
+      if (filterLane !== 'all' && e.lane !== filterLane) return false;
       if (!q) return true;
       const hay = `#${e.seq} ${e.agent || ''} ${e.text || ''} ${(e.artifacts || []).join(' ')}`.toLowerCase();
       return hay.includes(q);
@@ -617,7 +629,8 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
       // 熔断帖与结项简报由服务端内部发出（无会话，落盘作者为「管理员」），显示为系统以免误认成人工发帖
       const author = cross ? (cross.fromAlias || String(e.agent || '').split(' / ').pop() || 'Sub-Master')
         : ((isBreaker || doneMatch) ? '系统' : (e.agent || '系统'));
-      const cls = ['pm-post-card', `kind-${kind}`, cross ? 'is-cross' : '', isBreaker ? 'is-breaker' : '', doneMatch ? 'is-mission-done' : ''].filter(Boolean).join(' ');
+      const later = Array.isArray(e.supersededBy) ? e.supersededBy : [];
+      const cls = ['pm-post-card', `kind-${kind}`, cross ? 'is-cross' : '', isBreaker ? 'is-breaker' : '', doneMatch ? 'is-mission-done' : '', later.length ? 'is-superseded' : ''].filter(Boolean).join(' ');
 
       return h('article', { id: `board-seq-${e.seq}`, class: cls },
         h('div', { class: 'pm-post-head' },
@@ -641,6 +654,14 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
           }) : null,
           h('b', { class: 'pm-post-author', text: author }),
           e.channel && e.channel !== 'main' ? h('span', { class: 'pm-post-chan', text: `[${e.channel}]` }) : null,
+          e.lane ? h('span', { class: 'pm-post-lane', title: '这帖归到的泳道分支', text: `↳ ${laneName(e.lane)}` }) : null,
+          ...later.slice(-3).map((n) => h('button', {
+            class: 'pm-ref-pill is-superseded',
+            type: 'button',
+            title: `#${n} 对这帖做了修正或覆盖（可能只是部分），点击跳转`,
+            text: `↻ 后有修正 #${n}`,
+            onclick: () => jumpToSeq(n),
+          })),
           e.decisionId ? h('button', {
             class: 'pm-ref-pill',
             type: 'button',
@@ -753,6 +774,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
   }
 
   kindSel.addEventListener('change', () => { filterKind = kindSel.value; renderFeed(); });
+  laneSel.addEventListener('change', () => { filterLane = laneSel.value; renderFeed(); });
   searchIn.addEventListener('input', () => { filterQuery = searchIn.value; renderFeed(); });
   refreshBtn.addEventListener('click', loadBoard);
   draftTa.addEventListener('input', () => { boardDrafts.set(curProj.id, draftTa.value); });
@@ -768,6 +790,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
   renderBreakerBar(curProj);
   renderTasks(curProj);
   renderChannels(curProj);
+  renderLaneFilter(curProj);
   renderMentions(curProj);
   loadBoard();
 
@@ -798,6 +821,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
       renderBreakerBar(nextProj);
       renderTasks(nextProj);
       renderChannels(nextProj);
+      renderLaneFilter(nextProj);
       renderMentions(nextProj);
       const nextSeq = typeof nextProj.boardSeq === 'number' ? nextProj.boardSeq : 0;
       if (loadedSeq !== -1 && nextSeq !== loadedSeq) loadBoard();

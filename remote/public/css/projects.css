@@ -2783,3 +2783,26 @@ body.night .clippy-mini-pill:hover {
 .pm-src-pill:hover { border-color: var(--hl-line); }
 .pm-src-pill.done { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-line); }
 .pm-mention-btn.is-mission { border-color: var(--info-line); color: var(--info-fg); }
+
+/* Visual-only branch lanes (proj-lanes.js) and board lane / correction markers */
+.pm-rm-lane-hd.is-lane { border-left: 4px dashed var(--info-line); background: var(--head-bg); }
+.pm-rm-lane-hd.is-lane.st-idea { border-left-color: var(--line-strong); opacity: 0.85; }
+.pm-rm-lane-hd.is-lane.st-quiet { opacity: 0.7; }
+.pm-rm-lane-tag.lane { background: var(--surface); color: var(--info-fg); border: 1px dashed var(--info-line); }
+.pm-ln-state { padding: 0 4px; font-size: var(--fs-xs); border: 1px solid var(--line); color: var(--muted); }
+.pm-ln-state.st-active { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-line); }
+.pm-ln-state.st-idea { border-style: dashed; }
+.pm-ln-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.pm-ln-chip { max-width: 220px; padding: 0 5px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+.pm-ln-chip.doc { font-family: var(--font-mono); color: var(--link); }
+.pm-ln-chip.origin { color: var(--info-fg); background: var(--info-bg); border-color: var(--info-line); }
+.pm-ln-chip.node.off { color: var(--muted); text-decoration: line-through; }
+.pm-ln-chip.art { font-family: var(--font-mono); color: var(--muted); }
+.pm-ln-strip { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; min-height: 44px; background: var(--tint-soft); }
+.pm-ln-strip.st-idea { background: var(--surface); border: 1px dashed var(--line-strong); }
+.pm-ln-strip.st-quiet { opacity: 0.7; }
+.pm-ln-empty { font-size: var(--fs-meta); color: var(--muted); }
+.pm-post-lane { padding: 0 4px; font-size: var(--fs-xs); color: var(--info-fg); background: var(--info-bg); border: 1px dashed var(--info-line); }
+.pm-ref-pill.is-superseded { color: var(--hl-fg); background: var(--hl-bg); border-color: var(--hl-line); }
+.pm-post-card.is-superseded { border-left: 3px solid var(--hl-line); }
+.pm-rm-lane-hd.is-lane .pm-rm-lane-name { white-space: normal; overflow-wrap: anywhere; }

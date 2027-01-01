@@ -17,7 +17,7 @@ const NOISE_CWD_RE = /^(?:\/tmp(?:\/|$)|\/var\/tmp|[a-z]:\/windows\/system32|[a-
 const SPAWN_ALLOWED_KEYS = new Set([
   'projectId', 'projectName', 'mode', 'machine', 'cwd', 'role', 'pool', 'tool', 'model', 'effort', 'api', 'pinModel',
   'alias', 'goal', 'stopCondition', 'prompt', 'boundaries', 'doneWhen', 'checks',
-  'workspaceMode', 'branch', 'resumeSessionId',
+  'workspaceMode', 'branch', 'resumeSessionId', 'lane',
   'verifierNodeId', 'maxRejects', 'asMission', 'missionName', 'mentionAlias', 'missionWorkspaces', 'parentTaskId',
   // Internal RPC / caller identity fields
   't', 'rid', 'op', 'sessionId', 'nodeId', 'fromNodeId', 'fromMachine', 'fromSessionId', 'callerCwd', 'callerPids',

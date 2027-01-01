@@ -101,8 +101,8 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
 
       if (existing) {
         existing.name = name;
-        existing.leadNodeId = leadNodeId;
-        existing.channel = channel;
+        existing.leadNodeId = existing.visual ? '' : leadNodeId;
+        existing.channel = existing.visual ? 'main' : channel;
         existing.desc = desc;
         existing.order = order;
       } else {
@@ -111,7 +111,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       }
 
       // 子泳道自动建立同名黑板频道，并仅订阅小队长（绝不自动订阅主 Master）
-      if (id !== 'main' && channel && channel !== 'main' && /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,32}$/.test(channel)) {
+      if (id !== 'main' && !(existing && existing.visual) && channel && channel !== 'main' && /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,32}$/.test(channel)) {
         const chList = board.getChannels(proj.id);
         const hasCh = chList.some((c) => String(c.name || '').toLowerCase() === channel && !c.archived);
         if (!hasCh) {
@@ -159,6 +159,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
           t.updatedAt = Date.now();
         }
       }
+      for (const n of proj.nodes || []) if (n && n.lane === id) delete n.lane;
       if (proj.tracks.length === before && !(proj.tasks || []).some((t) => t.track === id)) {
         // Still save in case tasks were migrated
       }
@@ -312,6 +313,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
       const findTrack = (tid) => epTracks.find((x) => x.id === (tid || 'main')) || null;
       const srcTrackId = task.track || 'main';
       const srcTrack = findTrack(srcTrackId);
+      const srcIsSubTrack = srcTrackId !== 'main' && !(srcTrack && srcTrack.visual); // visual lanes stay under the main Master's rules
       const masterNode = (proj.nodes || []).find((n) => n.role === 'master') || null;
       const unlockedTasks = [];
       let notifiedMasterOnMain = false;
@@ -364,7 +366,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
           }
         }
         // 子泳道的关键里程碑完成时，自动向主线汇报（不依赖是否有下游任务）
-        if (srcTrackId !== 'main' && task.milestone && !notifiedMasterOnMain) {
+        if (srcIsSubTrack && task.milestone && !notifiedMasterOnMain) {
           const masterPrefix = masterNode ? `${mentionTokenOf(masterNode)} ` : '';
           await postBoard({
             projectId: proj.id,
@@ -374,7 +376,7 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
             text: `${masterPrefix}[里程碑达成] 子泳道「${(srcTrack && srcTrack.name) || srcTrackId}」的关键节点 [${task.id}]「${task.title}」已完成。`,
           });
         }
-      } else if (prevStatus !== 'blocked' && task.status === 'blocked' && srcTrackId !== 'main') {
+      } else if (prevStatus !== 'blocked' && task.status === 'blocked' && srcIsSubTrack) {
         // 子泳道任务受阻时自动向主线呼救
         const masterPrefix = masterNode ? `${mentionTokenOf(masterNode)} ` : '';
         await postBoard({

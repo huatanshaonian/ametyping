@@ -49,14 +49,16 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
       if (!tr || typeof tr !== 'object') continue;
       const id = normalizeTrackId(tr.id || tr.name);
       if (byId.has(id)) continue;
+      const visual = Boolean(tr.visual) && id !== 'main'; // a visual-only branch lane (mesh/swarm/lanes.js): no channel, no lead
       byId.set(id, {
         id,
         name: cleanStr(tr.name, 48) || (id === 'main' ? '主线' : id),
-        leadNodeId: cleanStr(tr.leadNodeId, 60) || (id === 'main' && masterNode ? masterNode.id : ''),
-        channel: cleanStr(tr.channel, 40) || id,
+        leadNodeId: visual ? '' : (cleanStr(tr.leadNodeId, 60) || (id === 'main' && masterNode ? masterNode.id : '')),
+        channel: visual ? 'main' : (cleanStr(tr.channel, 40) || id),
         desc: cleanStr(tr.desc, 200),
         order: Number.isFinite(tr.order) ? tr.order : (id === 'main' ? 0 : i + 1),
         createdAt: tr.createdAt || proj.createdAt || Date.now(),
+        ...(visual ? { visual, parentTrackId: cleanStr(tr.parentTrackId, 32) || 'main', origin: tr.origin || null, docs: Array.isArray(tr.docs) ? tr.docs : [] } : {}),
       });
     }
     if (!byId.has('main')) {

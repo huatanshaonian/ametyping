@@ -134,6 +134,23 @@ function parseRefs(text) {
   return [...nums].sort((a, b) => a - b);
 }
 
+// Floors a post corrects: "覆盖/修正/更正/作废/取代 #12、#13" or "#12 已作废". Fenced code is ignored. A correction can be
+// partial ("覆盖 #294 第 3 步"), so readers only get a pointer to the later post, never an automatic "void" verdict.
+const SUPERSEDE_BEFORE_RE = /(?:覆盖|修正|作废|更正|取代|替代|推翻)[了掉]?\s*[（(“"「]?\s*((?:#\d+\s*(?:[、,，/和及~–-]\s*)?)+)/g;
+const SUPERSEDE_AFTER_RE = /((?:#\d+\s*[、,，和及]?\s*)+)(?:已|被|现)?(?:作废|被覆盖|被修正|已过时|不再有效)/g;
+function parseSupersedes(text, selfSeq = Infinity) {
+  const src = String(text || '').replace(/```[\s\S]*?```/g, ' ');
+  const out = new Set();
+  for (const re of [SUPERSEDE_BEFORE_RE, SUPERSEDE_AFTER_RE]) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      for (const n of parseRefs(m[1])) if (n < selfSeq) out.add(n);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
 function isWindowsLikePath(p) {
   const s = String(p || '');
   return /^[A-Za-z]:/.test(s) || /\\/.test(s);
@@ -324,6 +341,8 @@ function createBoard({ dataDir, getNodes = null }) {
     const parsedRefs = parseRefs(text);
     const explicitRefs = Array.isArray(entry.refs) ? entry.refs.map((x) => parseInt(x, 10)).filter((n) => Number.isSafeInteger(n) && n > 0) : [];
     const refs = [...new Set([...parsedRefs, ...explicitRefs])].sort((a, b) => a - b);
+    const explicitSupersedes = Array.isArray(entry.supersedes) ? entry.supersedes.map((x) => parseInt(x, 10)).filter((n) => Number.isSafeInteger(n) && n > 0 && n < nextSeq) : [];
+    const supersedes = [...new Set([...parseSupersedes(text, nextSeq), ...explicitSupersedes])].sort((a, b) => a - b);
 
     const kind = String(entry.kind || 'post') || 'post';
     const nodeId = entry.nodeId || null;
@@ -347,6 +366,7 @@ function createBoard({ dataDir, getNodes = null }) {
       targets: resolved.targets,
       targetsAll: resolved.targetsAll,
       refs,
+      ...(supersedes.length ? { supersedes } : {}),
       artifacts: Array.isArray(entry.artifacts) ? entry.artifacts : [],
       done: Boolean(entry.done),
       audit: entry.audit || null,
@@ -432,27 +452,42 @@ function createBoard({ dataDir, getNodes = null }) {
     return list.map((c) => ({ ...c, subscribers: [...c.subscribers] }));
   }
 
-  function read(projectId, { since = 0, limit = 50, channel = '', seqList = null } = {}) {
+  // lane / laneOf: keep only posts whose laneOf(entry) equals lane (mesh/swarm/lanes.js); laneOf also labels each entry.
+  function read(projectId, { since = 0, limit = 50, channel = '', seqList = null, lane = '', laneOf = null } = {}) {
     const all = loadEntries(projectId);
     const maxSeq = all.reduce((mx, e) => (e.seq > mx ? e.seq : mx), 0);
     seqCache.set(projectId, maxSeq);
 
     const lim = Math.max(1, Math.min(200, Math.floor(+limit || 50)));
     const ch = String(channel || '').trim();
+    const laneFn = typeof laneOf === 'function' ? laneOf : null;
+    const laneWant = laneFn ? String(lane || '').trim() : '';
+    const laneNodes = laneWant && all.some((e) => !Array.isArray(e.targets)) ? nodesOf(projectId) : [];
+    const keep = (e) => (!ch || e.channel === ch) && (!laneWant || laneFn(withTargets(e, laneNodes)) === laneWant);
 
     let filtered;
     if (Array.isArray(seqList) && seqList.length) {
       const want = new Set(seqList.map((x) => Number(x)).filter((n) => Number.isFinite(n)));
-      filtered = all.filter((e) => want.has(e.seq) && (!ch || e.channel === ch));
+      filtered = all.filter((e) => want.has(e.seq) && keep(e));
     } else {
       const sinceNum = Number(since) || 0;
-      filtered = all.filter((e) => e.seq > sinceNum && (!ch || e.channel === ch));
+      filtered = all.filter((e) => e.seq > sinceNum && keep(e));
     }
 
     const page = filtered.slice(-lim);
+    const supersededBy = new Map(); // older seq -> later seqs that correct it (stored, or parsed from legacy text)
+    for (const e of all) {
+      const list = Array.isArray(e.supersedes) ? e.supersedes : (e.kind === 'control' ? [] : parseSupersedes(e.text, e.seq));
+      for (const n of list) supersededBy.set(n, [...(supersededBy.get(n) || []), e.seq]);
+    }
     const nodes = page.some((e) => !Array.isArray(e.targets)) ? nodesOf(projectId) : [];
     return {
-      entries: page.map((e) => withTargets(e, nodes)),
+      entries: page.map((e) => {
+        const out = withTargets(e, nodes);
+        const later = supersededBy.get(e.seq);
+        const laneId = laneFn ? laneFn(out) : '';
+        return (later || laneId) ? { ...out, ...(later ? { supersededBy: later } : {}), ...(laneId ? { lane: laneId } : {}) } : out;
+      }),
       latestSeq: maxSeq,
     };
   }
@@ -481,6 +516,7 @@ module.exports = {
   resolveTargets,
   parseChannelMentions,
   parseRefs,
+  parseSupersedes,
   formatWakePrompt,
   checkBoundaries,
 };

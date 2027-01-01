@@ -149,11 +149,12 @@ function createMeshRoutes(ctx) {
       const since = Number(url.searchParams.get('since') || 0) || 0;
       const limit = Number(url.searchParams.get('limit') || 50) || 50;
       const channel = url.searchParams.get('channel') || '';
+      const lane = url.searchParams.get('lane') || '';
       const seqListRaw = url.searchParams.get('seqList') || '';
       const seqList = seqListRaw
         ? seqListRaw.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => Number.isSafeInteger(n) && n > 0)
         : null;
-      json(res, 200, readBoard({ projectId, nodeId, machine, sessionId, callerCwd, since, limit, channel, seqList }));
+      json(res, 200, readBoard({ projectId, nodeId, machine, sessionId, callerCwd, since, limit, channel, lane, seqList }));
       return true;
     }
     if (req.method !== 'POST' || !p.startsWith('/api/mesh/')) return false;
@@ -549,6 +550,8 @@ function createMeshRoutes(ctx) {
             ...(out.track ? { track: out.track } : {}),
             ...(Array.isArray(out.tracks) ? { tracks: out.tracks } : {}),
             ...(Array.isArray(out.unlockedTasks) && out.unlockedTasks.length ? { unlockedTasks: out.unlockedTasks } : {}),
+            ...(out.lane ? { lane: out.lane, created: Boolean(out.created) } : {}),
+            ...(Array.isArray(out.lanes) ? { scope: out.scope, state: out.state, total: out.total, lanes: out.lanes } : {}),
           };
         } else if (out.project) {
           out = {

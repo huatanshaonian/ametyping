@@ -84,6 +84,7 @@ description: >
 
 ### ② 用 `mesh_task` 建推进泳道并切出无碰撞 `boundaries`（仅 Master 模式）
 - **克制原则（零额外废话）**：仅在用户明确开启协同/大项目（由你担任 Master）时才建任务表；普通单线项目直接用默认 `main` 泳道，填好 `phase`（阶段列，如 `Phase 1 · 接口基准`）和 `blockedBy` 即可自动生成「推进泳道」图，**不要为小任务强行拆子泳道**。
+- **泳道分支（纯可视化，仍归你管）**：用户让你「就 xxx 派人展开调研/推进」时，`mesh_spawn` 顺手传 `lane="xxx"`（不存在就从 main 新建，节点挂上去）；用户说「把这个想法写进文档，后面再说」时，写好 `docs/` 下的文档再调 `mesh_task(action="lane_add", name=..., parent=..., seq=<来源楼层>, docs=[{path:...}])`；用户说「开始推进 xxx 时留下的构想」时先 `mesh_task(action="lane_find", query="xxx", state="idea", scope="family")`。分支不建频道、不设负责人、不改派活和汇报关系；只在用户明确要求时才建构想分支，不自行提构想。修正旧帖时正文写「覆盖/修正 #N」（或传 `supersedes=[N]`），旧楼层会自动带上「后有修正」指针。
 - **子项目泳道（按需启用）**：仅当存在“本身相对独立、内部多轮试错需要独立黑板频道隔绝噪音、但关键节点与主线任务有关联”的子模块时，由 Master 调用 `mesh_task(action="track_upsert", trackId="sub-xxx", name="...", leadNodeId="...")` 开子泳道：
   - 服务端会自动创建同名黑板频道并**仅订阅 `leadNodeId`（绝不订阅主 Master）**；
   - 子泳道内部日常交流与同轨解锁全留在子频道，不打扰主 Master；当子泳道任务**跨泳道解锁主线任务**（`blockedBy` 指向子泳道任务 ID）、**`milestone=true` 关键节点达成**或状态变为 **`blocked`** 时，服务端自动在 `main` 频道发帖并 `@master` 唤醒主控。

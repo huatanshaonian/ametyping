@@ -14,7 +14,7 @@ const {
 const { parseStatusTag, HANDIN_HINT } = require('../post-status');
 const { refreshNodeBaseline } = require('../git-baseline-sync');
 
-function createSwarmBoard(ctx, { deliverToNode }) {
+function createSwarmBoard(ctx, { deliverToNode, laneOfEntry }) {
   const {
     notify,
     save,
@@ -175,6 +175,7 @@ function createSwarmBoard(ctx, { deliverToNode }) {
       ...(typeof d.mentionAll === 'boolean' ? { mentionAll: d.mentionAll } : {}),
       ...(d.skipTextMentionParse === true ? { skipTextMentionParse: true } : {}),
       ...(d.decisionId ? { decisionId: cleanStr(d.decisionId, 60) } : {}),
+      ...(Array.isArray(d.supersedes) ? { supersedes: d.supersedes } : {}),
       artifacts,
       done: Boolean(d.done),
       audit: auditRes,
@@ -367,18 +368,21 @@ function createSwarmBoard(ctx, { deliverToNode }) {
     }
 
     const cleanCh = cleanStr(d.channel, 40);
+    const cleanLane = cleanStr(d.lane, 32);
     const { entries, latestSeq } = board.read(proj.id, {
       since: Number(d.since) || 0,
       limit: Number(d.limit) || 50,
       channel: cleanCh,
       seqList,
+      lane: cleanLane,
+      laneOf: typeof laneOfEntry === 'function' ? (e) => laneOfEntry(proj, e) : null,
     });
 
     if (node) {
       const readKey = isParent ? 'parentLastReadSeq' : 'lastReadSeq';
       const prevRead = Number(node[readKey]) || 0;
       const readSeqs = new Set(entries.map((e) => e.seq));
-      const partialFilter = Boolean((Array.isArray(seqList) && seqList.length) || cleanCh);
+      const partialFilter = Boolean((Array.isArray(seqList) && seqList.length) || cleanCh || cleanLane);
       if (entries.length) {
         if (partialFilter) {
           let cur = prevRead;
