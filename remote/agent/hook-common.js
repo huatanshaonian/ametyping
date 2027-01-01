@@ -471,10 +471,12 @@ function localPrefetchFromExports({ cleaned, cwd = '', excludeIds = [], home = o
   const normDir = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   const nc = normDir(cwd);
   let activeProj = '';
+  const projKeywords = new Map();
   try {
     const idx = JSON.parse(fs.readFileSync(path.join(memDir, 'briefs', 'index.json'), 'utf8'));
     let best = null;
     for (const p of idx?.projects || []) {
+      if (p?.id && Array.isArray(p.keywords)) projKeywords.set(String(p.id).toLowerCase(), p.keywords);
       for (const d of p.dirs || []) {
         const nd = normDir(d);
         if (nd && nc && (nc === nd || nc.startsWith(nd + '/'))) {
@@ -493,13 +495,22 @@ function localPrefetchFromExports({ cleaned, cwd = '', excludeIds = [], home = o
     }
   }
 
+  const mentionsLocalProject = (tLow, text) => {
+    if (text.includes(tLow)) return true;
+    if (!activeProj) {
+      if (tLow === 'latex' && /main\.tex|refs\.bib|xelatex|bibtex|pdftoppm/.test(text)) return true;
+      if (tLow === 'rcs-optimization' && /(?:气动|电磁|隐身|rcs).*优化.*(?:动图|动画|dashboard)|压力云图/.test(text)) return true;
+    }
+    return false;
+  };
+
   const excludeSet = new Set((excludeIds || []).map((x) => String(x || '').toLowerCase()).filter(Boolean));
   const textLow = String(cleaned || '').toLowerCase();
   const rows = [];
   const seenIds = new Set();
 
   for (const tName of targetDirs) {
-    if (tName !== 'global' && tName !== activeProj && !textLow.includes(tName.toLowerCase())) continue;
+    if (tName !== 'global' && tName !== activeProj && !mentionsLocalProject(tName.toLowerCase(), textLow)) continue;
     let manifest;
     try {
       manifest = JSON.parse(fs.readFileSync(path.join(exportsRoot, tName, 'manifest.json'), 'utf8'));

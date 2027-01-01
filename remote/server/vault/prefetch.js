@@ -100,13 +100,17 @@ function createMemoryPrefetch({
     return cachedCorpus;
   }
 
-  function mentionsOwner(textLow, scope, owner) {
+  function mentionsOwner(textLow, scope, owner, activeProject = '') {
     const o = String(owner || '').toLowerCase();
     if (!o) return true;
     if (textLow.includes(o)) return true;
     if (scope === 'machine') {
       if (o === 'ubuntu_hpc' && /曙光|雄衡|合肥|哈尔滨|scnet|sugon|colab/.test(textLow)) return true;
       if (o === 'nas' && /群晖|synology|gitea|zotero|vbuntu|hpc_storage/.test(textLow)) return true;
+    } else if (scope === 'project' && !activeProject) {
+      // Only bridge implicit topic aliases when caller is outside any registered project directory
+      if (o === 'latex' && /main\.tex|refs\.bib|xelatex|bibtex|pdftoppm/.test(textLow)) return true;
+      if (o === 'rcs-optimization' && /(?:气动|电磁|隐身|rcs).*优化.*(?:动图|动画|dashboard)|压力云图/.test(textLow)) return true;
     }
     return false;
   }
@@ -141,7 +145,7 @@ function createMemoryPrefetch({
       );
       if (isStaticLoadedRule) continue;
 
-      if (m.scope === 'project' && m.owner !== activeProject && !mentionsOwner(textLow, 'project', m.owner)) continue;
+      if (m.scope === 'project' && m.owner !== activeProject && !mentionsOwner(textLow, 'project', m.owner, activeProject)) continue;
       if (m.scope === 'machine' && (!machine || m.owner !== machine) && !mentionsOwner(textLow, 'machine', m.owner)) continue;
       eligible.push(d);
     }
