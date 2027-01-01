@@ -1120,8 +1120,8 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
 
     const ruleGuard=touchesRule?[
       '【涉及 L0 规则（tier=rule）专项红线】',
-      '- 若将 rule 降为 wiki（无论正文是否微调）：条目若混有任何长期有效的行为规范、操作禁令或用户明确偏好，必须返回 approve=false；若主体纯属实测数据、版本号、提交号、环境配置或已完结一次性任务记录且未丢事实，则放行 approve=true, risk="low"。',
-      '- 若为 split 拆分：原 rule 中的所有行为规范、禁令、必须遵守的约束必须完整留在 rule 正文中，移入 wiki 的只能是实测数字、历史标签或一次性状态；只要有规范被移出或削弱，返回 approve=false。',
+      '- 若将 rule 降为 wiki（无论正文是否微调）：条目若包含【高频、用户开口不带特定领域触发词也会在首轮盲踩】的通用行为红线（如 Shell 语法、Git 工作树/提交边界、禁覆盖文件、算例存 npz、超算投递核实与禁强杀），必须返回 approve=false；但若主体纯属实测数据、版本号、提交号、环境配置、已完结一次性任务记录，或已被仓库 SKILL.md / 单测 / 静态门禁硬覆盖，或属【有明确任务触发词且已保留全部约束（可带“触发场景：…”首行）的低频专项流程/局部模块细则】（如专利、PPT、LaTeX、写 Skill、局部子模块拆分细则）且未丢事实，则放行 approve=true, risk="low"。',
+      '- 若为 split 拆分：原 rule 中的高频无条件通用行为红线必须完整留在 rule 正文中（保持极简祈使句，不留“来源：…”、“- 背景：…”或案例故事），移入 wiki 的为实测数字、背景案例、历史标签或有明确触发词的专项细则；只要高频通用红线被削弱或丢失，返回 approve=false。',
       '- 若为 outdated / verify / duplicate / 引用补全涉及 rule：必须确认未删减、未放宽、未改变任何长期行为约束；仅补全 [8位ID] 引用、把已实证的新口径提前（旧口径标历史）、按实测补全未核实状态或无损合并重复条目时，返回 approve=true, risk="low"。',
     ]:[];
 
@@ -1129,7 +1129,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
       '你是独立的「记忆自动审批官」（Maker-Checker 独立复核角色）。',
       '用户希望你帮他自动放行合理的日常记忆维护提案，只把真正有争议或有风险的留给人工。',
       '满足以下条件即可返回 approve=true, risk="low"：',
-      '1. 表达润色（expression）、排版整理（rewrite）、去重合并（duplicate，含停用已被完整合入的冗余旧条目）、拆分（split）、归属修正（scope），或有明确时间/提交/目录依据的过时状态更新（outdated，含按标黄原因修正正文），或把实测数据、版本号、一次性状态类的 rule 降为 wiki（tier；行为规范与用户偏好不应降级）；',
+      '1. 表达润色（expression）、排版整理（rewrite）、去重合并（duplicate，含停用已被完整合入的冗余旧条目）、拆分（split）、归属修正（scope），或有明确时间/提交/目录依据的过时状态更新（outdated，含按标黄原因修正正文），或把实测数据、一次性状态、已由门禁/Skill 覆盖的局部细则、以及有明确触发词的低频专项规程从 rule 降为 wiki（tier；高频无触发词通用红线不得自动降级）；',
       '2. 没有无故删减关键有效事实、路径、命令、公式或用户明确要求保留的约束（已被新内容明确替代的旧路径/旧状态允许更新或压缩）；',
       '3. 不涉及尚未定论的矛盾冲突，没有凭空编造。',
       ...ruleGuard,
@@ -1300,10 +1300,10 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
     const label=freshItems[0].label;
     const baseText=normalize(op.body)!==normalize(cur.body)?op.body:cur.body;
     const splitPrompt=[
-      '你是记忆拆分整理助手。以下是一条目前处于 L0（tier="rule"）的混合型记忆：主体是实测数据、环境细节或一次性记录，但混有长期有效的行为规范/禁令/用户偏好，因此不能整条降为 wiki。',
+      '你是记忆拆分整理助手。以下是一条目前处于 L0（tier="rule"）的混合型记忆：主体是实测数据、环境细节或一次性记录，但混有【高频、无明确触发词也会在首轮盲踩】的通用行为红线，因此不能整条降为 wiki。',
       '请严格按独立审批官的审阅意见，把这条记忆拆分为 1 组 category="split" 的两个操作：',
-      `1. update（target="${label}", tier="rule", scope="${cur.scope}", owner="${cur.owner||''}"）：保留原条目名称（或微调使其聚焦规范），正文只保留长期有效的行为规范、操作禁令、用户明确偏好、来源说明以及指向新 wiki 的引用；绝不删减、放宽或改写任何规范约束；`,
-      `2. create（target="", tier="wiki", scope="${cur.scope}", owner="${cur.owner||''}"）：起一个独立明确的新名称（不得与现有记忆重名），把其余所有实测数据、版本号、提交号、路径、配置细节、历史事件完整移入该 wiki（附原来源说明），不得遗漏原正文中的任何日期、数值、代码、路径、提交号、机器名、IP 或命令参数！`,
+      `1. update（target="${label}", tier="rule", scope="${cur.scope}", owner="${cur.owner||''}"）：保留原条目名称（去掉标题日期后缀），正文只保留极简祈使句形式的高频行为规范/禁令（不写“来源：…”、“- 背景：…”、案例故事或用户原话，可保留一句指向新 wiki 的引用）；绝不删减、放宽或改写任何核心规范约束；`,
+      `2. create（target="", tier="wiki", scope="${cur.scope}", owner="${cur.owner||''}"）：起一个独立明确的新名称（不得与现有记忆重名），把其余所有实测数据、版本号、提交号、路径、配置细节、历史事件与原来源说明完整移入该 wiki，不得遗漏原正文中的任何日期、数值、代码、路径、提交号、机器名、IP 或命令参数！`,
       '如果整条内容几乎全是行为规范、不适合拆分，请返回空 groups: []。',
       '',
       `独立审批官的拆分依据：${String(approverNote||'').slice(0,1200)}`,
