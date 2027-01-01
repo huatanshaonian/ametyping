@@ -7,6 +7,12 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const {
+  extractTerms,
+  buildLexicalIndex,
+  scoreDocLexical,
+  passesOfflineLexicalGate,
+} = require('./memory-lexical');
 
 function cut(s, n = 100, ellipsis = false) {
   const str = String(s || '').replace(/\s+/g, ' ').trim();
@@ -447,14 +453,175 @@ function combineAdditionalContext(...blocks) {
   return blocks.map((b) => String(b || '').trim()).filter(Boolean).join('\n\n---\n\n');
 }
 
-// Topic-triggered L2 memory auto-prefetch for UserPromptSubmit hooks (~30ms via local mesh-bridge -> NAS).
-// Fails open to '' on timeout/offline and deduplicates injected memory IDs per session for 24h.
+// Local disk mirror fallback (~3ms) when the computer is offline / disconnected from NAS.
+// Reads ~/.ametyping/memory/exports/*/manifest.json + <id>.md written by memory-sync.js.
+function localPrefetchFromExports({ cleaned, cwd = '', excludeIds = [], home = os.homedir() } = {}) {
+  const memDir = path.join(home, '.ametyping', 'memory');
+  const exportsRoot = path.join(memDir, 'exports');
+  let targetDirs;
+  try {
+    if (!fs.existsSync(exportsRoot)) return [];
+    targetDirs = fs.readdirSync(exportsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch {
+    return [];
+  }
+  if (!targetDirs.length) return [];
+
+  // Resolve active project from ~/.ametyping/memory/briefs/index.json or cwd path segment
+  const normDir = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const nc = normDir(cwd);
+  let activeProj = '';
+  try {
+    const idx = JSON.parse(fs.readFileSync(path.join(memDir, 'briefs', 'index.json'), 'utf8'));
+    let best = null;
+    for (const p of idx?.projects || []) {
+      for (const d of p.dirs || []) {
+        const nd = normDir(d);
+        if (nd && nc && (nc === nd || nc.startsWith(nd + '/'))) {
+          if (!best || nd.length > best.len) best = { id: p.id, len: nd.length };
+        }
+      }
+    }
+    if (best) activeProj = best.id;
+  } catch {}
+  if (!activeProj && nc) {
+    for (const t of targetDirs) {
+      if (t !== 'global' && t.length >= 3 && (nc.endsWith('/' + t.toLowerCase()) || nc.includes('/' + t.toLowerCase() + '/'))) {
+        activeProj = t;
+        break;
+      }
+    }
+  }
+
+  const excludeSet = new Set((excludeIds || []).map((x) => String(x || '').toLowerCase()).filter(Boolean));
+  const textLow = String(cleaned || '').toLowerCase();
+  const rows = [];
+  const seenIds = new Set();
+
+  for (const tName of targetDirs) {
+    if (tName !== 'global' && tName !== activeProj && !textLow.includes(tName.toLowerCase())) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(path.join(exportsRoot, tName, 'manifest.json'), 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const it of manifest?.items || []) {
+      if (!it || !it.id || seenIds.has(it.id)) continue;
+      const idLow = String(it.id).toLowerCase();
+      if (excludeSet.has(idLow) || excludeSet.has(idLow.slice(0, 8))) continue;
+      // Local exports/<target> only stores global, this machine's own items, and that project's items;
+      // any tier==='rule' inside global or activeProj is ALREADY statically loaded in CLAUDE.md/AGENTS.md!
+      const isAlreadyStaticRule = (it.tier || 'rule') === 'rule' && (tName === 'global' || tName === activeProj);
+      if (isAlreadyStaticRule) continue;
+
+      let md = '';
+      try { md = fs.readFileSync(path.join(exportsRoot, tName, it.id + '.md'), 'utf8'); } catch { continue; }
+      // Strip leading "# Title\n\n" added by memory-sync.js
+      const body = md.replace(/^#[^\n]*\n+/, '').trim();
+      if (!body) continue;
+      seenIds.add(it.id);
+      rows.push({ ...it, body });
+    }
+  }
+  if (!rows.length) return [];
+
+  const { docs, idfOf } = buildLexicalIndex(rows, (m) => m.body);
+  const qTerms = [...extractTerms(cleaned)].filter((t) => idfOf(t) > 0);
+  if (!qTerms.length) return [];
+
+  const scored = docs.map((d) => {
+    const lex = scoreDocLexical(qTerms, d, idfOf);
+    let finalScore = lex.lexNorm;
+    if (d.m.suspect === 1) finalScore *= 0.45;
+    return {
+      doc: d,
+      titleMatchCount: lex.titleMatchCount,
+      bodyMatchCount: lex.bodyMatchCount,
+      synHits: lex.synHits,
+      finalScore: Number(finalScore.toFixed(4)),
+    };
+  }).sort((a, b) => b.finalScore - a.finalScore || (b.doc.m.updated || 0) - (a.doc.m.updated || 0));
+
+  const top1 = scored[0] ? scored[0].finalScore : 0;
+  const bgStart = scored.length >= 40 ? 20 : 10;
+  const bg = scored.slice(bgStart, Math.min(scored.length, bgStart + 80));
+  const bgMean = bg.length ? bg.reduce((s, x) => s + x.finalScore, 0) / bg.length : 0;
+  const bgStd = bg.length
+    ? Math.max(0.035, Math.sqrt(bg.reduce((s, x) => s + (x.finalScore - bgMean) ** 2, 0) / bg.length))
+    : 0.05;
+  const passed = scored.filter((x) => passesOfflineLexicalGate(x, top1, bgMean, bgStd, scored.length));
+
+  const out = [];
+  let usedBytes = 0;
+  for (const c of passed) {
+    if (out.length >= 3) break;
+    if (out.length > 0 && usedBytes + c.doc.bytes > 4500) continue;
+    let body = c.doc.cleanBody;
+    if (Buffer.byteLength(body, 'utf8') > 4500) {
+      body = Buffer.from(body, 'utf8').subarray(0, 4460).toString('utf8').replace(/\uFFFD+$/, '') + '…';
+    }
+    usedBytes += Buffer.byteLength(body, 'utf8');
+    out.push({
+      id: c.doc.m.id,
+      shortId: c.doc.shortId,
+      scope: c.doc.m.scope || 'global',
+      owner: c.doc.m.owner || '',
+      name: c.doc.m.name,
+      body,
+      ...(c.doc.m.suspect === 1 ? { warning: '⚠️ 疑似过时/有误：' + (c.doc.m.suspect_reason || '待核实') } : {}),
+    });
+  }
+  return out;
+}
+
+function recordAndFormatPrefetched({ items, sid, already, memDir, stateFile, offlineLocal = false }) {
+  if (!Array.isArray(items) || !items.length) return '';
+  if (sid) {
+    try {
+      fs.mkdirSync(memDir, { recursive: true });
+      let fresh = {};
+      try { fresh = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch {}
+      const now = Date.now();
+      const keys = Object.keys(fresh).filter((k) => fresh[k] && now - (fresh[k].ts || 0) <= 86400e3);
+      if (keys.length > 200) {
+        keys.sort((a, b) => (fresh[b].ts || 0) - (fresh[a].ts || 0));
+        for (const drop of keys.slice(200)) delete fresh[drop];
+      }
+      const prevIds = new Set(fresh[sid] && Array.isArray(fresh[sid].ids) ? fresh[sid].ids : already);
+      for (const it of items) if (it && it.id) prevIds.add(it.id);
+      fresh[sid] = { ts: now, ids: [...prevIds] };
+      const tmp = `${stateFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(fresh), 'utf8');
+      fs.renameSync(tmp, stateFile);
+    } catch {}
+  }
+
+  const scopeLabel = (it) => {
+    if (it.scope === 'project' && it.owner) return `项目:${it.owner}`;
+    if (it.scope === 'machine' && it.owner) return `机器:${it.owner}`;
+    return '共享全局';
+  };
+  const blocks = items.map((it) => {
+    const sid8 = String(it.shortId || String(it.id || '').slice(0, 8));
+    const warn = it.warning ? `\n> ${it.warning}\n` : '';
+    return `### [${sid8}] ${it.name}（${scopeLabel(it)}）${warn}\n${String(it.body || '').trim()}`;
+  });
+  const modeNote = offlineLocal ? '本地离线镜像匹配' : '按当前话题自动匹配';
+  const header = `[Windose 按需预取记忆（共 ${items.length} 条，${modeNote}）— 当前源码与实测永远优先；若发现过时请调 memory_flag]`;
+  return `${header}\n\n${blocks.join('\n\n')}`;
+}
+
+// Topic-triggered L2 memory auto-prefetch for UserPromptSubmit hooks:
+// - ~30ms on LAN, up to 1800ms budget for external Tailscale / DERP links;
+// - Automatically falls back to local ~/.ametyping/memory/exports/ mirror (~3ms) when NAS/agent is offline;
+// - Deduplicates injected memory IDs per session for 24h and never blocks user input.
 function prefetchMemoriesForPrompt({
   prompt = '',
   sessionId = '',
   cwd = '',
   client = 'hook',
-  timeoutMs = 550,
+  timeoutMs = 1800,
   home = os.homedir(),
   env = process.env,
 } = {}) {
@@ -464,18 +631,6 @@ function prefetchMemoriesForPrompt({
   }
   const cleaned = cleanHookPrompt(prompt);
   if (isTrivialHookPrompt(cleaned)) return Promise.resolve('');
-
-  const meshPort = Number(e.AME_MESH_PORT || e.AME_MESH_BRIDGE_PORT) || 3941;
-  let token = '';
-  let port = meshPort;
-  try {
-    const auth = JSON.parse(fs.readFileSync(path.join(home, '.ametyping', `mesh-token-${meshPort}`), 'utf8'));
-    token = String(auth.token || '');
-    if (Number(auth.port) > 0) port = Number(auth.port);
-  } catch {
-    return Promise.resolve('');
-  }
-  if (!token) return Promise.resolve('');
 
   const sid = String(sessionId || '').trim();
   const memDir = path.join(home, '.ametyping', 'memory');
@@ -489,6 +644,23 @@ function prefetchMemoriesForPrompt({
     }
   }
   const already = sid && state[sid] && Array.isArray(state[sid].ids) ? state[sid].ids : [];
+
+  const runLocalFallback = () => {
+    const localItems = localPrefetchFromExports({ cleaned, cwd, excludeIds: already, home });
+    return recordAndFormatPrefetched({ items: localItems, sid, already, memDir, stateFile, offlineLocal: true });
+  };
+
+  const meshPort = Number(e.AME_MESH_PORT || e.AME_MESH_BRIDGE_PORT) || 3941;
+  let token = '';
+  let port = meshPort;
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, '.ametyping', `mesh-token-${meshPort}`), 'utf8'));
+    token = String(auth.token || '');
+    if (Number(auth.port) > 0) port = Number(auth.port);
+  } catch {
+    return Promise.resolve(runLocalFallback());
+  }
+  if (!token) return Promise.resolve(runLocalFallback());
 
   const payload = JSON.stringify({
     service: 'memory',
@@ -507,7 +679,7 @@ function prefetchMemoriesForPrompt({
     },
   });
 
-  const budget = Math.max(80, Math.min(1500, Number(timeoutMs) || 550));
+  const budget = Math.max(80, Math.min(3000, Number(timeoutMs) || 1800));
   return new Promise((resolve) => {
     let settled = false;
     const done = (text) => {
@@ -516,9 +688,10 @@ function prefetchMemoriesForPrompt({
       clearTimeout(timer);
       resolve(text || '');
     };
+    const fallback = () => done(runLocalFallback());
     const timer = setTimeout(() => {
       try { req.destroy(); } catch {}
-      done('');
+      fallback();
     }, budget);
     if (timer.unref) timer.unref();
 
@@ -543,49 +716,19 @@ function prefetchMemoriesForPrompt({
           done('');
         }
       });
-      res.on('error', () => done(''));
+      res.on('error', () => fallback());
       res.on('end', () => {
-        if (res.statusCode !== 200) return done('');
+        if (res.statusCode !== 200) return fallback();
         let parsed = null;
-        try { parsed = JSON.parse(raw || '{}'); } catch { return done(''); }
-        const items = parsed && parsed.ok && parsed.result && Array.isArray(parsed.result.items) ? parsed.result.items : [];
+        try { parsed = JSON.parse(raw || '{}'); } catch { return fallback(); }
+        // If local agent is disconnected from NAS (ok: false), fall back to local disk mirror immediately!
+        if (!parsed || parsed.ok !== true || !parsed.result) return fallback();
+        const items = Array.isArray(parsed.result.items) ? parsed.result.items : [];
         if (!items.length) return done('');
-
-        if (sid) {
-          try {
-            fs.mkdirSync(memDir, { recursive: true });
-            let fresh = {};
-            try { fresh = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch {}
-            const now = Date.now();
-            const keys = Object.keys(fresh).filter((k) => fresh[k] && now - (fresh[k].ts || 0) <= 86400e3);
-            if (keys.length > 200) {
-              keys.sort((a, b) => (fresh[b].ts || 0) - (fresh[a].ts || 0));
-              for (const drop of keys.slice(200)) delete fresh[drop];
-            }
-            const prevIds = new Set(fresh[sid] && Array.isArray(fresh[sid].ids) ? fresh[sid].ids : already);
-            for (const it of items) if (it && it.id) prevIds.add(it.id);
-            fresh[sid] = { ts: now, ids: [...prevIds] };
-            const tmp = `${stateFile}.${process.pid}.tmp`;
-            fs.writeFileSync(tmp, JSON.stringify(fresh), 'utf8');
-            fs.renameSync(tmp, stateFile);
-          } catch {}
-        }
-
-        const scopeLabel = (it) => {
-          if (it.scope === 'project' && it.owner) return `项目:${it.owner}`;
-          if (it.scope === 'machine' && it.owner) return `机器:${it.owner}`;
-          return '共享全局';
-        };
-        const blocks = items.map((it) => {
-          const sid8 = String(it.shortId || String(it.id || '').slice(0, 8));
-          const warn = it.warning ? `\n> ${it.warning}\n` : '';
-          return `### [${sid8}] ${it.name}（${scopeLabel(it)}）${warn}\n${String(it.body || '').trim()}`;
-        });
-        const header = `[Windose 按需预取记忆（共 ${items.length} 条，按当前话题自动匹配）— 当前源码与实测永远优先；若发现过时请调 memory_flag]`;
-        done(`${header}\n\n${blocks.join('\n\n')}`);
+        done(recordAndFormatPrefetched({ items, sid, already, memDir, stateFile, offlineLocal: false }));
       });
     });
-    req.on('error', () => done(''));
+    req.on('error', () => fallback());
     req.end(payload);
   });
 }
@@ -653,5 +796,6 @@ module.exports = {
   cleanHookPrompt,
   isTrivialHookPrompt,
   combineAdditionalContext,
+  localPrefetchFromExports,
   prefetchMemoriesForPrompt,
 };

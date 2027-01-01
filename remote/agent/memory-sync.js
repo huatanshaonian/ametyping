@@ -237,6 +237,21 @@ function createMemorySync({home=os.homedir(),name,send,folder,canWrite=()=>false
         });
         const indexFile=path.join(exportDir,'INDEX.md');
         atomic(indexFile,'# NAS 统一记忆\n\n'+files.map(x=>'- '+x.item.name+(x.item.suspect===1?' [⚠️ 疑似过时]':'')+': '+x.file.replace(/\\/g,'/')).join('\n')+'\n');
+        const manifestFile=path.join(exportDir,'manifest.json');
+        atomic(manifestFile,JSON.stringify({
+          target:targetKey,
+          revision:t.revision,
+          items:t.items.filter(x=>tierOf(x)!=='brief').map(x=>({
+            id:x.id,
+            name:x.name,
+            scope:x.scope||'global',
+            owner:x.owner||'',
+            tier:tierOf(x),
+            suspect:x.suspect===1?1:0,
+            ...(x.suspect===1&&x.suspect_reason?{suspect_reason:String(x.suspect_reason).slice(0,500)}:{}),
+            updated:Number(x.updated)||0,
+          })),
+        }));
         const briefFile=path.join(root,'briefs',targetKey+'.md');
         if(briefItems.length)atomic(briefFile,render(briefItems));
         else try{if(fs.existsSync(briefFile))fs.unlinkSync(briefFile);}catch{}

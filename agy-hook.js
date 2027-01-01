@@ -452,12 +452,13 @@ function run() {
           (p.hookEvent === 'UserPromptSubmit' || (p.hookEvent === 'PreInvocation' && mapped.endpoint === '/event/message'))
           && !p.agentId && !p.subagent && p.prompt
         );
-        const turnBudget = isUserPromptTurn ? Math.max(budget, 950) : budget;
+        const turnBudget = isUserPromptTurn ? Math.max(budget, 2200) : budget;
         ctx.setGuardTimeout(turnBudget, mapped.stdout || '{}');
         const shouldBackfillMesh = Boolean(
           p.session && !p.agentId && !p.subagent
           && ['SessionStart', 'PreInvocation', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hookEvent)
         );
+        const prefetchTimeout = Number(process.env.AME_MEMORY_PREFETCH_TIMEOUT_MS) || 1800;
         const [, , prefetched] = await Promise.all([
           postLoopbackJson({ route: mapped.endpoint, body: mapped.payload, timeoutMs: budget, parseJson: false }),
           shouldBackfillMesh
@@ -473,7 +474,7 @@ function run() {
               sessionId: normSid,
               cwd: p.cwd || '',
               client: 'agy-hook',
-              timeoutMs: Math.min(550, Math.max(150, turnBudget - 80)),
+              timeoutMs: Math.min(prefetchTimeout, Math.max(120, turnBudget - 120)),
             })
             : Promise.resolve(''),
         ]);

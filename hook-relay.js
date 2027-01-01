@@ -196,7 +196,8 @@ function run() {
       };
       const budget = Math.max(50, ctx.notifyBudgetMs());
       const isUserPromptTurn = p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && Boolean(p.prompt);
-      if (isUserPromptTurn) ctx.setGuardTimeout(Math.max(budget, 950), '');
+      const prefetchTimeout = Number(process.env.AME_MEMORY_PREFETCH_TIMEOUT_MS) || 1800;
+      if (isUserPromptTurn) ctx.setGuardTimeout(Math.max(budget, 2200), '');
       const shouldBackfillMesh = !p.agent_id && p.session_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
       const shouldReportToolHint = !p.agent_id && p.session_id && p.hook_event_name === 'PreToolUse' && typeof p.tool_name === 'string' && /mesh_/i.test(p.tool_name);
       const results = await Promise.all([
@@ -219,7 +220,7 @@ function run() {
             sessionId: p.session_id || '',
             cwd: p.cwd || '',
             client: 'claude-hook',
-            timeoutMs: 550,
+            timeoutMs: prefetchTimeout,
           })
           : Promise.resolve(''),
       ]);

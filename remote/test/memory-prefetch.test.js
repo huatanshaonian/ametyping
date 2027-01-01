@@ -12,6 +12,7 @@ const { createMemory } = require('../server/vault/memory');
 const { createTools } = require('../server/vault/mcp');
 const { createMcpHub } = require('../server/mcp-hub');
 const { createMemoryPrefetch } = require('../server/vault/prefetch');
+const { createMemorySync } = require('../agent/memory-sync');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -202,14 +203,55 @@ describe('Topic-triggered UserPromptSubmit Memory Auto-Prefetch', () => {
         assert.equal(rn.items.length, 0, `noise prompt "${noisy}" must inject 0 items`);
       }
 
-      // 6) Offline embedding fallback still hits explicit rare-term prompt ("审一下这份专利初稿")
+      // 6) Offline embedding fallback + 60s circuit breaker + synonym expansion ("幻灯片" -> "组会 PPT" offline!)
+      let curClock = 1_000_000;
+      let embedAttempts = 0;
+      const flakyEngine = createMemoryPrefetch({
+        memory,
+        now: () => curClock,
+        circuitCooldownMs: 60_000,
+        getEmbed: () => ({
+          search: {
+            async queryMemories(q) {
+              embedAttempts++;
+              if (offline) return { ok: false, reason: 'offline', items: [] };
+              return embed.search.queryMemories(q);
+            },
+          },
+          similarMemoryPairs: embed.similarMemoryPairs,
+        }),
+      });
+
       offline = true;
-      const rOffline = await engine.prefetch(
+      const rOff1 = await flakyEngine.prefetch(
         { query: '帮我审一下这份专利初稿，写审校意见' },
         { machine: 'pc-main', cwd: 'D:/ametyping' }
       );
-      assert.equal(rOffline.semantic, false);
-      assert.ok(rOffline.items.some((x) => x.id === patentWiki.id), 'offline rare-term fallback still recalls patent wiki');
+      assert.equal(rOff1.semantic, false);
+      assert.equal(rOff1.circuitOpen, true);
+      assert.equal(embedAttempts, 1, 'first failure trips 60s circuit breaker');
+      assert.ok(rOff1.items.some((x) => x.id === patentWiki.id));
+
+      // Within 60s cooldown: 0 embedding network attempts, and synonym "幻灯片" STILL hits "组会 PPT" offline!
+      curClock += 15_000;
+      const rOffSyn = await flakyEngine.prefetch(
+        { query: '明天导师例会要汇报进展，帮我做十几页幻灯片' },
+        { machine: 'pc-main', cwd: 'C:/Users/TOP/Desktop' }
+      );
+      assert.equal(embedAttempts, 1, 'circuit breaker skips dead embedding server for 60s');
+      assert.equal(rOffSyn.semantic, false);
+      assert.ok(rOffSyn.items.some((x) => x.id === pptWiki.id), 'offline synonym expansion maps 幻灯片 -> PPT');
+
+      // After 60s cooldown + server back online: circuit probes once and recovers semantic mode
+      curClock += 50_000;
+      offline = false;
+      const rRecovered = await flakyEngine.prefetch(
+        { query: '帮我审一下这份专利初稿' },
+        { machine: 'pc-main', cwd: 'D:/ametyping' }
+      );
+      assert.equal(embedAttempts, 2, 'probes again after 60s cooldown');
+      assert.equal(rRecovered.semantic, true);
+      assert.equal(rRecovered.circuitOpen, false);
     } finally {
       vault.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -252,9 +294,12 @@ describe('Topic-triggered UserPromptSubmit Memory Auto-Prefetch', () => {
         req.on('end', async () => {
           if (req.url === '/mcp/call') {
             prefetchCalls++;
-            if (slowMode) {
+            if (slowMode === true) {
               setTimeout(() => { try { res.writeHead(200); res.end('{}'); } catch {} }, 1500);
               return;
+            }
+            if (typeof slowMode === 'number' && slowMode > 0) {
+              await new Promise((r) => setTimeout(r, slowMode));
             }
             const d = JSON.parse(raw || '{}');
             hub.fromAgent({ name: 'pc-main' }, { t: 'mcp-req', rid: 'r1', ...d }, {
@@ -345,7 +390,18 @@ describe('Topic-triggered UserPromptSubmit Memory Auto-Prefetch', () => {
       assert.equal(cldJson.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
       assert.match(cldJson.hookSpecificOutput.additionalContext, /修订标记用蓝色/);
 
-      // 4) Hung/slow bridge (>550ms) fails open fast without crashing or blocking prompt submission
+      // 4) Tailscale / DERP high-latency link (~750ms RTT, above old 550ms cap, within 1800ms budget) succeeds cleanly
+      slowMode = 750;
+      const tsRes = await runHookProcess('codex-hook.js', {
+        session_id: 'cdx-tailscale-derp',
+        hook_event_name: 'UserPromptSubmit',
+        prompt: '帮我审校一下这份专利初稿',
+        cwd: 'D:/work',
+      }, { env: hookEnv });
+      const tsJson = JSON.parse(tsRes.stdout);
+      assert.match(tsJson.hookSpecificOutput.additionalContext, /修订标记用蓝色/, '750ms Tailscale DERP link succeeds within 1800ms budget');
+
+      // 5) Hung bridge (> timeout) fails open fast; and when local exports mirror exists (airplane mode), falls back to local mirror!
       slowMode = true;
       const tSlow = Date.now();
       const slowRes = await runHookProcess('codex-hook.js', {
@@ -353,11 +409,76 @@ describe('Topic-triggered UserPromptSubmit Memory Auto-Prefetch', () => {
         hook_event_name: 'UserPromptSubmit',
         prompt: '帮我审校一下这份专利初稿',
         cwd: 'D:/work',
-      }, { env: hookEnv });
+      }, { env: { ...hookEnv, AME_MEMORY_PREFETCH_TIMEOUT_MS: '300' } });
       const elapsed = Date.now() - tSlow;
       assert.equal(slowRes.code, 0);
       assert.deepEqual(JSON.parse(slowRes.stdout || '{}'), {});
-      assert.ok(elapsed < 1300, `fail-open completed in ${elapsed}ms (<1300ms)`);
+      assert.ok(elapsed < 1200, `fail-open completed in ${elapsed}ms (<1200ms)`);
+
+      // Populate local ~/.ametyping/memory/exports/ mirror via memory-sync, then test pure offline airplane mode (no token / unreachable bridge)!
+      const offlineHome = mkTmp('ame-pref-airplane-');
+      try {
+        const sync = createMemorySync({
+          home: offlineHome,
+          name: 'laptop-offline',
+          send: () => {},
+          folder: async (p) => p,
+          canWrite: () => true,
+          enabled: true,
+          autoApply: true,
+          worktrees: async () => [],
+          gitExclude: async () => {},
+        });
+        const crypto = require('node:crypto');
+        await sync.handle({
+          t: 'memory-bundle',
+          machine: 'laptop-offline',
+          projects: [],
+          targets: [{
+            target: 'global',
+            revision: crypto.createHash('sha256').update('air-1').digest('hex'),
+            items: [
+              { id: '11111111-aaaa-bbbb-cccc-000000000001', name: '全局常驻规则', scope: 'global', tier: 'rule', body: '已加载的常驻规则不应重复注入。' },
+              { id: '89ee70d2-0345-4569-b128-7234cb75f94b', name: '组会 PPT 制作与改版规则', scope: 'global', tier: 'wiki', body: '- 改版不重排大纲、不动封面，另存新编号。' },
+              ...Array.from({ length: 16 }, (_, i) => ({
+                id: `99999999-aaaa-bbbb-cccc-${String(i).padStart(12, '0')}`,
+                name: `本地镜像背景条目 ${i}`,
+                scope: 'global',
+                tier: 'wiki',
+                body: `常规设备存档说明 ${i}`,
+              })),
+            ],
+          }],
+        });
+
+        const airRes1 = await runHookProcess('agy-hook.js', {
+          conversationId: 'conv-airplane-1',
+          hook_event_name: 'UserPromptSubmit',
+          prompt: '<USER_REQUEST>明天导师例会要汇报进展，帮我做十几页幻灯片</USER_REQUEST>',
+          cwd: 'C:/Users/TOP/Desktop',
+        }, {
+          args: ['UserPromptSubmit'],
+          env: { USERPROFILE: offlineHome, HOME: offlineHome, AME_PORT: '9', AME_MESH_PORT: '9' },
+        });
+        const airJson1 = JSON.parse(airRes1.stdout);
+        assert.match(airJson1.additionalContext || '', /本地离线镜像匹配/);
+        assert.match(airJson1.additionalContext || '', /组会 PPT 制作与改版规则/, 'airplane mode local mirror maps 幻灯片 -> 组会 PPT');
+        assert.ok(!String(airJson1.additionalContext || '').includes('已加载的常驻规则不应重复注入'));
+
+        // Deduplicated on 2nd offline turn in same session
+        const airRes2 = await runHookProcess('agy-hook.js', {
+          conversationId: 'conv-airplane-1',
+          hook_event_name: 'UserPromptSubmit',
+          prompt: '<USER_REQUEST>幻灯片第三页再加一张图</USER_REQUEST>',
+          cwd: 'C:/Users/TOP/Desktop',
+        }, {
+          args: ['UserPromptSubmit'],
+          env: { USERPROFILE: offlineHome, HOME: offlineHome, AME_PORT: '9', AME_MESH_PORT: '9' },
+        });
+        assert.equal(JSON.parse(airRes2.stdout || '{}').additionalContext, undefined);
+      } finally {
+        fs.rmSync(offlineHome, { recursive: true, force: true });
+      }
     } finally {
       if (bridgeSrv) await new Promise((r) => bridgeSrv.close(r));
       vault.close();

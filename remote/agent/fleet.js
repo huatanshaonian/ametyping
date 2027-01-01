@@ -306,7 +306,7 @@ function createFleet({ root = ROOT, home = os.homedir(), cfg = {}, log = () => {
 
   function hookTasks() {
     const xdg = xdgConfig();
-    const isInstCommon = (p) => p === 'remote/agent/hook-installer-common.js' || p === 'remote/agent/hook-common.js';
+    const isInstCommon = (p) => p === 'remote/agent/hook-installer-common.js' || p === 'remote/agent/hook-common.js' || p === 'remote/agent/memory-lexical.js';
     const codexCfg = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'config.toml');
     return [
       {

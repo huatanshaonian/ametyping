@@ -152,9 +152,10 @@ function run() {
       if (!permission && budget <= 0) return ctx.finish({});
       const isUserPromptTurn = !permission && p.hook_event_name === 'UserPromptSubmit' && !p.agent_id && Boolean(p.prompt);
       const normSid = p.session_id.startsWith('codex:') ? p.session_id : `codex:${p.session_id}`;
-      const turnBudget = isUserPromptTurn ? Math.max(budget, 950) : budget;
+      const turnBudget = isUserPromptTurn ? Math.max(budget, 2200) : budget;
       ctx.setGuardTimeout(turnBudget, {});
       const shouldBackfillMesh = !permission && !p.agent_id && ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop'].includes(p.hook_event_name);
+      const prefetchTimeout = Number(process.env.AME_MEMORY_PREFETCH_TIMEOUT_MS) || 1800;
       const [res, , prefetched] = await Promise.all([
         postLoopbackJson({
           route: mapped.route,
@@ -175,7 +176,7 @@ function run() {
             sessionId: normSid,
             cwd: p.cwd || '',
             client: 'codex-hook',
-            timeoutMs: Math.min(550, Math.max(150, turnBudget - 80)),
+            timeoutMs: Math.min(prefetchTimeout, Math.max(120, turnBudget - 120)),
           })
           : Promise.resolve(''),
       ]);
