@@ -113,6 +113,42 @@ function createSwarmTasks(ctx, { boardProxies, postBoard }) {
         existing.channel = existing.visual ? 'main' : channel;
         existing.desc = desc;
         existing.order = order;
+        if (existing.visual) {
+          if (typeof d.planned === 'boolean') existing.planned = d.planned;
+          if (typeof d.parentTrackId === 'string' || typeof d.parent === 'string') {
+            const rawP = cleanStr(d.parentTrackId || d.parent, 48);
+            const normP = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+            let nextParent = 'main';
+            if (rawP && rawP !== 'main' && rawP !== '主线') {
+              const hit = proj.tracks.find((x) => x && (x.id === rawP || normP(x.name) === normP(rawP)));
+              if (hit && hit.id !== existing.id) {
+                // Prevent parent cycles
+                let cur = hit.id;
+                let cyclic = false;
+                const seen = new Set([existing.id]);
+                while (cur && cur !== 'main') {
+                  if (seen.has(cur)) { cyclic = true; break; }
+                  seen.add(cur);
+                  const nodeT = proj.tracks.find((x) => x && x.id === cur);
+                  cur = nodeT && nodeT.visual ? nodeT.parentTrackId : '';
+                }
+                if (!cyclic) nextParent = hit.id;
+              }
+            }
+            existing.parentTrackId = nextParent;
+          }
+          if (Array.isArray(d.docs)) {
+            existing.docs = d.docs
+              .slice(0, 20)
+              .map((it) => (typeof it === 'string' ? { path: it } : (it && typeof it === 'object' ? it : null)))
+              .filter((x) => x && cleanStr(x.path, 400))
+              .map((x) => ({
+                machine: cleanStr(x.machine, 60),
+                path: cleanStr(x.path, 400),
+                ...(cleanStr(x.note, 200) ? { note: cleanStr(x.note, 200) } : {}),
+              }));
+          }
+        }
       } else {
         if (proj.tracks.length >= 24) return { ok: false, msg: '项目泳道数量已达上限 (24)' };
         proj.tracks.push({ id, name, leadNodeId, channel, desc, order, createdAt: Date.now() });

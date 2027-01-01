@@ -58,7 +58,13 @@ function createTopologyProjects(ctx, { syncMarksGroup, liveSessionOf }) {
         desc: cleanStr(tr.desc, 200),
         order: Number.isFinite(tr.order) ? tr.order : (id === 'main' ? 0 : i + 1),
         createdAt: tr.createdAt || proj.createdAt || Date.now(),
-        ...(visual ? { visual, parentTrackId: cleanStr(tr.parentTrackId, 32) || 'main', origin: tr.origin || null, docs: Array.isArray(tr.docs) ? tr.docs : [] } : {}),
+        ...(visual ? {
+          visual,
+          parentTrackId: cleanStr(tr.parentTrackId, 32) || 'main',
+          ...(typeof tr.planned === 'boolean' ? { planned: tr.planned } : {}),
+          origin: tr.origin || null,
+          docs: Array.isArray(tr.docs) ? tr.docs : [],
+        } : {}),
       });
     }
     if (!byId.has('main')) {

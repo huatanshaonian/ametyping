@@ -318,7 +318,21 @@ function mount(initialProjectId, initialOpts = {}) {
       },
         h('div', { class: 'pm-item-title' },
           isMission ? h('span', { class: 'pm-mission-glyph', text: '↳' }) : h('img', { src: icon('projects', true), alt: '' }),
-          h('span', { text: p.name }),
+          h('span', { class: 'pm-item-name', text: p.name }),
+          h('button', {
+            class: 'pm-item-ren',
+            type: 'button',
+            title: `重命名「${p.name}」`,
+            text: '✎',
+            onclick: async (e) => {
+              e.stopPropagation();
+              const n = await askText({ title: isMission ? '重命名子协作局' : '重命名项目', value: p.name, max: 50 });
+              if (n && n !== p.name) {
+                const r = await mesh.saveProject({ id: p.id, name: n });
+                say(r && r.ok ? `已重命名为「${n}」` : ((r && r.msg) || '重命名失败'));
+              }
+            },
+          }),
           subCount > 0 ? h('button', {
             class: 'pm-root-toggle',
             type: 'button',

@@ -297,6 +297,47 @@ describe('mesh visual branch lanes', () => {
     assert.equal(proj(pid).tasks.find((t) => t.id === 'L1').track, 'main');
   });
 
+  it('distinguishes idea vs todo via planned flag, pending-only tasks, legacy prefix fallback, and track_upsert updates', async () => {
+    const { pid } = setup();
+    const idea = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: 'Calderón 预条件探索', planned: false });
+    const todo = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '网格② 24GB 实测', planned: true });
+    const legacy = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '待办：老格式待办项' });
+    const withPending = await mesh.manageTask({ action: 'lane_add', projectId: pid, name: '仅待办任务的线' });
+    await mesh.manageTask({ action: 'add', projectId: pid, taskId: 'P1', title: '尚未开工任务', track: withPending.lane.id, status: 'pending' });
+
+    assert.equal(idea.lane.state, 'idea');
+    assert.equal(todo.lane.state, 'todo');
+    assert.equal(legacy.lane.state, 'todo');
+
+    const onlyTodo = await mesh.manageTask({ action: 'lane_find', projectId: pid, state: 'todo' });
+    assert.deepEqual(onlyTodo.lanes.map((l) => l.name).sort(), ['仅待办任务的线', '待办：老格式待办项', '网格② 24GB 实测'].sort());
+    const onlyIdea = await mesh.manageTask({ action: 'lane_find', projectId: pid, state: 'idea' });
+    assert.deepEqual(onlyIdea.lanes.map((l) => l.name), ['Calderón 预条件探索']);
+
+    // Starting the pending task promotes the lane from todo -> active
+    await mesh.manageTask({ action: 'update', projectId: pid, taskId: 'P1', status: 'in_progress' });
+    const activeNow = await mesh.manageTask({ action: 'lane_find', projectId: pid, query: '仅待办任务的线' });
+    assert.equal(activeNow.lanes[0].state, 'active');
+
+    // track_upsert can toggle planned, re-parent (with cycle guard) and replace docs on a visual lane
+    const flipped = mesh.manageTrack({
+      action: 'upsert', projectId: pid, trackId: legacy.lane.id,
+      name: '老格式改为构想', planned: false, parentTrackId: todo.lane.id,
+      docs: [{ path: 'docs/ideas/flipped.md' }],
+    });
+    assert.equal(flipped.ok, true);
+    assert.equal(flipped.track.planned, false);
+    assert.equal(flipped.track.parentTrackId, todo.lane.id);
+    assert.deepEqual(flipped.track.docs.map((d) => d.path), ['docs/ideas/flipped.md']);
+    const afterFlip = await mesh.manageTask({ action: 'lane_find', projectId: pid, query: '老格式改为构想' });
+    assert.equal(afterFlip.lanes[0].state, 'idea');
+
+    // Cycle attempt (setting todo's parent to its child legacy) is safely rejected to main
+    const cyc = mesh.manageTrack({ action: 'upsert', projectId: pid, trackId: todo.lane.id, name: todo.lane.name, parentTrackId: legacy.lane.id });
+    assert.equal(cyc.ok, true);
+    assert.equal(cyc.track.parentTrackId, 'main');
+  });
+
   it('board posts carry their lane (author, or the single lane of addressed nodes) and can be read per lane', async () => {
     const { pid } = setup();
     const w = await spawn(pid, 'fdtd-w', { lane: 'FDTD' });

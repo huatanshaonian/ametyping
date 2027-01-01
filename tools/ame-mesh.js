@@ -725,16 +725,17 @@ const MCP_TOOLS = [
   },
   {
     name: 'mesh_task',
-    description: '管理当前项目的共享任务板（Shared Task List），支持任务依赖 blockedBy 自动解锁与文件边界 boundaries 声明。lane_add / lane_attach / lane_find 管理纯可视化的泳道分支（不建频道、不设负责人，仍归本项目 Master 管）：用户说「把这个想法写进文档，后面再说」时 lane_add 挂上文档；用户说「开始推进 xxx 时留下的构想」时先 lane_find。新名字与已有分支相近时不会直接建，会返回 needsConfirm 和 similar：同一方向就改用已有分支名，确实是新方向就加 confirmNew=true。分支一律用名字指代，不用记 ID；名字不要带「待办」之类的状态词，状态会自动推算。',
+    description: '管理当前项目的共享任务板（Shared Task List），支持任务依赖 blockedBy 自动解锁与文件边界 boundaries 声明。lane_add / lane_attach / lane_find 管理纯可视化的泳道分支（不建频道、不设负责人，仍归本项目 Master 管）：有灵感还没计划时用 lane_add(..., planned=false) 记为构想；已有计划但还没开工时用 lane_add(..., planned=true) 记为待办；用户说「开始推进 xxx 时留下的构想/待办」时先 lane_find。新名字与已有分支相近时不会直接建，会返回 needsConfirm 和 similar：同一方向就改用已有分支名，确实是新方向就加 confirmNew=true。分支一律用名字指代，不用记 ID；名字不要带「待办」之类的状态词，状态会自动推算。',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'add', 'claim', 'update', 'remove', 'track_list', 'track_upsert', 'track_remove', 'lane_add', 'lane_attach', 'lane_find'], description: '任务板与推进泳道操作（含 track_* 管理主线/子项目泳道，lane_* 管理纯可视化泳道分支）' },
         parent: { type: 'string', description: 'lane_add：从哪条泳道长出来（写泳道名称，默认主线）' },
+        planned: { type: 'boolean', description: 'lane_add：区分构想与待办——false/省略=构想（有灵感暂无计划），true=待办（已有计划尚未开工）' },
         seq: { type: 'number', description: 'lane_add：来源黑板楼层号（可选）' },
         docs: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, machine: { type: 'string' }, note: { type: 'string' } }, required: ['path'] }, description: 'lane_add：挂在分支上的文档（写具体路径，如 docs/ideas/xxx.md；machine 省略为调用方所在电脑）' },
         query: { type: 'string', description: 'lane_find：关键词（空格分隔，需全部命中；匹配名称、说明、文档路径与挂载节点的目标）' },
-        state: { type: 'string', enum: ['all', 'idea', 'active', 'stalled', 'done'], description: 'lane_find：idea=构想（未挂节点与任务）、active=推进中、stalled=停滞（有未结单节点或未完成任务，但 3 天没有动静）、done=已收口（节点全部结单或归档、任务全部完成）；默认 all' },
+        state: { type: 'string', enum: ['all', 'idea', 'todo', 'active', 'stalled', 'done'], description: 'lane_find：idea=构想（有灵感无计划、未开工）、todo=待办（已立计划或仅 pending 任务、尚未开工）、active=推进中、stalled=停滞（超过 3 天无动静）、done=已收口（节点全部结单或归档、任务全部完成）；默认 all' },
         targetNodeId: { type: 'string', description: 'lane_attach：要挂上分支的节点 ID 或别名（配合 lane；lane 传空串表示从分支上取下）' },
         targetNodeIds: { type: 'array', items: { type: 'string' }, description: 'lane_attach：一次挂多个节点（ID 或别名），可与 targetNodeId 同时给；有一个找不到就整次不改' },
         lane: { type: 'string', description: 'lane_attach：分支名称' },

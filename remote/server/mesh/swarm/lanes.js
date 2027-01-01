@@ -5,8 +5,9 @@
 // Names are the only handle callers use. The id is an opaque random `ln-xxxxxxxx` fixed at creation (renaming keeps
 // every reference); legacy readable ids still resolve. A name matches after NFKC / case / whitespace normalization.
 //
-// State is derived on read: idea (no node, no task), done (every node signed off -- approved or archived -- and every
-// task done), active (otherwise, with activity in the last STALE_DAYS), stalled (otherwise, quiet for longer).
+// State is derived on read: idea (no plan, no node, no task), todo (planned or only pending tasks, not yet started),
+// done (every node signed off -- approved or archived -- and every task done), active (otherwise, with activity in
+// the last STALE_DAYS), stalled (otherwise, quiet for longer).
 //
 // A new name close to an existing lane is not created: the caller gets `similar` and confirms. The new lane's own
 // ancestors are never compared, and each pair drops its shared leading words (cut at a separator) before the
@@ -30,6 +31,8 @@ const SEP_RE = /[\s:：/\\\-_·、，,（(）)[\]【】|]/;
 
 const normName = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
 const MAIN_NAMES = new Set(['main', '主线']); // the main track is synthesized on read and may be missing from proj.tracks
+const TODO_PREFIX_RE = /^\s*待办[:：]/;
+const isLanePlanned = (track) => (typeof track.planned === 'boolean' ? track.planned : TODO_PREFIX_RE.test(String(track.name || '')));
 
 // The two names without their shared leading words: "待办：FDTD 步进核微调" / "待办：FDTD 共形几何" -> "步进核微调" / "共形几何".
 // Cut only at a separator so a Chinese word is never split ("FEKO 参照" / "FEKO 参考解" -> "参照" / "参考解").
@@ -186,6 +189,7 @@ function createSwarmLanes(ctx) {
         name,
         visual: true,
         parentTrackId: parentId,
+        ...(typeof s.planned === 'boolean' ? { planned: s.planned } : {}),
         channel: 'main',
         leadNodeId: '',
         desc: cleanStr(s.desc, 200),
@@ -201,8 +205,9 @@ function createSwarmLanes(ctx) {
       };
       proj.tracks.push(track);
       created = true;
-    } else if (typeof s.desc === 'string' && s.desc.trim() && track.visual) {
-      track.desc = cleanStr(s.desc, 200);
+    } else if (track.visual) {
+      if (typeof s.desc === 'string' && s.desc.trim()) track.desc = cleanStr(s.desc, 200);
+      if (typeof s.planned === 'boolean') track.planned = s.planned;
     }
     mergeDocs(track, normalizeDocs(s.docs, machine));
     return { ok: true, track, created };
@@ -246,9 +251,10 @@ function createSwarmLanes(ctx) {
   function laneState(proj, track, now = Date.now()) {
     const nodes = laneNodes(proj, track);
     const tasks = laneTasks(proj, track);
-    if (!nodes.length && !tasks.length) return 'idea';
+    if (!nodes.length && !tasks.length) return isLanePlanned(track) ? 'todo' : 'idea';
     const open = nodes.filter((n) => !signedOff(n));
     if (!open.length && tasks.every((t) => t.status === 'done')) return 'done';
+    if (!open.length && tasks.length && tasks.every((t) => t.status === 'pending' || t.status === 'done')) return 'todo';
     let last = Math.max(Number(track.createdAt) || 0, Number(track.origin && track.origin.at) || 0);
     for (const n of open) {
       const live = typeof ctx.liveSessionOf === 'function' ? ctx.liveSessionOf(n.machine, n.sessionId) : null;
@@ -275,6 +281,7 @@ function createSwarmLanes(ctx) {
       name: track.name || track.id,
       kind: track.visual ? 'branch' : 'sub',
       state: laneState(proj, track),
+      planned: isLanePlanned(track),
       parent: nameOf(proj, track.parentTrackId || 'main'),
       ...(track.desc ? { desc: track.desc } : {}),
       origin: track.origin || null,
@@ -309,6 +316,7 @@ function createSwarmLanes(ctx) {
     const by = resolved.node ? (resolved.node.alias || resolved.node.id) : (d._origin === 'ui' ? '管理员' : '');
     const r = await ensureLane(proj, {
       name: d.name, parent: d.parent || d.parentTrackId, seq: d.seq, taskId: d.taskId, desc: d.desc, docs: d.docs,
+      ...(typeof d.planned === 'boolean' ? { planned: d.planned } : {}),
     }, by, (resolved.node && resolved.node.machine) || cleanStr(d.fromMachine || d.machine, 60), { confirmNew: d.confirmNew === true });
     if (!r.ok) return r;
     if (r.pending) {
@@ -360,7 +368,7 @@ function createSwarmLanes(ctx) {
     const proj = callerOf(d, true).project;
     if (!proj) return { ok: false, msg: '找不到所属项目' };
     const scope = cleanStr(d.scope, 10) === 'family' ? 'family' : 'project';
-    const state = ['idea', 'active', 'stalled', 'done'].includes(d.state) ? d.state : 'all';
+    const state = ['idea', 'todo', 'active', 'stalled', 'done'].includes(d.state) ? d.state : 'all';
     const words = cleanStr(d.query, 200).toLowerCase().split(/\s+/).filter(Boolean);
     const out = [];
     for (const p of scope === 'family' ? familyOf(proj) : [proj]) {
