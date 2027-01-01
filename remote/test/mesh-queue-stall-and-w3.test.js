@@ -76,6 +76,44 @@ describe('HPC queue stall alert, W3_SILENT continuous-work anchor, and W1_BG_CHE
 
     // Offline host diagnosis
     assert.match(diagnoseQueueBlock({ machine: 'dell211', resource: 'gpu' }, { liveMachine: null }), /当前离线/);
+
+    // Real compute-health.js degraded shape ({ degraded, reasons })
+    assert.match(
+      diagnoseQueueBlock(
+        { machine: 'dell97', resource: 'gpu' },
+        { liveMachine: { online: true }, health: { degraded: true, reasons: ['少了 1 张卡（应有 2 张，现在 1 张）'] } }
+      ),
+      /GPU 健康异常被阻断（少了 1 张卡/
+    );
+  });
+
+  it('monitors local-agent hpc_submit jobs (mode=remote) while skipping cloud providers (colab/sugon)', async () => {
+    const t0 = 1_700_000_000_000;
+    const master = { id: 'node_m', alias: 'master', role: 'master', machine: 'dell97', sessionId: 'c-m', archived: false };
+    const proj = { id: 'proj_1', name: 'CEM', status: 'active', nodes: [master], events: [] };
+    const jobs = [
+      { id: 'qjob_local_agent', projectId: 'proj_1', machine: 'dell97', resource: 'gpu', mode: 'remote', providerType: 'local-agent', status: 'queued', startedAt: 0, createdAt: t0, label: 'batch-1' },
+      { id: 'qjob_colab', projectId: 'proj_1', machine: 'ubuntu_hpc', resource: 'gpu', mode: 'remote', providerType: 'colab', status: 'queued', startedAt: 0, createdAt: t0, label: 'colab-1' },
+      { id: 'qjob_sugon', projectId: 'proj_1', machine: 'ubuntu_hpc', resource: 'cpu', mode: 'remote', providerType: 'sugon', status: 'queued', startedAt: 0, createdAt: t0, label: 'sugon-1' },
+    ];
+    const delivered = [];
+    const watch = createHpcQueueStallWatch({
+      data: { projects: [proj] },
+      machines: new Map([['dell97', { name: 'dell97', online: true, computeProbe: { hasGpu: true, gpus: [] } }]]),
+      computeQueue: {
+        list: () => ({ jobs }),
+        healthFor: () => ({ degraded: true, reasons: ['内核报 Xid 79'], since: t0, expectedGpus: 2 }),
+      },
+      recordEvent: () => {},
+      deliverToNode: async (_p, n, text) => { delivered.push({ to: n.id, text }); return { ok: true }; },
+      notify: async () => ({ sent: 1 }),
+    }, { blockMin: 15 });
+
+    const r = await watch.tick(t0 + 20 * 60e3);
+    assert.equal(r.checked, 1);
+    assert.equal(r.alerted, 1);
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0].text, /GPU 健康异常被阻断（内核报 Xid 79）/);
   });
 
   it('W3_SILENT does NOT false-fire seconds after a long-idle worker wakes up, and still fires after 60m continuous work', () => {

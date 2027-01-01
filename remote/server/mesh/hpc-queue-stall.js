@@ -20,8 +20,9 @@ function diagnoseQueueBlock(job, { liveMachine = null, health = null } = {}) {
   if (!liveMachine || !liveMachine.online) {
     return `机器「${mach}」当前离线`;
   }
-  if (job.resource === 'gpu' && health && health.blocked) {
-    return `GPU 健康异常被阻断（${health.reason || '掉卡或 Xid 告警'}）`;
+  if (job.resource === 'gpu' && health && (health.degraded || health.blocked)) {
+    const detail = (Array.isArray(health.reasons) && health.reasons.length ? health.reasons.join('；') : health.reason) || '掉卡或 Xid 告警';
+    return `GPU 健康异常被阻断（${detail}）`;
   }
   const probe = liveMachine.computeProbe || null;
   if (!probe) {
@@ -89,7 +90,7 @@ function createHpcQueueStallWatch(ctx, { blockMin = DEFAULT_QUEUE_BLOCK_MIN, now
     let alerted = 0;
 
     for (const job of jobs) {
-      if (!job || job.status !== 'queued' || Number(job.startedAt) > 0 || job.mode === 'remote' || !job.machine) continue;
+      if (!job || job.status !== 'queued' || Number(job.startedAt) > 0 || job.providerType === 'colab' || job.providerType === 'sugon' || !job.machine) continue;
       checked++;
       const createdAt = Number(job.createdAt) || 0;
       if (!(createdAt > 0) || curTime - createdAt < thresholdMs) continue;

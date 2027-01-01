@@ -5,7 +5,7 @@ const { createComputeQueue } = require('../mesh-compute-queue');
 const { SUGON_DEFAULT_PER_PROFILE } = require('../compute-health');
 const { diagnoseSugonFailure } = require('../mesh-sugon-advisor');
 const { createColabStats } = require('./colab-stats');
-const { cleanStr } = require('./helpers');
+const { cleanStr, pausedBy } = require('./helpers');
 
 // Environment for a local-agent remote job (sent with 'compute-exec'; the agent merges it over its own env).
 // AME_QJOB_ID lets the job's own scripts record which queue job produced their outputs (e.g. data-catalog sidecars).
@@ -40,6 +40,7 @@ function buildRemoteComputeEnv(job) {
 function createMeshHpc(ctx) {
   const { dataDir, data, machines, getMagpie, getEgress, onChange, notify } = ctx;
   const colabStats = createColabStats({ dataDir });
+  const degradedAlertedProjects = new Map(); // machine -> Set<projectId>
 
   function resolveGateway(providerId, preferredMachine = '') {
     const prov = computeQueue.getProvider(providerId);
@@ -511,6 +512,62 @@ function createMeshHpc(ctx) {
     });
   }
 
+  function notifyProjectsOnHealthChange(mName, h) {
+    if (typeof ctx.postBoard !== 'function') return;
+    const projects = (data && Array.isArray(data.projects)) ? data.projects : [];
+    const jobs = (computeQueue && typeof computeQueue.list === 'function' ? computeQueue.list({ machine: mName }).jobs : []) || [];
+    const queuedByProject = new Map();
+    for (const j of jobs) {
+      if (!j || j.status !== 'queued' || j.resource !== 'gpu' || j.providerType === 'colab' || j.providerType === 'sugon' || !j.projectId) continue;
+      if (!queuedByProject.has(j.projectId)) queuedByProject.set(j.projectId, []);
+      queuedByProject.get(j.projectId).push(j);
+    }
+
+    if (h.degraded) {
+      if (!queuedByProject.size) return;
+      const reasonText = (Array.isArray(h.reasons) && h.reasons.length ? h.reasons.join('；') : '') || '掉卡或 Xid 告警';
+      let alerted = degradedAlertedProjects.get(mName);
+      if (!alerted) {
+        alerted = new Set();
+        degradedAlertedProjects.set(mName, alerted);
+      }
+      for (const [projectId, pJobs] of queuedByProject) {
+        const proj = projects.find((p) => p && p.id === projectId);
+        if (!proj || proj.status === 'completed' || pausedBy(proj, projects)) continue;
+        alerted.add(projectId);
+        const sample = pJobs.slice(0, 5).map((j) => `${j.label || j.id} (${j.id})`).join('、');
+        const more = pJobs.length > 5 ? ` 等共 ${pJobs.length} 个` : '';
+        const text = `@master [算力异常] 机器 ${mName} 显卡降级（${reasonText}），已暂停派发新的 GPU 作业。`
+          + `本项目当前有 ${pJobs.length} 个 GPU 作业在 ${mName} 排队挂起：${sample}${more}。`
+          + `正在运行的作业不受影响；请核查 hpc_status / hpc_jobs，决定改投其他可用算力机、取消排队单，或等待主机重启恢复（确认换卡/减卡后可重置基线）。`;
+        Promise.resolve(ctx.postBoard({
+          projectId,
+          agent: '算力巡检',
+          kind: 'alert',
+          text,
+        })).catch(() => {});
+      }
+      return;
+    }
+
+    const prevAlerted = degradedAlertedProjects.get(mName);
+    degradedAlertedProjects.delete(mName);
+    const toNotify = new Set([...(prevAlerted || []), ...queuedByProject.keys()]);
+    for (const projectId of toNotify) {
+      const proj = projects.find((p) => p && p.id === projectId);
+      if (!proj || proj.status === 'completed' || pausedBy(proj, projects)) continue;
+      const queuedCount = (queuedByProject.get(projectId) || []).length;
+      const tail = queuedCount > 0 ? `本项目仍有 ${queuedCount} 个排队 GPU 作业将自动恢复调度。` : '新提交的 GPU 作业将正常派发。';
+      Promise.resolve(ctx.postBoard({
+        projectId,
+        agent: '算力巡检',
+        kind: 'alert',
+        text: `[算力恢复] 机器 ${mName} 显卡已恢复（应有 ${h.expectedGpus} 张卡均已在线），恢复派发 GPU 作业。${tail}`,
+        skipWake: true,
+      })).catch(() => {});
+    }
+  }
+
   const computeQueue = createComputeQueue({
     dataDir,
     getMachineProbe: (mName) => (machines && machines.get(mName) && machines.get(mName).computeProbe) || null,
@@ -566,13 +623,15 @@ function createMeshHpc(ctx) {
       }
     },
     onHealthChange: (mName, h) => {
-      if (typeof notify !== 'function') return;
       if (typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName)) return; // not an HPC machine: no GPU alerts
-      try {
-        notify(h.degraded
-          ? { title: `⚠ ${mName} 显卡异常，已暂停派发新的 GPU 作业`, body: `${h.reasons.join('；')}\n正在运行的作业不受影响。重启恢复后自动解除；确认换卡/减卡后可重置基线（set_slots resetGpuBaseline）。`, tag: `gpu-health-${mName}`, url: '/#infra?tab=compute' }
-          : { title: `${mName} 显卡已恢复`, body: `应有 ${h.expectedGpus} 张卡均已在线，恢复派发 GPU 作业。`, tag: `gpu-health-${mName}`, url: '/#infra?tab=compute', resolve: true });
-      } catch {}
+      if (typeof notify === 'function') {
+        try {
+          notify(h.degraded
+            ? { title: `⚠ ${mName} 显卡异常，已暂停派发新的 GPU 作业`, body: `${h.reasons.join('；')}\n正在运行的作业不受影响。重启恢复后自动解除；确认换卡/减卡后可重置基线（set_slots resetGpuBaseline）。`, tag: `gpu-health-${mName}`, url: '/#infra?tab=compute' }
+            : { title: `${mName} 显卡已恢复`, body: `应有 ${h.expectedGpus} 张卡均已在线，恢复派发 GPU 作业。`, tag: `gpu-health-${mName}`, url: '/#infra?tab=compute', resolve: true });
+        } catch {}
+      }
+      try { notifyProjectsOnHealthChange(mName, h); } catch {}
     },
   });
 
