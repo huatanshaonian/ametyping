@@ -123,7 +123,7 @@ function createWatchdog({
   const startedAt = now();
   const resumeNode = onResumeNode || ((p, n) => {
     const mod = n.model && !String(n.sessionId || '').startsWith('opencode:') ? sessionModelString(n.model, n.sessionId) : '';
-    return sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), ...(mod ? { model: mod } : {}), ...(n.api ? { api: { id: n.api, local: true } } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id } });
+    return sendToAgent(n.machine, { t: 'resume', id: n.sessionId, ...(n.cwd ? { cwd: n.cwd } : {}), ...(mod ? { model: mod } : {}), ...(n.api ? { api: { id: n.api, local: true } } : {}), meshEnv: { AME_PROJECT_ID: p.id, AME_NODE_ID: n.id, ...(n.role ? { AME_NODE_ROLE: n.role } : {}) } });
   });
   const masterAlerter = createMasterAlerter({
     deliverToNode, checkQuota, onQuotaExhausted,

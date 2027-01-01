@@ -69,6 +69,7 @@ function createSwarmDelivery(ctx) {
       meshEnv: {
         AME_PROJECT_ID: proj.id,
         AME_NODE_ID: node.id,
+        ...(node.role ? { AME_NODE_ROLE: node.role } : {}),
         ...(defaultCpus > 0 ? { AME_CPUS: String(defaultCpus) } : {}),
       },
     };

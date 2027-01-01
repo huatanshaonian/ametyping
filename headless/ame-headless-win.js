@@ -10,6 +10,7 @@ const baseBridge = require('../app/bridge');
 const { createPermissions } = require('../app/permissions');
 const { normalizeSession } = require('../app/session-source');
 const { createRemoteControl } = require('../app/remote-control');
+const { createMeshWindowLayout } = require('../app/mesh-window-layout');
 const { adoptRunning } = require('../app/session-adopt');
 const { lineage } = require('../app/running-sessions');
 const { CLAUDE_EXE, TERM_HOSTS, createLocator } = require('../app/session-locate');
@@ -105,6 +106,10 @@ if (bridge && typeof bridge.onExit === 'function') {
 }
 
 const cliUpdates = createCliUpdateTracker();
+const meshWindowLayout = createMeshWindowLayout({
+  sessions: sessions.map,
+  home: () => HOME,
+});
 const rc = createRemoteControl({
   sessions: sessions.map,
   permissions,
@@ -113,6 +118,7 @@ const rc = createRemoteControl({
   pushBubble: () => syncExitWatches(),
   home: () => HOME,
   onCliUpdate: cliUpdates.record,
+  onWindowLaunched: (info) => meshWindowLayout.onLaunched(info),
 });
 
 let lineageAt = 0, lineageNow = { bg: new Set(), parked: new Set() };
@@ -196,7 +202,9 @@ const server = http.createServer((req, res) => {
       if (typeof d.session !== 'string' || !d.session || typeof d.tool !== 'string' || !d.tool) { res.writeHead(400); res.end('{}'); return; }
       permissions.add(d, res);
       sessions.event('waiting', { ...d, asking: true, text: `需要确认：${d.tool}` });
-      if (d.pid && d.provider !== 'opencode') locate(sessions.map.get(d.session), d.pid).catch(() => {});
+      const ps = sessions.map.get(d.session);
+      if (d.pid && d.provider !== 'opencode') locate(ps, d.pid).catch(() => {});
+      if (ps) meshWindowLayout.onSessionActivity(ps, 'waiting').catch(() => {});
       return;
     }
     if (!m) { res.writeHead(404); res.end(); return; }
@@ -206,9 +214,18 @@ const server = http.createServer((req, res) => {
       sessions.event(m[1], d);
       await Promise.race([locate(s, d.pid).catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
       syncExitWatches();
+      meshWindowLayout.onSessionActivity(s, m[1]).catch(() => {});
     } else {
+      const sid = d.session || 'unknown';
+      const prev = sessions.map.get(sid);
       sessions.event(m[1], d);
-      if (m[1] === 'quit') syncExitWatches();
+      if (m[1] === 'quit') {
+        meshWindowLayout.onSessionEnded(sid, prev && prev.mesh && prev.mesh.nodeId ? prev.mesh.nodeId : '');
+        syncExitWatches();
+      } else {
+        const cur = sessions.map.get(sid);
+        if (cur) meshWindowLayout.onSessionActivity(cur, m[1]).catch(() => {});
+      }
     }
     res.writeHead(200); res.end();
   });

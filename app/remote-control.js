@@ -45,8 +45,8 @@ function meshPsPrefix(mEnv) {
   return meshLaunch.PS_CLEAN_TERM + (mEnv ? Object.entries(mEnv).map(([k, v]) => `$env:${k} = ${ps(v)}; `).join('') : '');
 }
 
-// deps: { sessions, permissions, bridge, procAlive, pushBubble, home, onBtw }
-function createRemoteControl({ sessions, codexControl = daemon.control, permissions, bridge, procAlive, pushBubble, home, onBtw = () => {}, onCliUpdate = null, draftIdleMs, restoreDelayMs = 400, now }) {
+// deps: { sessions, permissions, bridge, procAlive, pushBubble, home, onBtw, onWindowLaunched }
+function createRemoteControl({ sessions, codexControl = daemon.control, permissions, bridge, procAlive, pushBubble, home, onBtw = () => {}, onCliUpdate = null, onWindowLaunched = null, draftIdleMs, restoreDelayMs = 400, now }) {
   // /btw answers read off the console (btw-panel.js): kept on the session for the agent (/control/state), and
   // onBtw(s, item) for the panel's own conversation
   const btw = btwPanel.createBtw({ onChange: onBtw });
@@ -463,6 +463,9 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
         pid = await bridge.launch('powershell.exe', ['-NoLogo', '-EncodedCommand', Buffer.from(cmd, 'utf16le').toString('base64')], cwd);
       } else pid = await bridge.launch(spec.exe, spec.args, cwd);
       if (!pid) return { ok: false, msg: '启动失败' };
+      if (mEnv && typeof onWindowLaunched === 'function') {
+        Promise.resolve(onWindowLaunched({ pid, meshEnv: mEnv, cwd, resume: resume || '', tool: 'opencode' })).catch(() => {});
+      }
       if (ocThread) adoptOpenCode(resume, cwd).catch(() => {});
       else if (presetSid) adoptOpenCode(opencode.nsId(presetSid), cwd).catch(() => {});
       return { ok: true, pid, msg: resume ? '已在这台电脑上打开一个新的命令行窗口，接着这个 OpenCode 会话（第一次有动静后出现在列表里）' : '已在这台电脑上打开一个新的命令行窗口启动 OpenCode' + modelNote };
@@ -507,6 +510,9 @@ function createRemoteControl({ sessions, codexControl = daemon.control, permissi
       pid = await bridge.launch('powershell.exe', ['-NoLogo', ...(api ? ['-NoProfile', '-ExecutionPolicy', 'Bypass'] : []), ...(mEnv ? [] : ['-NoExit']), '-EncodedCommand', Buffer.from(cmd, 'utf16le').toString('base64')], cwd);
     } else pid = await bridge.launch(exe, args, cwd);
     if (!pid) return { ok: false, msg: '启动失败' };
+    if (mEnv && typeof onWindowLaunched === 'function') {
+      Promise.resolve(onWindowLaunched({ pid, meshEnv: mEnv, cwd, resume: resume || '', tool: targetTool })).catch(() => {});
+    }
     if (resume && api) { const s = sessions.get(resume); if (s) s.api = api.id; }
     const greeting = codex ? codexCli.greet(bridge, pid, thread ? '' : first, onCliUpdate, { cwd })
       : agy ? agyCli.greet(bridge, pid, agyThread ? '' : first) : null;
