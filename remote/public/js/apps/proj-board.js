@@ -50,7 +50,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
     const lanes = (p.tracks || []).filter((t) => t && t.visual);
     if (filterLane !== 'all' && !lanes.some((t) => t.id === filterLane)) filterLane = 'all';
     laneSel.hidden = !lanes.length;
-    laneSel.replaceChildren(h('option', { value: 'all', text: '全部泳道' }),
+    laneSel.replaceChildren(h('option', { value: 'all', text: '全部分支' }),
       ...lanes.map((t) => h('option', { value: t.id, text: `↳ ${t.name || t.id}`, selected: t.id === filterLane })));
   }
   const filterBarEl = h('div', { class: 'pm-board-filter' },
@@ -654,7 +654,7 @@ export function createBoardTab(proj, { say, boardDrafts, onSelectProject }) {
           }) : null,
           h('b', { class: 'pm-post-author', text: author }),
           e.channel && e.channel !== 'main' ? h('span', { class: 'pm-post-chan', text: `[${e.channel}]` }) : null,
-          e.lane ? h('span', { class: 'pm-post-lane', title: '这帖归到的泳道分支', text: `↳ ${laneName(e.lane)}` }) : null,
+          e.lane ? h('span', { class: 'pm-post-lane', title: '这帖归到的项目画布 (Canvas) 分支', text: `↳ ${laneName(e.lane)}` }) : null,
           ...later.slice(-3).map((n) => h('button', {
             class: 'pm-ref-pill is-superseded',
             type: 'button',

@@ -1,4 +1,4 @@
-// Swimlane Roadmap (推进泳道图) tab for AmeMesh Projects.
+// Project Canvas (项目画布 / Canvas) tab for AmeMesh Projects.
 // Horizontal main spine + forked branch cell grid (with 2-column herringbone packing for >=3 forks),
 // 5-state lane badges (构想 / 待办 / 推进中 / 停滞 / 已收口), inline detail drawer, compose/edit + @master alert,
 // and dedicated viewport fullscreen toggle. Also supports classic phase/task-only projects seamlessly.
@@ -302,7 +302,7 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
             class: 'pm-rm-det-origin',
             text: parent
               ? `↳ 分叉自：${parseLaneTitle(parent.name, false).title}`
-              : (tr.visual ? '● 主线推进块' : `● 子泳道 #${tr.channel || tr.id}`),
+              : (tr.visual ? '● 主线推进块' : `● 独立频道分支 #${tr.channel || tr.id}`),
           }),
           origin.seq ? h('span', { class: 'pm-rm-det-seq', text: `黑板 #${origin.seq}` }) : null,
           h('div', { class: 'pm-rm-det-acts' },
@@ -311,7 +311,7 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
             tr.visual ? h('button', {
               class: 'btn pm-rm-mini-btn',
               type: 'button',
-              title: '在主黑板 @master 提醒主控阅读这条泳道',
+              title: '在主黑板 @master 提醒主控阅读这条画布分支',
               text: '@master 读',
               onclick: () => notifyMasterAboutLane(p, tr, { say, mode: 'ping' }),
             }) : null,
@@ -730,14 +730,14 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     const fsBtn = h('button', {
       class: 'btn' + (isFullscreen ? ' go' : ''),
       type: 'button',
-      title: isFullscreen ? '退出全屏（Esc）' : '全屏查看推进泳道图',
+      title: isFullscreen ? '退出全屏（Esc）' : '全屏查看项目画布 (Canvas)',
       text: isFullscreen ? '✕ 退出全屏' : '⛶ 全屏',
       onclick: () => setFullscreen(!isFullscreen),
     });
     const addLaneBtn = h('button', {
       class: 'btn go',
       type: 'button',
-      title: '往泳道挂一条新构想或待办，可同时在黑板 @master 提醒主控阅读',
+      title: '往项目画布 (Canvas) 挂一条新构想或待办，可同时在黑板 @master 提醒主控阅读',
       text: '＋ 挂灵感/待办',
       onclick: () => openLaneComposeDialog(curProj, null, { say, defaultParent: selectedLaneId || 'main' }),
     });
@@ -750,8 +750,8 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
     const addSubBtn = h('button', {
       class: 'btn',
       type: 'button',
-      title: '新建带独立黑板频道的子项目泳道',
-      text: '＋ 子泳道',
+      title: '新建带独立黑板频道的项目分支',
+      text: '＋ 频道分支',
       onclick: () => openTrackDialog(curProj, null, { say }),
     });
 
@@ -764,7 +764,7 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
       ].filter(Boolean));
       boardEl.replaceChildren(
         h('div', { class: 'pm-rm-empty' },
-          h('b', { text: '尚未建立推进任务或泳道分支' }),
+          h('b', { text: '尚未建立推进任务或画布分支' }),
           h('p', { text: '点「＋ 挂灵感/待办」记录方向并提醒 Master 阅读，或点「＋ 任务」由 Master 排布主线与分叉格。' })
         )
       );
@@ -906,14 +906,14 @@ export function createRoadmapView(proj, { say, onOpenChannel, onSelectProject })
         ...subTracks.map((tr) => h('button', {
           class: 'pm-rm-sub-pill',
           type: 'button',
-          title: `点击编辑子泳道「${tr.name}」${tr.channel ? ' · #' + tr.channel : ''}`,
+          title: `点击编辑频道分支「${tr.name}」${tr.channel ? ' · #' + tr.channel : ''}`,
           text: `↳ ${tr.name}`,
           onclick: () => openTrackDialog(curProj, tr, { say }),
         }))
       ) : null,
       h('div', { class: 'pm-rm-legend' },
         h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line same' }), '同轨'),
-        h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line cross' }), '跨泳道'),
+        h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line cross' }), '跨分支'),
         h('span', { class: 'pm-rm-leg-item' }, h('span', { class: 'pm-rm-leg-line ok' }), '已打通')
       ),
       h('div', { class: 'pm-rm-bar-acts' }, addLaneBtn, addTaskBtn, addSubBtn, fsBtn),
