@@ -83,22 +83,22 @@ describe('mesh-window-layout pure logic', () => {
 
   it('cascades master layers on portrait DISPLAY3 without overlapping existing layers', () => {
     const area = THREE_SCREENS[2].workArea;
-    const layers = computeMasterLayers(area, { heightRatio: 0.63, cascadeStep: 95, maxLayers: 3 });
+    const layers = computeMasterLayers(area, { heightRatio: 0.65, cascadeStep: 64, maxLayers: 3 });
     assert.equal(layers.length, 3);
     assert.equal(layers[0].x, -1080);
     assert.equal(layers[0].w, 1080);
     assert.equal(layers[0].y, -247);
-    assert.equal(layers[1].y, -152);
-    assert.equal(layers[2].y, -57);
+    assert.equal(layers[1].y, -183);
+    assert.equal(layers[2].y, -119);
 
-    // Two existing manual terminals at top (-247) and second (-127) -> new master takes layer 2 (-57)
+    // Existing terminals at layer 0 (-247) and layer 1 (-183) -> new master takes layer 2 (-119)
     const existing = [
-      { hwnd: '201', dwm: { x: -1078, y: -247, w: 1078, h: 1280 } },
-      { hwnd: '202', dwm: { x: -1080, y: -127, w: 1080, h: 1293 } },
+      { hwnd: '201', dwm: { x: -1078, y: -247, w: 1078, h: 1248 } },
+      { hwnd: '202', dwm: { x: -1080, y: -183, w: 1080, h: 1248 } },
     ];
-    const picked = chooseMasterLayer({ workArea: area, windows: existing, cfg: { heightRatio: 0.63, cascadeStep: 95, maxLayers: 3 } });
+    const picked = chooseMasterLayer({ workArea: area, windows: existing, cfg: { heightRatio: 0.65, cascadeStep: 64, maxLayers: 3 } });
     assert.equal(picked.index, 2);
-    assert.equal(picked.y, -57);
+    assert.equal(picked.y, -119);
   });
 
   it('only auto-raises active worker sessions after cooldown and never masters', () => {
@@ -184,7 +184,7 @@ describe('createMeshWindowLayout controller', () => {
     });
     assert.equal(mRes2.ok, true);
     assert.equal(mRes2.slot.index, 1);
-    assert.equal(placed[2].rect.y, -152);
+    assert.equal(placed[2].rect.y, -183);
 
     // Master activity never auto-raises
     clock += 5000;

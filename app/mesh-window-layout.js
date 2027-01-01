@@ -25,8 +25,8 @@ const DEFAULT_CONFIG = Object.freeze({
   },
   master: {
     display: '',          // '' => auto-pick largest portrait monitor (height > width)
-    heightRatio: 0.63,    // ~1210 px on a 1080x1920 screen, 3 layers fit cleanly above bottom area
-    cascadeStep: 95,      // vertical stagger in px (title bar + ~3 lines visible per layer)
+    heightRatio: 0.65,    // ~1248 px on a 1080x1920 screen
+    cascadeStep: 64,      // compact vertical stagger in px (title bar + top line visible per layer)
     maxLayers: 3,
   },
 });
