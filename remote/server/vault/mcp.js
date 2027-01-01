@@ -82,7 +82,7 @@ const TOOLS = [
         owner: { type: 'string', description: 'project 时填项目 ID，machine 时填机器名，global 可留空' },
         kind: { type: 'string', enum: ['preference', 'correction', 'fact', 'pitfall', 'procedure', 'reference'], description: '记忆类型：高频无条件红线用 preference/correction（默认 rule，需人工审批）；有明确触发词的专项规程用 procedure，实测/排坑/配置用 fact/pitfall/reference（均默认进 L2 wiki 由钩子自动预取）' },
         title: { type: 'string', description: '候选记忆标题（rule 标题须简明直接，不带日期或“用户意见/实测”后缀）' },
-        body: { type: 'string', description: '候选记忆正文（rule 只写干脆的行为规范/禁令，不写背景故事、案例经过与原话引述；wiki 写完整实测数据、日期、路径与细则，专项规程/动作避坑卡首行建议写“触发场景：…”）' },
+        body: { type: 'string', description: '候选记忆正文（rule 只写干脆的行为规范/禁令，不写背景故事、案例经过与原话引述；wiki 写完整实测数据、日期、路径与细则，专项规程/动作避坑卡首行建议写“触发场景：…”；永久记忆严禁写“现状见…态势简报”，需长期保留的事实须直接写入 wiki）' },
         evidence: { type: 'string', description: '可选：出处与实测依据（文件:行号、提交号、命令输出或触发本次规则的用户原话/背景，供审阅参考，不占 L0 正文）' },
         tier: { type: 'string', enum: ['rule', 'brief', 'wiki'], description: '可选：建议层级（省略时按 kind 自动推导：preference/correction -> rule，其余 -> wiki）' },
         reason: { type: 'string', description: '可选：提议原因或补充背景（供审阅参考）' },
@@ -402,6 +402,12 @@ function createTools({ vault, memory, getEmbed = () => null, now = () => Date.no
     const defaultTier = (kind === 'preference' || kind === 'correction') ? 'rule' : 'wiki';
     const tier = args.tier || defaultTier;
     if (!['rule', 'brief', 'wiki'].includes(tier)) throw Error('tier 必须是 rule / brief / wiki');
+    if (tier !== 'brief') {
+      const cleanCheck = body.replace(/^来源[：:][^\n]+/gm, '');
+      if (/(?:现状|进展|后续|详情|详见|参见|最新状态|当前状态)[^。\n]{0,24}态势简报|(?:详见|参见|见)\s*(?:[A-Za-z0-9_-]+\s*)?(?:项目|近期|全局)?态势简报/.test(cleanCheck)) {
+        throw Error('永久记忆（rule/wiki）不得前向引用滚动覆盖的态势简报；请将需长期保留的事实或定案直接写入 wiki 正文');
+      }
+    }
 
     // Deduplicate against existing enabled memories so identical text does not pollute pending queue
     const cleanTarget = normBody(body);

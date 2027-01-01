@@ -316,5 +316,29 @@ test('monthlyReview clusters [8-char ID] citations, injects read-only global cat
     const rEarlier=await f.review.monthlyReview({month:'2026-11',force:false,full:true});
     assert.equal(rEarlier.skipped,true);
     assert.equal(rEarlier.reason,'already-ran-for-month');
+
+    // 3. Unidirectional lifecycle citation guard: permanent rule/wiki proposals must never forward-reference rolling L1 态势简报,
+    //    while historical '来源：近期态势简报…' provenance lines remain valid.
+    assert.throws(()=>f.review.manual({
+      refs:[{kind:'memory',id:targetWiki.id,revision:targetWiki.revision}],
+      groups:[{title:'错误引用简报',category:'rewrite',reason:'r',operations:[
+        {action:'update',target:'item1',scope:'project',owner:'cem',tier:'wiki',name:'z-配对百科',body:'MoM 基座已恢复，现状见 CEM 项目态势简报。'},
+      ]}],
+    }),/不得前向引用滚动更新的态势简报/);
+
+    const okProv=f.review.manual({
+      refs:[{kind:'memory',id:targetWiki.id,revision:targetWiki.revision}],
+      groups:[{title:'保留历史出处',category:'rewrite',reason:'r',operations:[
+        {action:'update',target:'item1',scope:'project',owner:'cem',tier:'wiki',name:'z-配对百科',body:'来源：近期态势简报（更新至 2026-12-08）。\n- 2026-12-31 迁移到 cem_occ，后续进展以仓库 git log 为准。'},
+      ]}],
+    });
+    assert.ok(okProv.id);
+
+    const {createTools}=require('../server/vault/mcp');
+    const mcp=createTools({vault:f.vault,memory:f.memory});
+    await assert.rejects(
+      ()=>mcp.call('memory_propose',{scope:'project',owner:'cem',kind:'fact',title:'测试简报引用拦截',body:'已完成阶段一，后续进展详见近期态势简报。'}),
+      /不得前向引用滚动覆盖的态势简报/
+    );
   }finally{f.close();}
 });

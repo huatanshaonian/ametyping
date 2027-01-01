@@ -256,7 +256,7 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
           `请结合「当前生效 L0 权威规则」、「已有项目态势简报」与「${d} 当日项目进展」，滚动更新项目「${vp.name || pid} (${pid})」专属的 L1「项目态势简报」(brief)：`,
           '- 只写该项目自身的内容，不要混入其他项目；篇幅控制在 3.5 KB 以内；',
           '- 固定收拢为三块：① 最新进展与当前状态（按事实合并，不按日期叠流水账）；② 当前生效决定（新决定直接替代旧决定）；③ 真正未决项（已完结/已部署/已清理的必须彻底删除）；',
-          '- 仅在当日进展出现明确「用户纠正」或「实测验证结论」时提取 L2 候选(candidates，scope="project", owner="' + pid + '")。',
+          '- 仅在当日进展出现明确「用户纠正」或「实测验证结论」时提取 L2 候选(candidates，scope="project", owner="' + pid + '")；候选正文须自包含完整事实与依据，严禁写“见项目态势简报 / 详见近期态势简报”（简报会滚动覆盖，永久 wiki 不得反向引用简报）。',
           '',
           l0Proj ? `【L0 权威规则基线（冲突时以 L0 为准）】\n${l0Proj}\n` : '',
           prevProjBody ? `【已有项目态势简报】\n${prevProjBody.slice(0, 4000)}\n` : '',
@@ -302,7 +302,7 @@ async function mineAndRefreshBrief({ memory, report, date, ask = null }) {
           ? '- 已注册项目的详细进展已拆入各自的项目级 L1 简报，全局简报中对每个活跃项目只保留 1 行索引摘要，重点记录跨项目全局事项与尚未注册项目的临时课题/杂项；篇幅控制在 2.5 KB 以内；'
           : '- 保留近 7~14 天仍在推进的活跃项目进度、未决问题与近期重要结论，篇幅控制在 6 KB 以内；',
         '- 严格自洽与去重：已完结/已部署/已清理条目必须从未决列表彻底删除；新决定或最新 L0 规则直接替代旧口径；',
-        '- 仅在出现明确「用户纠正」或「实测验证结论」时提取 L2 候选记忆(candidates)。',
+        '- 仅在出现明确「用户纠正」或「实测验证结论」时提取 L2 候选记忆(candidates)；候选正文须自包含完整事实与依据，严禁写“见项目态势简报 / 详见近期态势简报”（简报会滚动覆盖，永久 wiki 不得反向引用简报）。',
         '',
         l0Global ? `【当前生效 L0 权威规则基线】\n${l0Global}\n` : '',
         updatedProjectSummaries.length ? `【今日已独立更新的项目级 L1 简报】\n${updatedProjectSummaries.join('\n')}\n` : '',
@@ -380,7 +380,7 @@ async function retroMeshProject({ memory, project, boardEntries = [], ask = null
       const prompt = [
         `请对已结项的协同项目「${projectName} (${projectId})」进行复盘：`,
         '1. 生成精炼的项目 L1 态势简报(brief)；',
-        `2. 提炼值得沉淀为长期规则/避坑的 L2 候选(candidates，scope 设为 ${briefScope}，owner 设为 ${briefOwner || '""'})，仅采信有实测输出/验收通过的结论。`,
+        `2. 提炼值得沉淀为长期规则/避坑的 L2 候选(candidates，scope 设为 ${briefScope}，owner 设为 ${briefOwner || '""'})，仅采信有实测输出/验收通过的结论；候选正文须自包含完整事实与依据，严禁写“见态势简报”。`,
         '',
         matched.map((e) => (typeof e === 'string' ? e : `#${e.seq || '?'} ${e.agent || e.author || ''}: ${e.body || e.text || ''}`)).join('\n---\n').slice(0, 16000),
       ].join('\n');

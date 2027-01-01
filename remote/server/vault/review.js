@@ -32,7 +32,13 @@ const TIER_GUIDE='层级与文体口径：'+
   '3) 已发布的 rule 若属事实/数据/环境细节/已完结一次性任务、或已被仓库 SKILL.md / 单测 / 静态门禁（如 check-static.js）硬覆盖、或属有明确触发词的低频专项任务规程，用 category="tier" 的 update 整条改为 tier="wiki"（每条单独成组，每组只放 1 个 operation，不要多条打包；低频专项规程降为 wiki 时可顺手补一行“触发场景：…”）。'+
   '4) 若一条存量 rule（或新来源）既有高频无条件通用铁律，又夹带了值得长期备查的技术案例、排障细节或实测数据，用 category="split"：原 rule（update, tier="rule"）瘦身为纯祈使规则（去掉背景故事与标题日期后缀），同时把完整的案例、背景、日期与实测数据拆入配对的 wiki（create, tier="wiki"）；若所附“- 背景：某次对话…”仅是过渡性聊天经过、无独立技术备查价值，则直接用 category="rewrite" 删去冗余背景与标题日期后缀，只保留精炼规则。';
 const DEDUP_GUIDE='去重口径：讲同一件事的多条记忆（含跨 global/machine/project 的重复）合并为一条：选作用域最贴切、内容最新最全的一条 update 为合并稿，其余 disable，放在同一组（category="duplicate"）。不要新建第三条。';
-const REF_GUIDE='引用口径：正文提到其他记忆时写成「[8位ID] 标题」（ID 取数据里的 shortId），不要只写标题。';
+const REF_GUIDE='引用口径：1) 正文提到其他永久记忆时写成「[8位ID] 标题」（ID 取数据里的 shortId），不要只写标题；'+
+  '2) 【单向引用禁令】永久记忆（tier="rule" 与 tier="wiki"）正文中严禁前向引用滚动覆盖、满 14 天无活动即休眠的 L1 态势简报（tier="brief"，如“现状见某某项目态势简报 / 详见近期态势简报”）；凡需长期引用的结论、路线裁决或定案必须直接落入具体的 tier="wiki" 条目，随代码演进的现场状态则写明以仓库源码 / git log / git worktree list 为准。审阅发现已有 rule/wiki 含指向态势简报的悬空指针时，应将其替换为具体 wiki 引用、补齐事实本身或改为仓库实查口径（历史“来源：auto-brief:YYYY-MM-DD”出处行不属于前向引用，可保留）。';
+const BRIEF_FORWARD_REF_RE=/(?:现状|进展|后续|详情|详见|参见|最新状态|当前状态)[^。\n]{0,24}态势简报|(?:详见|参见|见)\s*(?:[A-Za-z0-9_-]+\s*)?(?:项目|近期|全局)?态势简报/;
+function hasBriefForwardRef(body){
+  const clean=String(body||'').replace(/^来源[：:][^\n]+/gm,'');
+  return BRIEF_FORWARD_REF_RE.test(clean);
+}
 const SUSPECT_GUIDE='标黄条目：数据里 suspect=1 的条目附有 suspectReason（实测与记忆冲突的说明）。按该说明给出 category="outdated" 的 update，把正文改到与实测一致，不要只降权或保留旧口径。';
 // Facts a verification rewrite must not silently drop: dates and numbers with units. Commit/line references are
 // excluded on purpose (the prompt moves them into evidence).
@@ -338,6 +344,7 @@ function createReview({vault,memory,ask,model=()=>null,machines=()=>[],onAutoApp
           (o.scope==='machine'&&!machineNames.has(o.owner))||(o.scope==='project'&&!validProject(o.owner)))throw Error('方案包含未知的机器、项目或错误的归属');
         if(o.tier!==undefined&&!['rule','wiki'].includes(o.tier))throw Error('方案记忆层级不正确（仅支持 rule / wiki）');
         if(typeof o.name!=='string'||!o.name.trim()||o.name.length>200||typeof o.body!=='string'||Buffer.byteLength(o.body)>1024*1024||/<!-- ametyping-memory:(start|end) -->/.test(o.body))throw Error('方案记忆正文或名称不正确');
+        if(o.action!=='disable'&&hasBriefForwardRef(o.body))throw Error('永久记忆（rule/wiki）不得前向引用滚动更新的态势简报，请将需保留的事实直接写入 wiki 或指明仓库实查命令');
       }
     }
     return result;
