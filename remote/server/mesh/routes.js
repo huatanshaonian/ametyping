@@ -541,7 +541,21 @@ function createMeshRoutes(ctx) {
       let out = resObj;
       if (out && typeof out === 'object' && d.op !== 'status' && d.op !== 'scope' && d.includeTree !== true) {
         const pid = out.projectId || (out.project && out.project.id) || '';
-        if (d.op === 'task' && d.action && d.action !== 'list') {
+        if (d.op === 'board_post') {
+          out = {
+            ok: !!out.ok,
+            ...(pid ? { projectId: pid } : {}),
+            ...(out.entry ? { entry: out.entry } : {}),
+            ...(Array.isArray(out.deliveries) ? { deliveries: out.deliveries } : {}),
+            ...(out.msg ? { msg: out.msg } : {}),
+            ...(out.notice ? { notice: out.notice } : {}),
+            ...(out.warning ? { warning: out.warning } : {}),
+            ...(out.audit ? { audit: out.audit } : {}),
+            ...(out.held ? { held: true } : {}),
+            ...(out.crossProject ? { crossProject: true } : {}),
+            ...(out.unregistered ? { unregistered: true } : {}),
+          };
+        } else if (d.op === 'task' && d.action && d.action !== 'list') {
           out = {
             ok: !!out.ok,
             ...(out.msg ? { msg: out.msg } : {}),
@@ -593,7 +607,18 @@ function createMeshRoutes(ctx) {
         return reply({ ok: true, roles: collectSessionRoles(data.projects, d.machine || machineName) });
       }
       if (op === 'status' || op === 'scope') {
-        return reply(scopedViewFor({ projectId: d.projectId, nodeId: callerNodeId, machine: d.machine || machineName, sessionId: d.sessionId || d.fromSessionId, callerCwd, includeTree: d.includeTree === true, bindMaster: d.bindMaster === true }));
+        return reply(scopedViewFor({
+          projectId: d.projectId,
+          nodeId: callerNodeId,
+          machine: d.machine || machineName,
+          sessionId: d.sessionId || d.fromSessionId,
+          callerCwd,
+          includeTree: d.includeTree === true,
+          bindMaster: d.bindMaster === true,
+          detail: d.detail || 'compact',
+          includeArchived: d.includeArchived === true,
+          focusNode: d.focusNode || d.targetNodeId || '',
+        }));
       }
       if (op === 'tree') {
         if (!fsCatalog) return reply({ ok: false, msg: '目录服务未启用' });

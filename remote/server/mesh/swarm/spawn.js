@@ -144,6 +144,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
       checks = [],
       workspaceMode = '',
       branch = '',
+      baseRef = '',
+      excludeTools = [],
       resumeSessionId = '',
       memoryMode = 'minimal',
       verifierNodeId = '',
@@ -250,7 +252,15 @@ function createSwarmSpawn(ctx, { postBoard }) {
       ? workspaceMode
       : ((autoWorktree || (roleDef && roleDef.workspaceMode === 'worktree')) ? 'worktree' : 'inherit');
     const cleanBranch = cleanStr(branch, 120);
+    const cleanBaseRef = cleanStr(baseRef, 120);
+    const rawExcludeTools = Array.isArray(excludeTools)
+      ? excludeTools
+      : (typeof excludeTools === 'string' ? excludeTools.split(/[,，\s]+/) : []);
+    const cleanExcludeTools = [...new Set(rawExcludeTools.map((x) => cleanStr(x, 40).toLowerCase()).filter((x) => TOOLS.includes(x)))];
     const cleanTool = cleanStr(tool, 40);
+    if (cleanTool && cleanExcludeTools.includes(cleanTool.toLowerCase())) {
+      return { ok: false, msg: `tool="${cleanTool}" 与 excludeTools=[${cleanExcludeTools.join(', ')}] 冲突，请去掉其中一项` };
+    }
     if (cleanTool && !TOOLS.includes(cleanTool)) {
       return {
         ok: false,
@@ -481,6 +491,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
       ? {
           workspaceMode: 'worktree',
           worktreeBranch: cleanBranch,
+          ...(cleanBaseRef ? { worktreeBaseRef: cleanBaseRef } : {}),
           worktreeAlias: cleanAlias || workerNodeId,
           ...(autoWorktree ? { worktreeFallback: true } : {}),
         }
@@ -500,6 +511,8 @@ function createSwarmSpawn(ctx, { postBoard }) {
         nr.node.worktreePath = cleanStr(launchRes.worktreePath, 500);
         nr.node.worktreeBranch = cleanStr(launchRes.worktreeBranch || cleanBranch, 120);
         nr.node.worktreeParentRepo = cleanStr(launchRes.worktreeParentRepo || cwd, 500);
+        if (launchRes.worktreeBaseBranch) nr.node.worktreeBaseBranch = cleanStr(launchRes.worktreeBaseBranch, 120);
+        if (launchRes.worktreeBaseSha) nr.node.worktreeBaseSha = cleanStr(launchRes.worktreeBaseSha, 64);
         nr.node.updatedAt = Date.now();
 
         const wtKey = `${machine}|${normFolderPath(nr.node.worktreePath)}`;
@@ -553,13 +566,19 @@ function createSwarmSpawn(ctx, { postBoard }) {
         || (!isUiOrigin && fromMachine && !masterNode && !fromSessionId
           ? '未识别到发起会话 ID，本会话未能自动绑入项目；请确认本机桌宠/agent 正常运行，或显式传入 sessionId。'
           : '');
+      const wtBaseHint = (nr.node.worktreeBaseBranch || nr.node.worktreeBaseSha)
+        ? `（工作树基于 ${nr.node.worktreeBaseBranch || 'HEAD'}${nr.node.worktreeBaseSha ? ' @ ' + nr.node.worktreeBaseSha.slice(0, 7) : ''} 创建）`
+        : '';
       return {
         ok: true,
         node: nr.node,
         project: enrichProject(proj),
         ...(warning ? { warning } : {}),
         ...(launchRes.worktreeFallback ? { worktreeFallback: true } : {}),
-        msg: (launchRes.msg || '已在目标电脑启动协同会话') + (launchRes.worktreeFallback ? '（目标目录非 Git 仓库，已回落共用目录）' : ''),
+        ...(nr.node.worktreeBaseBranch ? { worktreeBaseBranch: nr.node.worktreeBaseBranch } : {}),
+        ...(nr.node.worktreeBaseSha ? { worktreeBaseSha: nr.node.worktreeBaseSha } : {}),
+        msg: (launchRes.msg || '已在目标电脑启动协同会话')
+          + (launchRes.worktreeFallback ? '（目标目录非 Git 仓库，已回落共用目录）' : wtBaseHint),
       };
     };
 
@@ -570,7 +589,10 @@ function createSwarmSpawn(ctx, { postBoard }) {
 
     if (effectivePool) {
       // Codex cannot reach an SMB share from its Windows sandbox: skip every Codex candidate of the pool.
-      const exclude = uncPath ? codexCandidateKeys(modelRouter.getPools(), effectivePool) : [];
+      const exclude = [
+        ...(uncPath ? codexCandidateKeys(modelRouter.getPools(), effectivePool) : []),
+        ...cleanExcludeTools,
+      ];
       const failReasons = [];
       let nr = null, lastErr = '', launchPrompt = '', launched = false, aborted = false;
 
@@ -644,7 +666,7 @@ function createSwarmSpawn(ctx, { postBoard }) {
           nr.node.pool = effectivePool;
           nr.node.updatedAt = Date.now();
         }
-        nr.node.route = { by: 'pool', pool: effectivePool, ...(toolInPool ? { toolOnly: cleanTool } : {}),
+        nr.node.route = { by: 'pool', pool: effectivePool, ...(toolInPool ? { toolOnly: cleanTool } : {}), ...(cleanExcludeTools.length ? { excludeTools: cleanExcludeTools } : {}),
           picked: `${cand.harness}|${cand.model || ''}`, ranked: pick.ranked || [], skipped: (pick.skipped || []).slice(0, 12), at: Date.now() };
 
         const list = pendingSpawns.get(spKey) || [];

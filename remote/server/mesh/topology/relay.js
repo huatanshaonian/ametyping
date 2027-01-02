@@ -118,6 +118,15 @@ function createTopologyRelay(ctx) {
     if (d.worktreePath !== undefined) res.worktreePath = cleanStr(String(d.worktreePath || ''), 500);
     if (d.worktreeBranch !== undefined) res.worktreeBranch = cleanStr(String(d.worktreeBranch || ''), 120);
     if (d.worktreeParentRepo !== undefined) res.worktreeParentRepo = cleanStr(String(d.worktreeParentRepo || ''), 500);
+    if (d.worktreeBaseBranch !== undefined) res.worktreeBaseBranch = cleanStr(String(d.worktreeBaseBranch || ''), 120);
+    if (d.worktreeBaseSha !== undefined) res.worktreeBaseSha = cleanStr(String(d.worktreeBaseSha || ''), 64);
+    if (d.exited !== undefined) res.exited = Boolean(d.exited);
+    if (d.fromExitFile !== undefined) res.fromExitFile = Boolean(d.fromExitFile);
+    if (d.exitCode !== undefined) res.exitCode = Number(d.exitCode);
+    if (d.durationMs !== undefined) res.durationMs = Number(d.durationMs) || 0;
+    if (d.pidAlive !== undefined) res.pidAlive = d.pidAlive;
+    if (d.label !== undefined) res.label = cleanStr(String(d.label || ''), 120);
+    if (d.tail !== undefined) res.tail = cleanStr(String(d.tail || ''), 2000);
     if (d.dirty !== undefined) res.dirty = !!d.dirty;
     if (d.unmergedCommits !== undefined) res.unmergedCommits = +d.unmergedCommits || 0;
     if (d.summary !== undefined) res.summary = cleanStr(String(d.summary || ''), 1000);

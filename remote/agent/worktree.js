@@ -55,7 +55,38 @@ function execGit(args, opts = GIT_EXEC_OPTS) {
   return child_process.execFileSync('git', args, opts);
 }
 
-function createGitWorktree(repoDir, alias = 'worker', requestedBranch = '') {
+function resolveWorktreeBase(repoRoot, requestedBase = '') {
+  const req = typeof requestedBase === 'string' ? requestedBase.trim() : '';
+  const verifyRef = (ref) => {
+    try {
+      const sha = execGit(['-C', repoRoot, 'rev-parse', '--verify', `${ref}^{commit}`]).trim();
+      return /^[0-9a-f]{40}$/i.test(sha) ? sha : '';
+    } catch { return ''; }
+  };
+  if (req) {
+    if (!isValidBranchName(req)) return { ok: false, msg: `非法的基线引用 baseRef：${req}` };
+    const sha = verifyRef(req);
+    if (!sha) return { ok: false, msg: `找不到指定的基线提交或分支 baseRef：${req}` };
+    return { ok: true, ref: req, sha };
+  }
+  // Default (option B): branch from the repository's primary trunk (main / master) latest commit so spawning
+  // never accidentally forks off an old checked-out branch; fall back to origin/HEAD or HEAD if neither exists.
+  for (const trunk of ['main', 'master']) {
+    const sha = verifyRef(`refs/heads/${trunk}`);
+    if (sha) return { ok: true, ref: trunk, sha };
+  }
+  try {
+    const sym = execGit(['-C', repoRoot, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).trim();
+    if (sym) {
+      const sha = verifyRef(sym);
+      if (sha) return { ok: true, ref: sym, sha };
+    }
+  } catch {}
+  const headSha = verifyRef('HEAD');
+  return { ok: true, ref: 'HEAD', sha: headSha };
+}
+
+function createGitWorktree(repoDir, alias = 'worker', requestedBranch = '', requestedBase = '') {
   if (typeof repoDir !== 'string' || !repoDir.trim()) {
     return { ok: false, msg: '目标目录不是 Git 仓库，无法创建 worktree' };
   }
@@ -67,6 +98,8 @@ function createGitWorktree(repoDir, alias = 'worker', requestedBranch = '') {
   }
   if (!repoRoot) return { ok: false, msg: '目标目录不是 Git 仓库，无法创建 worktree' };
   repoRoot = path.resolve(repoRoot);
+  const baseRes = resolveWorktreeBase(repoRoot, requestedBase);
+  if (!baseRes.ok) return baseRes;
   const slug = String(alias || 'worker').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'worker';
   const shortId = crypto.randomBytes(3).toString('hex');
   const reqBr = typeof requestedBranch === 'string' ? requestedBranch.trim() : '';
@@ -76,7 +109,7 @@ function createGitWorktree(repoDir, alias = 'worker', requestedBranch = '') {
   try {
     ensureGitInfoExclude(repoRoot);
     fs.mkdirSync(wtBase, { recursive: true });
-    execGit(['-C', repoRoot, 'worktree', 'add', '-b', branch, wtPath]);
+    execGit(['-C', repoRoot, 'worktree', 'add', '-b', branch, wtPath, baseRes.ref]);
   } catch (e) {
     const detail = (e && (e.stderr || e.message) ? String(e.stderr || e.message) : '').trim().slice(0, 160);
     return { ok: false, msg: '创建 git worktree 失败' + (detail ? '：' + detail : '') };
@@ -114,7 +147,15 @@ function createGitWorktree(repoDir, alias = 'worker', requestedBranch = '') {
       linkNodeModules(ent.name);
     }
   } catch {}
-  return { ok: true, worktreePath: wtPath, worktreeBranch: branch, worktreeParentRepo: repoRoot, ...(headSha ? { headSha } : {}) };
+  return {
+    ok: true,
+    worktreePath: wtPath,
+    worktreeBranch: branch,
+    worktreeParentRepo: repoRoot,
+    worktreeBaseBranch: baseRes.ref,
+    worktreeBaseSha: headSha || baseRes.sha || '',
+    ...(headSha ? { headSha } : {}),
+  };
 }
 
 function checkGitWorktree(wtPath, parentRepo = '', branch = '') {

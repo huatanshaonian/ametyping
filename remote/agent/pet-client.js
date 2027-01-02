@@ -163,7 +163,7 @@ function createPetClient({
       let cwd;
       try { cwd = await browse.folder(d.cwd); } catch (e) { return { ok: false, msg: e.message }; }
       if (d.workspaceMode === 'worktree') {
-        const wt = createGitWorktree(cwd, d.worktreeAlias || 'worker', d.worktreeBranch || '');
+        const wt = createGitWorktree(cwd, d.worktreeAlias || 'worker', d.worktreeBranch || '', d.worktreeBaseRef || '');
         if (!wt.ok) {
           if (d.worktreeFallback === true && /不是 Git 仓库/.test(String(wt.msg || ''))) {
             wtFallbackMsg = wt.msg;
@@ -176,6 +176,8 @@ function createPetClient({
             worktreePath: wt.worktreePath,
             worktreeBranch: wt.worktreeBranch,
             worktreeParentRepo: wt.worktreeParentRepo,
+            ...(wt.worktreeBaseBranch ? { worktreeBaseBranch: wt.worktreeBaseBranch } : {}),
+            ...(wt.worktreeBaseSha ? { worktreeBaseSha: wt.worktreeBaseSha } : {}),
           };
         }
       }
@@ -219,6 +221,47 @@ function createPetClient({
     } else if (d.t === 'worktree-remove') {
       if (typeof d.worktreePath !== 'string' || !d.worktreePath.trim()) return { ok: false, msg: '缺少 worktreePath 参数' };
       return removeGitWorktree(d.worktreePath, d.worktreeParentRepo || d.parentRepo || '', d.worktreeBranch || d.branch || '', d.force === true);
+    } else if (d.t === 'check-run') {
+      const pid = Number.isInteger(+d.pid) && +d.pid > 0 ? +d.pid : 0;
+      const logFile = typeof d.logFile === 'string' ? d.logFile.trim() : '';
+      const exitFile = typeof d.exitFile === 'string' && d.exitFile.trim() ? d.exitFile.trim() : (logFile ? `${logFile}.exit` : '');
+      const readTail = (p) => {
+        try {
+          if (!p || !fs.existsSync(p)) return '';
+          const st = fs.statSync(p);
+          const sz = Math.min(st.size, 8192);
+          const fd = fs.openSync(p, 'r');
+          const buf = Buffer.alloc(sz);
+          try { fs.readSync(fd, buf, 0, sz, Math.max(0, st.size - sz)); } finally { fs.closeSync(fd); }
+          return buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()).slice(-15).join('\n');
+        } catch { return ''; }
+      };
+      if (exitFile && fs.existsSync(exitFile)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(exitFile, 'utf8'));
+          return {
+            ok: true,
+            exited: true,
+            fromExitFile: true,
+            exitCode: typeof parsed.exitCode === 'number' ? parsed.exitCode : (parsed.ok ? 0 : 1),
+            durationMs: Number(parsed.durationMs) || 0,
+            endedAt: Number(parsed.endedAt) || 0,
+            label: String(parsed.label || ''),
+            tail: String(parsed.tail || '') || readTail(logFile),
+          };
+        } catch {}
+      }
+      let alive = null;
+      if (pid > 0) {
+        try { process.kill(pid, 0); alive = true; }
+        catch (e) { alive = Boolean(e && e.code === 'EPERM'); }
+      }
+      return {
+        ok: true,
+        exited: alive === false,
+        pidAlive: alive,
+        tail: readTail(logFile),
+      };
     } else {
       return { ok: false, msg: '无效请求' };
     }

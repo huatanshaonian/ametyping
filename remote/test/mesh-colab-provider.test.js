@@ -1077,14 +1077,32 @@ describe('mesh-compute-queue Colab provider integration', () => {
         mode: 'remote',
         colabGpu: 'L4',
         fallbackGpus: [],
+        acquireRetries: 400,
+        acquireTimeoutMin: 1440,
         label: 'Colab L4 Strict',
         command: 'python3 sweep.py',
       });
       assert.equal(j2.ok, true);
       assert.equal(j2.granted, false);
       assert.equal(j2.job.status, 'queued');
+      assert.equal(j2.job.acquireRetries, 400);
+      assert.equal(j2.job.acquireTimeoutMin, 1440);
       assert.deepEqual(j2.job.fallbackGpus, []);
       assert.match(j2.job.waitReason, /Colab/);
+
+      const jClamp = q.enqueue({
+        providerType: 'colab',
+        mode: 'remote',
+        colabGpu: 'A100',
+        acquireRetries: 999,
+        acquireTimeoutMin: 3000,
+        label: 'Colab Clamp Check',
+        command: 'python3 clamp.py',
+      });
+      assert.equal(jClamp.ok, true);
+      assert.equal(jClamp.job.acquireRetries, 500);
+      assert.equal(jClamp.job.acquireTimeoutMin, 1440);
+      q.cancel(jClamp.job.id);
 
       const done1 = q.complete(j1.job.id, { ok: true, exitCode: 0, durationMs: 42000, tail: 'saved /mnt/nas/colab-out/rcs.npz' });
       assert.equal(done1.ok, true);
