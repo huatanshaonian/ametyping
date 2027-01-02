@@ -114,6 +114,7 @@ function createWatchdog({
   onCloseNodeWindow = null, // (node) -> { closed, detail } close deferred archived node terminal once idle
   onIdleReply = null, // (proj, node) -> { ok } a worker stopped unreported: hand its last reply to the Master (W1)
   onProjectResumed = null, // (proj) -> release held events/messages once watchdog pause lifts
+  getBgRunInfo = null, // (proj, node) -> { active, recentExit } for W1_BG exit-vs-hang check
 }) {
   const { getConfig, updateConfig } = loadMeshConfig(dataDir);
   const nodeTrack = new Map();
@@ -137,7 +138,7 @@ function createWatchdog({
   const stall = createSwarmStall({ liveSessionOf, hasPendingJobs, postBoard, notify, recordEvent: (p, e) => recordEvent(p, e), save: () => save() });
   const pinQuota = createPinnedQuotaWatcher({ checkQuota, deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(), now });
   const transport = createTransportRecovery({ deliverToNode, postBoard, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
-  const bgWatch = createBgWatchdog({ sendToAgent, deliverToNode, masterAlerter, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
+  const bgWatch = createBgWatchdog({ sendToAgent, deliverToNode, getBgRunInfo, masterAlerter, recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save() });
   const archiveClose = createArchiveCloseWatchdog({
     liveSessionOf, hasPendingJobs, onCloseNodeWindow, postBoard,
     recordEvent: (p, e) => recordEvent(p, e), notify: (m) => notify(m), save: () => save(),
@@ -792,7 +793,18 @@ function createWatchdog({
     }
   }
 
-  return { getConfig, updateConfig, dismissAlert, clearProjectTracking, setProjectPaused, onNodeReport, onNodeCommand, tick, start, stop, nodeTrack };
+  function onRunExited(projectId, nodeId, evt = null) {
+    if (!projectId || !nodeId) return;
+    const key = `${projectId}|${nodeId}`;
+    let track = nodeTrack.get(key);
+    if (!track) {
+      track = newNodeTrack(now());
+      nodeTrack.set(key, track);
+    }
+    bgWatch.noteRunExited(track, now(), evt);
+  }
+
+  return { getConfig, updateConfig, dismissAlert, clearProjectTracking, setProjectPaused, onNodeReport, onNodeCommand, onRunExited, tick, start, stop, nodeTrack };
 }
 
 module.exports = { DEFAULT_CONFIG, loadMeshConfig, createWatchdog, normalizeErrorSig };

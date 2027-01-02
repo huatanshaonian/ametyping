@@ -110,8 +110,32 @@ function buildAssignedEnv(job, baseEnv = process.env) {
   return env;
 }
 
+function defaultRunLogFile(cwd, projectId = '', label = '') {
+  const cleanProj = String(projectId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  const cwdStr = String(cwd || process.cwd());
+  const cwdBase = path.basename(cwdStr).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'run';
+  const cwdHash = crypto.createHash('sha1').update(cwdStr.toLowerCase()).digest('hex').slice(0, 6);
+  const bucket = cleanProj || `${cwdBase}-${cwdHash}`;
+  const labelSlug = String(label || '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28);
+  const fileName = `${Date.now()}${labelSlug ? '-' + labelSlug : ''}.log`;
+  return path.join(os.homedir(), '.ametyping', 'run-logs', bucket, fileName);
+}
+
+function writeExitMarker(logFile, payload) {
+  if (!logFile) return '';
+  const exitFile = `${logFile}.exit`;
+  try {
+    fs.mkdirSync(path.dirname(exitFile), { recursive: true });
+    fs.writeFileSync(exitFile, JSON.stringify(payload, null, 2), 'utf8');
+    return exitFile;
+  } catch {
+    return '';
+  }
+}
+
 async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectId, nodeId, sessionId, resource = 'none', gpus, numa, cpus, memGiB, opts = {} }) {
   const startMs = Date.now();
+  const exitFile = `${logFile}.exit`;
   const logDir = path.dirname(logFile);
   try { fs.mkdirSync(logDir, { recursive: true }); } catch {}
   const outStream = fs.createWriteStream(logFile, { flags: 'a' });
@@ -129,7 +153,9 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       action: 'start',
       runId: localRunId,
       label: label || commandArgs[0],
+      workerPid: process.pid,
       logFile,
+      exitFile,
       cwd: cwd || process.cwd(),
       projectId: projectId || '',
       nodeId: nodeId || '',
@@ -214,6 +240,9 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
     // 输出已全部写入 logFile；Windows 上不加此项会因父进程无控制台而弹出空白 cmd 窗口
     windowsHide: true,
   });
+  if (localRunId && child.pid > 0) {
+    rpc('bg_run', { action: 'update', runId: localRunId, pid: child.pid }, rpcOpts).catch(() => {});
+  }
 
   function handleChunk(chunk) {
     outStream.write(chunk);
@@ -235,18 +264,31 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       outStream.end();
       const durationMs = Date.now() - startMs;
       const code = exitCode !== null ? exitCode : 1;
-      await releaseSlot(code === 0, code === 0 ? '' : `exit ${code}`);
       const tail = rollingLines.join('\n');
+      writeExitMarker(logFile, {
+        runId: localRunId || queueJobId || '',
+        label: label || commandArgs[0],
+        pid: child.pid || 0,
+        ok: code === 0,
+        exitCode: code,
+        durationMs,
+        endedAt: Date.now(),
+        logFile,
+        tail,
+      });
+      await releaseSlot(code === 0, code === 0 ? '' : `exit ${code}`);
       const evt = {
         source: 'run',
         kind: code === 0 ? 'exit_ok' : 'exit_err',
         ...(localRunId ? { runId: localRunId } : {}),
+        pid: child.pid || 0,
         label: label || commandArgs[0],
         exitCode: code,
         durationMs,
         tail,
         cwd: cwd || process.cwd(),
         logFile,
+        exitFile,
         projectId: projectId || '',
         nodeId: nodeId || '',
         sessionId: sessionId || '',
@@ -259,23 +301,36 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       } catch {
         savePendingMeshEvent(evt);
       }
-      resolve({ ok: code === 0, exitCode: code, durationMs, logFile });
+      resolve({ ok: code === 0, exitCode: code, durationMs, logFile, exitFile });
     });
     child.on('error', async (err) => {
       outStream.end();
       const durationMs = Date.now() - startMs;
-      await releaseSlot(false, err.message);
       const tail = '启动进程失败: ' + err.message;
+      writeExitMarker(logFile, {
+        runId: localRunId || queueJobId || '',
+        label: label || commandArgs[0],
+        pid: child.pid || 0,
+        ok: false,
+        exitCode: 1,
+        durationMs,
+        endedAt: Date.now(),
+        logFile,
+        tail,
+      });
+      await releaseSlot(false, err.message);
       const evt = {
         source: 'run',
         kind: 'exit_err',
         ...(localRunId ? { runId: localRunId } : {}),
+        pid: child.pid || 0,
         label: label || commandArgs[0],
         exitCode: 1,
         durationMs,
         tail,
         cwd: cwd || process.cwd(),
         logFile,
+        exitFile,
         projectId: projectId || '',
         nodeId: nodeId || '',
         sessionId: sessionId || '',
@@ -286,7 +341,7 @@ async function executeCommandWorker({ commandArgs, label, logFile, cwd, projectI
       } catch {
         savePendingMeshEvent(evt);
       }
-      resolve({ ok: false, exitCode: 1, durationMs, error: err.message, logFile });
+      resolve({ ok: false, exitCode: 1, durationMs, error: err.message, logFile, exitFile });
     });
   });
 }
@@ -299,6 +354,7 @@ function watchPidWorker({ pid, label, cwd, projectId, nodeId, sessionId, interva
   rpc('bg_run', {
     action: 'start',
     runId: localRunId,
+    pid: targetPid,
     label: label || ('进程 PID ' + targetPid),
     cwd: cwd || process.cwd(),
     projectId: projectId || '',
@@ -394,7 +450,7 @@ async function runBgMcp(args = {}, opts = {}) {
     };
   }
 
-  const logFile = args.logFile || path.join(cwd, '.ame-run-' + Date.now() + '.log');
+  const logFile = args.logFile || defaultRunLogFile(cwd, projectId, label);
   const workerPayload = {
     commandArgs: [cmdStr],
     label,
@@ -485,6 +541,9 @@ const MCP_TOOLS = [
       properties: {
         projectId: { type: 'string', description: '可选，项目 ID（不填则自动按当前会话匹配）' },
         sessionId: { type: 'string', description: '可选，当前会话 ID（Claude Code 传纯 UUID 或 claude:<UUID> 均可，AGY 传 agy:<UUID>，Codex 传 codex:<UUID>，OpenCode 传 opencode:<id>）' },
+        detail: { type: 'string', enum: ['compact', 'full'], description: '可选，默认 compact（精简模式，仅返回在岗节点与近期摘要，防输出过大）；排障需查完整历史事件/归档节点时传 full' },
+        focusNode: { type: 'string', description: '可选，仅查看指定节点（传 nodeId 或别名）的完整状态与契约详情' },
+        includeArchived: { type: 'boolean', description: '可选，compact 模式下是否包含已归档历史节点（默认 false）' },
         bindMaster: { type: 'boolean', description: '可选，默认 false（纯只读）；仅在重型 Team 项目尚无已绑定 Master 且需要显式补绑空槽位时传 true（Cowork 项目不支持）' },
         includeTree: { type: 'boolean', description: '可选，是否附带目录完整文件树（默认 false，只返回轻量摘要防输出过大；需查文件树请按需调 mesh_tree）' },
       },
@@ -538,6 +597,7 @@ const MCP_TOOLS = [
         machine: { type: 'string', description: '目标电脑名称' },
         cwd: { type: 'string', description: '目标电脑上的工作目录绝对路径（需在项目允许访问范围内）' },
         tool: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'], description: '可选，指定 Coding Agent。日常派活不传 tool、只传 pool。传 tool 时：tool+model 按指定拉起；tool+pool 在该组里只挑这个 Agent 的模型；agy / opencode 必须带 pool 或 model，否则拒绝（它们不带模型会沿用上次的模型）' },
+        excludeTools: { type: 'array', items: { type: 'string', enum: ['claude', 'codex', 'opencode', 'agy', 'kiro'] }, description: '可选，路由选型时排除的 Agent 列表（如 ["codex"]），避免多 Worker 撞同一 Agent' },
         role: { type: 'string', description: '可选，节点角色名（内置 master / worker / verifier / peer / discuss 或自定义角色，自动加载对应规范；其中 discuss 为「人机讨论节点」，供用户直接推敲方案、免看门狗催交卷/自动转交，用户敲 /exit 或关窗即自动归档，用户授意时发帖 @master 转达结论）。只填角色，节点显示名/别名请用 alias 字段' },
         pool: { type: 'string', description: '模型能力组：fast-coder（日常编码）/ flagship（复杂任务）/ heavy-reasoner（强推理、物理与架构判断），按任务难度选；由路由按额度健康度自动选模型并故障回落。与 tool 同时传时只在该组里挑这个 Agent 的模型' },
         model: { type: 'string', description: '可选，显式指定具体模型名（推理强度建议用独立的 effort 参数，也向后兼容 Codex/AGY 的 -low/-medium/-high/-xhigh 后缀）' },
@@ -550,8 +610,9 @@ const MCP_TOOLS = [
         boundaries: { type: 'array', items: { type: 'string' }, description: '允许该节点修改的文件或目录白名单（由主控拆分配置，交卷时自动核对防越界）' },
         doneWhen: { type: 'array', items: { type: 'string' }, description: '编号的可核对验收条件列表' },
         checks: { type: 'array', items: { type: 'string' }, description: '交卷前必跑的验证命令列表' },
-        workspaceMode: { type: 'string', enum: ['inherit', 'worktree'], description: '工作区模式：inherit 共用目录（默认），worktree 自动切出独立 git worktree 分支并发隔离' },
+        workspaceMode: { type: 'string', enum: ['inherit', 'worktree'], description: '工作区模式：inherit 共用目录（默认），worktree 自动从主干（main/master）最新提交切出独立 git worktree 分支并发隔离' },
         branch: { type: 'string', description: '可选，workspaceMode=worktree 时指定新分支名' },
+        baseRef: { type: 'string', description: '可选，workspaceMode=worktree 时指定切出基线（分支名或 commit SHA）；默认自动切自主干（main 或 master）最新提交，需从当前分支派生可传 "HEAD"' },
         memoryMode: { type: 'string', enum: ['minimal', 'project', 'full'], default: 'minimal', description: '可选，Worker 记忆注入模式（minimal 默认洁净 / project 项目级 / full 全量）' },
         verifierNodeId: { type: 'string', description: '可选，指定验收该节点的只读 verifier 节点 ID 或别名（交卷时优先路由给 verifier 形成闭环，无需每次绕道 Master）' },
         maxRejects: { type: 'number', description: '可选，最大自动打回返工轮次（默认 3；超限触发迭代熔断并通知 Master 介入）' },
@@ -992,7 +1053,7 @@ async function runCli(argv = process.argv.slice(2), opts = {}) {
     }
     const cwd = runFlags.cwd || process.cwd();
     const label = runFlags.label || path.basename(commandArgs[0]);
-    const logFile = runFlags.log || path.join(cwd, '.ame-run-' + Date.now() + '.log');
+    const logFile = runFlags.log || defaultRunLogFile(cwd, runFlags.project || process.env.AME_PROJECT_ID || '', runFlags.label || cmdArgs[0] || '');
     const projectId = runFlags.projectId || process.env.AME_PROJECT_ID || '';
     const nodeId = runFlags.nodeId || runFlags.targetNodeId || process.env.AME_NODE_ID || '';
     const sessionId = runFlags.sessionId || process.env.AME_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';

@@ -228,6 +228,7 @@ function createMesh({
     onIdleReply: (proj, node, opts) => lastReply.forwardLastReply(proj, node, opts),
     onL3Idle: (proj, masterNode) => ctx.handleL3Idle(proj, masterNode),
     onProjectResumed: () => releaseHeldForProjects(ctx),
+    getBgRunInfo: (proj, node) => (ctx.bgRuns && typeof ctx.bgRuns.latestForNode === 'function' ? ctx.bgRuns.latestForNode(proj, node) : null),
   });
   ctx.watchdog.start(15000);
 

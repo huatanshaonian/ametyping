@@ -401,7 +401,7 @@ const FLEET_MSG_TYPES = new Set([
   'fleet-sync-permissions', 'fleet-export-review-policy', 'fleet-inspect-permissions', 'fleet-import-template',
 ]);
 const CONTROL_MSG_TYPES = new Set([
-  'send', 'key', 'screen', 'decide', 'launch', 'resume', 'worktree-check', 'worktree-remove',
+  'send', 'key', 'screen', 'decide', 'launch', 'resume', 'worktree-check', 'worktree-remove', 'check-run',
 ]);
 
 function handleServerMessage(socket, raw, isBinary) {

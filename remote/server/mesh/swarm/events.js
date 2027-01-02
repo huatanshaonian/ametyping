@@ -438,7 +438,7 @@ function createSwarmEvents(ctx, { resumingNodes, inFlightDeliveries = new Set(),
     const isIdleWarn = d.source === 'run' && d.kind === 'idle_warn';
     const isNonTerminalRun = isOvertime || isIdleWarn;
     if (d.source === 'run' && !isNonTerminalRun && ctx.bgRuns && typeof ctx.bgRuns.clearByEvent === 'function') {
-      ctx.bgRuns.clearByEvent(d, d.machine || d.fromMachine || '');
+      ctx.bgRuns.clearByEvent(d, d.machine || d.fromMachine || '', targetNode, proj.id);
     }
     const summary = d.summary || (isIdleWarn
       ? `计算作业「${d.label || '后台作业'}」连续 ${d.idleMin || 5}m 无计算活动（${d.graceMin || 10}m 未保留将自动停表）`
@@ -465,6 +465,9 @@ function createSwarmEvents(ctx, { resumingNodes, inFlightDeliveries = new Set(),
     const failed = d.source === 'run' && !isNonTerminalRun && d.exitCode !== 0 && (!job || job.status === 'failed');
     const instruction = failed && proj.status !== 'completed' ? ctx.hpcAlerts.track(proj, targetNode, evt, job) : '';
     recordEvent(proj, evt);
+    if (d.source === 'run' && !isNonTerminalRun && targetNode && ctx.watchdog && typeof ctx.watchdog.onRunExited === 'function') {
+      ctx.watchdog.onRunExited(proj.id, targetNode.id, evt);
+    }
 
     let envelopeText = '';
     const machLabel = d.machine || (targetNode ? targetNode.machine : '');

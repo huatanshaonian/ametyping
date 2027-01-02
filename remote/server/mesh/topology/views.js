@@ -149,7 +149,138 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
     return out;
   }
 
-  function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false, bindMaster = false }) {
+  function compactNodeForStatus(n) {
+    if (!n) return n;
+    return {
+      id: n.id,
+      machine: n.machine || '',
+      sessionId: n.sessionId || '',
+      alias: n.alias || '',
+      role: n.role || 'worker',
+      tool: n.tool || '',
+      pool: n.pool || '',
+      model: n.model || '',
+      ...(n.effort ? { effort: n.effort } : {}),
+      ...(n.pinModel ? { pinModel: true } : {}),
+      cwd: n.cwd || '',
+      workspaceMode: n.workspaceMode || 'inherit',
+      ...(n.worktreeBranch ? { worktreeBranch: n.worktreeBranch } : {}),
+      ...(n.worktreePath ? { worktreePath: n.worktreePath } : {}),
+      ...(n.lane ? { lane: n.lane } : {}),
+      goal: cleanStr(n.goal, 220),
+      ...(n.stopCondition ? { stopCondition: cleanStr(n.stopCondition, 200) } : {}),
+      reviewStatus: n.reviewStatus || 'running',
+      ...(n.archived ? { archived: true } : {}),
+      liveState: n.liveState || '',
+      ...(n.asking ? { asking: true } : {}),
+      ...(n.bgWaiting ? { bgWaiting: true } : {}),
+      ...(n.watchdogAlert ? { watchdogAlert: n.watchdogAlert } : {}),
+      lastReadSeq: n.lastReadSeq || 0,
+      lastPostSeq: n.lastPostSeq || 0,
+      lastMentionedSeq: n.lastMentionedSeq || 0,
+      ...(Array.isArray(n.inbox) && n.inbox.length ? { inboxCount: n.inbox.length } : {}),
+      ...(Array.isArray(n.artifacts) && n.artifacts.length ? { artifactsCount: n.artifacts.length } : {}),
+      ...(n.lastReport ? { lastReport: cleanStr(n.lastReport, 300) } : {}),
+      ...(n.lastAct ? { lastAct: cleanStr(n.lastAct, 160) } : {}),
+      ...(n.route && n.route.picked ? { routePicked: n.route.picked } : {}),
+      last: n.last || 0,
+    };
+  }
+
+  function compactProjectForStatus(enriched, { includeTree = false, includeArchived = false, focusNode = '' } = {}) {
+    const allNodes = Array.isArray(enriched.nodes) ? enriched.nodes : [];
+    const focusRef = cleanStr(focusNode, 80);
+    let nodesOut;
+    let focusedNode = null;
+    if (focusRef) {
+      const hit = allNodes.find((n) => n && (n.id === focusRef || n.alias === focusRef));
+      if (hit) {
+        const { gitBaseline, ...restHit } = hit;
+        focusedNode = {
+          ...restHit,
+          ...(gitBaseline ? { gitBaseline: { headSha: gitBaseline.headSha || '', filesCount: Array.isArray(gitBaseline.files) ? gitBaseline.files.length : 0 } } : {}),
+        };
+        nodesOut = [focusedNode];
+      } else {
+        nodesOut = [];
+      }
+    } else {
+      const activeNodes = includeArchived ? allNodes : allNodes.filter((n) => n && !n.archived);
+      nodesOut = activeNodes.map(compactNodeForStatus);
+    }
+    const archivedNodesCount = allNodes.filter((n) => n && n.archived).length;
+    const allEvents = Array.isArray(enriched.events) ? enriched.events : [];
+    const recentEvents = allEvents.slice(-8).map((e) => ({
+      id: e.id,
+      ts: e.ts,
+      source: e.source,
+      kind: e.kind,
+      ...(e.nodeId ? { nodeId: e.nodeId } : {}),
+      summary: cleanStr(e.summary, 180),
+    }));
+    const allTransfers = Array.isArray(enriched.transfers) ? enriched.transfers : [];
+    const activeTransfers = allTransfers.filter((t) => t && t.status !== 'done' && t.status !== 'cancelled').slice(-10);
+    const tracks = (enriched.tracks || []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      ...(t.visual ? { visual: true, parentTrackId: t.parentTrackId || 'main' } : { channel: t.channel || t.id, leadNodeId: t.leadNodeId || '' }),
+      ...(typeof t.planned === 'boolean' ? { planned: t.planned } : {}),
+      ...(t.manualDone === true ? { manualDone: true } : {}),
+      ...(t.createdByUser === true ? { createdByUser: true } : {}),
+      ...(t.summary ? { summary: t.summary } : {}),
+      ...(t.desc ? { desc: cleanStr(t.desc, 160) } : {}),
+    }));
+    const tasks = (enriched.tasks || []).map((t) => ({
+      id: t.id,
+      title: t.title,
+      track: t.track || 'main',
+      ...(t.phase ? { phase: t.phase } : {}),
+      status: t.status || 'pending',
+      ...(t.ownerNodeId ? { ownerNodeId: t.ownerNodeId } : {}),
+      ...(t.missionId ? { missionId: t.missionId } : {}),
+      ...(Array.isArray(t.blockedBy) && t.blockedBy.length ? { blockedBy: t.blockedBy } : {}),
+    }));
+    return {
+      id: enriched.id,
+      name: enriched.name,
+      mode: enriched.mode,
+      status: enriched.status,
+      ...(enriched.paused ? { paused: true, pauseReason: enriched.pauseReason || '' } : {}),
+      ...(enriched.watchdogPaused ? { watchdogPaused: true, watchdogPauseReason: enriched.watchdogPauseReason || '' } : {}),
+      parentId: enriched.parentId,
+      parentName: enriched.parentName,
+      ...(enriched.independentMissions ? { independentMissions: true } : {}),
+      ...(enriched.parentIndependentMode ? { parentIndependentMode: true } : {}),
+      strictMaster: enriched.strictMaster,
+      memoryOwnerId: enriched.memoryOwnerId,
+      boardSeq: enriched.boardSeq,
+      openDecisionCount: enriched.openDecisionCount,
+      workspacesLocked: !!enriched.workspacesLocked,
+      workspaces: (enriched.workspaces || []).map((w) => ({
+        machine: w.machine,
+        path: w.path,
+        mode: w.mode,
+        ...(w.tag ? { tag: w.tag } : {}),
+        ...(w.inherited ? { inherited: true } : {}),
+        ...(includeTree ? { snapshot: w.snapshot } : { snapshot: summarizeSnapshot(w.snapshot, false) }),
+      })),
+      nodes: nodesOut,
+      archivedNodesCount,
+      ...(focusRef ? { focusNode: focusRef, focusedFound: Boolean(focusedNode) } : {}),
+      edges: enriched.edges || [],
+      tracks,
+      tasks,
+      decisions: (enriched.decisions || []).filter((d) => d && d.status === 'open'),
+      channels: enriched.channels || [],
+      triggersCount: (enriched.triggers || []).length,
+      eventsCount: allEvents.length,
+      recentEvents,
+      transfersCount: allTransfers.length,
+      ...(activeTransfers.length ? { activeTransfers } : {}),
+    };
+  }
+
+  function scopedViewFor({ projectId, nodeId, machine, sessionId, callerCwd, includeTree = false, bindMaster = false, detail = 'compact', includeArchived = false, focusNode = '' }) {
     let { project: proj, node: selfNode, isCrossProject } = resolveCaller({ projectId, nodeId, machine, sessionId, callerCwd, readOnly: true });
     let masterBound = false;
     // Strictly read-only by default; explicit `bindMaster: true` is required to late-bind an empty Team Master slot.
@@ -201,9 +332,12 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
       };
     }
     const enriched = enrichProject(proj);
-    const projectView = includeTree
-      ? enriched
-      : { ...enriched, workspaces: (enriched.workspaces || []).map((w) => ({ ...w, snapshot: summarizeSnapshot(w.snapshot, false) })) };
+    const isFull = detail === 'full';
+    const projectView = isFull
+      ? (includeTree
+        ? enriched
+        : { ...enriched, workspaces: (enriched.workspaces || []).map((w) => ({ ...w, snapshot: summarizeSnapshot(w.snapshot, false) })) })
+      : compactProjectForStatus(enriched, { includeTree, includeArchived, focusNode });
     const parent = parentOf(proj);
     if (parent) {
       const parentMaster = (parent.nodes || []).find((n) => n.role === 'master' && !n.archived) || null;
@@ -233,10 +367,13 @@ function createTopologyViews(ctx, { liveSessionOf, parentOf, inferParentProject,
           rule: '已开启「主控禁动手」：仅允许读写 .md、git/只读命令、ame-mesh 调度与 hpc 只读查询；写代码/跑脚本/投算例请派给 Worker。',
         }
       : null;
+    const selfEnriched = selfNode ? enriched.nodes.find((n) => n.id === selfNode.id) : null;
+    const selfView = selfEnriched ? (isFull ? selfEnriched : compactNodeForStatus(selfEnriched)) : null;
     return {
       ok: true,
+      detail: isFull ? 'full' : 'compact',
       project: projectView,
-      self: selfNode ? projectView.nodes.find((n) => n.id === selfNode.id) : null,
+      self: selfView,
       ...(masterBound ? { masterBound: true } : {}),
       ...(warning ? { warning } : {}),
       ...(masterGuard ? { masterGuard } : {}),
