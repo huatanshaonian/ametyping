@@ -89,7 +89,7 @@ function createComputeQueue({
       const maxConcurrent = Number.isFinite(Number(meta.maxConcurrent)) && Number(meta.maxConcurrent) >= 1
         ? Math.trunc(Number(meta.maxConcurrent))
         : DEFAULT_COLAB_MAX_CONCURRENT;
-      const running = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'running');
+      const running = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'running' && !j.colabGpuReleased);
       const queued = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'queued');
       const heldSessions = holdPool.summary();
       return {
@@ -769,6 +769,25 @@ function createComputeQueue({
           && (job.colabGpuActive !== prevGpu || prevPhase === '' || prevPhase === 'acquiring' || prevPhase === 'probing')) {
           colabGpuNarrowed = true;
         }
+        // Early GPU hand-off: outputs already spooled to Google Drive, so release GPU slot/session to next job
+        // immediately while this job finishes streaming from Drive to NAS before emitting compute-done.
+        if (mem.gpuReleased === true && !job.colabGpuReleased) {
+          job.colabGpuReleased = true;
+          colabGpuNarrowed = true;
+          const sid = cleanStr(mem.reusableSessionId || '', 120);
+          if (sid && (!mem.machine || mem.machine === job.machine)) {
+            const gpu = cleanStr(mem.colabGpuActive || job.colabGpuActive || job.colabGpu, 24).toUpperCase();
+            const held = {
+              sessionId: sid, gpu, highMem: Boolean(job.colabHighMem),
+              batchId: job.batchId || '', machine: job.machine, projectId: job.projectId, nodeId: job.nodeId, jobId: job.id,
+            };
+            const maxUntil = t + (['A100', 'H100', 'G4'].includes(gpu) ? 900000 : 45000);
+            const until = Number.isSafeInteger(mem.holdUntil) ? Math.min(maxUntil, mem.holdUntil) : maxUntil;
+            if (allowsReuse(job, gpu) && until > t) {
+              holdPool.put(held, until);
+            }
+          }
+        }
       }
       let patrolStart = job.startedAt ?? job.createdAt ?? t;
       if (job.providerType === 'sugon') {
@@ -861,6 +880,7 @@ function createComputeQueue({
     delete job.colabGpuActive;
     delete job.colabPhase;
     delete job.colabSessionId;
+    delete job.colabGpuReleased;
     delete job.slurmStartedAt;
     delete job.overtimeNotifiedAt;
     job.assignedCpus = ''; job.assignedCpuCount = 0; job.assignedPhysicalCpus = 0;

@@ -25,7 +25,11 @@ const {
   parsePollMarker,
   probeColabUsage,
   runColabJob,
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  DEFAULT_SYNC_INTERVAL_MS,
 } = require('../agent/colab-runner');
+const { DEFAULT_DOWNLOAD_CHUNK_BYTES } = require('../agent/colab-scripts');
+const { resolveGdriveConfig, buildRemoteGdrivePushScript } = require('../agent/colab-gdrive');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
 const { createComputeDispatcher } = require('../agent/compute-dispatcher');
 const { createColabStats } = require('../server/mesh/colab-stats');
@@ -964,6 +968,254 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       assert.equal(dlCleanedBeforeNextPoll, true, 'download chunks, temp .tar, and .ame_parts_tmp must be deleted immediately after extraction');
       assert.equal(nextPollHadCleanupFlag, true, 'next poll must pass CLEANUP_SYNC=True to purge remote /content/_ame_sync_* parts');
       assert.equal(fs.readFileSync(path.join(outDir, 'case_a.npz'), 'utf8'), 'NPZ_RAW_PAYLOAD_1234567890');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('downloads chunks concurrently (32MB x 3 default, 2m sync, 5s mtime guard) and reassembles out-of-order completions accurately', async () => {
+    assert.equal(DEFAULT_DOWNLOAD_CHUNK_BYTES, 32 * 1024 * 1024);
+    assert.equal(DEFAULT_DOWNLOAD_CONCURRENCY, 3);
+    assert.equal(DEFAULT_SYNC_INTERVAL_MS, 2 * 60 * 1000);
+    const pollSrc = buildDetachedPollScript({ nonce: 'c32', downloadPath: '/content/out', prepareSync: true });
+    assert.ok(pollSrc.includes('_min_age = 5.0 if state == "running" else 0.0'));
+    assert.ok(pollSrc.includes('_ame_sync_c32.'), 'cleanup must stay scoped to own nonce');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-conc-'));
+    try {
+      const outDir = path.join(tmpDir, 'out');
+      const nonce = 'conc01';
+      const chunks = ['AAA_', 'BBB_', 'CCC_', 'DDD_', 'EEE!'];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let execStep = 0;
+
+      const res = await runColabJob({
+        jobId: 'qjob_conc_dl',
+        gpu: 'L4',
+        fallbackGpus: [],
+        command: 'echo ok',
+        downloadPath: '/content/result.bin',
+        outputDir: outDir,
+        downloadConcurrency: 3,
+        gdriveEnabled: false,
+        pollIntervalMs: 0,
+        nonce,
+        sleepFn: async () => {},
+        execFn: async (_bin, args) => {
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'exec') {
+            execStep++;
+            if (execStep === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce}=801\n`, stderr: '' };
+            return {
+              ok: true,
+              code: 0,
+              stdout: pollStdout(nonce, {
+                state: 'done',
+                done: { exitCode: 0 },
+                stat: null,
+                logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '',
+                dl: {
+                  mode: 'parts',
+                  parts: chunks.map((_, i) => `/content/_ame_sync_${nonce}.part00${i}`),
+                  isArchive: false,
+                  fileName: 'result.bin',
+                  totalBytes: 20,
+                  changedCount: 1,
+                },
+              }),
+              stderr: '',
+            };
+          }
+          if (args[0] === 'download') {
+            const idx = Number(args[3].slice(-1));
+            inFlight++;
+            if (inFlight > maxInFlight) maxInFlight = inFlight;
+            // Deliberately finish later parts faster to verify exact index-ordered reassembly
+            await new Promise((r) => setTimeout(r, (chunks.length - idx) * 8));
+            fs.writeFileSync(args[4], chunks[idx]);
+            inFlight--;
+            return { ok: true, code: 0, stdout: 'downloaded\n', stderr: '' };
+          }
+          if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.equal(res.ok, true, res.error);
+      assert.ok(maxInFlight >= 2 && maxInFlight <= 3, `expected 2..3 concurrent downloads, got ${maxInFlight}`);
+      assert.equal(fs.readFileSync(path.join(outDir, 'result.bin'), 'utf8'), 'AAA_BBB_CCC_DDD_EEE!');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('spools outputs via Google Drive rclone: hands off reusable H100 immediately before Drive pull, stops non-reusable VM before pull, and falls back on push error', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-gd-'));
+    try {
+      const confPath = path.join(tmpDir, 'colab-gdrive.conf');
+      fs.writeFileSync(confPath, '[colab_gdrive]\ntype = drive\nscope = drive.file\n', 'utf8');
+      const fakeRclone = path.join(tmpDir, 'rclone');
+      fs.writeFileSync(fakeRclone, 'fake', 'utf8');
+      assert.equal(resolveGdriveConfig({ configPath: confPath, rcloneBin: fakeRclone }).enabled, true);
+
+      const pushSrc = buildRemoteGdrivePushScript({
+        nonce: 'gd01', downloadPath: '/content/out', remoteTarget: 'colab_gdrive:colab_spool/qjob_1',
+        rcloneConfRemote: '/tmp/_ame_rclone_gd01.conf', minAgeSec: 5, cleanupConf: true,
+      });
+      assert.ok(pushSrc.includes('--drive-chunk-size') && pushSrc.includes('CLEANUP_CONF = True'));
+
+      // Case A: Reusable H100 hands off GPU BEFORE rclone move completes, allowing queued Job B to start immediately!
+      const outA = path.join(tmpDir, 'outA');
+      const qDir = path.join(tmpDir, 'q');
+      fs.mkdirSync(qDir, { recursive: true });
+      const dispatched = [];
+      const q = createComputeQueue({ dataDir: qDir, onDispatchRemote: (j) => dispatched.push({ ...j }) });
+      q.registerProvider({ id: 'colab', status: 'active', meta: { machine: 'ubuntu_hpc', available: true } });
+      const jA = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'H100', fallbackGpus: [], reuseSession: true, label: 'H100-A', command: 'python a.py' }).job;
+      const jB = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'H100', fallbackGpus: [], reuseSession: true, label: 'H100-B', command: 'python b.py' }).job;
+      assert.equal(jA.status, 'running');
+      assert.equal(jB.status, 'queued');
+
+      let bStartedDuringDrivePull = false;
+      let stopCalledA = false;
+      let execStepA = 0;
+      const nonceA = 'gda01';
+      const resA = await runColabJob({
+        jobId: jA.id,
+        gpu: 'H100',
+        fallbackGpus: [],
+        reuseSession: true,
+        command: 'python a.py',
+        downloadPath: '/content/out',
+        outputDir: outA,
+        gdriveEnabled: true,
+        gdriveConfigPath: confPath,
+        gdriveRcloneBin: fakeRclone,
+        pollIntervalMs: 0,
+        nonce: nonceA,
+        sleepFn: async () => {},
+        onHeartbeat: (hb) => {
+          q.heartbeat(jA.id, {
+            providerType: 'colab', machine: 'ubuntu_hpc', phase: hb.phase,
+            colabGpuActive: hb.gpu, colabSessionId: hb.sessionId,
+            gpuReleased: hb.gpuReleased, reusableSessionId: hb.reusableSessionId,
+          });
+        },
+        execFn: async (bin, args) => {
+          if (bin === fakeRclone) {
+            // Verify Job B was ALREADY dispatched on the SAME H100 session while Job A is still pulling from Drive!
+            bStartedDuringDrivePull = dispatched.some((d) => d.id === jB.id && d.reuseSessionId === `ame_${jA.id}_${nonceA.slice(0, 6)}`);
+            if (args[0] === 'move') {
+              fs.mkdirSync(args[2], { recursive: true });
+              fs.writeFileSync(path.join(args[2], 'big.npz'), 'GDRIVE_STREAMED_DATA');
+            }
+            return { ok: true, code: 0, stdout: '', stderr: '' };
+          }
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'upload') return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+          if (args[0] === 'stop') { stopCalledA = true; return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' }; }
+          if (args[0] === 'exec') {
+            execStepA++;
+            if (execStepA === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonceA}=910\n`, stderr: '' };
+            if (execStepA === 2) {
+              return { ok: true, code: 0, stdout: pollStdout(nonceA, { state: 'done', done: { exitCode: 0 }, stat: null, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '', dl: null }), stderr: '' };
+            }
+            return { ok: true, code: 0, stdout: `__AME_COLAB_GDRIVE_${nonceA}=${JSON.stringify({ ok: true, empty: false, changedCount: 1, totalBytes: 750000000, isFile: false, snapshot: { 'big.npz': '750000000:1' } })}\n`, stderr: '' };
+          }
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.equal(resA.ok, true, resA.error);
+      assert.equal(resA.sessionHandedOff, true);
+      assert.equal(stopCalledA, false, 'must NOT stop handed-off H100');
+      assert.equal(bStartedDuringDrivePull, true, 'Job B must start on the handed-off H100 BEFORE Job A finishes Drive pull');
+      assert.equal(fs.readFileSync(path.join(outA, 'big.npz'), 'utf8'), 'GDRIVE_STREAMED_DATA');
+
+      // Case B: Non-reusable T4 calls `colab stop` BEFORE `rclone move` starts (0 CCU burned during download)
+      const outB = path.join(tmpDir, 'outB');
+      const orderB = [];
+      let execStepB = 0;
+      const nonceB = 'gdb02';
+      const resB = await runColabJob({
+        jobId: 'qjob_gd_stop',
+        gpu: 'T4',
+        fallbackGpus: [],
+        reuseSession: false,
+        command: 'python b.py',
+        downloadPath: '/content/out',
+        outputDir: outB,
+        gdriveEnabled: true,
+        gdriveConfigPath: confPath,
+        gdriveRcloneBin: fakeRclone,
+        pollIntervalMs: 0,
+        nonce: nonceB,
+        sleepFn: async () => {},
+        execFn: async (bin, args) => {
+          if (bin === fakeRclone) {
+            orderB.push(`rclone:${args[0]}`);
+            if (args[0] === 'move') {
+              fs.mkdirSync(args[2], { recursive: true });
+              fs.writeFileSync(path.join(args[2], 't4.npz'), 'T4_OK');
+            }
+            return { ok: true, code: 0, stdout: '', stderr: '' };
+          }
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'upload') return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+          if (args[0] === 'stop') { orderB.push('colab:stop'); return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' }; }
+          if (args[0] === 'exec') {
+            execStepB++;
+            if (execStepB === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonceB}=911\n`, stderr: '' };
+            if (execStepB === 2) return { ok: true, code: 0, stdout: pollStdout(nonceB, { state: 'done', done: { exitCode: 0 }, stat: null, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '', dl: null }), stderr: '' };
+            orderB.push('colab:gdrive_push');
+            return { ok: true, code: 0, stdout: `__AME_COLAB_GDRIVE_${nonceB}=${JSON.stringify({ ok: true, empty: false, changedCount: 1, totalBytes: 100, isFile: false, snapshot: { 't4.npz': '100:1' } })}\n`, stderr: '' };
+          }
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.equal(resB.ok, true, resB.error);
+      assert.equal(resB.stopped, true);
+      assert.deepEqual(orderB.slice(0, 3), ['colab:gdrive_push', 'colab:stop', 'rclone:move'], 'must stop VM before pulling from Drive');
+      assert.equal(fs.readFileSync(path.join(outB, 't4.npz'), 'utf8'), 'T4_OK');
+
+      // Case C: Drive push error falls back cleanly to direct colab download
+      const outC = path.join(tmpDir, 'outC');
+      let execStepC = 0;
+      const nonceC = 'gdc03';
+      const resC = await runColabJob({
+        jobId: 'qjob_gd_fb',
+        gpu: 'T4',
+        fallbackGpus: [],
+        reuseSession: false,
+        command: 'python c.py',
+        downloadPath: '/content/out/c.npz',
+        outputDir: outC,
+        gdriveEnabled: true,
+        gdriveConfigPath: confPath,
+        gdriveRcloneBin: fakeRclone,
+        pollIntervalMs: 0,
+        nonce: nonceC,
+        sleepFn: async () => {},
+        execFn: async (_bin, args) => {
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'upload') return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+          if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+          if (args[0] === 'download') { fs.writeFileSync(args[4], 'FALLBACK_DIRECT_OK'); return { ok: true, code: 0, stdout: 'dl\n', stderr: '' }; }
+          if (args[0] === 'exec') {
+            execStepC++;
+            if (execStepC === 1) return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonceC}=912\n`, stderr: '' };
+            if (execStepC === 2) return { ok: true, code: 0, stdout: pollStdout(nonceC, { state: 'done', done: { exitCode: 0 }, stat: null, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '', dl: null }), stderr: '' };
+            if (execStepC === 3) return { ok: true, code: 0, stdout: `__AME_COLAB_GDRIVE_${nonceC}=${JSON.stringify({ ok: false, error: 'quota exceeded' })}\n`, stderr: '' };
+            return { ok: true, code: 0, stdout: pollStdout(nonceC, { state: 'done', done: { exitCode: 0 }, stat: null, logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '', dl: { mode: 'file', remotePath: '/content/out/c.npz', isArchive: false, fileName: 'c.npz', totalBytes: 18, changedCount: 1 } }), stderr: '' };
+          }
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.equal(resC.ok, true, resC.error);
+      assert.equal(fs.readFileSync(path.join(outC, 'c.npz'), 'utf8'), 'FALLBACK_DIRECT_OK');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -25,6 +25,13 @@ const {
   parseLaunchMarker,
   parsePollMarker,
 } = require('./colab-scripts');
+const {
+  resolveGdriveConfig,
+  buildRemoteSpoolPath,
+  buildRemoteGdrivePushScript,
+  parseGdrivePushMarker,
+  pullFromGdrive,
+} = require('./colab-gdrive');
 
 const DEFAULT_FALLBACK_GPUS = ['L4', 'T4'];
 const DEFAULT_MAX_DURATION_MIN = 120;
@@ -36,6 +43,7 @@ const MAX_ACQUIRE_RETRIES = 3000;
 const COLAB_NEW_TIMEOUT_MS = 150000;
 const COLAB_CLI_REQUEST_TIMEOUT_SEC = '120';
 const DEFAULT_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_CONCURRENCY = 3;
 const TRANSFER_MAX_RETRIES = 3;
 const TRANSFER_RETRY_DELAY_MS = 3000;
 const STOP_MAX_RETRIES = 3;
@@ -47,7 +55,7 @@ const DEFAULT_IDLE_WARN_MIN = 5;
 const DEFAULT_POLL_TIMEOUT_MS = 90000;
 const DEFAULT_POLL_RETRY_DELAY_MS = 15000;
 const DEFAULT_MAX_POLL_DISCONNECT_MS = 15 * 60 * 1000;
-const DEFAULT_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+const DEFAULT_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 const LAUNCH_MAX_RETRIES = 3;
 const LAUNCH_TIMEOUT_MS = 120000;
 
@@ -714,6 +722,10 @@ async function runColabJob({
   outputDir = '',
   uploadChunkBytes = DEFAULT_UPLOAD_CHUNK_BYTES,
   downloadChunkBytes = DEFAULT_DOWNLOAD_CHUNK_BYTES,
+  downloadConcurrency = DEFAULT_DOWNLOAD_CONCURRENCY,
+  gdriveEnabled = undefined,
+  gdriveConfigPath = '',
+  gdriveRcloneBin = '',
   maxDurationMin = DEFAULT_MAX_DURATION_MIN,
   minBalanceCcu = DEFAULT_MIN_BALANCE_CCU,
   onHeartbeat = null,
@@ -1177,6 +1189,8 @@ async function runColabJob({
     let stopped = false;
     let stopError = '';
     let sessionKept = false;
+    let sessionHandedOff = false;
+    let stoppedEarly = false;
     let scriptFailed = false;
     let sessionGone = false;
     let oomSuspected = false;
@@ -1292,6 +1306,22 @@ async function runColabJob({
     const dlChunkSize = Number.isFinite(Number(downloadChunkBytes)) && Number(downloadChunkBytes) > 0
       ? Math.trunc(Number(downloadChunkBytes))
       : DEFAULT_DOWNLOAD_CHUNK_BYTES;
+    const dlConcurrency = Number.isFinite(Number(downloadConcurrency)) && Number(downloadConcurrency) >= 1
+      ? Math.min(6, Math.trunc(Number(downloadConcurrency)))
+      : DEFAULT_DOWNLOAD_CONCURRENCY;
+    const shouldProbeGdrive = gdriveEnabled !== false && (!execFn || gdriveEnabled === true || Boolean(gdriveConfigPath));
+    const gdrive = shouldProbeGdrive
+      ? resolveGdriveConfig({ configPath: gdriveConfigPath, rcloneBin: gdriveRcloneBin })
+      : { enabled: false };
+    const gdriveSpoolTarget = gdrive.enabled
+      ? buildRemoteSpoolPath({ remoteName: gdrive.remoteName, spoolDir: gdrive.spoolDir, jobId, nonce: runNonce })
+      : '';
+    const gdriveRemoteConf = `/tmp/_ame_rclone_${runNonce}.conf`;
+    let gdriveReady = false;
+    let gdrivePushedSnap = {};
+    let gdriveHasPendingPull = false;
+    let gdrivePendingCount = 0;
+    let gdriveLastMeta = { isFile: false, fileName: '' };
 
     let syncSnapshot = {};
     let pendingRemoteSyncCleanup = false;
@@ -1331,23 +1361,34 @@ async function runColabJob({
       try {
         if (dl.mode === 'parts' && Array.isArray(dl.parts) && dl.parts.length) {
           fs.mkdirSync(dlPartsDir, { recursive: true });
-          for (let p = 0; p < dl.parts.length; p++) {
-            if (sig && sig.aborted) return { ok: false, count: 0, error: '下载已中止' };
-            const partLocal = path.join(dlPartsDir, `ame-colab-dlchunk-${runNonce}-${Date.now()}-${String(p).padStart(3, '0')}.part`);
-            localPartFiles.push(partLocal);
-            const dlRes = await runTransferWithRetry(
-              ['download', ...sessArgs, dl.parts[p], partLocal],
-              `下载产物分块 ${p + 1}/${dl.parts.length}`,
-              { signal: sig, timeoutMs: 120000 }
-            );
-            const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
-            if (dlCode !== 0) {
-              return {
-                ok: false,
-                count: 0,
-                error: `下载产物分块失败 (${dl.parts[p]} [${p + 1}/${dl.parts.length}])：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`,
-              };
+          const totalParts = dl.parts.length;
+          const stamp = Date.now();
+          for (let p = 0; p < totalParts; p++) {
+            localPartFiles.push(path.join(dlPartsDir, `ame-colab-dlchunk-${runNonce}-${stamp}-${String(p).padStart(3, '0')}.part`));
+          }
+          const workers = Math.min(dlConcurrency, totalParts);
+          let nextIdx = 0;
+          let firstErr = '';
+          const workerRun = async () => {
+            while (!firstErr) {
+              if (sig && sig.aborted) { firstErr = '下载已中止'; return; }
+              const p = nextIdx++;
+              if (p >= totalParts) return;
+              const dlRes = await runTransferWithRetry(
+                ['download', ...sessArgs, dl.parts[p], localPartFiles[p]],
+                `下载产物分块 ${p + 1}/${totalParts}`,
+                { signal: sig, timeoutMs: 180000 }
+              );
+              const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
+              if (dlCode !== 0 && !firstErr) {
+                firstErr = `下载产物分块失败 (${dl.parts[p]} [${p + 1}/${totalParts}])：${cleanStr(stripUpdateBanner((dlRes && (dlRes.stderr || dlRes.stdout)) || `exit ${dlCode}`), 180)}`;
+                return;
+              }
             }
+          };
+          await Promise.all(Array.from({ length: workers }, () => workerRun()));
+          if (firstErr) {
+            return { ok: false, count: 0, error: firstErr };
           }
           try {
             if (localPartFiles.every((f) => fs.existsSync(f))) {
@@ -1362,7 +1403,7 @@ async function runColabJob({
           const dlRes = await runTransferWithRetry(
             ['download', ...sessArgs, remoteTarget, localFileTarget],
             `下载产物 (${path.basename(remoteTarget)})`,
-            { signal: sig, timeoutMs: 120000 }
+            { signal: sig, timeoutMs: 180000 }
           );
           const dlCode = dlRes && typeof dlRes.code === 'number' ? dlRes.code : (dlRes && dlRes.ok ? 0 : 1);
           if (dlCode !== 0) {
@@ -1394,8 +1435,90 @@ async function runColabJob({
       return { ok: true, count: cnt, missing: false };
     };
 
+    const pushOutputsToGdrive = async ({ minAgeSec = 0, cleanupConf = false, allowOnTimeout = false } = {}) => {
+      if (!gdriveReady || !dlRemote || !dlLocal) return { ok: false, error: 'Google Drive 未就绪' };
+      const scriptPath = path.join(os.tmpdir(), `ame-colab-gdrive-${runNonce}.py`);
+      const scriptCode = buildRemoteGdrivePushScript({
+        nonce: runNonce,
+        downloadPath: normalizeRemotePath(dlRemote),
+        remoteTarget: gdriveSpoolTarget,
+        rcloneConfRemote: gdriveRemoteConf,
+        pushedSnapshot: gdrivePushedSnap,
+        minAgeSec,
+        cleanupConf,
+      });
+      fs.writeFileSync(scriptPath, scriptCode, 'utf8');
+      if (!localTempFiles.includes(scriptPath)) localTempFiles.push(scriptPath);
+      const sig = allowOnTimeout ? (signal || undefined) : execController.signal;
+      const { res, cliCode, parsed } = await runControlExecWithFallback(
+        ['exec', ...sessArgs, '--timeout', '600', '-f', scriptPath],
+        { signal: sig, timeoutMs: 615000, quietLog: true },
+        (out) => parseGdrivePushMarker(out, runNonce)
+      );
+      if (cliCode === 0 && parsed && parsed.ok) {
+        if (parsed.snapshot && typeof parsed.snapshot === 'object') gdrivePushedSnap = parsed.snapshot;
+        if (!parsed.empty) {
+          gdriveHasPendingPull = true;
+          gdrivePendingCount += Number(parsed.changedCount) || 1;
+          gdriveLastMeta = { isFile: Boolean(parsed.isFile), fileName: parsed.fileName || '' };
+        }
+        return {
+          ok: true,
+          empty: Boolean(parsed.empty),
+          changedCount: Number(parsed.changedCount) || 0,
+          totalBytes: Number(parsed.totalBytes) || 0,
+        };
+      }
+      return {
+        ok: false,
+        missing: Boolean(parsed && parsed.missing),
+        error: cleanStr((parsed && parsed.error) || stripUpdateBanner((res && (res.stderr || res.stdout)) || `gdrive push exit ${cliCode}`), 220),
+      };
+    };
+
+    const pullOutputsFromGdrive = async ({ removeEmptyRoot = false, allowOnTimeout = false } = {}) => {
+      if (!gdrive.enabled || !dlLocal) return { ok: false, error: 'Google Drive 未配置' };
+      const pullRes = await pullFromGdrive({
+        rcloneBin: gdrive.rcloneBin,
+        configPath: gdrive.configPath,
+        remoteTarget: gdriveSpoolTarget,
+        localDir: dlLocal,
+        isFile: gdriveLastMeta.isFile,
+        fileName: gdriveLastMeta.fileName,
+        removeEmptyRoot,
+        env: buildColabEnv({}, proxy),
+        signal: allowOnTimeout ? (signal || undefined) : execController.signal,
+        execFn: run,
+      });
+      if (pullRes.ok) {
+        gdriveHasPendingPull = false;
+        if (gdrivePendingCount > 0) {
+          downloadedFiles += gdrivePendingCount;
+          gdrivePendingCount = 0;
+        }
+      }
+      return pullRes;
+    };
+
     try {
       // 3a) Optional uploads (supports single file, local:remote, auto-tarred dirs, and chunked large uploads)
+      if (gdrive.enabled && dlRemote && dlLocal && !execController.signal.aborted) {
+        const confUp = await runTransferWithRetry(
+          ['upload', ...sessArgs, gdrive.configPath, gdriveRemoteConf],
+          '上传 Google Drive 中转配置 (drive.file)'
+        );
+        const confCode = confUp && typeof confUp.code === 'number' ? confUp.code : (confUp && confUp.ok ? 0 : 1);
+        if (confCode === 0) {
+          gdriveReady = true;
+          const gdNote = `[colab-runner] 已启用 Google Drive 高速中转通道 (${gdriveSpoolTarget})`;
+          pushLines(gdNote);
+          appendJobLog(gdNote + '\n');
+        } else {
+          const gdWarn = `[colab-runner] Google Drive 中转配置上传失败，自动使用 32MB×${dlConcurrency} 并发直传通道`;
+          pushLines(gdWarn);
+          appendJobLog(gdWarn + '\n');
+        }
+      }
       const rawUploads = Array.isArray(uploadPaths)
         ? uploadPaths
         : (typeof uploadPaths === 'string' && uploadPaths.trim() ? [uploadPaths.trim()] : []);
@@ -1608,7 +1731,7 @@ async function runColabJob({
         while (!execController.signal.aborted) {
           if (!overtimeEmitted && (now() - startMs) >= maxDurationMs) markOvertime();
           const wantSync = Boolean(dlRemote && dlLocal) && ((now() - lastSyncAt) >= syncMs);
-          const { res, cliCode, parsed } = await runPollOnce({ prepareSync: wantSync });
+          const { res, cliCode, parsed } = await runPollOnce({ prepareSync: wantSync && !gdriveReady });
 
           if (execController.signal.aborted) break;
 
@@ -1688,9 +1811,27 @@ async function runColabJob({
             }
           }
 
-          if (wantSync && parsed.dl && parsed.state === 'running') {
+          if (wantSync && parsed.state === 'running') {
             lastSyncAt = now();
-            if (parsed.dl.mode !== 'empty' && parsed.dl.mode !== 'missing') {
+            if (gdriveReady) {
+              const gp = await pushOutputsToGdrive({ minAgeSec: 5, cleanupConf: false });
+              if (gp.ok && !gp.empty) {
+                const mb = (gp.totalBytes / (1024 * 1024)).toFixed(1);
+                const pNote = `[colab-runner] Google Drive 增量推盘完成（${gp.changedCount} 个文件，${mb} MiB），开始流式拉回 NAS`;
+                pushLines(pNote);
+                appendJobLog(pNote + '\n');
+                const gl = await pullOutputsFromGdrive({ removeEmptyRoot: false });
+                if (!gl.ok && gl.error) {
+                  const pullWarn = `[colab-runner] Google Drive 中途拉取失败（下次重试，不中断计算）：${gl.error}`;
+                  pushLines(pullWarn);
+                  appendJobLog(pullWarn + '\n');
+                }
+              } else if (!gp.ok && !gp.missing && gp.error) {
+                const pushWarn = `[colab-runner] Google Drive 中途推盘异常（下次重试，不中断计算）：${gp.error}`;
+                pushLines(pushWarn);
+                appendJobLog(pushWarn + '\n');
+              }
+            } else if (parsed.dl && parsed.dl.mode !== 'empty' && parsed.dl.mode !== 'missing') {
               const syncRes = await downloadPrepared(parsed.dl);
               if (!syncRes.ok && syncRes.error) {
                 const syncWarn = `[colab-runner] 中途增量同步失败（下次重试，不中断计算）：${syncRes.error}`;
@@ -1745,7 +1886,7 @@ async function runColabJob({
           // Stop remote process group cleanly and collect partial outputs + remaining logs before colab stop.
           hbState.phase = 'downloading';
           const killPoll = await runPollOnce({
-            prepareSync: Boolean(dlRemote && dlLocal),
+            prepareSync: Boolean(dlRemote && dlLocal && !gdriveReady),
             killJob: true,
             allowOnTimeout: true,
           }).catch(() => null);
@@ -1790,7 +1931,72 @@ async function runColabJob({
             }
           }
 
-          if (dlRemote && dlLocal && !finalDownloadPrepared) {
+          let usedGdriveFinal = false;
+          if (dlRemote && dlLocal && gdriveReady) {
+            hbState.phase = 'uploading_gdrive';
+            const pushFinal = await pushOutputsToGdrive({ minAgeSec: 0, cleanupConf: true, allowOnTimeout: true });
+            if (pushFinal.ok) {
+              usedGdriveFinal = true;
+              const mb = (pushFinal.totalBytes / (1024 * 1024)).toFixed(1);
+              if (!pushFinal.empty) {
+                const fNote = `[colab-runner] 最终产物已推上 Google Drive（${pushFinal.changedCount} 个文件，${mb} MiB）`;
+                pushLines(fNote);
+                appendJobLog(fNote + '\n');
+              }
+              // All outputs are safely spooled in Google Drive -> immediately release or stop the GPU before pulling to NAS!
+              const reusableNow = reuseSession === true || (reuseSession === 'auto' && ['A100', 'H100', 'G4'].includes(selectedGpu));
+              const canKeepNow = ((ok && keepSessionOnSuccess) || ((ok || scriptFailed) && reusableNow))
+                && !sessionGone && Boolean(sessionId) && !timedOut && !cancelled && !(signal && signal.aborted);
+              if (canKeepNow) {
+                sessionHandedOff = true;
+                sessionKept = false;
+                stopped = false;
+                hbState.phase = 'pulling_gdrive';
+                const relNote = `[colab-runner] 产物已安全入云盘，提前释放 ${selectedGpu} (${sessionId}) 供下一单立即点火，后台流式拉回 NAS`;
+                pushLines(relNote);
+                appendJobLog(relNote + '\n');
+                emitHeartbeat({ phase: 'pulling_gdrive', gpuReleased: true, gpu: selectedGpu, sessionId, reusableSessionId: sessionId });
+              } else if (sessionId) {
+                hbState.phase = 'stopping';
+                const stopRes = await stopSessionBestEffort(sessionId);
+                stoppedEarly = true;
+                stopped = stopRes.stopped;
+                stopError = stopRes.stopError;
+                hbState.phase = 'pulling_gdrive';
+                const stopNote = `[colab-runner] 产物已安全入云盘，已提前 colab stop 停表止损，网关后台流式拉回 NAS`;
+                pushLines(stopNote);
+                appendJobLog(stopNote + '\n');
+                emitHeartbeat({ phase: 'pulling_gdrive', gpuReleased: true, gpu: selectedGpu, sessionId: '' });
+              }
+              if (gdriveHasPendingPull || !pushFinal.empty) {
+                const pullFinal = await pullOutputsFromGdrive({ removeEmptyRoot: true, allowOnTimeout: true });
+                if (!pullFinal.ok) {
+                  if (ok) {
+                    ok = false;
+                    exitCode = 1;
+                    errMsg = `从 Google Drive 拉回产物失败：${pullFinal.error || 'rclone move error'}`;
+                  } else if (pullFinal.error) {
+                    const pWarn = `[colab-runner] 失败后从 Google Drive 抢救拉取未完全成功：${pullFinal.error}`;
+                    pushLines(pWarn);
+                    appendJobLog(pWarn + '\n');
+                  }
+                }
+              }
+            } else if (pushFinal.missing) {
+              usedGdriveFinal = true;
+              if (ok) {
+                ok = false;
+                exitCode = 1;
+                errMsg = `远端产物不存在：${dlRemote}`;
+              }
+            } else {
+              const fbWarn = `[colab-runner] Google Drive 最终推盘失败（${pushFinal.error}），自动回退 32MB×${dlConcurrency} 并发直传通道`;
+              pushLines(fbWarn);
+              appendJobLog(fbWarn + '\n');
+            }
+          }
+
+          if (!usedGdriveFinal && dlRemote && dlLocal && !finalDownloadPrepared) {
             hbState.phase = 'downloading';
             const prep = await runPollOnce({ prepareSync: true, allowOnTimeout: true }).catch(() => null);
             if (prep && prep.parsed) {
@@ -1831,16 +2037,20 @@ async function runColabJob({
       for (const f of localTempFiles) safeUnlink(f);
 
       // A reported script exit is distinct from upload, transport or VM failure.
-      const reusable = reuseSession === true || (reuseSession === 'auto' && ['A100', 'H100', 'G4'].includes(selectedGpu));
-      if (((ok && keepSessionOnSuccess) || ((ok || scriptFailed) && reusable)) && !sessionGone && sessionId && !timedOut && !cancelled && !(signal && signal.aborted)) {
-        sessionKept = true;
-        stopped = false;
+      if (sessionHandedOff || stoppedEarly) {
+        // GPU session was already handed off to the hold pool or cleanly stopped before Drive-to-NAS pull.
       } else {
-        // Unconditionally stop the cloud runtime to prevent CCU billing leaks.
-        hbState.phase = 'stopping';
-        const stopRes = await stopSessionBestEffort(sessionId);
-        stopped = stopRes.stopped;
-        stopError = stopRes.stopError;
+        const reusable = reuseSession === true || (reuseSession === 'auto' && ['A100', 'H100', 'G4'].includes(selectedGpu));
+        if (((ok && keepSessionOnSuccess) || ((ok || scriptFailed) && reusable)) && !sessionGone && sessionId && !timedOut && !cancelled && !(signal && signal.aborted)) {
+          sessionKept = true;
+          stopped = false;
+        } else {
+          // Unconditionally stop the cloud runtime to prevent CCU billing leaks.
+          hbState.phase = 'stopping';
+          const stopRes = await stopSessionBestEffort(sessionId);
+          stopped = stopRes.stopped;
+          stopError = stopRes.stopError;
+        }
       }
     }
 
@@ -1884,7 +2094,7 @@ async function runColabJob({
       } catch {}
     }
 
-    if (!sessionKept && !stopped && stopError) {
+    if (!sessionKept && !sessionHandedOff && !stopped && stopError) {
       const warn = `警告：colab stop 失败（${stopError}），请人工核查运行时状态`;
       errMsg = errMsg ? `${errMsg}；${warn}` : warn;
     }
@@ -1904,6 +2114,7 @@ async function runColabJob({
       sessionId,
       reusedSession,
       sessionKept,
+      sessionHandedOff,
       overtime: overtimeEmitted,
       timedOut,
       cancelled: cancelled && (!abortReason || abortReason === 'cancelled'),
@@ -1967,4 +2178,6 @@ module.exports = {
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_STABLE_POLL_INTERVAL_MS,
   DEFAULT_IDLE_WARN_MIN,
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  DEFAULT_SYNC_INTERVAL_MS,
 };

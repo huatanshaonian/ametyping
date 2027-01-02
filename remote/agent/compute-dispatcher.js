@@ -69,7 +69,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
 
   function emitColabDone(jobId, res) {
     let keptUntil;
-    if (res && res.sessionKept && res.sessionId) {
+    if (res && res.sessionKept && !res.sessionHandedOff && res.sessionId) {
       keptUntil = holdReusableColabSession(jobId, res.sessionId, res.gpu || '');
     }
     sendJSON({
@@ -85,8 +85,9 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         gpu: res.gpu || '',
         sessionId: res.sessionId || '',
         stopped: Boolean(res.stopped),
-        reusable: Boolean(res.sessionKept),
-        holdUntil: res.sessionKept ? keptUntil : undefined,
+        reusable: Boolean(res.sessionKept && !res.sessionHandedOff),
+        sessionHandedOff: Boolean(res.sessionHandedOff),
+        holdUntil: (res.sessionKept && !res.sessionHandedOff) ? keptUntil : undefined,
         reusedSession: Boolean(res.reusedSession),
         timedOut: Boolean(res.timedOut),
         cancelled: Boolean(res.cancelled),
@@ -123,6 +124,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       sendJSON,
       isOnline,
       stopColab,
+      onColabGpuReleased: (j, hb) => holdReusableColabSession(j.jobId, hb.reusableSessionId, hb.gpu || ''),
       onJobDone: (j, ex) => {
         if (j.provider === 'colab') emitColabDone(j.jobId, ex);
         else emitSugonDone(j.jobId, ex);
@@ -485,24 +487,33 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         jobId,
         ...colabOpts,
         signal: ac.signal,
-        onHeartbeat: (info = {}) => sendJSON({
-          t: 'compute-heartbeat',
-          jobId,
-          providerType: 'colab',
-          ...(info && info.phase ? { phase: info.phase } : {}),
-          ...(info && info.gpu ? { colabGpuActive: info.gpu } : {}),
-          ...(info && info.sessionId ? { colabSessionId: info.sessionId } : {}),
-          ...(info && info.memUsedGiB != null ? { memUsedGiB: info.memUsedGiB } : {}),
-          ...(info && info.memPeakGiB != null ? { memPeakGiB: info.memPeakGiB } : {}),
-          ...(info && typeof info.tail === 'string' && info.tail ? { tail: info.tail.slice(-2000) } : {}),
-          ...(info && Number(info.lastOutputAt) > 0 ? { lastOutputAt: Number(info.lastOutputAt) } : {}),
-          ...(info && info.gpuUtilPct != null ? { gpuUtilPct: info.gpuUtilPct } : {}),
-          ...(info && info.gpuMemMiB != null ? { gpuMemMiB: info.gpuMemMiB } : {}),
-          ...(info && info.cpuSec != null ? { cpuSec: info.cpuSec } : {}),
-          ...(info && typeof info.idleSuspected === 'boolean' ? { idleSuspected: info.idleSuspected } : {}),
-          ...(info && Number(info.idleSec) > 0 ? { idleSec: Number(info.idleSec) } : {}),
-          ...(info && info.overtime ? { overtime: true } : {}),
-        }),
+        onHeartbeat: (info = {}) => {
+          let holdUntil;
+          if (info && info.gpuReleased === true && info.reusableSessionId) {
+            holdUntil = holdReusableColabSession(jobId, info.reusableSessionId, info.gpu || '');
+          }
+          sendJSON({
+            t: 'compute-heartbeat',
+            jobId,
+            providerType: 'colab',
+            ...(info && info.phase ? { phase: info.phase } : {}),
+            ...(info && info.gpu ? { colabGpuActive: info.gpu } : {}),
+            ...(info && info.sessionId ? { colabSessionId: info.sessionId } : {}),
+            ...(info && info.gpuReleased === true ? { gpuReleased: true } : {}),
+            ...(info && info.reusableSessionId ? { reusableSessionId: info.reusableSessionId } : {}),
+            ...(Number.isSafeInteger(holdUntil) ? { holdUntil } : {}),
+            ...(info && info.memUsedGiB != null ? { memUsedGiB: info.memUsedGiB } : {}),
+            ...(info && info.memPeakGiB != null ? { memPeakGiB: info.memPeakGiB } : {}),
+            ...(info && typeof info.tail === 'string' && info.tail ? { tail: info.tail.slice(-2000) } : {}),
+            ...(info && Number(info.lastOutputAt) > 0 ? { lastOutputAt: Number(info.lastOutputAt) } : {}),
+            ...(info && info.gpuUtilPct != null ? { gpuUtilPct: info.gpuUtilPct } : {}),
+            ...(info && info.gpuMemMiB != null ? { gpuMemMiB: info.gpuMemMiB } : {}),
+            ...(info && info.cpuSec != null ? { cpuSec: info.cpuSec } : {}),
+            ...(info && typeof info.idleSuspected === 'boolean' ? { idleSuspected: info.idleSuspected } : {}),
+            ...(info && Number(info.idleSec) > 0 ? { idleSec: Number(info.idleSec) } : {}),
+            ...(info && info.overtime ? { overtime: true } : {}),
+          });
+        },
       });
     })()
       .then((res) => {

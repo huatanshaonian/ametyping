@@ -34,6 +34,7 @@ function candidateGpusOf(job) {
 //   queued jobs targeting the remaining candidate models can start immediately.
 function occupiedGpusOf(job) {
   if (!job || typeof job !== 'object') return [];
+  if (job.colabGpuReleased === true) return [];
   const active = normGpu(job.colabGpuActive);
   if (active && LOCKED_PHASES.has(String(job.colabPhase || ''))) return [active];
   const out = [...candidateGpusOf(job)];
@@ -174,10 +175,11 @@ function admitColabJob(job, { runningJobs = [], holdPool, maxConcurrent = DEFAUL
   const cap = Number.isFinite(Number(maxConcurrent)) && Number(maxConcurrent) >= 1
     ? Math.trunc(Number(maxConcurrent))
     : DEFAULT_COLAB_MAX_CONCURRENT;
+  const gpuRunning = runningJobs.filter((j) => j && j.colabGpuReleased !== true);
   const candidates = candidateGpusOf(job);
 
   // 1) Disallow overlapping GPU models with currently running Colab jobs (prevents HTTP 412).
-  for (const r of runningJobs) {
+  for (const r of gpuRunning) {
     const occ = occupiedGpusOf(r);
     const overlap = candidates.filter((g) => occ.includes(g));
     if (overlap.length) {
@@ -196,10 +198,10 @@ function admitColabJob(job, { runningJobs = [], holdPool, maxConcurrent = DEFAUL
     .filter((h) => canTakeoverHeld(job, h))
     .sort((a, b) => candidates.indexOf(normGpu(a.gpu)) - candidates.indexOf(normGpu(b.gpu)));
   if (compatibleHolds.length) {
-    if (runningJobs.length >= cap) {
+    if (gpuRunning.length >= cap) {
       return {
         ok: false,
-        waitReason: `Google Colab 并发槽位已满（运行中 ${runningJobs.length}/${cap}），排队等待释放`,
+        waitReason: `Google Colab 并发槽位已满（运行中 ${gpuRunning.length}/${cap}），排队等待释放`,
       };
     }
     return { ok: true, reuseHeld: compatibleHolds[0], conflictHolds: [] };
@@ -210,12 +212,12 @@ function admitColabJob(job, { runningJobs = [], holdPool, maxConcurrent = DEFAUL
   //    leave unrelated GPU models untouched in the hold pool.
   const conflictHolds = heldList.filter((h) => h.machine === job.machine && candidates.includes(normGpu(h.gpu)));
   const otherHeldCount = heldList.length - conflictHolds.length;
-  const activeAfterStart = runningJobs.length + otherHeldCount;
+  const activeAfterStart = gpuRunning.length + otherHeldCount;
   if (activeAfterStart >= cap) {
     const holdNote = otherHeldCount > 0 ? `，保活中 ${otherHeldCount}` : '';
     return {
       ok: false,
-      waitReason: `Google Colab 并发槽位已满（运行中 ${runningJobs.length}${holdNote} / 上限 ${cap}），排队等待释放`,
+      waitReason: `Google Colab 并发槽位已满（运行中 ${gpuRunning.length}${holdNote} / 上限 ${cap}），排队等待释放`,
     };
   }
   return { ok: true, reuseHeld: null, conflictHolds };

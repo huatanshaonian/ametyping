@@ -3,7 +3,7 @@
 // streams incremental logs, tracks host/cgroup RAM + OOM kills, and packages incremental/final outputs.
 'use strict';
 
-const DEFAULT_DOWNLOAD_CHUNK_BYTES = 10 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
 const DEFAULT_POLL_LOG_CHUNK_BYTES = 16 * 1024;
 
 function cleanStr(v, max = 300) {
@@ -382,9 +382,12 @@ function buildDetachedLaunchScript({
   lines.push(`    print(${JSON.stringify(launchPrefix)} + str(_pid), flush=True)`);
   lines.push('else:');
   lines.push('    try:');
+  lines.push('        _now_clean = time.time()');
   lines.push('        for _fn in os.listdir("/content"):');
   lines.push('            if _fn.startswith("_ame_sync_") and (".part" in _fn or _fn.endswith(".tar") or _fn.endswith(".tar.gz")):');
-  lines.push('                try: os.remove(os.path.join("/content", _fn))');
+  lines.push('                _fp = os.path.join("/content", _fn)');
+  lines.push('                try:');
+  lines.push('                    if (_now_clean - os.path.getmtime(_fp)) > 7200: os.remove(_fp)');
   lines.push('                except OSError: pass');
   lines.push('    except OSError: pass');
 
@@ -485,8 +488,9 @@ function buildDetachedPollScript({
     '',
     'def clean_remote_sync():',
     '    try:',
+    `        _prefix = ${JSON.stringify(`_ame_sync_${nonce}.`)}`,
     '        for fn in os.listdir("/content"):',
-    '            if fn.startswith("_ame_sync_") and (".part" in fn or fn.endswith(".tar") or fn.endswith(".tar.gz")):',
+    '            if fn.startswith(_prefix) and (".part" in fn or fn.endswith(".tar") or fn.endswith(".tar.gz")):',
     '                try: os.remove(os.path.join("/content", fn))',
     '                except OSError: pass',
     '    except OSError: pass',
@@ -553,8 +557,10 @@ function buildDetachedPollScript({
     'dl = None',
     'if PREP_SYNC and DL_PATH:',
     '    clean_remote_sync()',
+    '    _sync_now = time.time()',
+    '    _min_age = 5.0 if state == "running" else 0.0',
     '    if os.path.isdir(DL_PATH):',
-    '        cur_snap = {}',
+    '        cur_snap = dict(PREV_SNAP)',
     '        changed = []',
     '        for root, _, files in os.walk(DL_PATH):',
     '            for fn in sorted(files):',
@@ -563,6 +569,7 @@ function buildDetachedPollScript({
     '                rel = os.path.relpath(full, DL_PATH).replace("\\\\", "/")',
     '                try:',
     '                    st = os.stat(full)',
+    '                    if _min_age > 0.0 and (_sync_now - st.st_mtime) < _min_age: continue',
     '                    sig = f"{st.st_size}:{int(st.st_mtime * 1000)}"',
     '                    cur_snap[rel] = sig',
     '                    if PREV_SNAP.get(rel) != sig:',

@@ -48,6 +48,8 @@ function buildHeartbeatMsg(j, hb) {
     if (typeof hb.idleSuspected === 'boolean') msg.idleSuspected = hb.idleSuspected;
     if (Number(hb.idleSec) > 0) msg.idleSec = Number(hb.idleSec);
     if (hb.overtime) msg.overtime = true;
+    if (hb.gpuReleased === true) msg.gpuReleased = true;
+    if (hb.reusableSessionId) msg.reusableSessionId = hb.reusableSessionId;
   } else if (j.provider === 'sugon') {
     if (hb.slurmJobId) msg.slurmJobId = hb.slurmJobId;
     if (hb.profileId) msg.profileId = hb.profileId;
@@ -61,6 +63,7 @@ function createCloudJobManager({
   sendJSON,
   isOnline,
   onJobDone = null,
+  onColabGpuReleased = null,
   stopColab = null,
   root = DEFAULT_ROOT,
   runnerPath = DEFAULT_RUNNER,
@@ -92,6 +95,7 @@ function createCloudJobManager({
       runnerPid: Number(meta.runnerPid) || 0,
       colabGpus: Array.isArray(meta.colabGpus) ? meta.colabGpus : [],
       cancelRequested: fs.existsSync(path.join(dir, 'cancel.json')),
+      gpuReleasedNotified: false,
       lastHbAt: 0,
     };
     jobs.set(j.jobId, j);
@@ -214,7 +218,16 @@ function createCloudJobManager({
       const hb = readJSON(path.join(j.dir, 'heartbeat.json'));
       if (hb && Number(hb.at) > j.lastHbAt && isOnline()) {
         j.lastHbAt = Number(hb.at);
-        sendJSON(buildHeartbeatMsg(j, hb));
+        let holdUntil;
+        if (j.provider === 'colab' && hb.gpuReleased === true && hb.reusableSessionId && !j.gpuReleasedNotified) {
+          j.gpuReleasedNotified = true;
+          if (typeof onColabGpuReleased === 'function') {
+            try { holdUntil = onColabGpuReleased(j, hb); } catch {}
+          }
+        }
+        const msg = buildHeartbeatMsg(j, hb);
+        if (Number.isSafeInteger(holdUntil)) msg.holdUntil = holdUntil;
+        sendJSON(msg);
       }
 
       if (now() - j.startedAt < START_GRACE_MS) continue;
@@ -225,8 +238,9 @@ function createCloudJobManager({
       if (ex) { report(j, ex); continue; }
 
       // Runner died without writing exit.json (e.g. SIGKILL / unexpected crash).
-      // For Colab, best-effort stop any active session recorded in heartbeat.json to prevent CCU leaks.
-      if (j.provider === 'colab' && hb && hb.sessionId && typeof stopColab === 'function') {
+      // For Colab, best-effort stop any active session recorded in heartbeat.json to prevent CCU leaks
+      // (skip if the job already handed off its GPU via gpuReleased=true before Drive pull).
+      if (j.provider === 'colab' && hb && hb.sessionId && !hb.gpuReleased && typeof stopColab === 'function') {
         if (rescueInFlight.has(j.jobId)) continue;
         rescueInFlight.add(j.jobId);
         Promise.resolve(stopColab(hb.sessionId))
