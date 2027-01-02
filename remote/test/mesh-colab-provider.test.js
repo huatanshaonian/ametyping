@@ -838,6 +838,137 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
     }
   });
 
+  it('stages download chunks under outputDir/.ame_parts_tmp, extracts uncompressed .tar, and immediately deletes local/remote chunk temps', async () => {
+    const child_process = require('child_process');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-colab-tarclean-'));
+    try {
+      // 1) Remote poll script uses uncompressed tar ("w") and cleans _ame_sync_*.part* / .tar*
+      const pollSrc = buildDetachedPollScript({ nonce: 'nc01', downloadPath: '/content/out', prepareSync: true, cleanupSync: true });
+      assert.ok(pollSrc.includes('SYNC_ARC = "/content/_ame_sync_nc01.tar"'));
+      assert.ok(pollSrc.includes('tarfile.open(SYNC_ARC, "w")'));
+      assert.equal(pollSrc.includes('w:gz'), false, 'incremental sync archive must NOT re-gzip');
+      assert.ok(pollSrc.includes('clean_remote_sync()') && pollSrc.includes('CLEANUP_SYNC = True'));
+      const launchSrc = buildDetachedLaunchScript({ command: 'echo ok', nonce: 'nc01' });
+      assert.ok(launchSrc.includes('_ame_sync_') && launchSrc.includes('.part'));
+
+      // 2) Create a real uncompressed .tar archive and split it into 2 chunks
+      const srcOut = path.join(tmpDir, 'src_out');
+      const upDir = path.join(tmpDir, 'up_dir');
+      const outDir = path.join(tmpDir, 'out');
+      fs.mkdirSync(srcOut, { recursive: true });
+      fs.mkdirSync(upDir, { recursive: true });
+      fs.writeFileSync(path.join(srcOut, 'case_a.npz'), 'NPZ_RAW_PAYLOAD_1234567890');
+      fs.writeFileSync(path.join(upDir, 'driver.py'), 'print("x" * 1500)\n' + '#'.repeat(2500));
+      const realTar = path.join(tmpDir, 'sample.tar');
+      const tarRes = child_process.spawnSync('tar', ['-cf', realTar, '-C', srcOut, 'case_a.npz'], { windowsHide: true });
+      assert.equal(tarRes.status, 0);
+      const tarBuf = fs.readFileSync(realTar);
+      const mid = Math.floor(tarBuf.length / 2);
+      const part0 = tarBuf.subarray(0, mid);
+      const part1 = tarBuf.subarray(mid);
+
+      const uploadedLocalPaths = [];
+      const downloadLocalPaths = [];
+      let uploadCleanedBeforeExec = false;
+      let dlCleanedBeforeNextPoll = false;
+      let nextPollHadCleanupFlag = false;
+      let curTime = 1_000_000;
+      let execStep = 0;
+      const nonce = 'tarc01';
+
+      const res = await runColabJob({
+        jobId: 'qjob_tarclean',
+        gpu: 'L4',
+        fallbackGpus: [],
+        command: 'python driver.py',
+        uploadPaths: [upDir],
+        downloadPath: '/content/out',
+        outputDir: outDir,
+        uploadChunkBytes: 400,
+        pollIntervalMs: 0,
+        syncIntervalMs: 1000,
+        now: () => curTime,
+        sleepFn: async () => {},
+        nonce,
+        execFn: async (_bin, args) => {
+          if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
+          if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
+          if (args[0] === 'upload') {
+            uploadedLocalPaths.push(args[3]);
+            return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+          }
+          if (args[0] === 'exec') {
+            execStep++;
+            if (execStep === 1) {
+              uploadCleanedBeforeExec = uploadedLocalPaths.length > 0 && uploadedLocalPaths.every((p) => !fs.existsSync(p));
+              curTime += 5000; // trigger incremental sync on poll #1
+              return { ok: true, code: 0, stdout: `__AME_COLAB_LAUNCHED_${nonce}=701\n`, stderr: '' };
+            }
+            if (execStep === 2) {
+              return {
+                ok: true,
+                code: 0,
+                stdout: pollStdout(nonce, {
+                  state: 'running',
+                  done: null,
+                  stat: { gpuUtilPct: 90, cpuSec: 5 },
+                  logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '',
+                  dl: {
+                    mode: 'parts',
+                    parts: [`/content/_ame_sync_${nonce}.part000`, `/content/_ame_sync_${nonce}.part001`],
+                    isArchive: true,
+                    fileName: `_ame_sync_${nonce}.tar`,
+                    totalBytes: tarBuf.length,
+                    changedCount: 1,
+                    snapshot: { 'case_a.npz': '26:100' },
+                  },
+                }),
+                stderr: '',
+              };
+            }
+            // Poll #2: verify download chunks & temp .tar were ALREADY deleted before next poll, and CLEANUP_SYNC=True is sent!
+            const pollFile = args[args.indexOf('-f') + 1];
+            const pollText = fs.readFileSync(pollFile, 'utf8');
+            nextPollHadCleanupFlag = pollText.includes('CLEANUP_SYNC = True');
+            dlCleanedBeforeNextPoll = downloadLocalPaths.length === 2
+              && downloadLocalPaths.every((p) => !fs.existsSync(p))
+              && !fs.existsSync(path.join(outDir, '.ame_parts_tmp'));
+            return {
+              ok: true,
+              code: 0,
+              stdout: pollStdout(nonce, {
+                state: 'done',
+                done: { exitCode: 0 },
+                stat: null,
+                logOffset: 0, logNextOffset: 0, logTotalBytes: 0, logB64: '',
+                dl: { mode: 'empty', isArchive: true, changedCount: 0, snapshot: { 'case_a.npz': '26:100' } },
+              }),
+              stderr: '',
+            };
+          }
+          if (args[0] === 'download') {
+            const remote = args[3];
+            const local = args[4];
+            downloadLocalPaths.push(local);
+            fs.writeFileSync(local, remote.endsWith('000') ? part0 : part1);
+            return { ok: true, code: 0, stdout: 'downloaded\n', stderr: '' };
+          }
+          if (args[0] === 'stop') return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' };
+          return { ok: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+
+      assert.equal(res.ok, true, res.error);
+      assert.equal(uploadCleanedBeforeExec, true, 'upload chunk temps & tar must be unlinked immediately after upload');
+      assert.ok(downloadLocalPaths.every((p) => p.startsWith(path.join(outDir, '.ame_parts_tmp'))), 'download chunks must stage under outputDir/.ame_parts_tmp');
+      assert.equal(dlCleanedBeforeNextPoll, true, 'download chunks, temp .tar, and .ame_parts_tmp must be deleted immediately after extraction');
+      assert.equal(nextPollHadCleanupFlag, true, 'next poll must pass CLEANUP_SYNC=True to purge remote /content/_ame_sync_* parts');
+      assert.equal(fs.readFileSync(path.join(outDir, 'case_a.npz'), 'utf8'), 'NPZ_RAW_PAYLOAD_1234567890');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('sends periodic heartbeats throughout probing and slow multi-GPU colab new acquisition and cleans up timer on exit', async () => {
     const heartbeats = [];
     const nonce = 'hbacq01';

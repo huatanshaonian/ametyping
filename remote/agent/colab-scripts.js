@@ -381,6 +381,12 @@ function buildDetachedLaunchScript({
   lines.push('    except Exception: pass');
   lines.push(`    print(${JSON.stringify(launchPrefix)} + str(_pid), flush=True)`);
   lines.push('else:');
+  lines.push('    try:');
+  lines.push('        for _fn in os.listdir("/content"):');
+  lines.push('            if _fn.startswith("_ame_sync_") and (".part" in _fn or _fn.endswith(".tar") or _fn.endswith(".tar.gz")):');
+  lines.push('                try: os.remove(os.path.join("/content", _fn))');
+  lines.push('                except OSError: pass');
+  lines.push('    except OSError: pass');
 
   if (Array.isArray(chunkedUploads) && chunkedUploads.length) {
     lines.push(`    _ame_chunked_uploads = ${JSON.stringify(chunkedUploads)}`);
@@ -444,12 +450,13 @@ function buildDetachedPollScript({
   downloadChunkBytes = DEFAULT_DOWNLOAD_CHUNK_BYTES,
   syncSnapshot = {},
   prepareSync = false,
+  cleanupSync = false,
   killJob = false,
 }) {
   const prefix = `/content/_ame_job_${nonce}`;
   const pollPrefix = `__AME_COLAB_POLL_${nonce}=`;
   const dlNorm = downloadPath ? normalizeRemotePath(downloadPath) : '';
-  const syncArcPath = `/content/_ame_sync_${nonce}.tar.gz`;
+  const syncArcPath = `/content/_ame_sync_${nonce}.tar`;
   const dlChunkLimit = Number.isFinite(Number(downloadChunkBytes)) && Number(downloadChunkBytes) > 0
     ? Math.trunc(Number(downloadChunkBytes))
     : DEFAULT_DOWNLOAD_CHUNK_BYTES;
@@ -470,10 +477,22 @@ function buildDetachedPollScript({
     `LOG_MAX = ${maxLog}`,
     `KILL_JOB = ${killJob ? 'True' : 'False'}`,
     `PREP_SYNC = ${prepareSync ? 'True' : 'False'}`,
+    `CLEANUP_SYNC = ${cleanupSync ? 'True' : 'False'}`,
     `DL_PATH = ${JSON.stringify(dlNorm)}.rstrip("/") if ${JSON.stringify(dlNorm)} else ""`,
     `SYNC_ARC = ${JSON.stringify(syncArcPath)}`,
     `DL_CHUNK = ${dlChunkLimit}`,
     `PREV_SNAP = ${JSON.stringify(syncSnapshot || {})}`,
+    '',
+    'def clean_remote_sync():',
+    '    try:',
+    '        for fn in os.listdir("/content"):',
+    '            if fn.startswith("_ame_sync_") and (".part" in fn or fn.endswith(".tar") or fn.endswith(".tar.gz")):',
+    '                try: os.remove(os.path.join("/content", fn))',
+    '                except OSError: pass',
+    '    except OSError: pass',
+    '',
+    'if CLEANUP_SYNC:',
+    '    clean_remote_sync()',
     '',
     'def read_json_safe(p):',
     '    try:',
@@ -533,6 +552,7 @@ function buildDetachedPollScript({
     '',
     'dl = None',
     'if PREP_SYNC and DL_PATH:',
+    '    clean_remote_sync()',
     '    if os.path.isdir(DL_PATH):',
     '        cur_snap = {}',
     '        changed = []',
@@ -553,7 +573,7 @@ function buildDetachedPollScript({
     '        if not changed:',
     '            dl = {"mode": "empty", "isArchive": True, "changedCount": 0, "totalFiles": len(cur_snap), "snapshot": cur_snap}',
     '        else:',
-    '            with tarfile.open(SYNC_ARC, "w:gz") as tf:',
+    '            with tarfile.open(SYNC_ARC, "w") as tf:',
     '                for full, rel in changed:',
     '                    try: tf.add(full, arcname=rel)',
     '                    except OSError: pass',
