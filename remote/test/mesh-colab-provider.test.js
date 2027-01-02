@@ -29,7 +29,7 @@ const {
   DEFAULT_SYNC_INTERVAL_MS,
 } = require('../agent/colab-runner');
 const { DEFAULT_DOWNLOAD_CHUNK_BYTES } = require('../agent/colab-scripts');
-const { resolveGdriveConfig, buildRemoteGdrivePushScript } = require('../agent/colab-gdrive');
+const { resolveGdriveConfig, buildRemoteSpoolPath, buildRemoteGdrivePushScript } = require('../agent/colab-gdrive');
 const { createComputeQueue } = require('../server/mesh-compute-queue');
 const { createComputeDispatcher } = require('../agent/compute-dispatcher');
 const { createColabStats } = require('../server/mesh/colab-stats');
@@ -1059,11 +1059,12 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       fs.writeFileSync(fakeRclone, 'fake', 'utf8');
       assert.equal(resolveGdriveConfig({ configPath: confPath, rcloneBin: fakeRclone }).enabled, true);
 
+      assert.equal(buildRemoteSpoolPath({ jobId: 'qjob_1', outputDir: '/mnt/nas/colab-out/colab_xl80_p1' }), 'colab_gdrive:colab_spool/colab_xl80_p1__qjob_1');
       const pushSrc = buildRemoteGdrivePushScript({
-        nonce: 'gd01', downloadPath: '/content/out', remoteTarget: 'colab_gdrive:colab_spool/qjob_1',
-        rcloneConfRemote: '/tmp/_ame_rclone_gd01.conf', minAgeSec: 5, cleanupConf: true,
+        nonce: 'gd01', downloadPath: '/content/out', remoteTarget: 'colab_gdrive:colab_spool/colab_xl80_p1__qjob_1',
+        rcloneConfText: '[colab_gdrive]\ntype = drive\n', minAgeSec: 5,
       });
-      assert.ok(pushSrc.includes('--drive-chunk-size') && pushSrc.includes('CLEANUP_CONF = True'));
+      assert.ok(pushSrc.includes('--drive-chunk-size') && pushSrc.includes('0o600') && pushSrc.includes('os.remove(_tf)'));
 
       // Case A: Reusable H100 hands off GPU BEFORE rclone move completes, allowing queued Job B to start immediately!
       const outA = path.join(tmpDir, 'outA');
@@ -1106,15 +1107,14 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
           if (bin === fakeRclone) {
             // Verify Job B was ALREADY dispatched on the SAME H100 session while Job A is still pulling from Drive!
             bStartedDuringDrivePull = dispatched.some((d) => d.id === jB.id && d.reuseSessionId === `ame_${jA.id}_${nonceA.slice(0, 6)}`);
-            if (args[0] === 'move') {
-              fs.mkdirSync(args[2], { recursive: true });
-              fs.writeFileSync(path.join(args[2], 'big.npz'), 'GDRIVE_STREAMED_DATA');
-            }
+            assert.equal(args[0], 'copy', 'must use rclone copy (not move) to keep cloud backup on 30TB Drive');
+            fs.mkdirSync(args[2], { recursive: true });
+            fs.writeFileSync(path.join(args[2], 'big.npz'), 'GDRIVE_STREAMED_DATA');
             return { ok: true, code: 0, stdout: '', stderr: '' };
           }
           if (args[0] === 'usage') return { ok: true, code: 0, stdout: 'Current balance: 200.00 compute units\n', stderr: '' };
           if (args[0] === 'new') return { ok: true, code: 0, stdout: '[colab] Session READY.\n', stderr: '' };
-          if (args[0] === 'upload') return { ok: true, code: 0, stdout: 'uploaded\n', stderr: '' };
+          if (args[0] === 'upload') throw new Error('must not call colab upload for /tmp rclone conf');
           if (args[0] === 'stop') { stopCalledA = true; return { ok: true, code: 0, stdout: 'stopped\n', stderr: '' }; }
           if (args[0] === 'exec') {
             execStepA++;
@@ -1155,7 +1155,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
         execFn: async (bin, args) => {
           if (bin === fakeRclone) {
             orderB.push(`rclone:${args[0]}`);
-            if (args[0] === 'move') {
+            if (args[0] === 'copy') {
               fs.mkdirSync(args[2], { recursive: true });
               fs.writeFileSync(path.join(args[2], 't4.npz'), 'T4_OK');
             }
@@ -1177,7 +1177,7 @@ describe('colab-runner (Google Colab CLI driver, real CLI flags & CCU stop-loss)
       });
       assert.equal(resB.ok, true, resB.error);
       assert.equal(resB.stopped, true);
-      assert.deepEqual(orderB.slice(0, 3), ['colab:gdrive_push', 'colab:stop', 'rclone:move'], 'must stop VM before pulling from Drive');
+      assert.deepEqual(orderB.slice(0, 3), ['colab:gdrive_push', 'colab:stop', 'rclone:copy'], 'must stop VM before pulling from Drive with rclone copy');
       assert.equal(fs.readFileSync(path.join(outB, 't4.npz'), 'utf8'), 'T4_OK');
 
       // Case C: Drive push error falls back cleanly to direct colab download

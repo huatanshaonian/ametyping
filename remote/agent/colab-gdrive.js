@@ -3,8 +3,8 @@
 // and `rclone` installed:
 //   1) Inside the Colab VM, outputs are pushed over Google's internal network (50-200 MB/s) to
 //      `colab_gdrive:colab_spool/<jobId>/`, allowing immediate GPU hand-off or `colab stop` stop-loss.
-//   2) On the gateway (ubuntu_hpc), `rclone move` streams files directly to NAS with resume & low RAM,
-//      then deletes the Drive spool files before `compute-done` wakes downstream consumers.
+//   2) On the gateway (ubuntu_hpc), `rclone copy` streams files directly to NAS with resume & low RAM,
+//      retaining a cloud backup copy on Google Drive unless `deleteRemote: true` is requested.
 // Falls back seamlessly to direct `colab download` whenever Drive is unconfigured or push fails.
 'use strict';
 const fs = require('fs');
@@ -92,30 +92,33 @@ function resolveGdriveConfig({
   };
 }
 
-function buildRemoteSpoolPath({ remoteName = DEFAULT_GDRIVE_REMOTE, spoolDir = DEFAULT_GDRIVE_SPOOL_DIR, jobId = '', nonce = '' } = {}) {
+function buildRemoteSpoolPath({ remoteName = DEFAULT_GDRIVE_REMOTE, spoolDir = DEFAULT_GDRIVE_SPOOL_DIR, jobId = '', outputDir = '', nonce = '' } = {}) {
   const safeId = String(jobId || nonce || 'job').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64) || 'job';
-  return `${remoteName}:${spoolDir}/${safeId}`;
+  const baseRaw = outputDir ? path.basename(String(outputDir).replace(/[\\/]+$/, '')) : '';
+  const safeBase = baseRaw.replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+  const folder = (safeBase && safeBase !== safeId && !safeBase.includes(safeId))
+    ? `${safeBase}__${safeId}`
+    : safeId;
+  return `${remoteName}:${spoolDir}/${folder}`;
 }
 
 function buildRemoteGdrivePushScript({
   nonce,
   downloadPath,
   remoteTarget,
-  rcloneConfRemote,
+  rcloneConfText = '',
   pushedSnapshot = {},
   minAgeSec = 0,
-  cleanupConf = false,
 }) {
   const markerPrefix = `__AME_COLAB_GDRIVE_${nonce}=`;
   const ageGuard = Number.isFinite(Number(minAgeSec)) && Number(minAgeSec) > 0 ? Number(minAgeSec) : 0;
   const lines = [
-    'import json, os, shutil, stat, subprocess, sys, time, urllib.request, zipfile',
+    'import json, os, shutil, subprocess, sys, time, urllib.request, zipfile',
     `DL_PATH = ${JSON.stringify(String(downloadPath || '').replace(/\/+$/, ''))}`,
     `REMOTE_TARGET = ${JSON.stringify(String(remoteTarget || ''))}`,
-    `RCLONE_CONF = ${JSON.stringify(String(rcloneConfRemote || ''))}`,
+    `RCLONE_CONF_TEXT = ${JSON.stringify(String(rcloneConfText || ''))}`,
     `PREV_SNAP = ${JSON.stringify(pushedSnapshot || {})}`,
     `MIN_AGE_SEC = ${ageGuard}`,
-    `CLEANUP_CONF = ${cleanupConf ? 'True' : 'False'}`,
     '',
     'def emit(obj):',
     `    print(${JSON.stringify(markerPrefix)} + json.dumps(obj, separators=(",", ":")), flush=True)`,
@@ -155,15 +158,14 @@ function buildRemoteGdrivePushScript({
     '        shutil.rmtree(ext_dir, ignore_errors=True)',
     '',
     'list_file = f"/tmp/_ame_rclone_files_{os.getpid()}.txt"',
+    'conf_file = f"/tmp/_ame_rclone_conf_{os.getpid()}.conf"',
     'try:',
     '    if not DL_PATH or not os.path.exists(DL_PATH):',
     '        emit({"ok": False, "missing": True, "error": "missing downloadPath"})',
     '        sys.exit(0)',
-    '    if not RCLONE_CONF or not os.path.isfile(RCLONE_CONF):',
+    '    if not RCLONE_CONF_TEXT.strip():',
     '        emit({"ok": False, "error": "missing remote rclone conf"})',
     '        sys.exit(0)',
-    '    try: os.chmod(RCLONE_CONF, 0o600)',
-    '    except OSError: pass',
     '    now_t = time.time()',
     '    is_file = os.path.isfile(DL_PATH)',
     '    cur_snap = dict(PREV_SNAP)',
@@ -202,9 +204,12 @@ function buildRemoteGdrivePushScript({
     '    src_root = os.path.dirname(DL_PATH) if is_file else DL_PATH',
     '    with open(list_file, "w", encoding="utf-8") as lf:',
     '        for rel in changed: lf.write(rel + "\\n")',
+    '    _cfd = os.open(conf_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)',
+    '    with os.fdopen(_cfd, "w", encoding="utf-8") as cf:',
+    '        cf.write(RCLONE_CONF_TEXT)',
     '    cmd = [',
     '        rbin, "copy", src_root, REMOTE_TARGET,',
-    '        "--config", RCLONE_CONF,',
+    '        "--config", conf_file,',
     '        "--files-from", list_file,',
     '        "--transfers", "4", "--checkers", "8",',
     '        "--drive-chunk-size", "64M",',
@@ -220,10 +225,8 @@ function buildRemoteGdrivePushScript({
     'except Exception as e:',
     '    emit({"ok": False, "error": str(e)[:300]})',
     'finally:',
-    '    try: os.remove(list_file)',
-    '    except OSError: pass',
-    '    if CLEANUP_CONF and RCLONE_CONF:',
-    '        try: os.remove(RCLONE_CONF)',
+    '    for _tf in (list_file, conf_file):',
+    '        try: os.remove(_tf)',
     '        except OSError: pass',
   ];
   return lines.join('\n') + '\n';
@@ -247,7 +250,7 @@ async function pullFromGdrive({
   localDir,
   isFile = false,
   fileName = '',
-  removeEmptyRoot = false,
+  deleteRemote = false,
   env = {},
   signal = null,
   execFn,
@@ -260,8 +263,9 @@ async function pullFromGdrive({
     ? path.dirname(localDir)
     : localDir;
   fs.mkdirSync(dstDir, { recursive: true });
+  const subcmd = deleteRemote ? 'move' : 'copy';
   const args = [
-    'move', remoteTarget, dstDir,
+    subcmd, remoteTarget, dstDir,
     '--config', configPath,
     '--transfers', '4',
     '--checkers', '8',
@@ -269,14 +273,14 @@ async function pullFromGdrive({
     '--low-level-retries', '10',
     '--contimeout', '30s',
     '--timeout', '300s',
-    '--delete-empty-src-dirs',
+    ...(deleteRemote ? ['--delete-empty-src-dirs'] : []),
   ];
   const res = await execFn(rcloneBin, args, { env, signal, timeoutMs });
   const code = res && typeof res.code === 'number' ? res.code : (res && res.ok ? 0 : 1);
   if (code !== 0) {
     return {
       ok: false,
-      error: cleanStr((res && (res.stderr || res.stdout)) || `rclone move exit ${code}`, 240),
+      error: cleanStr((res && (res.stderr || res.stdout)) || `rclone ${subcmd} exit ${code}`, 240),
     };
   }
   // If user asked for a specific local filename that differs from remote basename, rename into place.
@@ -286,7 +290,7 @@ async function pullFromGdrive({
       try { fs.renameSync(movedSrc, localDir); } catch {}
     }
   }
-  if (removeEmptyRoot) {
+  if (deleteRemote) {
     await execFn(rcloneBin, ['rmdir', remoteTarget, '--config', configPath], { env, timeoutMs: 30000 }).catch(() => {});
   }
   return { ok: true };
