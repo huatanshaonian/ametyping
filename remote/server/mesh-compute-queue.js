@@ -11,6 +11,9 @@ const {
   createGpuHealth, memoryWait, parseMemGiB, parseCpusRequest,
   inferSlotPhysicalCores, resolveAssignedPhysicalCpus, machinePhysicalSummary, validateQueuePayload, createSugonSlots,
 } = require('./compute-health');
+const {
+  DEFAULT_COLAB_MAX_CONCURRENT, allowsReuse, createColabHoldPool, admitColabJob,
+} = require('./mesh/colab-pool');
 
 const RESOURCES = ['gpu', 'cpu'];
 const PRIORITIES = { urgent: 0, normal: 1, low: 2 };
@@ -53,43 +56,17 @@ function parseSlotRequest(val, fallback, maxLimit) {
 
 function createComputeQueue({
   dataDir, getMachineProbe = () => null, onDispatchRemote = null, onCancelRemote = null, onStopColabSession = null,
-  onChange = () => {}, onHealthChange = null, isExcluded = () => false, onJobLost = () => {}, onJobOvertime = () => {},
+  onColabTakeover = null, onChange = () => {}, onHealthChange = null, isExcluded = () => false, onJobLost = () => {}, onJobOvertime = () => {},
   onJobHeartbeat = null, now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS,
 }) {
   const file = path.join(dataDir, 'mesh-compute-queue.json');
   // slots[machine] = { gpu: n, cpu: m }; gpuBaseline[machine] = { uuids: [...], maxCount, ackXidAt } (the GPUs it should have)
   let state = { jobs: [], slots: {}, gpuBaseline: {} };
-  let pendingReusableColab = null;
-  let expiryTimer;
-  function releaseColab(stop = true) {
-    const held = pendingReusableColab;
-    pendingReusableColab = null;
-    clearTimeout(expiryTimer);
-    if (!held) return;
-    held.onClose?.();
-    if (stop && onStopColabSession) {
-      try { Promise.resolve(onStopColabSession(held)).catch(() => {}); } catch {}
-    }
-  }
-
-  function setColabDeadline(held, until) {
-    if (held !== pendingReusableColab) return;
-    clearTimeout(expiryTimer);
-    held.until = until;
-    expiryTimer = setTimeout(() => {
-      if (held === pendingReusableColab) releaseColab();
-    }, Math.max(0, until - now()));
-    expiryTimer.unref?.();
-  }
-
-  function colabHold() {
-    if (pendingReusableColab && pendingReusableColab.until <= now()) releaseColab();
-    return pendingReusableColab;
-  }
-
-  function allowsReuse(job, gpu) {
-    return job.reuseSession === true || (job.reuseSession == null && ['A100', 'H100', 'G4'].includes(gpu));
-  }
+  const holdPool = createColabHoldPool({ now, onStopColabSession });
+  const colabHold = (filter) => holdPool.get(filter);
+  const colabHolds = () => holdPool.list();
+  const releaseColab = (target, stop = true) => holdPool.release(target, stop);
+  const setColabDeadline = (held, until) => holdPool.setDeadline(held, until);
   const providers = new Map([
     ['local-agent', { id: 'local-agent', name: '局域网/Tailscale 算力机', status: 'active', note: '通过 AmeTyping Agent 实时探针与无头作业执行' }],
     ['colab', { id: 'colab', name: 'Google Colab (CLI)', status: 'planned', note: '已预留云算力接入槽位（支持 A100/L4/T4/G4）' }],
@@ -105,7 +82,36 @@ function createComputeQueue({
     return { ok: true, provider: providers.get(id) };
   }
   const getProvider = (id) => providers.get(cleanStr(id, 40)) || null;
-  const listProviders = () => [...providers.values()];
+  function listProviders() {
+    return [...providers.values()].map((p) => {
+      if (!p || p.id !== 'colab') return p;
+      const meta = (p.meta && typeof p.meta === 'object') ? p.meta : {};
+      const maxConcurrent = Number.isFinite(Number(meta.maxConcurrent)) && Number(meta.maxConcurrent) >= 1
+        ? Math.trunc(Number(meta.maxConcurrent))
+        : DEFAULT_COLAB_MAX_CONCURRENT;
+      const running = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'running');
+      const queued = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'queued');
+      const heldSessions = holdPool.summary();
+      return {
+        ...p,
+        meta: {
+          ...meta,
+          maxConcurrent,
+          runningCount: running.length,
+          queuedCount: queued.length,
+          heldSessions,
+          activeJobs: running.map((j) => ({
+            jobId: j.id,
+            label: j.label || j.id,
+            gpu: j.colabGpuActive || j.reuseGpu || j.colabGpu || 'A100',
+            phase: j.colabPhase || 'acquiring',
+            sessionId: j.colabSessionId || j.reuseSessionId || '',
+            reused: Boolean(j.reuseSessionId),
+          })),
+        },
+      };
+    });
+  }
 
   function load() {
     const raw = readJsonSafe(file);
@@ -307,15 +313,15 @@ function createComputeQueue({
         (a.idx - b.idx)
       );
 
-    // ---- 0) Cloud provider ('colab') independent concurrency pool ----
+    // ---- 0) Cloud provider ('colab') independent multi-GPU concurrency pool ----
     const queuedColab = queuedWithIdx.filter((x) => x.job.providerType === 'colab').map((x) => x.job);
     if (queuedColab.length) {
       const colabProv = providers.get('colab');
       const colabMeta = (colabProv && colabProv.meta) || {};
       const maxColabConcurrent = Number.isFinite(Number(colabMeta.maxConcurrent)) && Number(colabMeta.maxConcurrent) >= 1
         ? Math.trunc(Number(colabMeta.maxConcurrent))
-        : 1;
-      let runningColab = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'running').length;
+        : DEFAULT_COLAB_MAX_CONCURRENT;
+      const runningColabJobs = state.jobs.filter((j) => j.providerType === 'colab' && j.status === 'running');
       for (const job of queuedColab) {
         if (!job.machine && colabMeta.machine) {
           job.machine = colabMeta.machine;
@@ -324,29 +330,46 @@ function createComputeQueue({
           job.waitReason = '等待 Google Colab 网关机上线（尚未检测到上报 colab-status 的节点）';
           continue;
         }
-        if (runningColab < maxColabConcurrent) {
-          const held = colabHold();
-          if (held) {
-            const compatible = allowsReuse(job, held.gpu) && job.machine === held.machine
-              && Boolean(job.colabHighMem) === held.highMem && job.projectId === held.projectId
-              && (job.batchId || '') === held.batchId && (held.batchId || job.nodeId === held.nodeId)
-              && [job.colabGpu, ...(job.fallbackGpus || [])].includes(held.gpu);
-            if (compatible) {
-              job.reuseSessionId = held.sessionId;
-              job.reuseGpu = held.gpu;
-            }
-            releaseColab(!compatible);
-          }
-          job.status = 'running';
-          job.startedAt = now();
-          job.heartbeatAt = job.startedAt;
-          job.waitReason = '';
-          runningColab++;
-          if (job.mode === 'remote') newlyDispatched.push(job);
-          changed = true;
-        } else {
-          job.waitReason = `Google Colab 并发槽位已满（运行中 ${runningColab}/${maxColabConcurrent}），排队等待释放`;
+        const decision = admitColabJob(job, {
+          runningJobs: runningColabJobs,
+          holdPool,
+          maxConcurrent: maxColabConcurrent,
+        });
+        if (!decision.ok) {
+          job.waitReason = decision.waitReason;
+          continue;
         }
+        if (decision.reuseHeld) {
+          const held = decision.reuseHeld;
+          job.reuseSessionId = held.sessionId;
+          job.reuseGpu = held.gpu;
+          const hadRequest = Boolean(held.request);
+          releaseColab(held.sessionId, false);
+          const sameOwner = job.projectId === held.projectId
+            && (job.batchId || '') === (held.batchId || '')
+            && (!held.nodeId || job.nodeId === held.nodeId);
+          if (!sameOwner && typeof onColabTakeover === 'function') {
+            try { Promise.resolve(onColabTakeover({ ...held, hadRequest }, { ...job }, 'takeover')).catch(() => {}); } catch {}
+          }
+        } else if (decision.conflictHolds.length) {
+          for (const held of decision.conflictHolds) {
+            const hadRequest = Boolean(held.request);
+            releaseColab(held.sessionId, true);
+            const sameOwner = job.projectId === held.projectId
+              && (job.batchId || '') === (held.batchId || '')
+              && (!held.nodeId || job.nodeId === held.nodeId);
+            if (!sameOwner && typeof onColabTakeover === 'function') {
+              try { Promise.resolve(onColabTakeover({ ...held, hadRequest }, { ...job }, 'displaced')).catch(() => {}); } catch {}
+            }
+          }
+        }
+        job.status = 'running';
+        job.startedAt = now();
+        job.heartbeatAt = job.startedAt;
+        job.waitReason = '';
+        runningColabJobs.push(job);
+        if (job.mode === 'remote') newlyDispatched.push(job);
+        changed = true;
       }
     }
 
@@ -610,7 +633,7 @@ function createComputeQueue({
       fallbackGpus: Array.isArray(fallbackGpus) ? fallbackGpus.map((x) => cleanStr(String(x || ''), 24).toUpperCase()).filter(Boolean).slice(0, 8) : ['L4', 'T4'],
       colabHighMem: Boolean(colabHighMem),
       ...(typeof reuseSession === 'boolean' ? { reuseSession } : {}),
-      acquireRetries: clampInt(acquireRetries, 0, 500, 0),
+      acquireRetries: clampInt(acquireRetries, 0, 3000, 0),
       acquireWaitSec: Number.isFinite(Number(acquireWaitSec)) && Number(acquireWaitSec) > 0 ? clampInt(acquireWaitSec, 5, 300, 30) : 30,
       acquireTimeoutMin: clampInt(acquireTimeoutMin, 0, 1440, 0),
       maxDurationMin: explicitMin || 120,
@@ -730,6 +753,23 @@ function createComputeQueue({
       if (mem.gpuMemMiB !== undefined && mem.gpuMemMiB !== null && Number.isFinite(Number(mem.gpuMemMiB))) job.gpuMemMiB = Math.max(0, Math.trunc(Number(mem.gpuMemMiB)));
       if (mem.cpuSec !== undefined && mem.cpuSec !== null && Number.isFinite(Number(mem.cpuSec))) job.cpuSec = Math.max(0, Number(mem.cpuSec));
       if (typeof mem.idleSuspected === 'boolean') job.idleSuspected = mem.idleSuspected;
+      let colabGpuNarrowed = false;
+      if (job.providerType === 'colab') {
+        const prevGpu = job.colabGpuActive || '';
+        const prevPhase = job.colabPhase || '';
+        if (typeof mem.phase === 'string' && mem.phase.trim()) job.colabPhase = cleanStr(mem.phase, 32);
+        if (typeof mem.colabGpuActive === 'string' && mem.colabGpuActive.trim()) {
+          job.colabGpuActive = cleanStr(mem.colabGpuActive, 24).toUpperCase();
+        }
+        if (typeof mem.colabSessionId === 'string' && mem.colabSessionId.trim()) {
+          job.colabSessionId = cleanStr(mem.colabSessionId, 120);
+        }
+        // Once a Colab job locks onto its actual GPU (leaving acquiring/probing), release unused fallback models.
+        if (job.colabGpuActive && job.colabPhase && job.colabPhase !== 'acquiring' && job.colabPhase !== 'probing'
+          && (job.colabGpuActive !== prevGpu || prevPhase === '' || prevPhase === 'acquiring' || prevPhase === 'probing')) {
+          colabGpuNarrowed = true;
+        }
+      }
       let patrolStart = job.startedAt ?? job.createdAt ?? t;
       if (job.providerType === 'sugon') {
         // Managed workers also heartbeat during upload and PENDING. Only count from observed execution.
@@ -746,6 +786,7 @@ function createComputeQueue({
         && (!job.overtimeNotifiedAt || (t - job.overtimeNotifiedAt) >= Math.max(30 * 60000, maxMs));
       if (dueOvertime) job.overtimeNotifiedAt = t;
       save();
+      if (colabGpuNarrowed) reconcile();
       if (typeof onJobHeartbeat === 'function') { try { onJobHeartbeat(job, mem, t); } catch {} }
       if (dueOvertime) { try { onJobOvertime({ ...job, elapsedMs: Math.max(elapsedMs, maxMs) }); } catch {} }
       return { ok: true, job, ...(dueOvertime ? { overtimeNotified: true } : {}) };
@@ -771,15 +812,18 @@ function createComputeQueue({
     if (tail) job.tail = String(tail).slice(-2000);
     job.endedAt = now();
     if (job.providerType === 'colab' && reusableSessionId && (!gateway || gateway === job.machine)) {
-      const gpu = cleanStr(colabActiveGpu || job.colabGpu, 24).toUpperCase();
+      const gpu = cleanStr(colabActiveGpu || job.colabGpuActive || job.colabGpu, 24).toUpperCase();
       const held = { sessionId: cleanStr(reusableSessionId, 120), gpu, highMem: Boolean(job.colabHighMem),
         batchId: job.batchId || '', machine: job.machine, projectId: job.projectId, nodeId: job.nodeId, jobId };
-      releaseColab();
-      pendingReusableColab = held;
       const maxUntil = now() + (['A100', 'H100', 'G4'].includes(gpu) ? 900000 : 45000);
       const until = Number.isSafeInteger(holdUntil) ? Math.min(maxUntil, holdUntil) : maxUntil;
-      if (!allowsReuse(job, gpu) || until <= now()) releaseColab();
-      else setColabDeadline(held, until);
+      if (!allowsReuse(job, gpu) || until <= now()) {
+        if (onStopColabSession) {
+          try { Promise.resolve(onStopColabSession(held)).catch(() => {}); } catch {}
+        }
+      } else {
+        holdPool.put(held, until);
+      }
     }
     reconcile();
     save();
@@ -814,6 +858,9 @@ function createComputeQueue({
     job.status = 'queued'; job.startedAt = 0; job.heartbeatAt = 0; job.assignedGpus = []; job.assignedNuma = [];
     delete job.reuseSessionId;
     delete job.reuseGpu;
+    delete job.colabGpuActive;
+    delete job.colabPhase;
+    delete job.colabSessionId;
     delete job.slurmStartedAt;
     delete job.overtimeNotifiedAt;
     job.assignedCpus = ''; job.assignedCpuCount = 0; job.assignedPhysicalCpus = 0;
@@ -852,7 +899,7 @@ function createComputeQueue({
   }
 
   return {
-    colabHold, releaseColab, setColabDeadline,
+    colabHold, colabHolds, releaseColab, setColabDeadline,
     enqueue, poll, heartbeat, markKeepAlive, findSugonJob, complete, cancel, requeue, setPriority, clearDone, setSlots, list, reconcile,
     slotsFor, defaultCpusFor, topologyFor, observeProbe, healthFor, registerProvider, getProvider, listProviders,
   };

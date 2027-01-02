@@ -21,6 +21,15 @@ const DEFAULT_WIN_KILL_GRACE_MS = 35 * 1000;
 
 const readJSON = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const safeJobId = (id) => (/^[A-Za-z0-9_.-]{1,80}$/.test(String(id || '')) ? String(id) : '');
+function extractColabGpus(opts) {
+  if (!opts || typeof opts !== 'object') return [];
+  const out = [];
+  for (const item of [opts.gpu, ...(Array.isArray(opts.fallbackGpus) ? opts.fallbackGpus : []), opts.reuseGpu]) {
+    const g = typeof item === 'string' ? item.trim().slice(0, 24).toUpperCase() : '';
+    if (g && !out.includes(g)) out.push(g);
+  }
+  return out;
+}
 
 function buildHeartbeatMsg(j, hb) {
   const msg = { t: 'compute-heartbeat', jobId: j.jobId, providerType: j.provider };
@@ -81,6 +90,7 @@ function createCloudJobManager({
       unit: meta.unit || '',
       startedAt: Number(meta.startedAt) || now(),
       runnerPid: Number(meta.runnerPid) || 0,
+      colabGpus: Array.isArray(meta.colabGpus) ? meta.colabGpus : [],
       cancelRequested: fs.existsSync(path.join(dir, 'cancel.json')),
       lastHbAt: 0,
     };
@@ -159,7 +169,8 @@ function createCloudJobManager({
         return { ok: false, error: '启动云作业托管进程失败：' + (e && e.message) };
       }
     }
-    const meta = { jobId, provider: prov, mode, unit, startedAt, runnerPid, label: String(label || '').slice(0, 120), ...(note ? { note } : {}) };
+    const colabGpus = prov === 'colab' ? extractColabGpus(opts) : [];
+    const meta = { jobId, provider: prov, mode, unit, startedAt, runnerPid, label: String(label || '').slice(0, 120), ...(colabGpus.length ? { colabGpus } : {}), ...(note ? { note } : {}) };
     try { writeJsonAtomic(path.join(dir, 'meta.json'), meta); } catch {}
     track(dir, meta);
     return { ok: true, mode, ...(note ? { note } : {}) };
@@ -297,18 +308,27 @@ function createCloudJobManager({
     return true;
   }
 
-  function hasStopping(provider) {
+  function matchesStoppingGpus(j, targetGpus) {
+    if (!targetGpus || j.provider !== 'colab' || !Array.isArray(j.colabGpus) || !j.colabGpus.length) return true;
+    const set = targetGpus instanceof Set
+      ? targetGpus
+      : new Set((Array.isArray(targetGpus) ? targetGpus : []).map((g) => String(g || '').trim().toUpperCase()).filter(Boolean));
+    if (!set.size) return true;
+    return j.colabGpus.some((g) => set.has(g));
+  }
+
+  function hasStopping(provider, targetGpus = null) {
     for (const j of jobs.values()) {
-      if (j.provider === provider && cancelAsked(j) && !fs.existsSync(path.join(j.dir, 'exit.json'))) return true;
+      if (j.provider === provider && cancelAsked(j) && !fs.existsSync(path.join(j.dir, 'exit.json')) && matchesStoppingGpus(j, targetGpus)) return true;
     }
     return false;
   }
 
-  async function waitStopping(provider, timeoutMs = 40000) {
+  async function waitStopping(provider, timeoutMs = 40000, targetGpus = null) {
     const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
-    while (hasStopping(provider) && Date.now() < deadline) {
+    while (hasStopping(provider, targetGpus) && Date.now() < deadline) {
       tick();
-      if (!hasStopping(provider)) break;
+      if (!hasStopping(provider, targetGpus)) break;
       await new Promise((r) => {
         const t = setTimeout(r, 200);
         if (t.unref) t.unref();

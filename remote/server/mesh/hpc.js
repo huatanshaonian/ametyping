@@ -67,6 +67,9 @@ function createMeshHpc(ctx) {
     const balanceCcu = Number.isFinite(Number(status.balanceCcu)) ? Number(status.balanceCcu) : null;
     const burnRatePerHour = Number.isFinite(Number(status.burnRatePerHour)) ? Number(status.burnRatePerHour) : null;
     const activeRuntimes = Number.isFinite(Number(status.activeRuntimes)) ? Math.max(0, Math.trunc(Number(status.activeRuntimes))) : 0;
+    const maxConcurrent = Number.isFinite(Number(status.maxConcurrent)) && Number(status.maxConcurrent) >= 1
+      ? Math.min(8, Math.trunc(Number(status.maxConcurrent)))
+      : undefined;
     const at = Number(status.at) || Date.now();
     const errTxt = cleanStr(status.error || '', 160);
     const note = available
@@ -83,6 +86,7 @@ function createMeshHpc(ctx) {
         balanceCcu,
         burnRatePerHour,
         activeRuntimes,
+        ...(maxConcurrent ? { maxConcurrent } : {}),
         acquireStats: colabStats.summary(),
         error: errTxt,
         at,
@@ -380,10 +384,10 @@ function createMeshHpc(ctx) {
       return;
     }
     const job = r.job;
-    const held = computeQueue.colabHold();
+    const held = computeQueue.colabHold({ jobId });
     if (held?.jobId === jobId) {
       tail += '\n[Colab] ' + held.gpu + ' 已保留至 ' + new Date(held.until).toISOString()
-        + '，同批复接 batchId=' + (held.batchId || '空') + '，管理用 hpc_colab_hold(action="status", jobId="' + jobId + '")';
+        + '，后续同卡型作业可直接接手（原 batchId=' + (held.batchId || '空') + '），管理用 hpc_colab_hold(action="status", jobId="' + jobId + '")';
     }
     if (job.providerType === 'sugon' && !ok) {
       onSugonAlert(machineName || job.machine, {
@@ -581,12 +585,14 @@ function createMeshHpc(ctx) {
     }
   }
 
+  let colabHolds = null;
   const computeQueue = createComputeQueue({
     dataDir,
     getMachineProbe: (mName) => (machines && machines.get(mName) && machines.get(mName).computeProbe) || null,
     onDispatchRemote: dispatchRemoteComputeJob,
     onCancelRemote: cancelRemoteComputeJob,
     onStopColabSession: stopIdleColabSession,
+    onColabTakeover: (held, nextJob, mode) => colabHolds && colabHolds.notifyTakeover(held, nextJob, mode),
     onChange: () => onChange(),
     isExcluded: (mName) => typeof ctx.isHpcExcluded === 'function' && ctx.isHpcExcluded(mName),
     // a job lost for a missed heartbeat ends like a failed one: its node is woken and the user is told
@@ -664,9 +670,10 @@ function createMeshHpc(ctx) {
     return { ok: true, stopped: true };
   }
 
+  colabHolds = require('./colab-holds').createColabHolds(ctx, computeQueue, resolveColabGateway);
   return {
     computeQueue,
-    colabHolds: require('./colab-holds').createColabHolds(ctx, computeQueue, resolveColabGateway),
+    colabHolds,
     onColabStatus,
     onSugonStatus,
     onSugonAlert,

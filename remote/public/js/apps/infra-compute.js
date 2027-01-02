@@ -33,7 +33,13 @@ function jobDur(j) {
 }
 
 function slotText(j) {
-  if (j.providerType === 'colab') return `Colab ${j.colabGpu || 'A100'}`;
+  if (j.providerType === 'colab') {
+    const gpu = j.colabGpuActive || j.reuseGpu || j.colabGpu || 'A100';
+    const phase = j.status === 'running' && j.colabPhase === 'acquiring' ? '抢卡 ' : '';
+    const fb = !j.colabGpuActive && Array.isArray(j.fallbackGpus) && j.fallbackGpus.length ? `→${j.fallbackGpus.join('/')}` : '';
+    const tag = j.reuseSessionId ? ' · 复接' : '';
+    return `Colab ${phase}${gpu}${fb}${tag}`;
+  }
   if (j.providerType === 'sugon') return `曙光 ${j.sugonProfile ? j.sugonProfile + ' ' : ''}${j.partition || '默认分区'} (${j.nodes || 1}N/${j.ntasks || 1}T${j.gpus ? `/${j.gpus}G` : ''})`;
   return j.resource === 'gpu'
     ? `GPU[${(j.assignedGpus || []).length ? j.assignedGpus.join(',') : (j.gpus || 1)}]`
@@ -173,7 +179,7 @@ export function createComputeView({ say = () => {} } = {}) {
 
     const provSel = h('select', { class: 'field' },
       h('option', { value: 'local-agent', text: '本地算力机 (Agent)' }),
-      h('option', { value: 'colab', text: `Google Colab (A100/L4/T4)${colabBalTxt}` }),
+      h('option', { value: 'colab', text: `Google Colab (H100/A100/G4/L4/T4)${colabBalTxt}` }),
       h('option', { value: 'sugon', text: `曙光超算 / SCNet${sugonModeTxt}` })
     );
     if (opts && (opts.providerType === 'colab' || opts.providerType === 'sugon')) provSel.value = opts.providerType;
@@ -201,10 +207,32 @@ export function createComputeView({ say = () => {} } = {}) {
     );
 
     const colabGpuSel = h('select', { class: 'field' },
-      h('option', { value: 'A100', text: 'A100 (缺货自动降级 L4 -> T4)' }),
-      h('option', { value: 'L4', text: 'L4 (缺货自动降级 T4)' }),
-      h('option', { value: 'T4', text: 'T4' })
+      h('option', { value: 'H100', text: 'H100 (80GB)' }),
+      h('option', { value: 'A100', text: 'A100 (40GB)' }),
+      h('option', { value: 'G4', text: 'G4 (96GB)' }),
+      h('option', { value: 'L4', text: 'L4 (24GB)' }),
+      h('option', { value: 'T4', text: 'T4 (16GB)' })
     );
+    colabGpuSel.value = 'A100';
+    const colabFallbackIn = h('input', {
+      class: 'field', type: 'text', value: '',
+      placeholder: '逗号分隔如 A100, G4（留空仅抢首选卡）',
+      title: '按优先级依次降级；留空表示严格只抢首选型号，便于与其他型号并行开多卡',
+    });
+    const colabRetriesIn = h('input', {
+      class: 'field', type: 'number', min: '0', max: '3000', value: '0', placeholder: '0',
+      title: '遇无库存时的重试轮数（上限 3000，按 30s/轮可覆盖 24 小时；遇 429 自动停手）',
+    });
+    const colabWaitIn = h('input', {
+      class: 'field', type: 'number', min: '5', max: '300', value: '30', placeholder: '30',
+      title: '恒定轮询步长（秒，±15% 随机抖动，不做指数退避放大）',
+    });
+    const colabReuseSel = h('select', { class: 'field' },
+      h('option', { value: 'auto', text: '自动（A100/H100/G4 保活 15m）' }),
+      h('option', { value: 'true', text: '开启（跑完留卡供接手）' }),
+      h('option', { value: 'false', text: '关闭（强制新卡且跑完即停）' })
+    );
+    const colabHighMemIn = h('input', { type: 'checkbox' });
     const maxDurIn = h('input', { class: 'field', type: 'number', min: '1', value: '120', placeholder: '120', title: '可选，默认 120 分钟，无上限；到点不杀作业，仅提醒发起节点或看板核查是否空跑' });
     const minCcuIn = h('input', { class: 'field', type: 'number', min: '0', step: '1', value: '15', placeholder: '15' });
     const dlPathIn = h('input', { class: 'field', type: 'text', placeholder: '远端产物路径（留空则不下载）' });
@@ -249,21 +277,34 @@ export function createComputeView({ say = () => {} } = {}) {
       h('div', {}, h('label', { class: 'xnote-lbl', text: '资源类型：' }), resSel),
       h('div', {}, h('label', { class: 'xnote-lbl', text: '卡数 / NUMA 路数：' }), countIn)
     );
+    const colabMaxConc = Number(colabMeta.maxConcurrent) >= 1 ? Number(colabMeta.maxConcurrent) : 4;
     const colabSection = h('div', {},
-      h('div', { style: 'display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px' },
-        h('div', {}, h('label', { class: 'xnote-lbl', text: 'Colab GPU 型号：' }), colabGpuSel),
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '巡检提醒 (分钟)：', title: '到点不中断作业，仅唤醒节点或通知看板核查是否空跑' }), maxDurIn),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 2fr;gap:8px;align-items:end' },
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '首选 GPU：' }), colabGpuSel),
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '备选降级 GPU（留空单抢）：' }), colabFallbackIn)
+      ),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:end' },
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '抢卡轮数 (0~3000)：' }), colabRetriesIn),
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '轮询步长 (秒)：' }), colabWaitIn),
         h('div', {}, h('label', { class: 'xnote-lbl', text: '余额红线 (CCU)：' }), minCcuIn)
       ),
-      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
+      h('div', { style: 'display:grid;grid-template-columns:1fr 2fr;gap:8px;align-items:end' },
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '巡检提醒 (分钟)：', title: '到点不中断作业，仅唤醒节点或通知看板核查是否空跑' }), maxDurIn),
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '保活与同卡交接：' }), colabReuseSel)
+      ),
+      h('label', { style: 'display:flex;align-items:center;gap:6px;margin:4px 0;font-size:11px;cursor:pointer' },
+        colabHighMemIn,
+        h('span', { text: '高内存机型 (--high-mem，仅 T4 推荐；H100/A100/G4 勿勾)' })
+      ),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end' },
         h('div', {}, h('label', { class: 'xnote-lbl', text: '远端下载路径 (可选)：' }), dlPathIn),
-        h('div', {}, h('label', { class: 'xnote-lbl', text: '产物保存目录 (如 /mnt/nas/...)：' }), outDirIn)
+        h('div', {}, h('label', { class: 'xnote-lbl', text: '网关保存目录 (/mnt/nas/...)：' }), outDirIn)
       ),
       h('div', {
         class: 'inf-comp-muted',
         style: 'margin:4px 0',
         text: colabMeta.machine
-          ? `Colab 网关机：${colabMeta.machine}（结束后强制执行 colab stop 停表）`
+          ? `Colab 网关机：${colabMeta.machine}（最多 ${colabMaxConc} 路不同型号并行 · 恒定步长轮询 · 同型号空闲卡直接交接）`
           : '提示：尚未检测到上报 colab-status 的网关机，提交后需等待网关机上线。',
       })
     );
@@ -307,14 +348,14 @@ export function createComputeView({ say = () => {} } = {}) {
     syncProviderMode();
 
     const done = () => wrap.remove();
-    const form = h('form', { class: 'dlgbox xnote-dlg', autocomplete: 'off' },
+    const form = h('form', { class: 'dlgbox xnote-dlg', style: 'width:min(520px,92vw);max-height:88vh;display:flex;flex-direction:column', autocomplete: 'off' },
       h('div', { class: 'dlgt' }, h('span', { text: '远程提交计算作业（零 AI 监工）' }), h('button', { class: 'dlgx', type: 'button', text: '×', onclick: done })),
-      h('div', { class: 'dlgb' },
-        h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
+      h('div', { class: 'dlgb', style: 'overflow-y:auto' },
+        h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end' },
           h('div', {}, h('label', { class: 'xnote-lbl', text: '算力提供方 (Provider)：' }), provSel),
           h('div', {}, h('label', { class: 'xnote-lbl', text: '关联项目（结果自动回传）：' }), projSel)
         ),
-        h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
+        h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end' },
           localMachWrap,
           h('div', {}, h('label', { class: 'xnote-lbl', text: '优先级：' }), prioSel)
         ),
@@ -339,7 +380,12 @@ export function createComputeView({ say = () => {} } = {}) {
       done();
       if (mode === 'colab') {
         const gpu = colabGpuSel.value || 'A100';
-        const fallbackGpus = gpu === 'A100' ? ['L4', 'T4'] : gpu === 'L4' ? ['T4'] : [];
+        const allowedGpus = new Set(['H100', 'A100', 'G4', 'L4', 'T4']);
+        const fallbackGpus = colabFallbackIn.value
+          .split(/[\s,;/]+/)
+          .map((s) => s.trim().toUpperCase())
+          .filter((g) => g && g !== gpu && allowedGpus.has(g));
+        const reuseVal = colabReuseSel.value;
         await postQueue({
           op: 'submit',
           providerType: 'colab',
@@ -348,6 +394,10 @@ export function createComputeView({ say = () => {} } = {}) {
           resource: 'gpu',
           colabGpu: gpu,
           fallbackGpus,
+          colabHighMem: Boolean(colabHighMemIn.checked),
+          ...(reuseVal === 'true' ? { reuseSession: true } : reuseVal === 'false' ? { reuseSession: false } : {}),
+          acquireRetries: Math.max(0, Math.min(3000, Math.trunc(Number(colabRetriesIn.value) || 0))),
+          acquireWaitSec: Math.max(5, Math.min(300, Math.trunc(Number(colabWaitIn.value) || 30))),
           maxDurationMin: Number(maxDurIn.value) || 120,
           minBalanceCcu: minCcuIn.value !== '' ? Number(minCcuIn.value) : 15,
           downloadPath: dlPathIn.value.trim(),
@@ -356,7 +406,7 @@ export function createComputeView({ say = () => {} } = {}) {
           label: labelIn.value.trim() || command.slice(0, 50),
           cwd: cwdIn.value.trim(),
           command,
-        }, `已提交 Google Colab (${gpu}) 作业`);
+        }, `已提交 Google Colab (${[gpu, ...fallbackGpus].join('→')}) 作业`);
       } else if (mode === 'sugon') {
         const gpus = Math.max(0, Number(sugonGpusIn.value) || 0);
         await postQueue({
@@ -1236,11 +1286,23 @@ export function createComputeView({ say = () => {} } = {}) {
           const balTxt = meta.balanceCcu != null ? `${Number(meta.balanceCcu).toFixed(2)} CCU` : '—';
           const rateTxt = meta.burnRatePerHour != null ? `${Number(meta.burnRatePerHour).toFixed(2)} CCU/h` : '0.00 CCU/h';
           const actTxt = String(meta.activeRuntimes != null ? meta.activeRuntimes : 0);
+          const maxConc = Number(meta.maxConcurrent) >= 1 ? Number(meta.maxConcurrent) : 4;
+          const activeJobs = Array.isArray(meta.activeJobs) ? meta.activeJobs : [];
+          const heldSessions = Array.isArray(meta.heldSessions) ? meta.heldSessions : [];
+          const runCnt = Number.isFinite(Number(meta.runningCount)) ? Number(meta.runningCount) : activeJobs.length;
+          const fmtLeft = (until) => {
+            const sec = Math.max(0, Math.round((Number(until || 0) - Date.now()) / 1000));
+            return sec >= 60 ? `${Math.ceil(sec / 60)}m` : `${sec}s`;
+          };
           return h('div', { class: 'inf-comp-provider' },
             h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
               h('span', { class: `inf-dot ${p.status === 'active' ? 'on' : ''}` }),
               h('b', { text: p.name }),
               h('span', { class: 'inf-comp-tag', text: statusTxt }),
+              h('span', { class: 'inf-comp-tag', text: `并发 ${runCnt}/${maxConc}` }),
+              heldSessions.length
+                ? h('span', { class: 'inf-comp-tag excl', text: `保活 ${heldSessions.length} 张` })
+                : null,
               p.status === 'active'
                 ? h('button', {
                     class: 'btn',
@@ -1252,12 +1314,39 @@ export function createComputeView({ say = () => {} } = {}) {
                 : null
             ),
             h('div', { class: 'inf-comp-meta', style: 'margin-top:4px' },
-              h('span', { text: `网关机: ${meta.machine || '—'}` }),
-              h('span', { text: `剩余 CCU: ${balTxt}` }),
-              h('span', { text: `消耗率: ${rateTxt}` }),
-              h('span', { text: `活动运行时: ${actTxt}` }),
+              h('span', { text: `网关机: ${meta.machine || '—'} · 剩余 ${balTxt} · 消耗 ${rateTxt} · 运行时 ${actTxt}` }),
               meta.at ? h('span', { class: 'inf-comp-muted', text: `更新于 ${ago(meta.at)}` }) : null
             ),
+            activeJobs.length
+              ? h('div', { class: 'inf-comp-dirs', style: 'margin-top:4px' },
+                  ...activeJobs.map((aj) => h('span', {
+                    class: 'inf-comp-dir',
+                    title: `${aj.label || aj.jobId} (${aj.jobId})`,
+                    text: `${aj.phase === 'acquiring' ? '⏳' : '▶'} ${aj.gpu} ${aj.phase === 'acquiring' ? '抢卡中' : '运行中'}${aj.reused ? '·复接' : ''}`,
+                  }))
+                )
+              : null,
+            heldSessions.length
+              ? h('div', { class: 'inf-comp-dirs', style: 'margin-top:4px' },
+                  ...heldSessions.map((hs) => h('span', {
+                    class: 'inf-comp-tag excl',
+                    style: 'display:inline-flex;align-items:center;gap:4px',
+                    title: `会话 ${hs.sessionId} · 原作业 ${hs.jobId}`,
+                  },
+                    h('span', { text: `保活 ${hs.gpu}${hs.highMem ? '(高内存)' : ''} 剩 ${fmtLeft(hs.until)}${hs.extended ? '·已续期' : hs.hasRequest ? '·待批' : ''}` }),
+                    h('button', {
+                      class: 'btn',
+                      type: 'button',
+                      style: 'padding:0 4px;font-size:10px;line-height:1.3',
+                      text: '退卡',
+                      onclick: async (e) => {
+                        e.stopPropagation();
+                        await postQueue({ op: 'release_colab_hold', sessionId: hs.sessionId, jobId: hs.jobId }, `已请求释放保活卡 ${hs.gpu}`);
+                      },
+                    })
+                  ))
+                )
+              : null,
             meta.error ? h('div', { class: 'inf-comp-muted', text: `状态异常: ${meta.error}` }) : null
           );
         }

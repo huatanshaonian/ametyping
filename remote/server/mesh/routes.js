@@ -395,8 +395,14 @@ function createMeshRoutes(ctx) {
             providerType: provType,
             colabGpu: d.colabGpu || d.gpu || '',
             fallbackGpus: d.fallbackGpus,
+            colabHighMem: Boolean(d.colabHighMem),
+            ...(typeof d.reuseSession === 'boolean' ? { reuseSession: d.reuseSession } : {}),
+            acquireRetries: d.acquireRetries,
+            acquireWaitSec: d.acquireWaitSec,
+            acquireTimeoutMin: d.acquireTimeoutMin,
             maxDurationMin: d.maxDurationMin,
             minBalanceCcu: d.minBalanceCcu,
+            batchId: d.batchId || '',
             sugonProfile: d.sugonProfile || d.profile || '',
             partition: d.partition || '',
             nodes: d.nodes,
@@ -417,6 +423,17 @@ function createMeshRoutes(ctx) {
       else if (d.op === 'prioritize') r = computeQueue.setPriority(d.jobId, d.priority || 'urgent');
       else if (d.op === 'clear_done') r = computeQueue.clearDone();
       else if (d.op === 'set_slots') r = computeQueue.setSlots(d);
+      else if (d.op === 'release_colab_hold') {
+        const sid = cleanStr(d.sessionId, 120);
+        const jid = cleanStr(d.jobId, 60);
+        const target = sid || jid;
+        if (!target) r = { ok: false, msg: '缺少 sessionId 或 jobId' };
+        else if (!computeQueue.colabHold(target)) r = { ok: false, msg: '该保活会话不存在或已释放' };
+        else {
+          computeQueue.releaseColab(target, true);
+          r = { ok: true, released: target };
+        }
+      }
       else r = { ok: false, msg: '未知的 queue 操作' };
       if (r.ok) audit('mesh-queue', ip, String(d.op || ''), String(d.jobId || d.machine || ''));
       json(res, 200, r);

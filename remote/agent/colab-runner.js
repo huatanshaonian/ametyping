@@ -31,8 +31,8 @@ const DEFAULT_MAX_DURATION_MIN = 120;
 const DEFAULT_MIN_BALANCE_CCU = 15;
 const DEFAULT_HEARTBEAT_MS = 60000;
 const DEFAULT_ACQUIRE_WAIT_SEC = 30;
-const MAX_ACQUIRE_WAIT_SEC = 180;
-const MAX_ACQUIRE_RETRIES = 500;
+const MAX_ACQUIRE_WAIT_SEC = 300;
+const MAX_ACQUIRE_RETRIES = 3000;
 const COLAB_NEW_TIMEOUT_MS = 150000;
 const COLAB_CLI_REQUEST_TIMEOUT_SEC = '120';
 const DEFAULT_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024;
@@ -242,10 +242,9 @@ function computeAcquireBackoffMs(roundIndex, baseWaitSec, rng = Math.random) {
   const base = Number.isFinite(Number(baseWaitSec)) && Number(baseWaitSec) > 0
     ? Math.min(MAX_ACQUIRE_WAIT_SEC, Math.max(1, Number(baseWaitSec)))
     : DEFAULT_ACQUIRE_WAIT_SEC;
-  const scaled = Math.min(MAX_ACQUIRE_WAIT_SEC, base * Math.pow(1.5, Math.max(0, roundIndex)));
   const r = typeof rng === 'function' ? Number(rng()) : 0.5;
   const jitter = 0.85 + Math.min(1, Math.max(0, Number.isFinite(r) ? r : 0.5)) * 0.3;
-  return Math.max(500, Math.round(scaled * jitter * 1000));
+  return Math.max(500, Math.round(base * jitter * 1000));
 }
 
 function sleepWithSignal(ms, signal) {
@@ -1896,6 +1895,8 @@ module.exports = {
   DEFAULT_MAX_DURATION_MIN,
   DEFAULT_MIN_BALANCE_CCU,
   DEFAULT_ACQUIRE_WAIT_SEC,
+  MAX_ACQUIRE_WAIT_SEC,
+  MAX_ACQUIRE_RETRIES,
   DEFAULT_MAX_POLL_DISCONNECT_MS,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_STABLE_POLL_INTERVAL_MS,

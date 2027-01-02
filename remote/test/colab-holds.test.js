@@ -187,3 +187,90 @@ it('a refused balance check or a failed detached launch releases the handed-off 
   d.runRemoteColab({ jobId: 'job_start', command: 'exit 1', reuseSessionId: 'live' });
   assert.deepEqual(stopped, ['live']);
 });
+
+it('holds multiple GPU models concurrently without clobbering, and hands a held A100 directly to another task while notifying owner A', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hold-multi-'));
+  const stopped = [], messages = [], updates = [];
+  let holds;
+  const q = createComputeQueue({
+    dataDir,
+    onStopColabSession: h => stopped.push(h.sessionId),
+    onColabTakeover: (held, nextJob, mode) => holds.notifyTakeover(held, nextJob, mode),
+  });
+  t.after(() => { q.releaseColab(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  q.registerProvider({ id: 'colab', status: 'active', meta: { machine: 'gw', available: true } });
+
+  const nodes = [
+    { id: 'wA', role: 'worker', machine: 'pc', sessionId: 'sessA' },
+    { id: 'wB', role: 'worker', machine: 'pc', sessionId: 'sessB' },
+    { id: 'm', role: 'master', machine: 'pc', sessionId: 'master' },
+  ];
+  const ctx = {
+    data: { projects: [{ id: 'p', nodes }] },
+    deliverToNode: async (_p, n, msg) => messages.push([n.id, msg]),
+    liveSessionOf: () => ({ state: 'working' }),
+  };
+  const sock = { send(json) {
+    const d = JSON.parse(json);
+    updates.push(d);
+    holds.onResult('gw', { ...d, ok: true });
+  } };
+  holds = createColabHolds(ctx, q, () => ({ machine: 'gw', sock }));
+  const callHold = (sessionId, args) => createHpcTools({
+    mesh: { computeQueue: q, colabHolds: holds }, caller: { sessionId, machine: 'pc' },
+  }).call('hpc_colab_hold', args);
+
+  // Worker A runs A100 and Worker B runs L4 in parallel; both finish and enter the multi-GPU hold pool
+  const jA = q.enqueue({ machine: 'gw', providerType: 'colab', mode: 'remote', projectId: 'p', nodeId: 'wA', batchId: 'batchA', colabGpu: 'A100', fallbackGpus: [], command: 'echo A' }).job;
+  const jL4 = q.enqueue({ machine: 'gw', providerType: 'colab', mode: 'remote', projectId: 'p', nodeId: 'wB', batchId: 'batchL4', colabGpu: 'L4', fallbackGpus: [], reuseSession: true, command: 'echo L4' }).job;
+  assert.equal(jA.status, 'running');
+  assert.equal(jL4.status, 'running');
+  q.complete(jA.id, { ok: true, exitCode: 0, colabActiveGpu: 'A100', reusableSessionId: 'sid_a100' });
+  q.complete(jL4.id, { ok: true, exitCode: 0, colabActiveGpu: 'L4', reusableSessionId: 'sid_l4' });
+  assert.equal(q.colabHolds().length, 2);
+  assert.deepEqual(stopped, []);
+
+  // Launching an unrelated T4 job does NOT kill held A100 or held L4
+  const jT4 = q.enqueue({ machine: 'gw', providerType: 'colab', mode: 'remote', colabGpu: 'T4', fallbackGpus: [], command: 'echo T4' }).job;
+  assert.equal(jT4.status, 'running');
+  assert.equal(q.colabHolds().length, 2);
+  assert.deepEqual(stopped, []);
+
+  // Worker A requests hold extension on A100; releasing L4 leaves A100 intact
+  const reqA = await callHold('sessA', { jobId: jA.id, action: 'request', minutes: 10, reason: 'post-check' });
+  assert.equal(reqA.ok, true);
+  assert.equal((await callHold('master', { jobId: jL4.id, action: 'release' })).ok, true);
+  assert.deepEqual(stopped, ['sid_l4']);
+  assert.equal(q.colabHold({ jobId: jA.id })?.sessionId, 'sid_a100');
+
+  // Now Worker B (different batch/node) submits a job requesting A100:
+  // -> A100 is handed directly to B (no colab stop), A's pending request is closed, and A is notified!
+  const jB = q.enqueue({ machine: 'gw', providerType: 'colab', mode: 'remote', projectId: 'p', nodeId: 'wB', batchId: 'batchB', colabGpu: 'A100', fallbackGpus: [], label: 'TaskB-A100', command: 'echo B' }).job;
+  assert.equal(jB.status, 'running');
+  assert.equal(jB.reuseSessionId, 'sid_a100');
+  assert.equal(jB.reuseGpu, 'A100');
+  assert.deepEqual(stopped, ['sid_l4'], 'must NOT stop A100 when handing directly to B');
+  assert.equal((await callHold('master', { jobId: jA.id, action: 'approve', requestId: reqA.request.id })).ok, false);
+  const noticeToA = messages.find(([nid, msg]) => nid === 'wA' && /接手占用/.test(msg));
+  assert.ok(noticeToA, `expected takeover notice to wA, got ${JSON.stringify(messages)}`);
+  assert.match(noticeToA[1], /A100.*TaskB-A100.*排队等待/);
+
+  // Gateway dispatcher keeps two idle GPU sessions independently and stops all on shutdown
+  const gwStopped = [];
+  const d = createComputeDispatcher({
+    controlOn: () => true, sendJSON() {}, isOnline: () => true,
+    createQjobs: () => ({}), createCloudJobs: () => null,
+    stopColab: async sid => gwStopped.push(sid),
+    runColab: async ({ jobId, gpu, reuseSession }) => ({ ok: true, exitCode: 0, gpu, sessionId: `gw_${jobId}`, sessionKept: reuseSession !== false }),
+  });
+  d.runRemoteColab({ jobId: 'a1', gpu: 'A100', fallbackGpus: [], command: 'echo 1' });
+  d.runRemoteColab({ jobId: 'l1', gpu: 'L4', fallbackGpus: [], reuseSession: true, command: 'echo 2' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(gwStopped, [], 'second held GPU must NOT clobber first held GPU on gateway');
+  // Running unrelated T4 on gateway must NOT kill held A100 or L4
+  d.runRemoteColab({ jobId: 't1', gpu: 'T4', fallbackGpus: [], reuseSession: false, command: 'echo 3' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(gwStopped, []);
+  await d.shutdownColabJobs(1000);
+  assert.deepEqual(gwStopped.sort(), ['gw_a1', 'gw_l1']);
+});

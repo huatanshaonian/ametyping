@@ -13,6 +13,7 @@ const {
   parseSessionId,
   buildSessionName,
   classifyProvisionError,
+  computeAcquireBackoffMs,
   normalizeUploadSpec,
   isOomExitCode,
   isSessionGoneError,
@@ -1094,13 +1095,13 @@ describe('mesh-compute-queue Colab provider integration', () => {
         providerType: 'colab',
         mode: 'remote',
         colabGpu: 'A100',
-        acquireRetries: 999,
+        acquireRetries: 9999,
         acquireTimeoutMin: 3000,
         label: 'Colab Clamp Check',
         command: 'python3 clamp.py',
       });
       assert.equal(jClamp.ok, true);
-      assert.equal(jClamp.job.acquireRetries, 500);
+      assert.equal(jClamp.job.acquireRetries, 3000);
       assert.equal(jClamp.job.acquireTimeoutMin, 1440);
       q.cancel(jClamp.job.id);
 
@@ -1703,6 +1704,92 @@ describe('mesh-compute-queue Colab provider integration', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('uses constant-step jittered polling (no 1.5^round backoff to 180s) and admits up to 4 disjoint Colab GPUs with dynamic lock contraction', async () => {
+    // 1) Constant-step jittered polling: round 0, 5, 20, 100 all stay at 30s (rng=0.5 -> 1.0x), never blowing up to 180s
+    assert.equal(computeAcquireBackoffMs(0, 30, () => 0.5), 30000);
+    assert.equal(computeAcquireBackoffMs(5, 30, () => 0.5), 30000);
+    assert.equal(computeAcquireBackoffMs(20, 30, () => 0.5), 30000);
+    assert.equal(computeAcquireBackoffMs(100, 30, () => 0.5), 30000);
+    assert.equal(computeAcquireBackoffMs(10, 30, () => 0), 25500);
+    assert.equal(computeAcquireBackoffMs(10, 30, () => 1), 34500);
+    assert.equal(computeAcquireBackoffMs(10, 300, () => 0.5), 300000);
+
+    // 2) Multi-GPU disjoint concurrent admission (default cap 4) + dynamic lock contraction on heartbeat
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-cq-multi-'));
+    try {
+      let curTime = 8000000;
+      const dispatched = [];
+      const q = createComputeQueue({
+        dataDir: tmp,
+        now: () => curTime,
+        onDispatchRemote: (job) => dispatched.push(job.id),
+      });
+      q.registerProvider({ id: 'colab', status: 'active', meta: { machine: 'ubuntu_hpc', available: true, at: curTime } });
+
+      // Lane 1: H100 -> [A100, G4]
+      const jBig = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'H100', fallbackGpus: ['A100', 'G4'], label: 'Big-XL', command: 'python xl.py' });
+      // Lane 2: L4 strict (disjoint -> admitted immediately in parallel!)
+      const jL4 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'L4', fallbackGpus: [], label: 'Mid-L4', command: 'python mid.py' });
+      // Lane 3: G4 strict (overlaps jBig's acquiring fallback -> queued to prevent 412)
+      const jG4 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'G4', fallbackGpus: [], label: 'Big-G4', command: 'python g4.py' });
+      // Lane 4: T4 strict (disjoint -> admitted immediately!)
+      const jT4 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'T4', fallbackGpus: [], label: 'Small-T4', command: 'python t4.py' });
+      assert.equal(jBig.granted, true);
+      assert.equal(jL4.granted, true);
+      assert.equal(jG4.granted, false);
+      assert.match(jG4.job.waitReason, /G4.*412/);
+      assert.equal(jT4.granted, true);
+
+      // jBig locks onto A100 via heartbeat -> releases H100/G4 from its lock -> jG4 is immediately admitted (4th concurrent lane!)
+      q.heartbeat(jBig.job.id, { providerType: 'colab', machine: 'ubuntu_hpc', phase: 'running', colabGpuActive: 'A100', colabSessionId: 'sess_a100' });
+      const jobsAfterHb = q.list({}).jobs;
+      assert.equal(jobsAfterHb.find((j) => j.id === jG4.job.id).status, 'running');
+      assert.ok(dispatched.includes(jG4.job.id));
+
+      // 5th disjoint GPU (H100) hits default maxConcurrent=4 cap
+      const jH100 = q.enqueue({ providerType: 'colab', mode: 'remote', colabGpu: 'H100', fallbackGpus: [], label: 'Fifth-H100', command: 'python h100.py' });
+      assert.equal(jH100.granted, false);
+      assert.match(jH100.job.waitReason, /4/);
+
+      // Provider metadata exposes live running count & maxConcurrent=4
+      const colabProv = q.list({}).providers.find((p) => p.id === 'colab');
+      assert.equal(colabProv.meta.maxConcurrent, 4);
+      assert.equal(colabProv.meta.runningCount, 4);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 3) Gateway dispatcher: stopping A100 does NOT block launching disjoint L4, but still serializes another A100
+    let releaseA100Stop;
+    const waitA100Stop = new Promise((r) => { releaseA100Stop = r; });
+    const started = [];
+    const disp = createComputeDispatcher({
+      controlOn: () => true,
+      sendJSON: () => {},
+      isOnline: () => true,
+      createQjobs: () => ({ start: () => ({ ok: true }), kill: () => {} }),
+      runColab: async ({ jobId, signal }) => {
+        started.push(jobId);
+        if (jobId === 'qjob_a100_1') {
+          await new Promise((res) => signal.addEventListener('abort', res, { once: true }));
+          await waitA100Stop;
+          return { ok: false, exitCode: 130, cancelled: true, stopped: true, durationMs: 5, tail: '' };
+        }
+        return { ok: true, exitCode: 0, gpu: jobId.includes('l4') ? 'L4' : 'A100', stopped: true, durationMs: 5, tail: '' };
+      },
+    });
+    disp.runRemoteColab({ jobId: 'qjob_a100_1', gpu: 'A100', fallbackGpus: [], command: 'echo a1' });
+    disp.killRemoteColab('qjob_a100_1');
+    // Immediately dispatch L4 (disjoint) and A100 #2 (same GPU)
+    disp.runRemoteColab({ jobId: 'qjob_l4_1', gpu: 'L4', fallbackGpus: [], command: 'echo l4' });
+    disp.runRemoteColab({ jobId: 'qjob_a100_2', gpu: 'A100', fallbackGpus: [], command: 'echo a2' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(started, ['qjob_a100_1', 'qjob_l4_1'], 'L4 must start immediately while A100 #1 is stopping, while A100 #2 waits');
+    releaseA100Stop();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(started, ['qjob_a100_1', 'qjob_l4_1', 'qjob_a100_2']);
   });
 
   it('literature downloads recovers Zotero item key when createItems times out after SQLite commit (127.0.0.1 没有回应)', async () => {

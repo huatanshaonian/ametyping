@@ -48,12 +48,29 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
   const activeColabJobs = new Map();       // legacy in-process mock path (only when caller injects runColab)
   const pendingDetachedColab = new Map();  // jobId -> AbortController while waiting for prior stop before spawn
   const activeSugonJobs = new Map();       // legacy in-process mock path (only when caller injects runSugon)
-  let idleReusableColab = null;            // { sessionId, gpu, timer }
-  let idleStopPromise = null;
+  const idleReusableColabs = new Map();    // sessionId -> { jobId, sessionId, gpu, timer, until }
+  const stoppingColabSessions = new Map(); // sessionId -> { gpu, promise }
+
+  const normGpu = (g) => (typeof g === 'string' ? g.trim().slice(0, 24).toUpperCase() : '');
+  const colabTargetGpus = (d = {}) => {
+    const out = new Set();
+    const list = [d.gpu || 'A100', ...(Array.isArray(d.fallbackGpus) ? d.fallbackGpus : ['L4', 'T4']), d.reuseGpu];
+    for (const item of list) {
+      const g = normGpu(String(item || ''));
+      if (g) out.add(g);
+    }
+    return out;
+  };
+  const setsOverlap = (a, b) => {
+    if (!a || !a.size || !b || !b.size) return true;
+    for (const g of a) if (b.has(g)) return true;
+    return false;
+  };
 
   function emitColabDone(jobId, res) {
+    let keptUntil;
     if (res && res.sessionKept && res.sessionId) {
-      holdReusableColabSession(jobId, res.sessionId, res.gpu || '');
+      keptUntil = holdReusableColabSession(jobId, res.sessionId, res.gpu || '');
     }
     sendJSON({
       t: 'compute-done',
@@ -69,7 +86,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         sessionId: res.sessionId || '',
         stopped: Boolean(res.stopped),
         reusable: Boolean(res.sessionKept),
-        holdUntil: res.sessionKept ? idleReusableColab?.until : undefined,
+        holdUntil: res.sessionKept ? keptUntil : undefined,
         reusedSession: Boolean(res.reusedSession),
         timedOut: Boolean(res.timedOut),
         cancelled: Boolean(res.cancelled),
@@ -113,50 +130,72 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     })
     : null;
 
-  function clearIdleReusableTimer() {
-    if (idleReusableColab && idleReusableColab.timer) {
-      clearTimeout(idleReusableColab.timer);
-      idleReusableColab.timer = null;
+  function clearIdleReusableTimer(entry) {
+    if (entry && entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
     }
   }
 
-  function stopIdleColabSession(targetSessionId = '', jobId = '') {
-    if (jobId && idleReusableColab?.jobId !== jobId) return Promise.resolve();
-    if (!idleReusableColab) return idleStopPromise || Promise.resolve();
-    const sid = idleReusableColab.sessionId;
-    if (targetSessionId && sid !== String(targetSessionId).trim()) return Promise.resolve();
-    clearIdleReusableTimer();
-    idleReusableColab = null;
+  function stopOneIdleEntry(entry) {
+    if (!entry) return Promise.resolve();
+    const sid = entry.sessionId;
+    clearIdleReusableTimer(entry);
+    idleReusableColabs.delete(sid);
+    const existing = stoppingColabSessions.get(sid);
+    if (existing) return existing.promise;
+    const gpu = normGpu(entry.gpu);
     const p = Promise.resolve(stopColab(sid)).catch(() => {}).finally(() => {
-      if (idleStopPromise === p) idleStopPromise = null;
+      if (stoppingColabSessions.get(sid)?.promise === p) stoppingColabSessions.delete(sid);
       maybeReportColabStatus(Date.now(), true);
     });
-    idleStopPromise = p;
+    stoppingColabSessions.set(sid, { gpu, promise: p });
     return p;
+  }
+
+  function stopIdleColabSession(targetSessionId = '', jobId = '') {
+    const sid = String(targetSessionId || '').trim();
+    const jid = String(jobId || '').trim();
+    if (sid) {
+      const entry = idleReusableColabs.get(sid);
+      if (entry && (!jid || entry.jobId === jid)) return stopOneIdleEntry(entry);
+      return stoppingColabSessions.get(sid)?.promise || Promise.resolve();
+    }
+    if (jid) {
+      const entry = [...idleReusableColabs.values()].find((h) => h.jobId === jid);
+      return entry ? stopOneIdleEntry(entry) : Promise.resolve();
+    }
+    // No filter: stop every held session (used on agent shutdown).
+    const tasks = [
+      ...[...idleReusableColabs.values()].map((e) => stopOneIdleEntry(e)),
+      ...[...stoppingColabSessions.values()].map((s) => s.promise),
+    ];
+    return tasks.length ? Promise.allSettled(tasks) : Promise.resolve();
   }
 
   function holdReusableColabSession(jobId, sessionId, gpu, deadline = 0) {
     const sid = String(sessionId || '').trim();
-    if (!sid) return;
-    if (idleReusableColab && idleReusableColab.sessionId !== sid) {
-      stopIdleColabSession();
-    }
-    clearIdleReusableTimer();
+    if (!sid) return undefined;
+    const prev = idleReusableColabs.get(sid);
+    if (prev) clearIdleReusableTimer(prev);
+    const gpuNorm = normGpu(gpu);
     const timeoutMs = Number.isFinite(Number(idleReuseStopMs)) && Number(idleReuseStopMs) > 0
       ? Number(idleReuseStopMs)
-      : ['A100', 'H100', 'G4'].includes(gpu) ? 15 * 60_000 : DEFAULT_IDLE_REUSE_STOP_MS;
+      : ['A100', 'H100', 'G4'].includes(gpuNorm) ? 15 * 60_000 : DEFAULT_IDLE_REUSE_STOP_MS;
     const until = deadline || Date.now() + timeoutMs;
     const timer = setTimeout(() => {
       stopIdleColabSession(sid, jobId);
     }, Math.max(0, until - Date.now()));
     if (timer.unref) timer.unref();
-    idleReusableColab = { jobId, sessionId: sid, gpu: gpu || '', timer, until };
+    idleReusableColabs.set(sid, { jobId, sessionId: sid, gpu: gpuNorm, timer, until });
+    return until;
   }
 
   function updateColabHold(d) {
-    const h = idleReusableColab;
+    const sid = String(d.sessionId || '').trim();
+    const h = sid ? idleReusableColabs.get(sid) : null;
     const now = Date.now();
-    const ok = Boolean(h && h.jobId === d.jobId && h.sessionId === d.sessionId && h.until > now
+    const ok = Boolean(h && h.jobId === d.jobId && h.sessionId === sid && h.until > now
       && Number.isSafeInteger(d.until) && d.until > now && d.until <= now + 24 * 3600_000);
     if (ok) holdReusableColabSession(h.jobId, h.sessionId, h.gpu, d.until);
     sendJSON({ t: 'colab-hold-result', rid: d.rid, jobId: d.jobId, ok });
@@ -233,7 +272,13 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     lastColabProbeAt = now;
     probeColabUsage(null, { bin })
       .then((status) => {
-        if (isOnline() && status) sendJSON({ t: 'colab-status', status });
+        if (isOnline() && status) {
+          const envMax = Number(process.env.COLAB_MAX_CONCURRENT);
+          const payload = Number.isInteger(envMax) && envMax >= 1 && envMax <= 8
+            ? { ...status, maxConcurrent: envMax }
+            : status;
+          sendJSON({ t: 'colab-status', status: payload });
+        }
       })
       .catch(() => {})
       .finally(() => { colabProbeBusy = false; });
@@ -320,16 +365,27 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
 
     const requestedReuseSid = typeof d.reuseSessionId === 'string' ? d.reuseSessionId.trim() : '';
     let reuseGpu = typeof d.reuseGpu === 'string' ? d.reuseGpu.trim() : '';
-    let waitForIdleStop = null;
-    if (idleReusableColab) {
-      if (requestedReuseSid && idleReusableColab.sessionId === requestedReuseSid) {
-        if (!reuseGpu) reuseGpu = idleReusableColab.gpu || '';
-        clearIdleReusableTimer();
-        idleReusableColab = null;
-      } else {
-        waitForIdleStop = stopIdleColabSession();
+    const targetGpus = colabTargetGpus(d);
+    const waitForIdleStops = [];
+    if (requestedReuseSid && idleReusableColabs.has(requestedReuseSid)) {
+      const held = idleReusableColabs.get(requestedReuseSid);
+      if (!reuseGpu) reuseGpu = held.gpu || '';
+      clearIdleReusableTimer(held);
+      idleReusableColabs.delete(requestedReuseSid);
+    } else if (!requestedReuseSid) {
+      // Never kill unrelated GPU models held in the pool; only stop a held session whose GPU overlaps this job.
+      for (const held of [...idleReusableColabs.values()]) {
+        if (!held.gpu || targetGpus.has(held.gpu)) {
+          waitForIdleStops.push(stopOneIdleEntry(held));
+        }
       }
     }
+    const matchingStoppingPromises = () => [
+      ...waitForIdleStops,
+      ...[...stoppingColabSessions.values()]
+        .filter((s) => !s.gpu || targetGpus.has(s.gpu))
+        .map((s) => s.promise),
+    ];
 
     const colabOpts = {
       gpu: d.gpu || 'A100',
@@ -362,7 +418,8 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
         if (!r.ok) releaseUnstarted();
         if (!r.ok) sendJSON({ t: 'compute-done', jobId, exitCode: 1, durationMs: 0, error: r.error || '启动 Colab 托管作业失败' });
       };
-      const needWait = Boolean(waitForIdleStop || idleStopPromise || (typeof cloudJobs.hasStopping === 'function' && cloudJobs.hasStopping('colab')));
+      const stopWaits = matchingStoppingPromises();
+      const needWait = Boolean(stopWaits.length || (typeof cloudJobs.hasStopping === 'function' && cloudJobs.hasStopping('colab', targetGpus)));
       if (!needWait) {
         launchNow();
         return;
@@ -371,9 +428,8 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       pendingDetachedColab.set(jobId, ac);
       (async () => {
         const waits = [
-          ...(waitForIdleStop ? [waitForIdleStop] : []),
-          ...(idleStopPromise ? [idleStopPromise] : []),
-          ...(typeof cloudJobs.waitStopping === 'function' ? [cloudJobs.waitStopping('colab', 40000)] : []),
+          ...stopWaits,
+          ...(typeof cloudJobs.waitStopping === 'function' ? [cloudJobs.waitStopping('colab', 40000, targetGpus)] : []),
         ];
         await Promise.allSettled(waits);
         pendingDetachedColab.delete(jobId);
@@ -405,11 +461,10 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
     if (activeColabJobs.has(jobId)) return;
     const ac = new AbortController();
     const stoppingPromises = [
-      ...[...activeColabJobs.values()].filter((x) => x.stopping && x.promise).map((x) => x.promise),
-      ...(waitForIdleStop ? [waitForIdleStop] : []),
-      ...(idleStopPromise ? [idleStopPromise] : []),
+      ...[...activeColabJobs.values()].filter((x) => x.stopping && x.promise && setsOverlap(x.gpus, targetGpus)).map((x) => x.promise),
+      ...matchingStoppingPromises(),
     ];
-    const entry = { ac, stopping: false, promise: null };
+    const entry = { ac, stopping: false, promise: null, gpus: targetGpus };
     activeColabJobs.set(jobId, entry);
     const execPromise = (async () => {
       if (stoppingPromises.length) {
@@ -491,7 +546,7 @@ function createComputeDispatcher({ controlOn, sendJSON, isOnline, getHarness = (
       entry.stopping = true;
       try { entry.ac.abort('agent-shutdown'); } catch {}
     }
-    if (idleReusableColab || idleStopPromise) {
+    if (idleReusableColabs.size || stoppingColabSessions.size) {
       tasks.push(stopIdleColabSession());
     }
     if (!tasks.length) return;

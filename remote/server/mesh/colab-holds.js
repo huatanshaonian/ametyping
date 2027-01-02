@@ -49,29 +49,48 @@ function createColabHolds(ctx, queue, resolveGateway, { graceMs = 120000 } = {})
     const due = Math.min(h.until, Date.now() + graceMs);
     const id = randomUUID();
     const timer = setTimeout(() => {
-      if (queue.colabHold() === h && h.question?.id === id) queue.releaseColab();
+      if (queue.colabHold(h.sessionId) === h && h.question?.id === id) queue.releaseColab(h.sessionId);
     }, Math.max(0, due - Date.now()));
     timer.unref?.();
     h.question = { id, due, timer };
     // Bound billing on the gateway too, even if the server later disappears.
     if (due < h.until) update(h, due).then(ok => {
-      if (!ok && queue.colabHold() === h && h.question?.id === id) queue.releaseColab();
+      if (!ok && queue.colabHold(h.sessionId) === h && h.question?.id === id) queue.releaseColab(h.sessionId);
     });
     send(p, ownerOf(p, h), h.gpu + ' 申请节点空闲，是否继续保卡？请在 ' + new Date(due).toISOString()
       + ' 前调用 hpc_colab_hold(action="confirm", jobId="' + h.jobId + '", requestId="' + id + '")，无回复自动退卡。');
   }
 
   function onState(machine, sessions) {
-    const h = queue.colabHold();
-    if (!h || (!h.request && !h.extended)) return;
-    const owner = ownerOf(projectOf(h), h);
-    if (!owner) return queue.releaseColab();
-    if (h.question && h.question.due <= Date.now()) return queue.releaseColab();
-    if (owner.machine === machine) watch(h, sessions.find(s => s.id === owner.sessionId));
+    const list = typeof queue.colabHolds === 'function'
+      ? queue.colabHolds()
+      : (queue.colabHold() ? [queue.colabHold()] : []);
+    for (const h of list) {
+      if (!h || (!h.request && !h.extended)) continue;
+      const owner = ownerOf(projectOf(h), h);
+      if (!owner) { queue.releaseColab(h.sessionId); continue; }
+      if (h.question && h.question.due <= Date.now()) { queue.releaseColab(h.sessionId); continue; }
+      if (owner.machine === machine) watch(h, sessions.find(s => s.id === owner.sessionId));
+    }
+  }
+
+  function notifyTakeover(held, nextJob, mode = 'takeover') {
+    if (!held || !held.projectId) return;
+    const p = projectOf(held);
+    if (!p) return;
+    const target = ownerOf(p, held) || masterOf(p);
+    if (!target) return;
+    const nextLabel = (nextJob && (nextJob.label || nextJob.id)) || '其他作业';
+    const nextId = (nextJob && nextJob.id) ? `（${nextJob.id}）` : '';
+    const reqNote = held.hadRequest ? '，原保卡续期申请已自动关闭' : '';
+    const msg = mode === 'displaced'
+      ? `原先保留的 ${held.gpu}（原作业 ${held.jobId}）因新作业「${nextLabel}」${nextId} 申请同型号独立环境已释放${reqNote}；如后续仍需 ${held.gpu}，请提交作业排队等待。`
+      : `原先保留的 ${held.gpu}（原作业 ${held.jobId}）已被新作业「${nextLabel}」${nextId} 接手占用${reqNote}；如后续仍需 ${held.gpu}，请提交作业排队等待释放。`;
+    send(p, target, msg);
   }
 
   async function call(a, caller = {}) {
-    const h = queue.colabHold();
+    const h = queue.colabHold({ jobId: a.jobId });
     if (!h || h.jobId !== a.jobId) return fail('没有对应的闲置会话，可能已复接或释放');
     const p = projectOf(h);
     const owner = ownerOf(p, h);
@@ -89,10 +108,10 @@ function createColabHolds(ctx, queue, resolveGateway, { graceMs = 120000 } = {})
       request: h.request || null, confirmBy: h.question?.due, confirmationId: h.question?.id });
     if (a.action === 'status') return status();
     if (a.action === 'release') {
-      queue.releaseColab();
+      queue.releaseColab(h.sessionId);
       return { ok: true, releaseRequested: true };
     }
-    if (h.question && h.question.due <= Date.now()) { queue.releaseColab(); return fail('空闲确认已超时'); }
+    if (h.question && h.question.due <= Date.now()) { queue.releaseColab(h.sessionId); return fail('空闲确认已超时'); }
     if (h.busy) return fail('网关正在确认，请稍后重试');
     if (a.action === 'request') {
       if (!isOwner || !master || master.id === owner.id || (master.machine === owner.machine && sessionIdsMatch(master.sessionId, owner.sessionId))) return fail('需要原提交节点申请、独立 Master 审批');
@@ -131,9 +150,9 @@ function createColabHolds(ctx, queue, resolveGateway, { graceMs = 120000 } = {})
     h.busy = true;
     const ok = await update(h, until);
     h.busy = false;
-    if (queue.colabHold() !== h) return fail('会话已释放或复接');
+    if (queue.colabHold(h.sessionId) !== h) return fail('会话已释放或复接');
     if (!ok) {
-      queue.releaseColab();
+      queue.releaseColab(h.sessionId);
       return fail('网关未确认，已请求退卡');
     }
     queue.setColabDeadline(h, until);
@@ -144,7 +163,7 @@ function createColabHolds(ctx, queue, resolveGateway, { graceMs = 120000 } = {})
     }
     return status();
   }
-  return { call, onState, onResult };
+  return { call, onState, onResult, notifyTakeover };
 }
 
 module.exports = { createColabHolds };
