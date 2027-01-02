@@ -20,12 +20,14 @@ const path = require('path');
 const crypto = require('crypto');
 const { normDoi } = require('./zotero/mirror');
 const { toZotero } = require('./sources/normalize');
+const { pdfName } = require('./pdf-files');
 const { readJsonSafe, writeJsonAtomic } = require('../lib/json-store');
 
 const TAG = 'Windose下载';
 const DOI = /^10\.\d{4,9}\/[^\s"<>]{1,250}$/;
 const MAX_PER_CALL = 20, MAX_ACTIVE = 100, KEEP_MS = 30 * 86400e3, AGAIN_MS = 3600e3;
 const FINAL = new Set(['done', 'failed']);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // a DOI as typed or pasted: "https://doi.org/10.x/y", "doi:10.x/y", with a full stop or a bracket after it
 const cleanDoi = (s) => normDoi(String(s || '').trim()).replace(/[.,;:)\]}>'"]+$/, '');
@@ -33,17 +35,9 @@ const cleanDoi = (s) => normDoi(String(s || '').trim()).replace(/[.,;:)\]}>'"]+$
 // (a DOI ends at a space, a comma, or the first character beyond ASCII: "10.1016/x，谢谢")
 const doisIn = (text) => [...new Set((String(text || '').match(/10\.\d{4,9}\/[^\s"<>,;\u0080-\uffff]+/g) || []).map(cleanDoi).filter((d) => DOI.test(d)))];
 
-// a PDF named the way Zotero names them: "Wang 等 - 2026 - Title.pdf"
-function pdfName(it, fallback = 'paper.pdf') {
-  if (!it || !it.title) return fallback;
-  const who = it.creators && it.creators.length ? it.creators[0].split(',')[0].trim() + (it.creators.length > 1 ? ' 等' : '') : '';
-  const t = it.title.length > 100 ? it.title.slice(0, 100).trim() : it.title;
-  return [who, it.year || '', t].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf';
-}
-
 // lookups: [(doi) -> paper | null] (OpenAlex, then Crossref); fetchPdf: intake.fetchPdf
 // projects: projects.js (none: a request naming a project is refused); tagger: tags.js (none: labels refused)
-function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, ignored = () => false, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3 }) {
+function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, fetchPdf, ignored = () => false, lookups = [], projects = null, tagger = null, log = () => {}, onChange = () => {}, now = () => Date.now(), tickMs = 30e3, itemGapMs = null }) {
   const file = path.join(dir, 'downloads.json');
   const loaded = readJsonSafe(file);
   let st = { jobs: {}, ...(loaded && typeof loaded === 'object' ? loaded : {}) };
@@ -234,9 +228,10 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
         p = await meta(j.doi);
         if (!p) { end(j, 'failed', '查不到这个 DOI（OpenAlex、Crossref 都没有记录）'); return true; }
         const col = await collection();
+        const initTags = [...new Set([TAG, ...untagged(j)])];
         let key = null;
         try {
-          [key] = await api.createItems([toZotero(p, { collections: [col.key], tags: [TAG] })]);
+          [key] = await api.createItems([toZotero(p, { collections: [col.key], tags: initTags })]);
         } catch (err) {
           // Zotero's HTTP/1.0 local API can commit the item in SQLite even when the response times out.
           if (/没有回应/.test(String((err && err.message) || ''))) {
@@ -253,6 +248,7 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
           }
         }
         if (!key) throw new Error('Zotero 没有收下这个条目');
+        j.wroteZotero = true;
         j.key = key; j.title = p.title;
         log(`文献：按 DOI 收下「${p.title.slice(0, 60)}」→ Zotero ${key}（${j.by}）`);
         await mirror.refresh(true).catch(() => {});
@@ -266,7 +262,8 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
       if (!p) p = await meta(j.doi).catch(() => null);                    // (for an item of the library: its open link)
       const got = await fetchPdf({ ...(p || {}), doi: j.doi, title: j.title });
       if (got) {
-        await api.attachPdf(j.key, got.buf, { filename: j.doi.replace(/[^\w.-]+/g, '_').slice(0, 80) + '.pdf', url: got.url });
+        j.wroteZotero = true;
+        await api.attachPdf(j.key, got.buf, { filename: pdfName(mirror.item(j.key), j.doi.replace(/[^\w.-]+/g, '_').slice(0, 80) + '.pdf'), url: got.url });
         pdfq.got(j.key, '开放获取');
         j.source = 'open';
         end(j, 'done');
@@ -284,13 +281,28 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
       return true;
     }
   }
-  let working = null, timer = null;
+  let working = null, timer = null, stopped = false;
+  // Leave a sync settling window between consecutive Zotero writes in production batches
+  // (default 15 s > Zotero's 10 s delaySync) so each item+PDF syncs cleanly before the next starts.
+  const gapBetweenItemsMs = () => {
+    const c = C();
+    if (c.downloadGapMs != null) return Math.max(0, +c.downloadGapMs || 0);
+    if (itemGapMs != null) return Math.max(0, +itemGapMs || 0);
+    return tickMs >= 5000 && tickMs < 1e8 ? 15e3 : 0;
+  };
   function kick() {
     if (working) return working;
     working = (async () => {
       for (;;) {
+        if (stopped) break;
         const j = jobs().filter((x) => x.state === 'queued').sort((a, b) => a.created - b.created)[0];
-        if (!j || !(await one(j))) break;
+        if (!j) break;
+        const ok = await one(j);
+        const wrote = !!j.wroteZotero;
+        delete j.wroteZotero;
+        if (!ok || stopped) break;
+        const waitMs = wrote ? gapBetweenItemsMs() : 0;
+        if (waitMs > 0 && jobs().some((x) => x.state === 'queued')) await sleep(waitMs);
       }
     })().catch((e) => log('文献：下载任务出错：' + e.message)).finally(() => { working = null; });
     return working;
@@ -301,8 +313,8 @@ function createDownloads({ dir, cfg = () => ({}), api, mirror, fulltext, pdfq, f
     if (dirty) { flush(); onChange(); }
   }
   const tick = () => { reconcile(); kick(); refile().catch((e) => log('文献：项目归类出错：' + e.message)); };
-  const start = () => { if (!timer) { timer = setInterval(tick, tickMs); if (timer.unref) timer.unref(); tick(); } };
-  const stop = () => { clearInterval(timer); timer = null; };
+  const start = () => { stopped = false; if (!timer) { timer = setInterval(tick, tickMs); if (timer.unref) timer.unref(); tick(); } };
+  const stop = () => { stopped = true; clearInterval(timer); timer = null; };
 
   // Explicit repair never creates a new Zotero parent. It uses the same
   // serial worker, metadata lookups, quota and library queue as DOI jobs.

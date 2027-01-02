@@ -16,6 +16,11 @@
 #   while true; do zotero; sleep 3; done
 # so it comes back by itself.
 #
+# 无头冲突弹窗自愈 (./autoresolve/): if both desktop Zotero and the NAS touch the same item across a sync boundary,
+# Zotero opens a modal Conflict Resolution wizard (merge.xhtml) that stalls sync until clicked. Build the event-driven
+# bootstrap extension (node autoresolve/build-xpi.js --out config/Downloads/windose-autoresolve.xpi) and install it once
+# in Zotero (Tools -> Plugins -> Install Plugin From File); it stays enabled in config/.zotero/ across container upgrades.
+#
 # 图书馆通道 (server/literature/browser/): the desktop's Chromium is where the user is signed in to their library access
 # (the library's extension, publishers' institutional sign-ins), and ame-remote steers it over a DevTools port on
 # 127.0.0.1 to fetch the PDFs of papers no open copy exists of. The same autostart keeps it running with that port

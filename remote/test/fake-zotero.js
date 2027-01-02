@@ -36,7 +36,7 @@ function createFakeZotero({ webdavDir, items = [], collections = [] }) {
   let version = 100;
   const objs = new Map();                              // key -> data
   const cols = new Map();
-  let apiKey = '', denyAuthorize = false;
+  let apiKey = '', denyAuthorize = false, delaySyncs = 0;
   const pending = new Map();
   const writes = [];                                   // what was written (for the checks)
   for (const c of collections) cols.set(c.key, { ...c, version });
@@ -55,6 +55,11 @@ function createFakeZotero({ webdavDir, items = [], collections = [] }) {
       const u = new URL(req.url, 'http://x');
       const p = u.pathname;
       if (!/:\d+$/.test(String(req.headers.host || ''))) return send(res, 400, 'Bad request');
+      if (req.method === 'POST' && p === '/connector/delaySync') {
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return send(res, 400, 'Bad request');
+        delaySyncs++;
+        return send(res, 204, '');
+      }
       if (req.method === 'POST' && p === '/api/local/authorize') {
         if (req.headers['zotero-server-id'] !== SERVER_ID) return send(res, 428, 'Zotero-Server-ID not provided');   // (as the real one)
         if (denyAuthorize) return send(res, 403, { denied: true });
@@ -136,6 +141,7 @@ function createFakeZotero({ webdavDir, items = [], collections = [] }) {
     addPdf(parent, name, buf) { version++; const key = newKey(); objs.set(key, { key, version, itemType: 'attachment', parentItem: parent, linkMode: 'imported_file', contentType: 'application/pdf', filename: name, tags: [] }); toWebdav(webdavDir, key, name, buf); return key; },
     bump() { version++; },
     deny(v) { denyAuthorize = v; },
+    delaySyncs: () => delaySyncs,
   };
 }
 

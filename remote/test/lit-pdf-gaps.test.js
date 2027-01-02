@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createPdfFiles, createPdfWriter } = require('../server/literature/pdf-files');
+const { createPdfFiles, createPdfWriter, pdfName } = require('../server/literature/pdf-files');
 const { createMirror } = require('../server/literature/zotero/mirror');
 const { createWebdav } = require('../server/literature/zotero/webdav');
 const { createPdfGaps, explain } = require('../server/literature/pdf-gaps');
@@ -278,4 +278,57 @@ test('local maintenance socket uses the same validated batches and exclusions as
   await w.downloads.kick();
   assert.deepEqual(w.writes, [id]);
   assert.equal((await call(req)).ok, false);
+});
+
+test('pdfName matches Zotero zh-CN template and local-api serializes multi-step attachPdf with delaySync', async t => {
+  assert.equal(pdfName({ title: 'Backward scattering', year: 2018, creators: ['Sun, Wei'] }), 'Sun - 2018 - Backward scattering.pdf');
+  assert.equal(pdfName({ title: 'The effect of curvature', year: 1966, creators: ['Bowman, J.', 'Weston, V.'] }), 'Bowman和Weston - 1966 - The effect of curvature.pdf');
+  assert.equal(pdfName({
+    title: 'On the analysis of perfectly matched layers for a class of dispersive media and application to negative index metamaterials',
+    year: 2018,
+    creators: ['Bécache, Éliane', 'Joly, Patrick', 'Vinoles, Valentin'],
+  }), 'Bécache 等 - 2018 - On the analysis of perfectly matched layers for a class of dispersive media and application to negat.pdf');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ame-zotlock-'));
+  const wd = path.join(dir, 'wd');
+  fs.mkdirSync(wd, { recursive: true });
+  const { createFakeZotero } = require('./fake-zotero');
+  const { createLocalApi } = require('../server/literature/zotero/local-api');
+  const { createHttp } = require('../server/literature/http');
+  const zot = createFakeZotero({
+    webdavDir: wd,
+    items: [
+      { key: 'PARENTA1', itemType: 'journalArticle', title: 'Paper One', creators: [{ creatorType: 'author', lastName: 'Alpha', firstName: 'A.' }, { creatorType: 'author', lastName: 'Beta', firstName: 'B.' }], date: '2024' },
+      { key: 'PARENTB2', itemType: 'journalArticle', title: 'Paper Two', creators: [{ creatorType: 'author', lastName: 'Gamma', firstName: 'G.' }], date: '2025' },
+    ],
+  });
+  const port = await zot.listen();
+  t.after(() => { zot.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const localApi = createLocalApi({ base: `http://127.0.0.1:${port}`, http: createHttp(), dir });
+  const auth = await localApi.authorize();
+  assert.equal(auth.ok, true);
+  const mirror = createMirror({ api: localApi, dir });
+  await mirror.refresh(true);
+  const fulltext = createPdfFiles({ mirror, storageDir: '', webdav: createWebdav({ dir: wd }) });
+  const writer = createPdfWriter({ api: localApi, mirror, fulltext });
+
+  // Fire two attachPdf calls concurrently (as downloads.js and pdfqueue.js can do):
+  // their POST /items and POST /items/:key/file steps must NOT interleave, and filenames must follow Zotero's template.
+  const [attA, attB] = await Promise.all([
+    writer('PARENTA1', pdf, { filename: '10.1000_rawA.pdf', url: 'https://example.com/a.pdf' }),
+    writer('PARENTB2', pdf, { filename: '10.1000_rawB.pdf', url: 'https://example.com/b.pdf' }),
+  ]);
+  assert.ok(attA && attB);
+  assert.ok(zot.delaySyncs() >= 2, 'delaySync called before multi-step PDF attachment writes');
+  // writes order must be [items A, file A, items B, file B] (or B then A), never [items A, items B, file A, file B]
+  assert.equal(zot.writes.length, 4);
+  assert.equal(zot.writes[0].kind, 'items');
+  assert.equal(zot.writes[1].kind, 'file');
+  assert.equal(zot.writes[1].key, zot.writes[0].key);
+  assert.equal(zot.writes[2].kind, 'items');
+  assert.equal(zot.writes[3].kind, 'file');
+  assert.equal(zot.writes[3].key, zot.writes[2].key);
+  assert.equal(zot.objs.get(attA).filename, 'Alpha和Beta - 2024 - Paper One.pdf');
+  assert.equal(zot.objs.get(attB).filename, 'Gamma - 2025 - Paper Two.pdf');
 });

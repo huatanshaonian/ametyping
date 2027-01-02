@@ -9,6 +9,18 @@ const hash = (buf) => crypto.createHash('md5').update(buf).digest('hex');
 const pdf = (buf) => buf.subarray(0, 1024).includes('%PDF-');
 const stored = (a) => ['imported_file', 'imported_url'].includes(a.linkMode);
 
+// A PDF named the way Zotero's zh-CN autoRenameFiles template names them:
+//   1 author:  "Sun - 2018 - Title.pdf"
+//   2 authors: "Bowman和Weston - 1966 - Title.pdf"
+//   3+ authors:"Bécache 等 - 2018 - Title.pdf"
+function pdfName(it, fallback = 'paper.pdf') {
+  if (!it || !it.title) return fallback;
+  const cs = (it.creators || []).map((c) => String(c || '').split(',')[0].trim()).filter(Boolean);
+  const who = !cs.length ? '' : cs.length === 1 ? cs[0] : cs.length === 2 ? `${cs[0]}和${cs[1]}` : `${cs[0]} 等`;
+  const t = it.title.length > 100 ? it.title.slice(0, 100).trim() : it.title;
+  return [who, it.year || '', t].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf';
+}
+
 function createPdfFiles({ mirror, storageDir, webdav, now = Date.now }) {
   const recent = new Map(), checks = new Map();
   let cachedBytes = 0;
@@ -116,7 +128,8 @@ function createPdfWriter({ api, mirror, fulltext }) {
       if (!it) throw new Error('条目尚未同步到文献库，请刷新后重试');
       const reason = fulltext.blocked(key);
       if (reason) throw new Error(reason);
-      const id = await api.attachPdf(key, buf, opts);
+      const filename = opts?.keepFilename && opts?.filename ? opts.filename : pdfName(it, opts?.filename || 'paper.pdf');
+      const id = await api.attachPdf(key, buf, { ...opts, filename });
       fulltext.remember(id, buf);
       // Once Zotero acknowledged the write, a temporary read failure must not cause another upload.
       await mirror.refresh(true).catch(() => {});
@@ -125,4 +138,4 @@ function createPdfWriter({ api, mirror, fulltext }) {
   };
 }
 
-module.exports = { createPdfFiles, createPdfWriter };
+module.exports = { createPdfFiles, createPdfWriter, pdfName };

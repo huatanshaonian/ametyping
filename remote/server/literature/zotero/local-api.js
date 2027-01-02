@@ -18,7 +18,23 @@ function createLocalApi({ base = 'http://127.0.0.1:23119', http, dir, log = () =
   const saveCred = () => writeJsonAtomic(keyFile, cred, { mode: 0o600 });
   let serverId = cred.serverId || '';
   let authorizing = null;
+  let writeQueue = Promise.resolve();
+  const inWriteLock = (fn) => { const p = writeQueue.then(fn, fn); writeQueue = p.catch(() => {}); return p; };
   const U = (p) => base.replace(/\/$/, '') + p;
+
+  // Ask Zotero's built-in connector endpoint to postpone auto-sync by 10 s while a multi-step
+  // local write (e.g. create attachment shell -> upload bytes -> register file) is in progress.
+  // Zotero's HTTP server requires Content-Type: application/json and a JSON body on /connector/*.
+  async function delaySync() {
+    try {
+      await http.request(U('/connector/delaySync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Connection: 'close' },
+        body: '{}',
+        timeoutMs: 2000,
+      });
+    } catch {}
+  }
 
   // GET /api/users/0/<p> -> { data, version } (data: parsed JSON)
   async function get(p, opts = {}) {
@@ -58,7 +74,7 @@ function createLocalApi({ base = 'http://127.0.0.1:23119', http, dir, log = () =
     return authorizing;
   }
 
-  async function write(method, p, body, extra = {}) {
+  async function writeRaw(method, p, body, extra = {}) {
     if (!cred.key) throw Object.assign(new Error('还没有 Zotero 写入授权'), { need: 'authorize' });
     if (!serverId) await version();
     const isForm = typeof body === 'string' && extra['Content-Type'] === 'application/x-www-form-urlencoded';
@@ -74,33 +90,39 @@ function createLocalApi({ base = 'http://127.0.0.1:23119', http, dir, log = () =
     if (r.status < 200 || r.status >= 300) throw Object.assign(new Error(`Zotero 写入失败（${r.status}）：${String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 160)}`), { status: r.status });
     return { status: r.status, data, version: +r.headers['last-modified-version'] || 0 };
   }
+  const write = (method, p, body, extra) => inWriteLock(async () => { await delaySync(); return writeRaw(method, p, body, extra); });
 
-  // create items: [itemJSON] -> [key | null] (in order); failures are logged
-  async function createItems(items) {
-    const r = await write('POST', 'items', items);
+  async function createItemsRaw(items) {
+    const r = await writeRaw('POST', 'items', items);
     const ok = (r.data && r.data.successful) || {}, bad = (r.data && r.data.failed) || {};
     for (const [i, f] of Object.entries(bad)) log(`文献：Zotero 没收下第 ${+i + 1} 个条目：${f.message || JSON.stringify(f)}`);
     return items.map((_, i) => (ok[i] ? ok[i].key || (ok[i].data && ok[i].data.key) : null));
   }
+  // create items: [itemJSON] -> [key | null] (in order); failures are logged
+  const createItems = (items) => inWriteLock(async () => { await delaySync(); return createItemsRaw(items); });
   // change some fields of an item (PATCH semantics)
   const patchItem = (key, version, fields) => write('PATCH', `items/${key}`, fields, version ? { 'If-Unmodified-Since-Version': String(version) } : {});
 
-  // a PDF (Buffer) as an imported attachment of `parentKey`: the item, then the bytes
-  async function attachPdf(parentKey, buf, { filename = 'paper.pdf', url = '', title = 'Full Text PDF' } = {}) {
-    const [key] = await createItems([{ itemType: 'attachment', parentItem: parentKey, linkMode: url ? 'imported_url' : 'imported_file', title, url, contentType: 'application/pdf', filename, tags: [], relations: {} }]);
-    if (!key) throw new Error('Zotero 没能建立附件条目');
-    const md5 = crypto.createHash('md5').update(buf).digest('hex');
-    const form = (o) => Object.entries(o).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-    const fh = { 'Content-Type': 'application/x-www-form-urlencoded', 'If-None-Match': '*' };
-    const a = await write('POST', `items/${key}/file`, form({ md5, filename, filesize: buf.length, mtime: Date.now() }), fh);
-    if (a.data && a.data.exists) return key;
-    const up = await http.request(a.data.url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf, timeoutMs: 120e3 });
-    if (up.status !== 201 && up.status !== 200) throw new Error(`上传 PDF 失败（${up.status}）`);
-    await write('POST', `items/${key}/file`, form({ upload: a.data.uploadKey }), fh);
-    return key;
+  // a PDF (Buffer) as an imported attachment of `parentKey`: serialized and sync-delayed so the
+  // empty attachment shell and its file bytes commit together before Zotero pushes to zotero.org.
+  function attachPdf(parentKey, buf, { filename = 'paper.pdf', url = '', title = 'Full Text PDF' } = {}) {
+    return inWriteLock(async () => {
+      await delaySync();
+      const [key] = await createItemsRaw([{ itemType: 'attachment', parentItem: parentKey, linkMode: url ? 'imported_url' : 'imported_file', title, url, contentType: 'application/pdf', filename, tags: [], relations: {} }]);
+      if (!key) throw new Error('Zotero 没能建立附件条目');
+      const md5 = crypto.createHash('md5').update(buf).digest('hex');
+      const form = (o) => Object.entries(o).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+      const fh = { 'Content-Type': 'application/x-www-form-urlencoded', 'If-None-Match': '*' };
+      const a = await writeRaw('POST', `items/${key}/file`, form({ md5, filename, filesize: buf.length, mtime: Date.now() }), fh);
+      if (a.data && a.data.exists) return key;
+      const up = await http.request(a.data.url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf, timeoutMs: 120e3 });
+      if (up.status !== 201 && up.status !== 200) throw new Error(`上传 PDF 失败（${up.status}）`);
+      await writeRaw('POST', `items/${key}/file`, form({ upload: a.data.uploadKey }), fh);
+      return key;
+    });
   }
 
-  return { get, version, canWrite, authorize, authorizing: () => !!authorizing, createItems, patchItem, attachPdf, write, serverId: () => serverId };
+  return { get, version, canWrite, authorize, authorizing: () => !!authorizing, createItems, patchItem, attachPdf, delaySync, write, serverId: () => serverId };
 }
 
 module.exports = { createLocalApi };
